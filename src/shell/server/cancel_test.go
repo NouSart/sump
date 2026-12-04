@@ -82,15 +82,58 @@ func TestOwnerControlCancelUnconfirmedWhenKillFails(t *testing.T) {
 	if gotExec != protocol.OwnerExecUnknown || reason != cancelReasonUnknown {
 		t.Fatalf("终止失败应回 unknown/outcome_unknown，实际 exec=%q reason=%q", gotExec, reason)
 	}
-	if got, ok := s.trackedExec(res.ItemID, time.Now()); !ok || got != protocol.OwnerExecUnknown {
-		t.Fatalf("账本应记 unknown（不假成功），实际 %q ok=%v", got, ok)
+	// 返回瞬间账本不许是假终态（kill 没成功，就不能写 cancelled / done）。
+	if got, ok := s.trackedExec(res.ItemID, time.Now()); ok &&
+		(got == protocol.OwnerExecCancelled || got == protocol.OwnerExecDone) {
+		t.Fatalf("终止失败不许把账本写成假终态，实际 %q", got)
 	}
+	// 账本的 unknown 由执行路径在进程真正退出后写下（markTerminal）；慢机器上进程退出
+	// 可能晚于 OwnerControl 的收尾窗口（cancelSettleTimeout），那时返回 unknown 而账本
+	// 仍如实记 running。所以这里轮询到 unknown，不要求返回瞬间已终态；
+	// 写成 cancelled / done 依旧会红——「不假成功」的语义没有放宽。
+	waitTrackedExec(t, s, res.ItemID, protocol.OwnerExecUnknown, 15*time.Second)
 	s.trackMu.Lock()
 	rec, ok := s.tracked[res.ItemID]
 	s.trackMu.Unlock()
 	if !ok || rec.ctl != nil {
 		t.Fatalf("终态记录不该继续持有取消句柄: ok=%v ctl=%v", ok, rec.ctl)
 	}
+}
+
+// TestOwnerControlCancelTimeoutKeepsLedgerTruthful：收尾窗口内进程没退出（慢机器 / 解释器
+// 冷启动）时，控制面回 unknown，但账本必须如实留在 running——不许为了"给个结论"写假终态；
+// 进程随后自然退出，账本才记 unknown。CI #263 踩的就是这条时序，这里把它确定性钉住。
+func TestOwnerControlCancelTimeoutKeepsLedgerTruthful(t *testing.T) {
+	sh, sleepCmd := sleepShell(t, 1500) // 留出远大于收尾窗口的余量，断言 running 不靠运气
+	old := killProcessTree
+	killProcessTree = func(*os.Process) error { return errors.New("simulated taskkill denial") }
+	t.Cleanup(func() { killProcessTree = old })
+
+	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: sh, Approver: fixtureApprover{}},
+		log.New(io.Discard, "", 0))
+	s.cancelWait = 50 * time.Millisecond // 强制走「窗口内未见收尾」分支
+	body, err := protocol.EncodePayload(protocol.ShellRunPayload{Command: sleepCmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.run("", "w-cancel-timeout", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := out.(protocol.ShellRunResult)
+	waitTrackedExec(t, s, res.ItemID, protocol.OwnerExecRunning, 5*time.Second)
+
+	gotExec, reason, err := s.OwnerControl(context.Background(), res.ItemID, protocol.OwnerOpCancel, 0)
+	if err != nil {
+		t.Fatalf("窗口超时不应变成 RPC 错误: %v", err)
+	}
+	if gotExec != protocol.OwnerExecUnknown || reason != cancelReasonUnknown {
+		t.Fatalf("窗口内未见收尾应回 unknown/outcome_unknown，实际 exec=%q reason=%q", gotExec, reason)
+	}
+	if got, ok := s.trackedExec(res.ItemID, time.Now()); !ok || got != protocol.OwnerExecRunning {
+		t.Fatalf("进程没退出，账本应如实记 running，实际 %q ok=%v", got, ok)
+	}
+	waitTrackedExec(t, s, res.ItemID, protocol.OwnerExecUnknown, 15*time.Second)
 }
 
 // TestTrackClearsCancelHandleOnTerminal：取消句柄挂在账本上，终态即摘——句柄数量因此
