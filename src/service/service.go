@@ -58,6 +58,10 @@ type Config struct {
 	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
 	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
 	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
+	// RosterWaitTimeout 是名册未命中时的有界等待上限（默认 1.5s，受调用 ctx 约束）：
+	// 「注册回执先于 roster 广播」的窗口里，别的服务还没收到广播，立刻失败会让整条链停住。
+	// Resolve 本身不等待，语义不变。
+	RosterWaitTimeout time.Duration
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
 	SecretFile string
@@ -88,8 +92,11 @@ type Service struct {
 	announceSeq    int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
 	applyMu        sync.Mutex // 应用串行化：多个下发不并发进回调
 
-	mu           sync.Mutex
-	roster       map[string]protocol.ServiceCard
+	mu     sync.Mutex
+	roster map[string]protocol.ServiceCard
+	// rosterWake 在每次名册替换时关闭并换新：等名册的调用方据此立刻重试 Resolve，
+	// 而不是轮询（见 resolveWithinWindow）。
+	rosterWake   chan struct{}
 	peerOverride map[string]string // SetPeer 注入的地址（优先于 Config.Peers）
 	selfURL      string
 	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
@@ -128,7 +135,7 @@ func New(cfg Config) *Service {
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = filepath.Join("data", cfg.Name+"-secret.json")
 	}
-	po := poolDefaults(cfg)
+	po, rosterWait := poolDefaults(cfg)
 	cfg.PoolMaxPerTarget = po.maxPerTarget
 	cfg.PoolMaxInflightPerConn = po.maxInflightPerConn
 	cfg.PoolMaxIdlePerTarget = po.maxIdlePerTarget
@@ -136,6 +143,7 @@ func New(cfg Config) *Service {
 	cfg.PoolMaxTotal = po.maxTotal
 	cfg.PoolAcquireTimeout = po.acquireTimeout
 	cfg.PoolDialAttempts = po.dialAttempts
+	cfg.RosterWaitTimeout = rosterWait
 	s := &Service{
 		cfg:            cfg,
 		logger:         cfg.Logger,
@@ -145,6 +153,7 @@ func New(cfg Config) *Service {
 		secrets:        map[string]string{},
 		appliedSecrets: map[string]bool{},
 		roster:         map[string]protocol.ServiceCard{},
+		rosterWake:     make(chan struct{}),
 	}
 	s.pool = newConnPool(po, s.dialPeer, s.spv2Metrics)
 	return s
@@ -391,16 +400,21 @@ func (s *Service) setRoster(r protocol.RosterPayload) {
 			addrs[spv2Addr(c.Addr)] = true
 		}
 	}
+	wake := s.rosterWake
+	s.rosterWake = make(chan struct{})
 	s.mu.Unlock()
 
-	// 按新名册清掉"消失/换地址"目标的旧连接。
+	// 先叫醒等名册的调用方（R-027 窗口），再按新名册清掉"消失/换地址"目标的旧连接。
+	if wake != nil {
+		close(wake)
+	}
 	s.pool.rosterChanged(addrs)
 }
 
 // ---------- 出站：跳转调用 ----------
 
 // Call 访问目标服务：发一跳并等响应。to 支持 "self" 与服务名（查名册）。
-// 连接按目标地址从池里借（复用，hello 只做一次）。
+// 连接按目标地址从池里借（复用，hello 只做一次）；名册未命中时有界等待（R-027）。
 // 结果归属由帧头 from 逐跳自定（骨架在 spv2_bridge 里填本服务名），不是调用方的参数。
 // 送达后的失败不重试——可能已被处理，重试需要幂等键（待定）。
 func (s *Service) Call(ctx context.Context, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
@@ -410,7 +424,7 @@ func (s *Service) Call(ctx context.Context, to, action string, payload any, trac
 // CallWithRef 与 Call 相同，但帧头 from 由调用方给（spec §6.5 的 deliver/cancel/renew 需要
 // from=agent + authority=runtime；普通跳转仍用 Call，from=本服务）。
 func (s *Service) CallWithRef(ctx context.Context, from spv2.Ref, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
-	name, addr, err := s.Resolve(to)
+	name, addr, err := s.resolveWithinWindow(ctx, to)
 	if err != nil {
 		return nil, err
 	}
@@ -465,6 +479,8 @@ func (s *Service) SetPeer(name, addr string) {
 
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
+// 它自己**从不等待**：解析不到就立刻返回"未知目标服务"。有界等待在调用侧
+// （resolveWithinWindow），这样查询名册的地方不会被拖住。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
 	if to == "self" {
 		return s.cfg.Name, s.selfURL, nil
@@ -483,6 +499,39 @@ func (s *Service) Resolve(to string) (name, addr string, err error) {
 		return to, addr, nil
 	}
 	return "", "", fmt.Errorf("未知目标服务: %s", to)
+}
+
+// resolveWithinWindow 与 Resolve 相同，但"未知目标服务"时做有界等待（R-027）：
+// 名册是每进程一份的最终一致快照，注册回执先于 roster 广播，窗口期内立刻失败会让
+// 整条链停住。等到名册出现该名字就继续；等到上限仍是同一个错误，语义不比现在更弱。
+func (s *Service) resolveWithinWindow(ctx context.Context, to string) (name, addr string, err error) {
+	name, addr, err = s.Resolve(to)
+	if err == nil {
+		return name, addr, nil
+	}
+	deadline := time.Now().Add(s.cfg.RosterWaitTimeout)
+	for {
+		s.mu.Lock()
+		wake := s.rosterWake
+		s.mu.Unlock()
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", "", err
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-wake: // 名册换了：重试 Resolve
+			timer.Stop()
+		case <-timer.C:
+			return "", "", err
+		case <-ctx.Done():
+			timer.Stop()
+			return "", "", ctx.Err()
+		}
+		if name, addr, err = s.Resolve(to); err == nil {
+			return name, addr, nil
+		}
+	}
 }
 
 // encodeInput 把任意载荷编码为 msgpack；已是 RawMessage 的原样透传。
