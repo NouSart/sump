@@ -200,13 +200,25 @@ func TestQQGroupE2E(t *testing.T) {
 	// 3) 任务名是人话，不是那串标签（标签会显示在历史列表里，没人想点开一坨方括号）。
 	// 模型这次顺带把任务名改成了更像人写的标题——两条路径（入口给的正文名 / 模型改的名）
 	// 都要求"不含标签"。
-	tasks := jumpToService(t, memURL, "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
-	rawTasks, _ := tasks["tasks"].([]any)
-	if len(rawTasks) == 0 {
-		t.Fatal("群会话没有任务")
+	//
+	// 断言的是最终一致状态而非即时状态：标题由 reasoner 在交付之后用 Fire（异步）落库，
+	// 比"答复已发到群"晚约 10ms。这里轮询等待标题到位再断言，断言本身保持严格相等，
+	// 没有放宽——如果产品行为改变导致标题不再落库，它仍然会红。
+	var name string
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tasks := jumpToService(t, memURL, "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
+		rawTasks, _ := tasks["tasks"].([]any)
+		if len(rawTasks) == 0 {
+			t.Fatal("群会话没有任务")
+		}
+		first, _ := rawTasks[0].(map[string]any)
+		name, _ = first["name"].(string)
+		if name == "群里问的会" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	first, _ := rawTasks[0].(map[string]any)
-	name, _ := first["name"].(string)
 	if name == "" || strings.Contains(name, "群聊") || strings.Contains(name, "[") {
 		t.Fatalf("任务名不该是来源标签: %q", name)
 	}
