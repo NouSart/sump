@@ -354,6 +354,86 @@ func TestPoolConcurrencyStaysWithinPerTargetLimit(t *testing.T) {
 	}
 }
 
+// TestPoolRosterEvictionCountsStale：名册变化导致的连接丢弃在指标上必须可见——
+// sump_pool_stale_total 的增量 == 被关闭的空闲连接数（不是"碰巧有一条"）。
+func TestPoolRosterEvictionCountsStale(t *testing.T) {
+	// 子用例 1：服务从名册消失，一次关掉 3 条空闲连接。
+	t.Run("service_leaves_roster", func(t *testing.T) {
+		peerURL, _ := startPoolPeer(t, "peer", func(call *spv2.Call) {
+			time.Sleep(120 * time.Millisecond) // 撑住并发，逼出多条连接
+			_ = call.Reply("echo:hi")
+		})
+		probe := newPoolProbe(t, hostPort(peerURL))
+		// 单连接在途上限压到 1、空闲保留数放到 4：三条并发调用各占一条，且归还后都留着。
+		caller := newPoolCaller(t, Config{
+			PoolMaxPerTarget:       4,
+			PoolMaxInflightPerConn: 1,
+			PoolMaxIdlePerTarget:   4,
+		})
+		callerRoster(caller, "peer", probe.url())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		errs := make(chan error, 3)
+		for i := 0; i < 3; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := caller.Call(ctx, "peer", "echo", "hi", "w-evict"); err != nil {
+					errs <- err
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("并发调用失败: %v", err)
+		}
+		idle := len(caller.pool.poolSnapshot(spv2Addr(probe.url())))
+		if idle != 3 {
+			t.Fatalf("池内空闲连接数 = %d, want 3（每条被一个并发调用占用）", idle)
+		}
+		staleBefore := poolMetric(t, caller, metricPoolStale)
+
+		caller.setRoster(protocol.RosterPayload{}) // 服务下线
+
+		if got := len(caller.pool.poolSnapshot(spv2Addr(probe.url()))); got != 0 {
+			t.Fatalf("名册变化后池内仍有 %d 条旧连接", got)
+		}
+		if got := poolMetric(t, caller, metricPoolStale) - staleBefore; got != float64(idle) {
+			t.Fatalf("sump_pool_stale_total 增量 = %v, want %d（关闭了几条就要记几条）", got, idle)
+		}
+	})
+
+	// 子用例 2：服务换地址，旧地址的空闲连接被关闭并计 stale。
+	t.Run("address_changed", func(t *testing.T) {
+		peerURL, _ := startPoolPeer(t, "peer", nil)
+		probe := newPoolProbe(t, hostPort(peerURL))
+		caller := newPoolCaller(t, Config{})
+		oldAddr := probe.url()
+		callerRoster(caller, "peer", oldAddr)
+
+		if _, err := caller.Call(context.Background(), "peer", "echo", "hi", "w-1"); err != nil {
+			t.Fatalf("首次调用失败: %v", err)
+		}
+		idle := len(caller.pool.poolSnapshot(spv2Addr(oldAddr)))
+		if idle != 1 {
+			t.Fatalf("池内空闲连接数 = %d, want 1", idle)
+		}
+		staleBefore := poolMetric(t, caller, metricPoolStale)
+
+		callerRoster(caller, "peer", "ws://127.0.0.1:1") // 地址变了
+
+		if got := len(caller.pool.poolSnapshot(spv2Addr(oldAddr))); got != 0 {
+			t.Fatalf("换地址后旧地址仍有 %d 条池内连接", got)
+		}
+		if got := poolMetric(t, caller, metricPoolStale) - staleBefore; got != float64(idle) {
+			t.Fatalf("sump_pool_stale_total 增量 = %v, want %d", got, idle)
+		}
+	})
+}
+
 // TestPoolDropsIdleConnectionWhenServiceLeavesRoster：服务从名册消失，其空闲池连接被关闭。
 func TestPoolDropsIdleConnectionWhenServiceLeavesRoster(t *testing.T) {
 	peerURL, _ := startPoolPeer(t, "peer", nil)

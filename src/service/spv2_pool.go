@@ -454,6 +454,8 @@ func (p *connPool) trimIdleLocked(sub *subPool) (closed []*poolConn) {
 
 // rosterChanged 接收新名册的地址集合：消失或换地址的目标，旧空闲连接立即关闭，
 // 在途连接不打断（归还时作废），避免服务重启后继续用半开连接。
+// 这里关掉的连接同样计入 sump_pool_stale_total：它们是被判定失效而丢弃的，
+// 在指标上必须和其它失效路径一样可见（在途连接在归还时关闭，不在此处重复计数）。
 func (p *connPool) rosterChanged(addrs map[string]bool) {
 	var toClose []*poolConn
 	p.mu.Lock()
@@ -481,6 +483,7 @@ func (p *connPool) rosterChanged(addrs map[string]bool) {
 	for _, pc := range toClose {
 		_ = pc.client.Close()
 	}
+	p.countN(metricPoolStale, helpPoolStale, float64(len(toClose)))
 }
 
 // closeAll 关闭全部池内连接（Shutdown 用）：先置关闭标记让新调用立刻失败，
