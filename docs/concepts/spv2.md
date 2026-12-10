@@ -771,6 +771,7 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 |---|---|
 | 传输 | `sump_requests_total`、`sump_request_duration_seconds`、`sump_inflight_requests`、`sump_errors_total`、`sump_request_bytes`、`sump_response_bytes` |
 | 连接 | `sump_reconnects_total`、`sump_connection_state`、`sump_heartbeat_age_seconds` |
+| 出站连接池 | `sump_pool_dials_total`（新建连接的拨号次数）、`sump_pool_reuses_total`（复用池内已有连接的次数）、`sump_pool_stale_total`（判定已失效而被丢弃的连接数）、`sump_pool_exhausted_total`（连接上限已满且等待空位超时被拒绝的调用数） |
 | 队列 | `sump_queue_depth`、`sump_dropped_total{reason}` |
 | work | `sump_work_active{status}`、`sump_work_stalled_total{reason}`、`sump_lease_exhausted_total` |
 | A2A | `sump_a2a_messages_total{state}`、`sump_a2a_turns_total{outcome}` |
