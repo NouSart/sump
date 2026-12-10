@@ -115,6 +115,18 @@ func (c *Client) Close() error {
 // Done 返回关闭信号。
 func (c *Client) Done() <-chan struct{} { return c.closed }
 
+// Handshook 报告本连接是否已完成 §5.1 首帧握手（只读）。
+//
+// 它存在的唯一理由是让复用连接的调用方能区分两种失败：
+// 握手未完成时，业务帧**不可能**写出去过（帧只在握手成功后发送），
+// 因而换一条连接重发是安全的；握手已完成时，帧可能已经送达对端，
+// 再发就可能造成重复执行。hsErr 是粘住的，handshook 一旦为真不会回退。
+func (c *Client) Handshook() bool {
+	c.hsMu.Lock()
+	defer c.hsMu.Unlock()
+	return c.handshook
+}
+
 func (c *Client) send(f Frame) error {
 	f.Normalize()
 	if err := f.Validate(); err != nil {
