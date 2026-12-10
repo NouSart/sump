@@ -47,6 +47,17 @@ type Config struct {
 	// 出站 Call/Fire 的响应，以及中心注册/名册事件。正数生效；零或负数用默认 1 MiB 上限。
 	// 限额在读取/解码前执行，超限关闭该连接；不限制发送方向。
 	MaxMessageBytes int64
+	// 以下出站连接池参数都是可选的：零值取默认，正数生效。
+	//
+	// 连接池按目标地址复用 SPv2 连接（hello 只做一次，并发调用共用同一条），只有
+	// 「帧可证明未发出」的失败才自动重拨。
+	PoolMaxPerTarget       int           // 每目标最多连接数（默认 4）
+	PoolMaxInflightPerConn int           // 单条连接最多同时承担几个调用（默认 32）
+	PoolMaxIdlePerTarget   int           // 每目标最多空闲保留数（默认 2）
+	PoolIdleTimeout        time.Duration // 空闲连接保留时长，到期关闭（默认 60s）
+	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
+	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
+	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
 	SecretFile string
@@ -81,14 +92,16 @@ type Service struct {
 	roster       map[string]protocol.ServiceCard
 	peerOverride map[string]string // SetPeer 注入的地址（优先于 Config.Peers）
 	selfURL      string
-	centerNative *spv2.Client    // 当前 SPv2 中心连接（nil = 未连接）
-	spv2Srv      *spv2.Server    // /spv2 服务端
-	closed       bool            // Shutdown 后为真（阻止继续重连）
-	started      bool            // Start 后为真（阻止再声明设置项）
-	regs         int64           // 注册成功次数（日志用）
-	lifeCtx      context.Context // Start 创建、Shutdown 取消；后台循环据此退出
-	lifeCancel   context.CancelFunc
-	bg           sync.WaitGroup // 生命周期后台循环（只含可取消、可快速退出的）
+	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
+	spv2Srv      *spv2.Server // /spv2 服务端
+	// pool 是出站连接池（Call/CallWithRef 的一跳从这里借连接）。
+	pool       *connPool
+	closed     bool            // Shutdown 后为真（阻止继续重连）
+	started    bool            // Start 后为真（阻止再声明设置项）
+	regs       int64           // 注册成功次数（日志用）
+	lifeCtx    context.Context // Start 创建、Shutdown 取消；后台循环据此退出
+	lifeCancel context.CancelFunc
+	bg         sync.WaitGroup // 生命周期后台循环（只含可取消、可快速退出的）
 
 	repMu       sync.Mutex     // 错误上报退避锁
 	repThrottle reportThrottle // 错误上报防刷（见 report.go）
@@ -115,7 +128,15 @@ func New(cfg Config) *Service {
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = filepath.Join("data", cfg.Name+"-secret.json")
 	}
-	return &Service{
+	po := poolDefaults(cfg)
+	cfg.PoolMaxPerTarget = po.maxPerTarget
+	cfg.PoolMaxInflightPerConn = po.maxInflightPerConn
+	cfg.PoolMaxIdlePerTarget = po.maxIdlePerTarget
+	cfg.PoolIdleTimeout = po.idleTimeout
+	cfg.PoolMaxTotal = po.maxTotal
+	cfg.PoolAcquireTimeout = po.acquireTimeout
+	cfg.PoolDialAttempts = po.dialAttempts
+	s := &Service{
 		cfg:            cfg,
 		logger:         cfg.Logger,
 		native:         map[string]NativeMethod{},
@@ -125,6 +146,8 @@ func New(cfg Config) *Service {
 		appliedSecrets: map[string]bool{},
 		roster:         map[string]protocol.ServiceCard{},
 	}
+	s.pool = newConnPool(po, s.dialPeer, s.spv2Metrics)
+	return s
 }
 
 // AddHealthCheck 注入依赖探针（必须在 Start 之前；Start 之后忽略并记日志）。
@@ -330,6 +353,10 @@ func (s *Service) Shutdown() {
 	if cancel != nil {
 		cancel()
 	}
+	// 出站连接池：立刻关闭全部池内连接（不让空闲连接带着 goroutine 活到进程结束）。
+	if s.pool != nil {
+		s.pool.closeAll()
+	}
 	if n != nil {
 		if ev, err := spv2.NewEvent(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "heartbeat",
 			protocol.HeartbeatPayload{Status: "bye"}); err == nil {
@@ -354,17 +381,26 @@ func (s *Service) Shutdown() {
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------
 
 func (s *Service) setRoster(r protocol.RosterPayload) {
+	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.roster = make(map[string]protocol.ServiceCard, len(r.Services))
 	for _, c := range r.Services {
 		s.roster[c.Name] = c
+		if c.Addr != "" {
+			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
+			addrs[spv2Addr(c.Addr)] = true
+		}
 	}
+	s.mu.Unlock()
+
+	// 按新名册清掉"消失/换地址"目标的旧连接。
+	s.pool.rosterChanged(addrs)
 }
 
 // ---------- 出站：跳转调用 ----------
 
-// Call 访问目标服务：发一跳并等响应（短连接）。to 支持 "self" 与服务名（查名册）。
+// Call 访问目标服务：发一跳并等响应。to 支持 "self" 与服务名（查名册）。
+// 连接按目标地址从池里借（复用，hello 只做一次）。
 // 结果归属由帧头 from 逐跳自定（骨架在 spv2_bridge 里填本服务名），不是调用方的参数。
 // 送达后的失败不重试——可能已被处理，重试需要幂等键（待定）。
 func (s *Service) Call(ctx context.Context, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
@@ -427,6 +463,7 @@ func (s *Service) SetPeer(name, addr string) {
 	s.mu.Unlock()
 }
 
+// Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
 	if to == "self" {
