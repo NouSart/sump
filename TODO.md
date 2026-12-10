@@ -40,13 +40,16 @@
 - [ ] **`deploy/`** — 部署物（systemd / Docker / 服务器脚本）；目录尚未建，等第一个部署目标确定
 - [ ] **`examples/`** — 最小可跑服务，用来验证 roadmap 的「外部开发者一天内接入」；目录尚未建
 - [ ] **连接时长自适应** — 连接已按目标地址复用（`src/service` 出站连接池：每目标最多 4 条、空闲 60s 到期回收、名册变化即回收，见 [protocol.md §3](docs/concepts/protocol.md)）；但「热保留 / 冷回落」的自适应阈值与公式仍未定，按服务下发连接时长设置项也未做（实现前不声明设置项）
+- [ ] **连接池对"长期不存在的目标"的等待成本** — 名册里始终没有的目标，每跳都要等满一个有界窗口（`Config.RosterWaitTimeout`，默认 1.5s）才返回「未知目标服务」；候选改进是给刚判为缺席的目标加冷却期（冷却期内不再等），未做
+- [ ] **连接池没有应用层保活** — 池内连接不发 ping、不设读截止：对端静默消失（没有 RST）时，复用到的半开连接要等调用方 ctx 超时才失败，目前只靠 60s 空闲回收兜底；SPv2 也没有 ping 帧，要补得先做协议加法
+- [ ] **连接池按地址分键、不按调用方身份分键** — 出站池以目标地址为键，一条连接可被不同 `from` 的帧共用（今天对端不校验 `hello.actor`）；等连接身份认证落地（执行记录里的 WP-4.2）后必须改为按身份分键，否则身份与连接不绑定
 - [ ] **链级失败** — 幂等键机制本身已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控）；但生产 method 尚无声明 `idempotent:true`，链级重试策略与失败上报结果归属方（降级回复）未定
 - [ ] **客户端侧的丢弃留痕** — 服务端四类入站丢弃已计数 + 落日志（`src/spv2/server.go` 的 `countDropped`）；`Client.readLoop` 遇到解不开的帧仍然直接关连接，调用方只拿到 `ErrConnClosed`，看不出"哪一帧被吃了"。补它要先给 Client 加日志落点（API 加法），未做
 - [ ] **memory 域剩余** — 三进程（facade / session / experience）与三包边界已落地，import 规则测试与门面 metrics 聚合已补；剩余：`conversation_get` 补发布标题、`inject.viewer` 读取侧可见性过滤、拆成三个独立 go.mod。方案与实施记录见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md) §13。
 - [ ] **记忆缺席 / 失败** — 当前是硬门（链停在原地、日志可见），重试与降级策略未定
 - [ ] **长期记忆** — 自动提炼与巩固线（sleep）、去重 / 冲突
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
-- [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。
+- [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；生产侧现在做**有界等待**（`Config.RosterWaitTimeout`，默认 1.5s，见 [protocol.md §3](docs/concepts/protocol.md)），窗口过后仍是同一个错误——等待成本见上面「连接池对"长期不存在的目标"的等待成本」那条。
 - [x] ~~**approval-integration 偶发失败**~~ — 已定位为上面的名册窗口并修测试侧（PR #117 首跑红、同提交 main push 绿、重跑绿的那次），不再靠重跑掩盖。
 - [ ] **评测 · 真模型录制/回放** — `testing/evals/` 现在用剧本化假 LLM（`-record` / `-replay` 未实现），在它落地前评测结果**不能用来比较模型**（见 [evals/README.md](testing/evals/README.md)）
 - [ ] **评测 · 沙箱** — `shell` 类任务现在在临时工作目录里跑真命令；`sandbox: true` 的任务在加载时被拒，尚未实现可丢弃环境
