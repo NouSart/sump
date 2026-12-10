@@ -37,7 +37,7 @@
 - **传输**：WebSocket；**编码**：MessagePack（二进制帧），`content_type` 也允许 `application/json` / `text/plain` / `application/octet-stream`。
 - 落地库（不是规范，只是各语言的现成实现）：Go `vmihailenco/msgpack`、Python `msgspec`、TS `msgpackr`。
 - **线协议只有一个单元：`Frame`**。没有信封套壳，没有 v1 的 `jump` / `response` 消息类型，也没有 `boss` 字段。
-- **访问模型**：默认短连接、用完即走；只有「工具调用那一跳」等 reply（其余发出即完）。与设置中心的控制连接常驻，用来收 `roster` / `settings` 事件。
+- **访问模型**：`src/service` 的出站连接**按目标地址复用**（同一目标 hello 只做一次，空闲到期与名册变化时回收）；只有「帧可证明未发出」的失败才自动重拨，帧写出后的失败如实报错、不自动重发。每次调用仍然只等一条 reply（`Fire` 发出即完）。与设置中心的控制连接常驻，用来收 `roster` / `settings` 事件。
 - **信任边界**：内部 WS **不做身份认证**——`from` 是发送方自称的字段，服务只在敏感动作上比对它（如 `approval` 只认门户裁决）。因此部署前提是「可信本机 / 内网」，**不要直接暴露公网**（见 [approval.md](approval.md) 第 9 节）。这条是部署假设，不是代码保证；要上公网得先补认证。
 
 **帧**（`src/spv2/frame.go`）：

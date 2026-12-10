@@ -39,7 +39,7 @@
 - [ ] **`automation/`** — 已有 `package.ps1`（出一份 win-x64 构建包）；还差交叉编译（linux / darwin）、版本号与 CHANGELOG 生成、GitHub Release 上传
 - [ ] **`deploy/`** — 部署物（systemd / Docker / 服务器脚本）；目录尚未建，等第一个部署目标确定
 - [ ] **`examples/`** — 最小可跑服务，用来验证 roadmap 的「外部开发者一天内接入」；目录尚未建
-- [ ] **连接时长自适应** — 现在是全短连接；热保留 / 冷回落的阈值与公式未定（实现前不声明设置项）
+- [ ] **连接时长自适应** — 连接已按目标地址复用（`src/service` 出站连接池：每目标最多 4 条、空闲 60s 到期回收、名册变化即回收，见 [protocol.md §3](docs/concepts/protocol.md)）；但「热保留 / 冷回落」的自适应阈值与公式仍未定，按服务下发连接时长设置项也未做（实现前不声明设置项）
 - [ ] **链级失败** — 幂等键机制本身已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控）；但生产 method 尚无声明 `idempotent:true`，链级重试策略与失败上报结果归属方（降级回复）未定
 - [ ] **客户端侧的丢弃留痕** — 服务端四类入站丢弃已计数 + 落日志（`src/spv2/server.go` 的 `countDropped`）；`Client.readLoop` 遇到解不开的帧仍然直接关连接，调用方只拿到 `ErrConnClosed`，看不出"哪一帧被吃了"。补它要先给 Client 加日志落点（API 加法），未做
 - [ ] **memory 域剩余** — 三进程（facade / session / experience）与三包边界已落地，import 规则测试与门面 metrics 聚合已补；剩余：`conversation_get` 补发布标题、`inject.viewer` 读取侧可见性过滤、拆成三个独立 go.mod。方案与实施记录见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md) §13。
