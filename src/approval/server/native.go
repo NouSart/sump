@@ -13,7 +13,10 @@ import (
 
 // registerNativeMethods 注册 /spv2 的原生 method。
 //
-// Tool 与 provides 对齐：四条都是服务间 / 管理动作，均不暴露给模型。
+// 这四条是 method 的唯一声明：名册的 provides 由骨架从这里派生（Tool / LongRunning /
+// Batchable 取 method 标志，Input/Output 取 Schema 顶层 description）。
+//
+// 四条都是服务间 / 管理动作，均不暴露给模型（Tool=false，Batchable=false）。
 // approval_request 由 shell 同步等待裁决（ReviewTTL 内），不是「受理即回执」，
 // 所以也不声明 LongRunning。
 func (s *Server) registerNativeMethods() {
@@ -21,7 +24,8 @@ func (s *Server) registerNativeMethods() {
 		Name:        protocol.ApprovalAction,
 		Description: "命令审批：返回终端裁决与 LLM 反馈（白名单直过，其余挂起等门户裁决）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{schema_version,item_id,plan}",
 			"properties": map[string]any{
 				"schema_version": map[string]any{"type": "integer"},
 				"item_id":        map[string]any{"type": "string"},
@@ -45,7 +49,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"item_id", "plan"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{decision,reason_code,llm_feedback,plan_digest,policy_version}",
 			"properties": map[string]any{
 				"schema_version": map[string]any{"type": "integer"},
 				"item_id":        map[string]any{"type": "string"},
@@ -70,7 +75,8 @@ func (s *Server) registerNativeMethods() {
 		Name:        protocol.ApprovalDecideAction,
 		Description: "门户裁决一条待审命令（仅门户可调）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id,decision(allow|deny),note?}",
 			"properties": map[string]any{
 				"item_id":  map[string]any{"type": "string"},
 				"decision": map[string]any{"type": "string", "enum": []any{protocol.DecisionAllow, protocol.DecisionDeny}},
@@ -79,7 +85,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"item_id", "decision"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{status,item_id,decision}（仅门户可调）",
 			"properties": map[string]any{
 				"status":   map[string]any{"type": "string", "enum": []any{"accepted", "already_decided"}},
 				"item_id":  map[string]any{"type": "string"},
@@ -91,9 +98,13 @@ func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
 		Name:        protocol.ApprovalListAction,
 		Description: "列出门户当前的待审命令（仅门户可调）",
-		Input:       map[string]any{"type": "object"},
+		Input: map[string]any{
+			"type":        "object",
+			"description": "{}",
+		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{items:[{item_id,command,work_dir,reason_code,summary,expires_ms}]}（仅门户可调）",
 			"properties": map[string]any{
 				"items": map[string]any{
 					"type": "array",
@@ -119,9 +130,13 @@ func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
 		Name:        "capabilities",
 		Description: "审批服务的方言、第二层状态与档位（管理/调试动作，不暴露给模型）",
-		Input:       map[string]any{"type": "object"},
+		Input: map[string]any{
+			"type":        "object",
+			"description": "{}",
+		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{dialects,other_dialects,review_*}（能自动分析的方言、其它方言的处理方式、第二层状态）",
 			"properties": map[string]any{
 				"schema_version": map[string]any{"type": "integer"},
 				"dialects":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

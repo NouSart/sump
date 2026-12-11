@@ -96,15 +96,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Portal != "" {
 		actionTimeout = cfg.ReviewTTL + 30*time.Second
 	}
+	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
+	// native.go 对应 Schema 的 description，见 derived_provides_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{Name: cfg.Name, Title: "审批", Listen: cfg.Listen, Center: cfg.Center,
 		ActionTimeout: actionTimeout, Logger: cfg.Logger,
 		Description: "终端命令处理与审批：返回终端裁决和 LLM 反馈，由 shell 补报到模型；白名单直过，其余挂起等门户用户裁决",
-		Provides: []protocol.Provide{
-			{Action: protocol.ApprovalAction, Input: "{schema_version,item_id,plan}", Output: "{decision,reason_code,llm_feedback,plan_digest,policy_version}"},
-			{Action: protocol.ApprovalDecideAction, Input: "{item_id,decision(allow|deny),note?}", Output: "{status,item_id,decision}（仅门户可调）"},
-			{Action: protocol.ApprovalListAction, Input: "{}", Output: "{items:[{item_id,command,work_dir,reason_code,summary,expires_ms}]}（仅门户可调）"},
-			{Action: "capabilities", Input: "{}", Output: "{dialects,other_dialects,review_*}（能自动分析的方言、其它方言的处理方式、第二层状态）"},
-		},
 	})
 	// 声明档位的同时就把它设成引擎的初值：设置中心不在线也不影响默认口径
 	// （中心下发的全量对齐会再覆盖一次，幂等）。
