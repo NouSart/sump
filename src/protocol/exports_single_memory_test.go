@@ -1,0 +1,51 @@
+package protocol
+
+// Category D — memory 服务单归属类型（下一步迁出）。
+var exportsSingleMemory = map[string]bool{
+	"Conversation":               true,
+	"ConversationListPayload":    true,
+	"ConversationListResult":     true,
+	"ConversationRenamePayload":  true,
+	"ConversationResult":         true,
+	"ConversationOpenPayload":    true,
+	"ConversationArchivePayload": true,
+	"Task":                       true,
+	"TaskCurrentPayload":         true,
+	"TaskOpenPayload":            true,
+	"TaskListPayload":            true,
+	"TaskResult":                 true,
+	"TaskListResult":             true,
+	"TaskResumePayload":          true,
+	"TaskResumeResult":           true,
+	"HistoryPayload":             true,
+	"HistoryEntry":               true,
+	"HistoryResult":              true,
+	"EmbedPayload":               true,
+	"EmbedResult":                true,
+	"RememberPayload":            true,
+	"RememberResult":             true,
+	"ConsolidateResult":          true,
+	"StagedItem":                 true,
+	"StagedPendingResult":        true,
+	"InjectPayload":              true,
+	"InjectResult":               true,
+	"ForgetPayload":              true,
+	"ForgetResult":               true,
+	"LineHeadsPayload":           true,
+	"LineHeadView":               true,
+	"LineHeadsResult":            true,
+	"DigPayload":                 true,
+	"NoteView":                   true,
+	"DigResult":                  true,
+	"PruneResult":                true,
+	"SharedTaskView":             true,
+	"SharedSessionView":          true,
+	"SharedSessionsPayload":      true,
+	"SharedSessionsResult":       true,
+	"SharedForgetPayload":        true,
+	"SharedForgetResult":         true,
+}
+
+func init() {
+	registerCategory("single-memory", exportsSingleMemory)
+}
