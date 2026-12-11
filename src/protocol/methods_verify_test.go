@@ -134,9 +134,9 @@ func TestSchemaTypesPreservedInMsgpackRoundtrip(t *testing.T) {
 		Input: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"count":    map[string]any{"type": "integer", "minimum": float64(0), "maximum": float64(math.MaxInt64)},
-				"ratio":    map[string]any{"type": "number", "minimum": 0.5, "maximum": 1.0},
-				"tag":      map[string]any{"type": "string", "minLength": 0, "maxLength": float64(16)},
+				"count": map[string]any{"type": "integer", "minimum": float64(0), "maximum": float64(math.MaxInt64)},
+				"ratio": map[string]any{"type": "number", "minimum": 0.5, "maximum": 1.0},
+				"tag":   map[string]any{"type": "string", "minLength": 0, "maxLength": float64(16)},
 				"services": map[string]any{
 					"type": "array",
 					"items": map[string]any{

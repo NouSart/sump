@@ -76,8 +76,8 @@ func TestVerifySchemacheckGhostRequired(t *testing.T) {
 
 // 合法情况：嵌套结构体不误报
 type outer struct {
-	Inner nested `msgpack:"inner"`
-	Ptr   *nested `msgpack:"ptr"`
+	Inner nested   `msgpack:"inner"`
+	Ptr   *nested  `msgpack:"ptr"`
 	List  []nested `msgpack:"list"`
 }
 
