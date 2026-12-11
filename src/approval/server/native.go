@@ -13,8 +13,8 @@ import (
 
 // registerNativeMethods 注册 /spv2 的原生 method。
 //
-// 这四条是 method 的唯一声明：名册的 provides 由骨架从这里派生（Tool / LongRunning /
-// Batchable 取 method 标志，Input/Output 取 Schema 顶层 description）。
+// 这四条是 method 的唯一声明：名册条目的 methods 就取这里（Tool / LongRunning /
+// Batchable 取 method 标志，Input/Output 就是方法自己的 Schema）。
 //
 // 四条都是服务间 / 管理动作，均不暴露给模型（Tool=false，Batchable=false）。
 // approval_request 由 shell 同步等待裁决（ReviewTTL 内），不是「受理即回执」，

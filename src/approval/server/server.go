@@ -96,9 +96,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Portal != "" {
 		actionTimeout = cfg.ReviewTTL + 30*time.Second
 	}
-	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
-	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
-	// native.go 对应 Schema 的 description，见 derived_provides_test.go 的迁移前清单。
+	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
+	// native.go 对应 Schema 的 description，见 methods_contract_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{Name: cfg.Name, Title: "审批", Listen: cfg.Listen, Center: cfg.Center,
 		ActionTimeout: actionTimeout, Logger: cfg.Logger,
 		Description: "终端命令处理与审批：返回终端裁决和 LLM 反馈，由 shell 补报到模型；白名单直过，其余挂起等门户用户裁决",

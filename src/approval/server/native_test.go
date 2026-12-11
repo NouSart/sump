@@ -57,7 +57,10 @@ func startNativeTestCenter(t *testing.T) *nativeTestCenter {
 	t.Cleanup(c.http.Close)
 	c.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: c.URL(), Description: "设置中心替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "roster"}},
+		Methods: []spv2.Method{
+			{Name: "list_settings", Shape: spv2.ShapeCall},
+			{Name: "roster", Shape: spv2.ShapeCall},
+		},
 	}
 	return c
 }
