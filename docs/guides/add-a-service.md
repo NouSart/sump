@@ -8,27 +8,62 @@
 
 1. 在 `src/` 下建目录 `<服务名>/`，`main.go`（或任意语言入口）+ `tests/`
 2. 从启动参数拿三要素：`-name` / `-addr` / `-center`（中心地址带 `/spv2`）
-3. 监听 `/spv2`，向中心发 `register` **call**，名片里写清 `provides` 与 `settings`
+3. 监听 `/spv2`，向中心发 `register` **call**，名片里只写 `methods`（每个 method 的完整声明）与 `settings`
 4. 收 `call` → 按 `method` 分派 → 回 `reply`（成功 `status=ok`）；收 `event` 只处理不回复
 5. 每 15s 发一条 `heartbeat` **event**；退出前发 `status="bye"`
 6. 断线指数退避重连 + 重新注册
 7. 给每个 method 写测试（含错误路径）
 8. 在 `go.work`（Go）或启动脚本里登记
 9. 只暴露能力类 method（`tool: true`），管理 / 调试 method 不要暴露
-10. 需要长耗时 → 用 `async: true` + 受理回执 + `report_result` 补报，不要让调用方等
+10. 需要长耗时 → 用 method 上的 `long_running: true` + 受理回执 + `report_result` 补报，不要让调用方等
 
 Go 服务直接用 `src/service/` 骨架（注册 / 心跳 / 名册 / 重连 / 告别 / 设置接收 / 原生 method 注册都现成），只写业务 method。**其他语言照此实现即可**：`src/spv2/`、`src/protocol/` 与 `src/service/` 是 Go 侧的便利库，不是准入条件。
 
-## 2. 名片：`provides` 与 `settings`
+## 2. 名片：`methods` 与 `settings`
+
+**一个事实只有一个家**：每个动作只在 `spv2.Method` 里声明一次。Go 服务用 `s.HandleNative(spv2.Method{…}, handler)` 注册，骨架据此生成名片（`register` 的 `methods[]`）与服务卡 `hello`；没有第二份能力清单需要手写。
+
+```go
+s.HandleNative(spv2.Method{
+	Name:        "save",                                 // 方法名（调用方按它分发；工具名 = images__save）
+	Shape:       spv2.ShapeCall,
+	Version:     1,
+	Tool:        true,                                   // 显式声明才作为 LLM 工具暴露
+	Description: "保存一张图片（URL 或 base64），返回 id",  // 给人看的一句话
+	Input: map[string]any{                               // 真实 JSON Schema，不是散文
+		"type":        "object",
+		"description": "{url} 或 {data(base64), mime}",
+		"properties": map[string]any{
+			"url":  map[string]any{"type": "string"},
+			"data": map[string]any{"type": "string", "description": "base64"},
+			"mime": map[string]any{"type": "string"},
+		},
+	},
+	Output: map[string]any{
+		"type":        "object",
+		"description": "{id, mime, size}",
+		"properties": map[string]any{
+			"id":   map[string]any{"type": "string"},
+			"mime": map[string]any{"type": "string"},
+			"size": map[string]any{"type": "integer"},
+		},
+		"required": []any{"id"},
+	},
+}, s.nativeSave)
+```
+
+其他语言照同一个形状手写 `register` 载荷，`methods` 元素就是上面这份 `spv2.Method`：
 
 ```jsonc
 {
   "name": "images",
   "addr": "ws://127.0.0.1:9401/spv2",
   "description": "图片服务：保存图片（URL/base64），按需转 base64 发回调用方",
-  "provides": [                                  // 我对外提供哪些 method（action 字段即 method 名；"tool": true 才作为 LLM 工具暴露；"async": true = 受理即回执）
-    { "action": "save",  "input": "{url} 或 {data(base64), mime}", "output": "{id, mime, size}" },
-    { "action": "fetch", "input": "{id}", "output": "{id, mime, data(base64), size}" }
+  "methods": [                                   // 名册里唯一的能力清单：每个 method 一条完整声明
+    { "name": "save", "shape": "call", "version": 1, "tool": true,
+      "description": "保存一张图片（URL 或 base64），返回 id",
+      "input":  { "type": "object", "description": "{url} 或 {data(base64), mime}", "properties": { /* … */ } },
+      "output": { "type": "object", "description": "{id, mime, size}", "properties": { /* … */ } } }
   ],
   "settings": [                                  // 我可被设置哪些项（预设值 = 本服务启动引导值；只声明真正消费的项）
     { "key": "max_mb", "default": "32",                                      // 普通项：值由中心保管
@@ -39,8 +74,10 @@ Go 服务直接用 `src/service/` 骨架（注册 / 心跳 / 名册 / 重连 / �
 }
 ```
 
-- `provides[].input/output` 是**给人看的宽松描述**，不是 JSON Schema。精确字段形状由协议包里的载荷类型定义（`src/protocol/payloads.go`）；服务卡 `hello` 会给出 method 的精确 schema。
-- 名片字段名（`action` / `input` / `output` / `tool` / `async` / `batchable`）跨语言一致，见 [命名基线](../concepts/protocol.md)。
+- `input` / `output` 是**真实的 JSON Schema**（reasoner 直接拿 `input` 当 LLM 工具参数，调用方也按它解码），**不是**给人看的宽松描述；人话写在这份 Schema 顶层的 `description` 里。
+- 标志位一律显式：`tool: true` 才给模型看；`long_running: true` = 受理即回执（回执只表示已受理，后续用 `report_result` 补报）；`batchable: true` = 可被 batch 批量调用。都不写 = 全 false。
+- 每个 method 的 `input` 必须非空：`testing/tests/methods_gate_test.go` 静态核对每个 `Handle` / `HandleNative` 注册点，缺 Schema 直接判红（源码里拿不到静态声明的动态注册必须在它的豁免表里写明理由，且豁免条目过期也会报错）。
+- 名片字段名（`name` / `shape` / `version` / `tool` / `idempotent` / `idempotency_ttl_ms` / `streaming` / `long_running` / `batchable` / `timeout_ms` / `description` / `input` / `output`）跨语言一致，见 [命名基线](../concepts/protocol.md)。
 
 ### 2.1 设置项的人话元数据（全部可选）
 
@@ -107,6 +144,6 @@ Go 服务直接用 `src/service/` 骨架（注册 / 心跳 / 名册 / 重连 / �
 
 - 管理 / 调试类 method（改配置、清库、发号施令型代理）暴露给 LLM。
 - 直接读写别的服务的库表或目录。
-- 让调用方等你完成长任务（用 `async` + `report_result`）。
+- 让调用方等你完成长任务（用 method 的 `long_running: true` + `report_result`）。
 - 新增设置同步通道（设置只走服务 ↔ 中心）。
 - 为了快把能力写死进别的服务的流程里——写死一次，就抽不出来一次。

@@ -21,10 +21,11 @@
 | 动作 | 输入 | 输出 | 谁调 |
 | --- | --- | --- | --- |
 | `approval_request` | `{schema_version, item_id, plan}` | `{decision, reason_code, llm_feedback, plan_digest, policy_version}` | `shell`（每条命令） |
-| `approval_pending` | — | `{items:[{item_id, command, work_dir, reason_code, summary, expires_ms}]}` | `frontend` |
 | `approval_decide` | `{item_id, decision(allow\|deny), note?}` | `{status, item_id, decision}` | `frontend`（**仅门户**） |
 | `approval_list` | — | 同上（列表形态） | `frontend` |
 | `capabilities` | `{}` | `{dialects, other_dialects, review_*}` | 门户 / 调试 |
+
+待审项**不是** approval 的 method：approval 用 `approval_pending`（call，帧头 `from` = approval）把一条待审命令**推给门户**，`approval_pending` 是门户名片里声明的 method（`src/approval/server/review.go` 的 `Fire`）。所以名册里看不到 `approval_pending` 属于 approval。
 
 ## 设置项
 

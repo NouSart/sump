@@ -22,7 +22,7 @@
 | `fetch` | `{id, x1?, y1?, x2?, y2?, max_side?}` | `{id, mime, data(base64), size, original_width, original_height, width, height, x1, y1, x2, y2, downscaled, data_bytes}` | LLM 工具（默认缩略图；给矩形则取该区域原图） |
 | `fetch_full` | `{id}` | `{id, mime, data(base64), size}` | **仅服务间**：reasoner 把用户刚发的图内联给模型（不暴露给模型——原图会撑爆上下文） |
 
-以 `src/images/server/server.go` 里的 method 声明为准（`provides` 由骨架据 method 派生，不再手写），上表是同一份声明的摘要。
+以 `src/images/server/server.go` 里的 method 声明为准（名册 `methods` 就是这些声明本身，骨架据此生成名片），上表是同一份声明的摘要。
 
 ## 设置项
 

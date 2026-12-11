@@ -87,7 +87,7 @@
 | `configure` | call | 设置中心 → 服务 | 设置下发（由 `src/service/` 骨架统一承接） |
 | `hello` / `health` / `metrics` | call | 任何服务 → 任何服务 | 取服务卡 / 健康 / 指标（`spv2.Server` 内置） |
 
-名册携带 `name` / `addr` / `title` / `description` / `provides` / `methods` / `heartbeat_ms`（`protocol.ServiceCard`）。`methods[]` 是完整 method 声明（含 `input`/`output` JSON Schema，键与 hello 卡一致）；`provides` 是过渡期兼容字段（散文描述），消费者应优先读 `methods`。体积上限：单个 method 的 `input`+`output` ≤ 16 KiB、整张卡的 `methods` ≤ 256 KiB（均按 MessagePack 编码计），注册时超限拒绝并报错（不静默截断）。
+名册携带 `name` / `addr` / `title` / `description` / `methods` / `heartbeat_ms`（`protocol.ServiceCard`）。`methods[]` 是完整 method 声明（含 `input`/`output` JSON Schema，键与 hello 卡一致），也是名册里**唯一**的能力清单：给人看的散文写在各自 Schema 顶层的 `description` 里，没有单独的 provides 字段（删除登记见 §8）。体积上限：单个 method 的 `input`+`output` ≤ 16 KiB、整张卡的 `methods` ≤ 256 KiB（均按 MessagePack 编码计），注册时超限拒绝并报错（不静默截断）。
 
 ## 5. Method 词汇与工具暴露
 
@@ -98,7 +98,7 @@
 `store`（记忆写）/ `save` `fetch`（图片 / 文件链）/ `report_result`（异步受理的补报）。
 
 这些是**协议级词汇**：即便某个服务提供了同名 method，也**不作为 LLM 工具**暴露。
-另有**骨架保留 method** `configure`（设置下发专用，由 `src/service/` 骨架统一承接，同样不进 `provides`、不作 LLM 工具）。
+另有**骨架保留 method** `configure`（设置下发专用，由 `src/service/` 骨架统一承接；它在名册的 `methods[]` 里，但 `tool: false`，不作 LLM 工具）。
 
 ### 5.2 服务自定义 method
 
@@ -106,9 +106,9 @@
 
 ### 5.3 工具名映射与暴露规则
 
-LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 生成；工具参数 = 该 method 声明的 `input` JSON Schema 的深拷贝，空 Schema 回退 `{"type":"object"}` 并计数告警）。名册条目没有 `methods` 的旧对端回退读 `provides`（过渡期兼容，行为与迁移前一致）。
+LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 生成；工具参数 = 该 method 声明的 `input` JSON Schema 的深拷贝，空 Schema 回退 `{"type":"object"}` 并计数告警）。名册条目没有 `methods` 就没有可暴露的工具——不再有第二份能力清单可以回退。
 
-**暴露 = 显式声明**：method 要在名册的 `methods[]`（过渡期 `provides[]`）里声明 **`tool: true`** 才暴露给 LLM；未声明的 method 只可被「直接调用」访问，对模型不可见。另有两道硬闸（即便声明也不暴露）：
+**暴露 = 显式声明**：method 要在名册的 `methods[]` 里声明 **`tool: true`** 才暴露给 LLM，工具参数用该 method 的 `input` Schema；未声明的 method 只可被「直接调用」访问，对模型不可见。另有两道硬闸（即便声明也不暴露）：
 
 1. 链机制保留 method（§5.1）；
 2. 调试 / 测试 method（如 reasoner 的 `echo` / `debug_jump`）。
@@ -139,7 +139,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 
 有些动作的耗时不可预期（跑一条命令、跑一次训练）——让调用方等结果既会撞上工具超时，也违反「边界」：等待不该跨服务传递。
 
-**声明**：`provides` 里 `async: true` 表示该 method **受理即回执**——reply 只表示「已受理」，并给一个句柄：
+**声明**：`methods` 里 `long_running: true` 表示该 method **受理即回执**——reply 只表示「已受理」，并给一个句柄：
 
 ```jsonc
 // 调用方 → 服务（call）
@@ -189,6 +189,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 
 - 帧的 `v` 是协议版本（当前 `"spv2.1"`；`Frame.Validate` 只接受它）。
 - **method 与字段只增不改**：已有 method 的语义与 body 字段只做加法；删改 = 破坏性变更。
+- **破坏性变更登记：名册与注册名片移除 `provides`**（2026-12-10，WP-1.2d 切换提交，用户批准的重构路线图内）。这是本条红线唯一的例外，且只删字段、不改任何 method 语义。迁移办法：`provides[].action` → `methods[].name`；`tool` / `long_running` / `batchable` 取 method 上的同名标志；`provides[].input` / `output` 的散文 → 该 method `input` / `output` Schema 顶层的 `description`。外部实现（第三方服务与名册消费者）必须改读 `methods[]`：还发 `provides` 的实现会被当成未知字段忽略（名册里看不到自己的动作），还读 `provides` 的消费者只会拿到空（模型看不见任何工具）。
 - **未知字段必须忽略**（解码时不得因多字段报错）；**未知 method 的 `call` 必须回错误 reply**（`status=error`、`code=not_found`），不得静默丢弃；未知 method 的 `event` 无法回复，只记指标 `sump_unknown_event_total`。
 - 不使用 `reply_to` 之外的关联字段：请求 ↔ 回复只靠 `reply_to` 配对。
 - 【待定】`src/protocol/` 是否对外发布版本（当前为仓库内本地模块，`v0.0.0` + `replace`）。
@@ -203,7 +204,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | 控制面 method | 小写下划线 | `register` `heartbeat` `roster` `settings` `ping` `report` `list_settings` `set_setting` `reset_setting` `report_setting` `configure` `hello` `health` `metrics` |
 | 业务 method（`call.method`） | 小写下划线、动词_名词；保留 method 见 §5.1 | `embed` `run` `report_result` `approval_request` `approval_pending` `approval_decide` `approval_list` `capabilities`；timer：`sleep` `cancel` `list`；memory：`remember` `forget` `consolidate` `note` `dig` `lineheads` `prune` `publish_session` `shared_sessions` `shared_forget` `conversation_open` `conversation_archive`；files：`save` `fetch` `read` `write` `edit_word` `edit_ppt` `edit_pdf` `outline` `read_range` `find` `patch` `verify` |
 | v2 method（现行） | 小写下划线；语义见 §5.4 | `context` `work_open` `trigger_complete` `transcript` `call_open` `call_control` `call_status` `resident_list` |
-| owner 控制面 method | 小写下划线；执行服务侧对 `call_status` / `call_control` 的对端（S-001 §3.4 / §3.5）；不进 `provides`、不作工具 | `owner_status` `owner_control` |
+| owner 控制面 method | 小写下划线；执行服务侧对 `call_status` / `call_control` 的对端（S-001 §3.4 / §3.5）；不作工具（`tool: false`） | `owner_status` `owner_control` |
 | 退役 method（词汇保留） | 名字保留；不得用同一名字表示其他语义；历史语义与替代机制在此登记 | `step`（原自跳继续；实现已于 8c403ad 删除；无替代 method，轮次由 reasoner `boardKick` 推进） |
 | 载荷字段 | snake_case；可选即省略（omitempty）；跨服务新字段先在本表落一行 | `key` `value` `default` `overridden` `cause` `service` `results` `ok` `error` `heartbeat_ms`；设置项三类标记：`secret` `readonly` `set`；服务自报：`actual` `reported`；用户消息：`images` `files` `notes`（附注不是用户说的话）；上下文消息：`image_ids` `file_ids`；batch：`on_error`（`continue` 默认 / `stop`）`kind`（`once` / `resident`）`wake`；文件链：`filename` `files` `file_ids` `truncated` `sheet` `cell` `edits` `updated` `operations` `op` `old` `new` `replaced` `pages` `degrees` `properties` `applied`（`patch` 也用它）；文档链：`doc_kind` `digest` `depth` `node` `nodes` `node_count` `chars` `tables` `parts` `warnings` `offset` `limit` `total` `next` `regex` `matches` `run` `start` `end` `context` `range` `anchor` `exact_anchor` `exact_digest` `diff` `before` `after` `contains` `not_contains` `failures`；节点字段：`type` `level` `children`；embedding：`texts` `query` `vectors` `dim` `model`；异步受理与补报：`item_id` `phase` `text` `data` `final`；shell：`command` `work_dir` `exit_code` `stdout` `stderr` `stdout_bytes` `stderr_bytes` `timed_out` `truncated` `duration_ms`；timer：`ms` `note` `fire_at` `seq` `timers` `caller` `status`；共享经验库（跨会话只放提炼物）：`session_id` `task_id` `title` `goal` `outcome` `capabilities` `private` `sessions` `archived` `exclude` |
 | v2 载荷字段（现行） | snake_case；结构见 `src/protocol/payloads_v2.go` 与 `payloads.go` 的 `StorePayload`；只在 v2 method 的 body 里出现 | `work` `visibility` `client_item_id` `report` `report_id` `report_seq` `source_service` `trigger` `trigger_state` `snapshot_id` `completed` `assembled_at` `degraded` `repair_hint` `budget` `max_chars` `omitted` `call_id` `control_id` `exec` `observe` `pausable` `ttl_ms` `exec_deadline_ms` `owner_service` `owner_recovery_complete` `origin_session` `deduped`；owner 控制面：`ids` `states` `recovery_complete` `reason` |
@@ -213,17 +214,17 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | 审批枚举 | 取值由 approval 服务定义，见 [approval.md](approval.md) | `decision`：`allow` / `deny` / `review`；`reason_code`：`RULE_ALLOW` `POLICY_DENY` `DYNAMIC_BEHAVIOR` `NO_MATCHING_RULE` `PARSE_ERROR` `UNSUPPORTED_DIALECT` `CONTEXT_UNKNOWN` `RUNTIME_MISMATCH` `LIMIT_EXCEEDED`，第二层用户裁决：`USER_APPROVED` `USER_DENIED` |
 | 服务名 | 小写短名 | `settings-center` `reasoner` `memory` `images` `files` `qq` `shell` `timer` `batch` `mcp` `frontend` `embedding` `approval` |
 | 设置键 | `<域>.<名>` 小写 + 下划线；由服务自己声明 | `tool.notify_mode` `tool.concurrency` `tool.timeout_ms` `concurrency` `max_concurrency` `max_inflight` `max_items` `item_timeout_ms` `preview_bytes` `job_ttl_ms` `resume_on_start`（batch 现状是裸键；按本行规则改名属于破坏性变更，见 TODO.md 的命名统一） `context.history_limit` `context.core_limit` `context.core_max_chars` `context.rel_limit` `context.rel_max_chars` `context.embedding` `share.on` `share.sessions_limit` `share.digest_chars` `shared_db` `max_mb` `read_max_chars` `owner` `group.mode` `sweep_ms` `heartbeat_fallback_ms` `exec.shell` `exec.root` `exec.timeout_ms` `exec.max_output_kb` `exec.max_running` `approval.service` `approval.timeout_ms` `policy.json` `max_ms` `max_pending` `portal` `llm.base` `llm.model` `llm.key` `memory` `images` `files` `auto_approve` `reflect.on` `name` `addr` `center` `settings` `napcat.url` `napcat.token` `reasoner` `http.token` `db` `dir` `web` |
-| 名片字段（`provides[]` / `methods[]`） | 小写下划线；跨语言一致 | `action` `input` `output` `tool` `async` `batchable`；method：`name` `shape` `version` `tool` `idempotent` `idempotency_ttl_ms` `streaming` `long_running` `batchable` `timeout_ms` `description` `input` `output` |
+| 名片字段（`methods[]`） | 小写下划线；跨语言一致；method 是名片里唯一的能力清单 | `name` `shape` `version` `tool` `idempotent` `idempotency_ttl_ms` `streaming` `long_running` `batchable` `timeout_ms` `description` `input` `output` |
 
 审批设置键补充：`policy.json`（approval 声明的规则快照配置）。`approval_result` 没有注册为动作；审批结果作为 `approval_request` 的响应返回，并由 shell 的 `report_result` 承载后续反馈。
 
 MCP 设置键补充：`http.token` 与 `remote.<id>.token`（秘密）、`http.addr` / `config.path`（只读）。MCP 的方法名、连接与工具目录属于 `mcp` 的外部协议，不新增 SUMP 帧字段。外部请求进入 SUMP 时，由 `mcp` 生成独立 work（当链路 id 用）并作为结果归属方（`from=mcp`，结果归属即 `from`）；反向调用沿用原始 SUMP 请求的 `reply_to` 关联。受理回执不得当作最终执行结果。
 
-MCP 导入动作的 `provides[].batchable` 为 `false`；导入授权不包含 batch 代理执行授权。batch 对此返回 `BATCH_NOT_BATCHABLE`，直接调用及其并发不受影响。
+MCP 导入动作的 `methods[].batchable` 为 `false`；导入授权不包含 batch 代理执行授权。batch 对此返回 `BATCH_NOT_BATCHABLE`，直接调用及其并发不受影响。
 
 MCP 同步导入结果：`phase` 为 `completed` / `failed`，`is_error` 表示远端工具是否明确失败，`content` 保留 MCP 内容块，`structured_content` 保留已校验的结构化结果；工具明确失败仍是已成功翻译的响应，`reply.status=ok`。传输或契约失败使用 `reply.status=error`，不可据此认定远端没有执行。详见 [mcp/README.md](../../src/mcp/README.md)。
 
-MCP 异步导入由绑定配置 `async: true` 固定声明 `Provide.Async`。先返回 `{item_id, phase:"accepted"}`，再沿原来源、work 发送现有 `report_result`；`text` 是有界可读投影，`data` 保留翻译结果，`final: true` 表示本地观察结束。派发后失去结果时 `phase=outcome_unknown`，不能解释为操作未执行或已停止。`cancel_import` 输入仅 `item_id`，校验原调用服务身份；返回 `status=observation_cancelled/unknown` 和 `remote_outcome=unknown`，只取消本地等待。失败数据可带 `execution_outcome=not_submitted/unknown`，不新增帧字段或全局调度状态。
+MCP 异步导入由绑定配置 `async: true` 固定声明该 method 的 `long_running: true`。先返回 `{item_id, phase:"accepted"}`，再沿原来源、work 发送现有 `report_result`；`text` 是有界可读投影，`data` 保留翻译结果，`final: true` 表示本地观察结束。派发后失去结果时 `phase=outcome_unknown`，不能解释为操作未执行或已停止。`cancel_import` 输入仅 `item_id`，校验原调用服务身份；返回 `status=observation_cancelled/unknown` 和 `remote_outcome=unknown`，只取消本地等待。失败数据可带 `execution_outcome=not_submitted/unknown`，不新增帧字段或全局调度状态。
 
 异步调用方在派发前登记待回执，补报必须以来源服务、trace、item_id 共同关联。早到缓冲有界，确定终态仅交付一次。MCP 对外的 `sump://jobs/{job_id}` 观察资源归 HTTP 认证主体所有，不依赖传输会话；它是模块自己的临时记录，不是原生任务表或 MCP Tasks。
 

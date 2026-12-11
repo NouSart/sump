@@ -276,7 +276,7 @@ body: { "card": { ... } }
 | `settings` | center → service | 设置下发/回传 |
 | `report` | service → center | 错误/告警事件 |
 
-- 名册携带 `name / addr / title / description / provides / methods / heartbeat_ms`（`protocol.ServiceCard`）：`methods` 是完整 method 声明（含 `input`/`output` JSON Schema），`provides` 是过渡期兼容字段；消费者应优先读 `methods`。
+- 名册携带 `name / addr / title / description / methods / heartbeat_ms`（`protocol.ServiceCard`）：`methods` 是完整 method 声明（含 `input` / `output` JSON Schema，键与 hello 卡一致），名册**携带完整 method 与 Schema**（不是摘要），`provides` 字段已删除（破坏性变更，见 [protocol.md §8](protocol.md)）。
 - 设置中心不做业务转发，不存指标时间序列。
 - `register` 失败必须回明确错误；不得静默降级。
 
@@ -455,7 +455,7 @@ work_messages(
 - `messages` 表加 `work_id`；A2A 正文只存 `messages` 一份，`work_messages.body_ref` 只存指针。
 - reasoner 只缓存 work 行；工具不建 work 表；entry 只认 `deliver` 的 `conversation`。
 - `memory.work_open` 在建链前登记 work 行（幂等）；`memory.context` 只读已登记的 work / task。
-- `work_open` 是 memory 对外的公开 method（门面转发，进 provides，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
+- `work_open` 是 memory 对外的公开 method（门面转发，在名册 `methods` 里、`tool: false`，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
 
 ---
 

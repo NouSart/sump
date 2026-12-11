@@ -27,8 +27,9 @@
 骨架注册的通用设置动作也由它应答：`list_settings` / `set_setting` / `reset_setting` / `report_setting` /
 `configure`（`configure` 是中心 → 服务的下发方向）。
 
-> 中心**不走** `service` 骨架的 `Handle`，自己实现动作分发——`src/settings-center/tests/provides_gate_test.go` 对这类模块
-> 用弱检查（声明过的动作名必须在源码里出现），见 `src/settings-center/tests/provides_gate_test.go` 的 `ownDispatcher`。
+> 中心**不走** `service` 骨架的 `Handle`，自己实现动作分发（`srv.Handle("ping", …)` 这种 mux 式注册）——
+> 每个注册的 method 同样要有 `spv2.Method` 声明与非空 `input` Schema，由 `testing/tests/methods_gate_test.go`
+> 静态核对（声明在 `selfMethods()` 里，与 `hello` 卡是同一份）。
 
 ## 设置项
 

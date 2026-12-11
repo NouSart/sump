@@ -74,6 +74,7 @@
 - [x] ~~**图片索引**~~ — 已决定（R-031-D1=(a)）：图片字节与「首次内联」仍由 reasoner 的 `fetch_full` 负责，memory 不建 `image_index` / `image_note`。重议触发：memory 接管组装（P3）或需要跨服务图片索引时；届时先定「首次建行由谁取字节」。
 - [x] ~~**`origin_session` 留空**~~ — 已按会话 ID 回填：`conversation_id` 是 memory 自己的不透明会话标识，resident 列表的消费者不需要路径脱敏（路径脱敏仍属 `experience`，session 不 import 它）。
 - [ ] **两个版本闸门是 fail-closed** — 会话库 / 共享库 `user_version=0` 且已有表会拒绝启动（错误文案提示手动删 / 改名）；未提供自动迁移，也未提供 `-reset`。
+- [ ] **名片门禁对「Schema / 动作名不在字面量里」的声明是 fail-open** — [methods_gate_test.go](testing/tests/methods_gate_test.go) 用源码 AST 核对每个 `Handle` / `HandleNative` 注册点的 `input` 非空，但 `hasNonEmptySchema` 把**非字面量**（`Input: someSchemaVar`、`Input: objectSchema(…)`）一律当成「已声明」：变量实际是 `nil` 或空对象时门禁不会红。同理 method 名用常量声明（`spv2.Method{Name: someConst}`）时扫描器解析不出名字，注册点在失败信息里只显示 `<未解析的名字>`，无法与任何声明配对。逐处读过今天所有 `Handle` / `HandleNative` 调用点：**没有服务这么写**（名字都是字符串字面量，Schema 都由包内 helper 返回），所以当前是靠写法习惯守住的口子。要真关上，得让门禁能求值（真起进程读 `hello` 卡逐条核对 Schema 非空）或把约束前移到注册 API；两条都要先定口径，别顺手加正则。
 
 ## 文档残差（P2 切换后）
 

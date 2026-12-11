@@ -19,7 +19,7 @@ SUMP 是「服务的互联网」式智能体系统：每个能力是一个**独�
 
 - 只有一种线协议：SPv2.1 帧（`v: "spv2.1"`，`type` = `call` / `reply` / `event` / `stream`）；所有服务只暴露 `/spv2`。**method 只增不改**，删改 = 破坏性变更。
 - **未知帧字段必须忽略**；**未知 method 的 `call` 必须回错误 `reply`**（`status=error`、`code=not_found`），不得静默丢弃。
-- 工具暴露必须显式：`provides` 里 `tool: true` 才给模型看；管理 / 调试 method 不暴露。
+- 工具暴露必须显式：`methods` 里 `tool: true` 才给模型看；管理 / 调试 method 不暴露。
 - 结果归属 = 帧头 `from`（SPv2 没有 `boss` 字段），逐跳自定、**不可丢失**；入口服务必须把 `from` 设成自己。
 - 长耗时 method 走 `async: true` + 受理回执 + `report_result` 补报，不让调用方等。
 - 派生数据（缓存 / 向量 / 索引）必须可丢弃、可重建；权威数据只有一份。
