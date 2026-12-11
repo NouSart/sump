@@ -9,7 +9,7 @@ package server
 //   - cancel：终态——未开始的项作废，在飞的项跑完。
 //
 // 「不假装」的落点：cancel 被受理时在飞项还在跑，账本仍是 running，此时回 exec=running
-// 并给出 reason（memory 会据此标 remote_may_continue）；等到账本真的转 cancelled，
+// 并给出 reason（session（调用账本）会据此标 remote_may_continue）；等到账本真的转 cancelled，
 // 下一次对账才会看到 cancelled。
 //
 // recoveryComplete 在 recoverAfterRestart 完成前为 false（启动早期）：那时「不认识」不能

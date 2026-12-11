@@ -62,7 +62,7 @@ def terms(text: str) -> list[str]:
 
 
 class Backend(Protocol):
-    """向量后端接口：name 作为向量模型标识随结果返回（memory 据此判定失效）。"""
+    """向量后端接口：name 作为向量模型标识随结果返回（experience 据此判定失效）。"""
 
     name: str
     dim: int

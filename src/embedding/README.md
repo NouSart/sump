@@ -4,11 +4,11 @@
 
 独立进程 / 独立语言（Python）/ 无存储：注册 · 心跳 · 名册 · 断线自愈 · 优雅下线走设置中心连接（与 Go 侧
 `service/` 骨架同语义）；对外只提供一个原生 SPv2.1 method **`embed`**——批量文本 → 向量（L2 归一化），
-供 memory 的语义召回使用。服务只监听 `/spv2`（`embed` 直接解 call 的 msgpack body、回 reply）；
+供 experience 的语义召回使用。服务只监听 `/spv2`（`embed` 直接解 call 的 msgpack body、回 reply）；
 其它路径（含 `/ws`）在握手阶段明确回 404。
 
 ```
-memory(:9201) ──call embed──▶ embedding(:9601) ──onnx──▶ data/models/bge-small-zh-v1.5
+experience(:9312) ──call embed──▶ embedding(:9601) ──onnx──▶ data/models/bge-small-zh-v1.5
 ```
 
 ## 命令
@@ -49,7 +49,7 @@ Copy-Item 'D:\agent\SUMP\1\data\models\models--Qdrant--bge-small-zh-v1.5\snapsho
 结论：**v1.5 在短查询检索上不加前缀更好**（前缀把短查询向量拉进了指令语义区，失手 1 条；
 与 v1 经 fastembed 的实际行为一致——默认不加）。前缀保留为参数 `-query-prefix`，可随时复测/切换。
 
-**分数带（供 memory 侧定阈）**：正例 ≥0.49、干扰 p95 ≤0.41 → memory 语义召回最小余弦分取 **0.45**。
+**分数带（供 experience 侧定阈）**：正例 ≥0.49、干扰 p95 ≤0.41 → experience 语义召回最小余弦分取 **0.45**。
 
 ## 结构
 

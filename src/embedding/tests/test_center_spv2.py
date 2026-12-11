@@ -289,12 +289,12 @@ def test_native_register_heartbeat_and_roster() -> None:
                 {
                     "services": [
                         {"name": "settings-center", "addr": "ws://127.0.0.1:1/spv2"},
-                        {"name": "memory", "addr": "ws://127.0.0.1:9201/spv2"},
+                        {"name": "session", "addr": "ws://127.0.0.1:9201/spv2"},
                     ],
                     "revision": 2,
                 },
             )
-            await wait_until(lambda: "memory" in svc.link.roster, 5, "roster 事件更新")
+            await wait_until(lambda: "session" in svc.link.roster, 5, "roster 事件更新")
 
             # settings 是已知事件：静默忽略，连接与动作不受影响
             await center.broadcast_native("settings", {"cause": "set_setting", "service": "x", "results": []})
