@@ -1,8 +1,8 @@
 package tests
 
-// context/2 正向链路的 3 进程验收（R-026 P2c）：
+// context/2 正向链路的真进程验收（R-026 P2c，直连 session，不经过门面）：
 //
-// 这里是 works.task 接线的回归证据：work 经由 facade 的 work_open（session.work_open）
+// 这里是 works.task 接线的回归证据：work 经由 session.work_open
 // 真实登记，任务由 EnsureTask 解析后写进 works.task；随后 store 产生触发条目，
 // context 才能按 works.task → tasks → conversation_id 取到任务并组装。
 // 修 P4.5 之前 works.task 恒为空，首次组装会直接 not_found——所以本用例走通即证明接线生效，
@@ -15,7 +15,7 @@ import (
 )
 
 func TestContextPositiveWorksTaskWiring(t *testing.T) {
-	memURL := startRedTeamV2Stack(t)
+	sessURL := startRedTeamV2Stack(t)
 
 	const (
 		work = "w-v2-pos"
@@ -24,7 +24,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	)
 
 	// 1) 登记 work + 任务（work_open 的 EnsureTask → LinkWorkTask）。
-	openBody, err := redTeamCall(t, memURL, work, from, "work_open", protocol.WorkOpenPayload{
+	openBody, err := redTeamCall(t, sessURL, work, from, "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: conv, TaskName: "v2 正向任务", Boss: from,
 	})
 	if err != nil {
@@ -39,7 +39,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 2) 用 v2 store 写一条消息，作为这次触发。
-	storeBody, err := redTeamCall(t, memURL, work, from, "store", protocol.StorePayload{
+	storeBody, err := redTeamCall(t, sessURL, work, from, "store", protocol.StorePayload{
 		ConversationID: conv, Work: work, TaskID: opened.TaskID, Role: "user",
 		Content: "第一轮问题", ClientItemID: "ci-v2-pos",
 	})
@@ -58,7 +58,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 3) 首次组装：能组装出任务投影，说明 works.task 已被 work_open 写入。
-	body, err := redTeamCall(t, memURL, work, from, "context", req)
+	body, err := redTeamCall(t, sessURL, work, from, "context", req)
 	if err != nil {
 		t.Fatalf("首次 context 组装失败（works.task 未接线时这里是 not_found）: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 
 	// 4) 本轮完成：trigger_complete 幂等回 completed。
 	for i := 0; i < 2; i++ {
-		body, err = redTeamCall(t, memURL, work, from, "trigger_complete", protocol.TriggerCompletePayload{
+		body, err = redTeamCall(t, sessURL, work, from, "trigger_complete", protocol.TriggerCompletePayload{
 			Work: work, Trigger: req.Trigger,
 		})
 		if err != nil {
@@ -94,7 +94,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 5) completed 后再取：只补 ACK，不带消息链，快照 id 指回首次。
-	body, err = redTeamCall(t, memURL, work, from, "context", req)
+	body, err = redTeamCall(t, sessURL, work, from, "context", req)
 	if err != nil {
 		t.Fatalf("completed 后取 context 失败: %v", err)
 	}

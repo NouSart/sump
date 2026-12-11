@@ -1,7 +1,9 @@
 package tests
 
-// M3：假 DeepSeek 驱动的真进程端到端——settings-center + reasoner + memory + 假 boss。
+// M3：假 DeepSeek 驱动的真进程端到端——settings-center + reasoner + session/experience + 假 boss。
 // 零外网依赖：LLM 由本进程内的 OpenAI 兼容替身扮演；验证完全启动链与记忆注入。
+// reasoner 直连 session / experience（不经门面）；模型工具全名是「服务__动作」，
+// 所以 remember 的工具名是 experience__remember。
 
 import (
 	"context"
@@ -21,7 +23,7 @@ import (
 )
 
 // fakeDeepSeek 是 OpenAI 兼容的假 LLM（异步工具版剧本）：
-// toolFirst=true 时：第 1 轮回 tool_call（echo——未提供，会被执行侧闸门拒绝；另一个 memory__remember 正常）、第 2 轮回 tool_call（wait）、其后回文本；
+// toolFirst=true 时：第 1 轮回 tool_call（echo——未提供，会被执行侧闸门拒绝；另一个 experience__remember 正常）、第 2 轮回 tool_call（wait）、其后回文本；
 // toolFirst=false 时始终回文本。
 type fakeDeepSeek struct {
 	mu       sync.Mutex
@@ -51,8 +53,8 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 		var msg map[string]any
 		switch {
 		case toolFirst && call == 1:
-			// 第 1 轮并发派发两个调用：echo（未提供——验证执行侧闸门拒绝）与 memory__remember
-			//（后者验证 memory 名册 method 上的 tool 声明自动变成 LLM 工具、reasoner 零改动）。
+			// 第 1 轮并发派发两个调用：echo（未提供——验证执行侧闸门拒绝）与 experience__remember
+			//（后者验证 experience 名册 method 上的 tool 声明自动变成 LLM 工具、reasoner 零改动）。
 			msg = map[string]any{
 				"role": "assistant",
 				"tool_calls": []any{
@@ -68,7 +70,7 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 						"id":   "call_remember",
 						"type": "function",
 						"function": map[string]any{
-							"name":      "memory__remember",
+							"name":      "experience__remember",
 							"arguments": `{"kind":"偏好","content":"主人喜欢喝美式咖啡，不加糖"}`,
 						},
 					},
@@ -209,7 +211,7 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 }
 
 // TestInferChainE2E 真进程版全链（完全启动）：message → 记忆往返（recall → resume）
-// → 工具派发（异步受理回执；echo 被闸门拒绝、memory__remember 成功）→ 开轮 → wait 等到结果 → 收尾轮 → deliver；
+// → 工具派发（异步受理回执；echo 被闸门拒绝、experience__remember 成功）→ 开轮 → wait 等到结果 → 收尾轮 → deliver；
 // 以预置会话历史验证记忆注入，并以第二轮对话验证长期记忆召回（remember 写入的条目被注入）。
 func TestInferChainE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
@@ -229,8 +231,8 @@ func TestInferChainE2E(t *testing.T) {
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	// memory 先启动（reasoner 需要从名册解析到它）。
-	memoryURL := startMemoryStack(t, centerURL)
+	// session / experience 先启动（reasoner 需要从名册解析到它们）。
+	sessionURL, _ := startSessionStack(t, centerURL)
 
 	// boss 先进名册，再启动 reasoner。
 	bossClient := boss.register(t, centerURL)
@@ -258,7 +260,8 @@ func TestInferChainE2E(t *testing.T) {
 	// 等名册齐全。
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 10*time.Second)
+	waitRosterHas(t, obs, "session", 10*time.Second)
+	waitRosterHas(t, obs, "experience", 10*time.Second)
 	waitRosterHas(t, obs, "timer", 10*time.Second)
 
 	// 同一测试里从 timer 的 hello 卡读它自己声明的 Schema——这是比对基准，不是另抄一份。
@@ -275,10 +278,10 @@ func TestInferChainE2E(t *testing.T) {
 
 	// 预置会话历史（上一轮的对话）——验证 context 基座会把它带进 LLM 请求。
 	// 历史属于链路的 work（e2e-work-lease）：先 work_open 登记，再按 work 落库。
-	mc := dialSPV2(t, memoryURL)
+	mc := dialSPV2(t, sessionURL)
 	ctx0, cancel0 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel0()
-	openRP := callWorkFrom(t, mc, "e2e-work-lease", "reasoner", "memory", "work_open", protocol.WorkOpenPayload{
+	openRP := callWorkFrom(t, mc, "e2e-work-lease", "reasoner", "session", "work_open", protocol.WorkOpenPayload{
 		Work: "e2e-work-lease", ConversationID: "e2e-conv", TaskName: "历史注入", Boss: "e2e-boss",
 	}, ctx0)
 	if !openRP.OK {
@@ -295,7 +298,7 @@ func TestInferChainE2E(t *testing.T) {
 		sp.Work = "e2e-work-lease"
 		sp.TaskID = seedTask.TaskID
 		sp.ClientItemID = "e2e-boss:seed-" + fmt.Sprint(i)
-		rp := callWorkFrom(t, mc, "e2e-work-lease", "reasoner", "memory", "store", sp, ctx0)
+		rp := callWorkFrom(t, mc, "e2e-work-lease", "reasoner", "session", "store", sp, ctx0)
 		if !rp.OK {
 			t.Fatalf("预置 store 失败: %s", rp.Error)
 		}
@@ -306,7 +309,7 @@ func TestInferChainE2E(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	// 固定 work id，便于事后从 memory 账本按 id 核对 work 行与租约扣减。
+	// 固定 work id，便于事后从 session 账本按 id 核对 work 行与租约扣减。
 	userCall, err := spv2.NewCall("e2e-work-lease", spv2.ServiceRef("e2e-boss"), spv2.ServiceRef("reasoner"), "message", map[string]any{"text": "你好", "conversation": "e2e-conv", "sender": map[string]any{"channel": "private", "owner": true}})
 	if err != nil {
 		t.Fatal(err)
@@ -324,15 +327,15 @@ func TestInferChainE2E(t *testing.T) {
 		t.Fatal("超时：boss 未收到 deliver")
 	}
 
-	// §6.4/§6.3 生产证据：memory 账本里这条 work 必须存在、租约被扣过、终态为 done。
-	// 只跑了一个远端工具（memory__remember）；被闸门拒绝的 echo 与内置 wait/task_status 不扣。
+	// §6.4/§6.3 生产证据：session 账本里这条 work 必须存在、租约被扣过、终态为 done。
+	// 只跑了一个远端工具（experience__remember）；被闸门拒绝的 echo 与内置 wait/task_status 不扣。
 	var ledger struct {
 		Work      spv2.Work      `msgpack:"work"`
 		Remaining spv2.Remaining `msgpack:"remaining"`
 	}
 	ledgerOK := false
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		rp := callJumpFrom(t, mc, "e2e-boss", "memory", "work_get", map[string]any{"work": "e2e-work-lease"}, ctx)
+		rp := callJumpFrom(t, mc, "e2e-boss", "session", "work_get", map[string]any{"work": "e2e-work-lease"}, ctx)
 		if rp.OK {
 			if err := protocol.DecodeRaw(rp.Data, &ledger); err != nil {
 				t.Fatal(err)
@@ -345,7 +348,7 @@ func TestInferChainE2E(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !ledgerOK {
-		t.Fatalf("memory work 账本未出现 done 的 work: %+v", ledger.Work)
+		t.Fatalf("session work 账本未出现 done 的 work: %+v", ledger.Work)
 	}
 	if ledger.Work.Agent.ID != "reasoner" || ledger.Work.Entry.ID != "e2e-boss" {
 		t.Fatalf("work 归属不对: %+v", ledger.Work)
@@ -359,7 +362,7 @@ func TestInferChainE2E(t *testing.T) {
 	}
 	reqs := fakeLLM.Requests()
 
-	// 工具列表（显式声明制）：memory 的 remember（method 上 tool:true）自动变成 LLM 工具——reasoner 零改动；
+	// 工具列表（显式声明制）：experience 的 remember（method 上 tool:true）自动变成 LLM 工具——reasoner 零改动；
 	// 未声明的动作（settings-center 的 ping/roster、qq/boss 的 deliver、链机制动作）一律不暴露。
 	tools1, _ := reqs[0]["tools"].([]any)
 	toolNames := map[string]bool{}
@@ -370,15 +373,15 @@ func TestInferChainE2E(t *testing.T) {
 			toolNames[name] = true
 		}
 	}
-	if !toolNames["memory__remember"] {
-		t.Fatalf("工具列表应含 memory__remember（显式声明自动暴露）: %+v", tools1)
+	if !toolNames["experience__remember"] {
+		t.Fatalf("工具列表应含 experience__remember（显式声明自动暴露）: %+v", tools1)
 	}
 	if !toolNames["wait"] {
 		t.Fatalf("工具列表应含内置 wait: %+v", tools1)
 	}
 	for _, forbidden := range []string{
 		"settings-center__ping", "settings-center__roster", // 未声明 tool
-		"memory__recall", "memory__store", // 链机制动作（即便声明也不暴露）
+		"session__context", "session__store", // 链机制动作（即便声明也不暴露）
 		"reasoner__echo", "reasoner__debug_call", // 调试动作
 		"e2e-boss__deliver", // 链终点动作
 	} {
@@ -456,7 +459,7 @@ func TestInferChainE2E(t *testing.T) {
 			if strings.Contains(s, "[工具结果]") && strings.Contains(s, "不可用") && strings.Contains(s, "reasoner__echo") {
 				foundResult = true
 			}
-			if strings.Contains(s, "[工具结果]") && strings.Contains(s, "memory__remember") && strings.Contains(s, "created") {
+			if strings.Contains(s, "[工具结果]") && strings.Contains(s, "experience__remember") && strings.Contains(s, "created") {
 				foundRememberResult = true
 			}
 		}

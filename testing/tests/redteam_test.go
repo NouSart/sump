@@ -2,7 +2,7 @@ package tests
 
 // spec §17.2 红队六条红线的成组验收（一组一个 t.Run，失败信息直接点名红线）：
 //   掩耳盗铃 / 声东击西 / 狐假虎威 / 概念漂移 / 多此一举 / 指鹿为马。
-// 能用进程内真协议的就用进程内（快）；work 状态机与 authority 用真 memory 进程（真库）。
+// 能用进程内真协议的就用进程内（快）；work 状态机与 authority 用真 session 进程（真库）。
 
 import (
 	"context"
@@ -102,11 +102,11 @@ func testRedTeamMisdirection(t *testing.T) {
 // testRedTeamImpersonation：普通身份（service/无 authority）不能 cancel work；
 // 只有 owner/runtime 可以（spec §6.5）。
 func testRedTeamImpersonation(t *testing.T) {
-	memURL := startRedTeamMemory(t)
+	sessURL := startRedTeamMemory(t)
 	workID := "w-impersonate"
-	contextWork(t, memURL, "rt-impersonate", workID)
+	contextWork(t, sessURL, "rt-impersonate", workID)
 	// 普通服务身份冒充控制者：permission_denied。
-	if rp := callJumpFrom(t, dialSPV2(t, memURL), "e2e", "memory", "work_cancel", map[string]any{"work": workID}, mustCtx(t)); rp.OK {
+	if rp := callJumpFrom(t, dialSPV2(t, sessURL), "e2e", "session", "work_cancel", map[string]any{"work": workID}, mustCtx(t)); rp.OK {
 		t.Fatal("普通身份 cancel 必须被拒")
 	} else if !strings.Contains(rp.Error, "permission_denied") {
 		t.Fatalf("cancel 越权错误码错误: %s", rp.Error)
@@ -205,21 +205,21 @@ func testRedTeamSingleton(t *testing.T) {
 
 // testRedTeamStateMachine：done 后 cancel、stalled 直接 done 都必须 conflict。
 func testRedTeamStateMachine(t *testing.T) {
-	memURL := startRedTeamMemory(t)
+	sessURL := startRedTeamMemory(t)
 	workID := "w-statetest"
-	contextWork(t, memURL, "rt-state", workID)
+	contextWork(t, sessURL, "rt-state", workID)
 	ctx := mustCtx(t)
-	c := dialSPV2(t, memURL)
+	c := dialSPV2(t, sessURL)
 	runtimeRef := spv2.AgentRef("runtime").WithAuthority(spv2.AuthorityRuntime)
 
-	update, err := spv2.NewCall(workID, runtimeRef, spv2.ServiceRef("memory"), "work_update", map[string]any{"work": workID, "status": spv2.WorkDone})
+	update, err := spv2.NewCall(workID, runtimeRef, spv2.ServiceRef("session"), "work_update", map[string]any{"work": workID, "status": spv2.WorkDone})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Call(ctx, update); err != nil {
 		t.Fatalf("running→done 应允许: %v", err)
 	}
-	cancelCall, err := spv2.NewCall(workID, runtimeRef, spv2.ServiceRef("memory"), "work_cancel", map[string]any{"work": workID})
+	cancelCall, err := spv2.NewCall(workID, runtimeRef, spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": workID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,15 +229,15 @@ func testRedTeamStateMachine(t *testing.T) {
 
 	// 另一条 work：stalled 直接 done 必须 conflict（stalled 只能 renew→running 或 cancel）。
 	workID2 := "w-stalled"
-	contextWork(t, memURL, "rt-stalled", workID2)
-	stall, err := spv2.NewCall(workID2, runtimeRef, spv2.ServiceRef("memory"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkStalled})
+	contextWork(t, sessURL, "rt-stalled", workID2)
+	stall, err := spv2.NewCall(workID2, runtimeRef, spv2.ServiceRef("session"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkStalled})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Call(ctx, stall); err != nil {
 		t.Fatalf("running→stalled 应允许: %v", err)
 	}
-	done, err := spv2.NewCall(workID2, runtimeRef, spv2.ServiceRef("memory"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkDone})
+	done, err := spv2.NewCall(workID2, runtimeRef, spv2.ServiceRef("session"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkDone})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,8 +286,8 @@ func waitMetric(t *testing.T, srv *spv2.Server, name string, labels map[string]s
 	t.Fatalf("指标 %s%v 没出现: %+v", name, labels, srv.Metrics().Snapshot())
 }
 
-// startRedTeamMemory 起 设置中心 + memory 三进程栈，返回门面 URL。
-// 走 startMemoryStack：-role 的多角色单进程形态已退役，session / experience 是独立二进制。
+// startRedTeamMemory 起 设置中心 + session / experience 两进程栈，返回 session URL。
+// 本文件的 work 状态机 / authority 用例只调账本类方法，全部在 session 上。
 func startRedTeamMemory(t *testing.T) string {
 	t.Helper()
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
@@ -295,15 +295,16 @@ func startRedTeamMemory(t *testing.T) string {
 	centerURL := spv2URL(scPort)
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	return startMemoryStack(t, centerURL)
+	sessURL, _ := startSessionStack(t, centerURL)
+	return sessURL
 }
 
 // contextWork 用固定 work id 从 reasoner 身份登记 work / 任务（work_open）。
-func contextWork(t *testing.T, memURL, cid, workID string) {
+func contextWork(t *testing.T, sessURL, cid, workID string) {
 	t.Helper()
-	c := dialSPV2(t, memURL)
+	c := dialSPV2(t, sessURL)
 	ctx := mustCtx(t)
-	call, err := spv2.NewCall(workID, spv2.ServiceRef("reasoner"), spv2.ServiceRef("memory"), "work_open", protocol.WorkOpenPayload{
+	call, err := spv2.NewCall(workID, spv2.ServiceRef("reasoner"), spv2.ServiceRef("session"), "work_open", protocol.WorkOpenPayload{
 		Work: workID, ConversationID: cid, TaskName: "红队", Boss: "e2e",
 	})
 	if err != nil {

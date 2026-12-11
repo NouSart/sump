@@ -1,12 +1,12 @@
 package tests
 
-// v2 入口的跨 work / 匿名红队验收（R-023 P4，3 进程：session + experience + facade）。
+// v2 入口的跨 work / 匿名红队验收（R-023 P4，真进程：session + experience，直连不经过门面）。
 //
 // 来源 af6cfc8:src/memory/tests/redteam_v2_test.go 的四条红线中与 v2 入口相关的用例，
 // 按新架构改写：
-//   - work 由 facade 的 context → session.context 真实登记（owner=部署默认人，
+//   - work 由 session 的 work_open 真实登记（owner=部署默认人，
 //     agent=原帧 from），不再直接读写会话库；
-//   - 所有调用都经过 facade，从而顺带验证门面用 CallWithRef(from=原帧 From) 转发；
+//   - 所有调用都直连 session（账本类方法的权威服务），身份与载荷保持原样；
 //   - 拒绝必须等于零副作用：
 //       store           → 目标会话查不到内容，同一 client_item_id 仍能被本主正常写入；
 //       context         → 目标触发仍是 pending（trigger_complete 回 conflict）；
@@ -39,7 +39,7 @@ import (
 )
 
 func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
-	memURL, sessURL, dbPath := startRedTeamV2StackAt(t)
+	sessURL, dbPath := startRedTeamV2StackAt(t)
 	db := openLedgerDB(t, dbPath)
 
 	const (
@@ -48,20 +48,20 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 	)
 	// 两条 work：agent 分别是 reasoner-a / reasoner-b；owner 都是部署默认人。
 	// 会话号与 store 的落库会话一致（conv-<work>），work 绑定 / 入口归属都可核对。
-	seedRedTeamWork(t, memURL, alice, "reasoner-a", "conv-"+alice)
-	seedRedTeamWork(t, memURL, bob, "reasoner-b", "conv-"+bob)
+	seedRedTeamWork(t, sessURL, alice, "reasoner-a", "conv-"+alice)
+	seedRedTeamWork(t, sessURL, bob, "reasoner-b", "conv-"+bob)
 
 	t.Run("跨 work store 拒绝且零写入", func(t *testing.T) {
 		const content = "红队：冒充 bob 写入"
 		key := "ci-red-cross-" + spv2.NewID()
-		_, err := redTeamStore(t, memURL, bob, "reasoner-a", content, key)
+		_, err := redTeamStore(t, sessURL, bob, "reasoner-a", content, key)
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work store")
 
-		if redTeamHistoryContains(t, memURL, bob, "reasoner-b", "conv-"+bob, content) {
+		if redTeamHistoryContains(t, sessURL, bob, "reasoner-b", "conv-"+bob, content) {
 			t.Fatal("越权 store 不应落消息")
 		}
 		// 同一 client_item_id 仍能被本主写入：证明拒绝路径没留下幂等回执占位。
-		res, err := redTeamStore(t, memURL, bob, "reasoner-b", content, key)
+		res, err := redTeamStore(t, sessURL, bob, "reasoner-b", content, key)
 		if err != nil {
 			t.Fatalf("本主用同一 client_item_id 写入应成功（拒绝路径不应留回执）: %v", err)
 		}
@@ -73,7 +73,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 	t.Run("匿名 store 被拒且零写入", func(t *testing.T) {
 		const content = "红队：匿名写入"
 		key := "ci-red-anon-" + spv2.NewID()
-		err := redTeamAnonymousStore(t, memURL, bob, content, key)
+		err := redTeamAnonymousStore(t, sessURL, bob, content, key)
 		if err == nil {
 			t.Fatal("匿名 store 必须被拒绝")
 		}
@@ -82,54 +82,54 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		if !spv2.IsCode(err, spv2.CodeInvalidArgument) && !spv2.IsCode(err, spv2.CodePermissionDenied) {
 			t.Fatalf("匿名 store 的错误码应显式（invalid_argument / permission_denied），实际: %v", err)
 		}
-		if redTeamHistoryContains(t, memURL, bob, "reasoner-b", "conv-"+bob, content) {
+		if redTeamHistoryContains(t, sessURL, bob, "reasoner-b", "conv-"+bob, content) {
 			t.Fatal("匿名 store 不应落消息")
 		}
-		if _, err := redTeamStore(t, memURL, bob, "reasoner-b", content, key); err != nil {
+		if _, err := redTeamStore(t, sessURL, bob, "reasoner-b", content, key); err != nil {
 			t.Fatalf("匿名拒绝后本主用同一 client_item_id 写入应成功: %v", err)
 		}
 	})
 
 	t.Run("跨 work context 拒绝且不产出快照", func(t *testing.T) {
-		item := redTeamStoreMessage(t, memURL, bob, "reasoner-b", "红队：bob 尚未组装的触发")
-		_, err := redTeamCall(t, memURL, alice, "reasoner-a", "context", protocol.ContextRequest{
+		item := redTeamStoreMessage(t, sessURL, bob, "reasoner-b", "红队：bob 尚未组装的触发")
+		_, err := redTeamCall(t, sessURL, alice, "reasoner-a", "context", protocol.ContextRequest{
 			Work: bob, Trigger: protocol.Trigger{Kind: "user", Item: item},
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work context")
 
 		// 仍是 pending：没组装过就不能标记完成（若越权读取产出快照，这里会成功）。
-		_, err = redTeamCall(t, memURL, bob, "reasoner-b", "trigger_complete", protocol.TriggerCompletePayload{
+		_, err = redTeamCall(t, sessURL, bob, "reasoner-b", "trigger_complete", protocol.TriggerCompletePayload{
 			Work: bob, Trigger: protocol.Trigger{Kind: "user", Item: item},
 		})
 		expectRedTeamCode(t, err, spv2.CodeConflict, "越权读取后 bob 的触发仍应 pending")
 	})
 
 	t.Run("跨 work trigger_complete 拒绝且不改状态", func(t *testing.T) {
-		item := redTeamStoreMessage(t, memURL, bob, "reasoner-b", "红队：bob 尚未完成的触发")
-		_, err := redTeamCall(t, memURL, alice, "reasoner-a", "trigger_complete", protocol.TriggerCompletePayload{
+		item := redTeamStoreMessage(t, sessURL, bob, "reasoner-b", "红队：bob 尚未完成的触发")
+		_, err := redTeamCall(t, sessURL, alice, "reasoner-a", "trigger_complete", protocol.TriggerCompletePayload{
 			Work: bob, Trigger: protocol.Trigger{Kind: "user", Item: item},
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work trigger_complete")
 
 		// 攻击者若写进了 completed，本主这次会成功；conflict 才说明状态仍是 pending。
-		_, err = redTeamCall(t, memURL, bob, "reasoner-b", "trigger_complete", protocol.TriggerCompletePayload{
+		_, err = redTeamCall(t, sessURL, bob, "reasoner-b", "trigger_complete", protocol.TriggerCompletePayload{
 			Work: bob, Trigger: protocol.Trigger{Kind: "user", Item: item},
 		})
 		expectRedTeamCode(t, err, spv2.CodeConflict, "越权完成被拒后，bob 的触发仍应 pending")
 	})
 
 	t.Run("跨 work call_open 拒绝且零落库", func(t *testing.T) {
-		before := redTeamResidentCount(t, memURL, bob, "reasoner-b")
-		_, err := redTeamCall(t, memURL, alice, "reasoner-a", "call_open", protocol.CallOpenPayload{
+		before := redTeamResidentCount(t, sessURL, bob, "reasoner-b")
+		_, err := redTeamCall(t, sessURL, alice, "reasoner-a", "call_open", protocol.CallOpenPayload{
 			Work: bob, Service: "shell", Action: "run", Mode: "resident", Pausable: true,
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work call_open")
-		if after := redTeamResidentCount(t, memURL, bob, "reasoner-b"); after != before {
+		if after := redTeamResidentCount(t, sessURL, bob, "reasoner-b"); after != before {
 			t.Fatalf("越权 call_open 不应落调用：常驻行数 %d → %d", before, after)
 		}
 
-		// 本主自己 open 成功（证明门面转发保留了原帧 from，否则这里也会越权）。
-		if _, err := redTeamCall(t, memURL, bob, "reasoner-b", "call_open", protocol.CallOpenPayload{
+		// 本主自己 open 成功（正常链路没有被拒绝路径一起挡掉）。
+		if _, err := redTeamCall(t, sessURL, bob, "reasoner-b", "call_open", protocol.CallOpenPayload{
 			Work: bob, Service: "shell", Action: "run", Mode: "resident", Pausable: true,
 		}); err != nil {
 			t.Fatalf("bob 自己 call_open 应成功: %v", err)
@@ -138,7 +138,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 
 	t.Run("跨 work cancel 拒绝且状态不变", func(t *testing.T) {
 		var opened protocol.CallOpenResult
-		body, err := redTeamCall(t, memURL, bob, "reasoner-b", "call_open", protocol.CallOpenPayload{
+		body, err := redTeamCall(t, sessURL, bob, "reasoner-b", "call_open", protocol.CallOpenPayload{
 			Work: bob, Service: "shell", Action: "run", Mode: "once", Pausable: true,
 		})
 		if err != nil {
@@ -148,13 +148,13 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			t.Fatal(err)
 		}
 		const controlID = "ctl-red-cross"
-		_, err = redTeamCall(t, memURL, alice, "reasoner-a", "call_control", protocol.CallControlPayload{
+		_, err = redTeamCall(t, sessURL, alice, "reasoner-a", "call_control", protocol.CallControlPayload{
 			ID: opened.CallID, ControlID: controlID, Op: "cancel",
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work cancel")
 
 		// 越权被拒后目标 call 的两维必须原样。
-		status, err := redTeamStatus(t, memURL, bob, "reasoner-b", opened.CallID)
+		status, err := redTeamStatus(t, sessURL, bob, "reasoner-b", opened.CallID)
 		if err != nil {
 			t.Fatalf("bob 自己 call_status 应成功: %v", err)
 		}
@@ -162,7 +162,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			t.Fatalf("越权 cancel 不应改动目标调用: %+v", status.Items)
 		}
 		// 同一 control_id 仍能被本主使用：证明拒绝路径没留下控制记录。
-		if _, err := redTeamCall(t, memURL, bob, "reasoner-b", "call_control", protocol.CallControlPayload{
+		if _, err := redTeamCall(t, sessURL, bob, "reasoner-b", "call_control", protocol.CallControlPayload{
 			ID: opened.CallID, ControlID: controlID, Op: "cancel",
 		}); err != nil {
 			t.Fatalf("越权拒绝后 bob 用同一 control_id 取消应成功: %v", err)
@@ -190,7 +190,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				_, err := redTeamCall(t, memURL, ghost, "reasoner-a", tc.method, tc.body)
+				_, err := redTeamCall(t, sessURL, ghost, "reasoner-a", tc.method, tc.body)
 				expectRedTeamCode(t, err, spv2.CodeNotFound, tc.name+" 的 work 不存在")
 			})
 		}
@@ -202,7 +202,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		beforeTasks := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks`)
 
 		// alice 的 work 读 bob 的会话：work 绑定不匹配，必须拒绝。
-		_, err := redTeamCall(t, memURL, alice, "reasoner-a", "history", map[string]any{
+		_, err := redTeamCall(t, sessURL, alice, "reasoner-a", "history", map[string]any{
 			"conversation_id": "conv-" + bob, "all_tasks": true,
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨会话读 history")
@@ -212,7 +212,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		if bobTask == "" {
 			t.Fatal("bob 的任务应已落库（seed 的 work_open 建的）")
 		}
-		_, err = redTeamCall(t, memURL, alice, "reasoner-a", "history", map[string]any{
+		_, err = redTeamCall(t, sessURL, alice, "reasoner-a", "history", map[string]any{
 			"conversation_id": "conv-" + alice, "task_id": bobTask,
 		})
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "载荷 task_id 与 work 绑定不匹配")
@@ -228,7 +228,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			t.Fatalf("越权读不得改 tasks 行数: %d → %d", beforeTasks, n)
 		}
 		// bob 本人仍能读自己的会话（拒绝没有把正常链路一起挡掉）。
-		if _, err := redTeamCall(t, memURL, bob, "reasoner-b", "history", map[string]any{
+		if _, err := redTeamCall(t, sessURL, bob, "reasoner-b", "history", map[string]any{
 			"conversation_id": "conv-" + bob, "all_tasks": true,
 		}); err != nil {
 			t.Fatalf("bob 读自己的 history 应成功: %v", err)
@@ -241,7 +241,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			{"w-red-portal-web", "frontend", "frontend:red-room", "frontend 的房间"},
 			{"w-red-portal-qq", "qq", "qq:red-room", "qq 的房间"},
 		} {
-			if _, err := redTeamCall(t, memURL, room.work, room.from, "conversation_open",
+			if _, err := redTeamCall(t, sessURL, room.work, room.from, "conversation_open",
 				map[string]any{"id": room.id, "title": room.title}); err != nil {
 				t.Fatalf("%s 建会话应成功: %v", room.from, err)
 			}
@@ -257,23 +257,23 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			{"w-red-portal-web", "frontend", "qq:red-room", "qq 的房间"},
 		} {
 			t.Run(atk.from+" → "+atk.target, func(t *testing.T) {
-				_, err := redTeamCall(t, memURL, atk.work, atk.from, "history", map[string]any{
+				_, err := redTeamCall(t, sessURL, atk.work, atk.from, "history", map[string]any{
 					"conversation_id": atk.target, "all_tasks": true,
 				})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口读 history")
-				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_rename",
+				_, err = redTeamCall(t, sessURL, atk.work, atk.from, "conversation_rename",
 					map[string]any{"id": atk.target, "title": "被劫持的名"})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口改名")
-				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_archive",
+				_, err = redTeamCall(t, sessURL, atk.work, atk.from, "conversation_archive",
 					map[string]any{"id": atk.target, "archived": true})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口归档")
-				_, err = redTeamCall(t, memURL, atk.work, atk.from, "task_open",
+				_, err = redTeamCall(t, sessURL, atk.work, atk.from, "task_open",
 					map[string]any{"conversation_id": atk.target, "name": "偷开的任务"})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口开任务")
-				_, err = redTeamCall(t, memURL, atk.work, atk.from, "task_list",
+				_, err = redTeamCall(t, sessURL, atk.work, atk.from, "task_list",
 					map[string]any{"conversation_id": atk.target})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口列任务")
-				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_open",
+				_, err = redTeamCall(t, sessURL, atk.work, atk.from, "conversation_open",
 					map[string]any{"id": atk.target, "entry": atk.from})
 				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口改写 entry")
 
@@ -303,7 +303,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			{"w-red-portal-web", "frontend", "frontend:red-room", "qq:red-room"},
 			{"w-red-portal-qq", "qq", "qq:red-room", "frontend:red-room"},
 		} {
-			body, err := redTeamCall(t, memURL, portal.work, portal.from, "conversation_list",
+			body, err := redTeamCall(t, sessURL, portal.work, portal.from, "conversation_list",
 				map[string]any{"include_archived": true})
 			if err != nil {
 				t.Fatalf("%s conversation_list 失败: %v", portal.from, err)
@@ -335,13 +335,13 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			method string
 			body   any
 		}{
-			{memURL, "memory", "history", map[string]any{"conversation_id": "conv-" + bob, "all_tasks": true}},
-			{memURL, "memory", "conversation_list", map[string]any{}},
-			{memURL, "memory", "task_list", map[string]any{"conversation_id": "conv-" + bob}},
-			{memURL, "memory", "task_current", map[string]any{"conversation_id": "conv-" + bob}},
-			{memURL, "memory", "conversation_rename", map[string]any{"id": "frontend:red-room", "title": "匿名改的名"}},
-			{memURL, "memory", "conversation_archive", map[string]any{"id": "frontend:red-room", "archived": true}},
-			{memURL, "memory", "task_open", map[string]any{"conversation_id": "frontend:red-room", "name": "匿名任务"}},
+			{sessURL, "session", "history", map[string]any{"conversation_id": "conv-" + bob, "all_tasks": true}},
+			{sessURL, "session", "conversation_list", map[string]any{}},
+			{sessURL, "session", "task_list", map[string]any{"conversation_id": "conv-" + bob}},
+			{sessURL, "session", "task_current", map[string]any{"conversation_id": "conv-" + bob}},
+			{sessURL, "session", "conversation_rename", map[string]any{"id": "frontend:red-room", "title": "匿名改的名"}},
+			{sessURL, "session", "conversation_archive", map[string]any{"id": "frontend:red-room", "archived": true}},
+			{sessURL, "session", "task_open", map[string]any{"conversation_id": "frontend:red-room", "name": "匿名任务"}},
 			{sessURL, "session", "staged_pending", map[string]any{"limit": 10}},
 			{sessURL, "session", "settings_schema", map[string]any{}},
 			{sessURL, "session", "message_ack", map[string]any{"id": "ghost-msg"}},
@@ -376,18 +376,18 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 	})
 }
 
-// ---------- 三进程环境 ----------
+// ---------- 真进程环境 ----------
 
-// startRedTeamV2Stack 起 设置中心 + memory 三进程（session / experience / facade），返回门面 URL。
+// startRedTeamV2Stack 起 设置中心 + session / experience 两进程，返回 session URL。
 func startRedTeamV2Stack(t *testing.T) string {
 	t.Helper()
-	u, _, _ := startRedTeamV2StackAt(t)
+	u, _ := startRedTeamV2StackAt(t)
 	return u
 }
 
-// startRedTeamV2StackAt 同 startRedTeamV2Stack，但额外返回 session 直连 URL 与会话库路径
-// （内部面匿名断言直连 session；零副作用断言只读库文件）。
-func startRedTeamV2StackAt(t *testing.T) (facadeURL, sessionURL, dbPath string) {
+// startRedTeamV2StackAt 同 startRedTeamV2Stack，但额外返回会话库路径
+// （零副作用断言只读库文件）。
+func startRedTeamV2StackAt(t *testing.T) (sessionURL, dbPath string) {
 	t.Helper()
 	centerBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	centerPort := freePort(t)
@@ -397,8 +397,8 @@ func startRedTeamV2StackAt(t *testing.T) (facadeURL, sessionURL, dbPath string) 
 
 	dir := t.TempDir()
 	dbPath = filepath.Join(dir, "memory.db")
-	facadeURL, sessionURL, _, _, _ = startMemoryStackProcs(t, centerURL, dbPath, filepath.Join(dir, "experience.db"))
-	return facadeURL, sessionURL, dbPath
+	sessionURL, _ = startSessionStackAt(t, centerURL, dbPath, filepath.Join(dir, "experience.db"))
+	return sessionURL, dbPath
 }
 
 // redTeamCount 只读库文件数行（零副作用断言不借任何读接口）。
@@ -421,11 +421,11 @@ func redTeamText(t *testing.T, db *sql.DB, query string, args ...any) string {
 	return s
 }
 
-// seedRedTeamWork 用 work_open（facade → session.work_open）登记一条 work：
+// seedRedTeamWork 用 work_open（直连 session）登记一条 work：
 // owner=部署默认人，agent=from，entry=from；同时建好会话与任务。
-func seedRedTeamWork(t *testing.T, memURL, work, from, conversation string) {
+func seedRedTeamWork(t *testing.T, sessURL, work, from, conversation string) {
 	t.Helper()
-	_, err := redTeamCall(t, memURL, work, from, "work_open", protocol.WorkOpenPayload{
+	_, err := redTeamCall(t, sessURL, work, from, "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: conversation, TaskName: "红队 v2 任务", Boss: from,
 	})
 	if err != nil {
@@ -435,7 +435,8 @@ func seedRedTeamWork(t *testing.T, memURL, work, from, conversation string) {
 
 // ---------- 原生调用辅助 ----------
 
-// redTeamCall 经门面发一次原生调用：帧头 work / from 由调用方指定，错误原样返回。
+// redTeamCall 直连 session 发一次原生调用：帧头 work / from 由调用方指定，错误原样返回。
+// 本文件与 context_positive 的用例全部只调账本类方法，目标服务固定为 session。
 func redTeamCall(t *testing.T, url, work, from, method string, input any) ([]byte, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -445,7 +446,7 @@ func redTeamCall(t *testing.T, url, work, from, method string, input any) ([]byt
 		t.Fatalf("连接 %s 失败: %v", url, err)
 	}
 	defer func() { _ = conn.Close() }()
-	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("memory"), method, input)
+	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("session"), method, input)
 	if err != nil {
 		t.Fatalf("构造 %s 调用失败: %v", method, err)
 	}
@@ -537,7 +538,7 @@ func redTeamHistoryContains(t *testing.T, url, work, from, conversation, want st
 // redTeamAnonymousStore 用裸 WS 手写一个 from.id 为空的 store call。
 func redTeamAnonymousStore(t *testing.T, url, work, content, key string) error {
 	t.Helper()
-	return redTeamAnonymousCall(t, url, "memory", work, "store", protocol.StorePayload{
+	return redTeamAnonymousCall(t, url, "session", work, "store", protocol.StorePayload{
 		ConversationID: "conv-" + work, Work: work, Role: "user",
 		Content: content, ClientItemID: key,
 	})
@@ -556,7 +557,7 @@ func redTeamAnonymousCall(t *testing.T, url, to, work, method string, input any)
 	_ = raw.SetReadDeadline(time.Now().Add(10 * time.Second))
 
 	// 连接首帧必须是 hello。
-	hello, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("e2e-anon"), spv2.ServiceRef("memory"), "hello",
+	hello, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("e2e-anon"), spv2.ServiceRef(to), "hello",
 		map[string]any{"protocol": spv2.ProtocolVersion})
 	if err != nil {
 		t.Fatal(err)
