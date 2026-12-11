@@ -30,7 +30,7 @@ func dialNativeMCP(t *testing.T, s *Server) *spv2.Client {
 	return c
 }
 
-// /spv2 的 import method 直接解 Frame.Body，卡片声明来自动态 provides。
+// /spv2 的 import method 直接解 Frame.Body，卡片声明来自 import 配置生成的 method。
 func TestNativeImportMethodAndCall(t *testing.T) {
 	remote := importFixture(t, lookupTool(), func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var arg struct {
@@ -54,7 +54,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 		t.Fatalf("原生卡片缺少 import method: %+v", card.Methods)
 	}
 	if !method.Tool || method.LongRunning || method.Input["type"] != "object" || method.Output["type"] != "object" {
-		t.Fatalf("import method 未映射 provide: %+v", method)
+		t.Fatalf("import method 的标志不符合契约: %+v", method)
 	}
 	if _, ok := method.Input["properties"].(map[string]any)["key"]; !ok {
 		t.Fatalf("输入 schema 未沿用审查过的契约: %+v", method.Input)

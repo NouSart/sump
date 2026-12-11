@@ -1,12 +1,13 @@
 package server
 
-// mcp 名片的单一来源：import 是唯一声明点（Imports.NativeMethods），注册名册的 provides
-// 由骨架按已注册 method 派生。迁移前手写 / 动态拼的 provides 作为显式期望写在这里。
+// mcp 名片的单一来源：import 是唯一声明点（Imports.NativeMethods），注册名册里的动作声明
+// 就是这些已注册 method（名册以 methods 为准）。迁移前手写 / 动态拼的清单作为显式期望写在这里。
 
 import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func withoutDescription(schema map[string]any) map[string]any {
 
 // TestImportMethodsCarryReviewedSchemas：import 直接生成带真 Schema 的 method——
 // Input 用审查过的 input_schema，Output 用 output_schema（缺失退回 object）；
-// 迁移前 provides 的散文（import 描述 / 结果形状）进 Schema 顶层 description。
+// 声明散文（import 描述 / 结果形状）进 Schema 顶层 description。
 func TestImportMethodsCarryReviewedSchemas(t *testing.T) {
 	described := lookupImport()
 	described.Action = "described_lookup"
@@ -80,7 +81,7 @@ func TestImportMethodsCarryReviewedSchemas(t *testing.T) {
 	if plain.LongRunning || plain.Description == "" || !reflect.DeepEqual(plain.Input, plainInput) {
 		t.Fatalf("同步 import 的 Input 应原样取审查过的 input_schema（只补 description 散文），且 Method.Description 非空: %+v", plain)
 	}
-	// 示例 import 的 method input 必须是**带 type 的对象 Schema**，不是迁移前 provides 里
+	// 示例 import 的 method input 必须是**带 type 的对象 Schema**，不是迁移前声明里
 	// 「描述 + JSON Schema: …」那段文本：模型拿到的工具参数要能直接用。
 	if plain.Input["type"] != "object" {
 		t.Fatalf("import method 的 input 应是 type:object 的 Schema，实际 %#v", plain.Input)
@@ -114,10 +115,20 @@ func TestImportMethodsCarryReviewedSchemas(t *testing.T) {
 	}
 }
 
-// TestMCPProvidesDerivedFromMethods：注册名片上的 provides 由已注册 method 派生，
-// 与迁移前动态 provides 的四个标志逐条相同；Input/Output 散文按新口径取自 Schema 顶层
+// legacyImportMethod 是迁移前动态清单里的一条动作声明（名字 + 三个标志 + 两句散文），
+// 用来逐条核对注册名片 methods 上的同一份契约。
+type legacyImportMethod struct {
+	tool        bool
+	longRunning bool
+	batchable   bool
+	input       string
+	output      string
+}
+
+// TestMCPImportMethodsOnRegisteredCard：注册名片上的 methods 就是 import 声明生成的 method，
+// 与迁移前动态清单的三个标志逐条相同；Input/Output 散文按新口径取自 Schema 顶层
 // description（Input 不再复述 JSON Schema 文本）。
-func TestMCPProvidesDerivedFromMethods(t *testing.T) {
+func TestMCPImportMethodsOnRegisteredCard(t *testing.T) {
 	lookup := lookupImport()
 	lookup.Action = "lookup"
 	lookup.Description = "Look up a fixture value"
@@ -146,66 +157,66 @@ func TestMCPProvidesDerivedFromMethods(t *testing.T) {
 		t.Fatal("注册名片没有携带 methods")
 	}
 
-	byAction := map[string]protocol.Provide{}
-	for _, p := range reg.Provides {
-		if _, dup := byAction[p.Action]; dup {
-			t.Fatalf("provides 出现重复动作 %q: %+v", p.Action, reg.Provides)
+	byName := map[string]spv2.Method{}
+	for _, m := range reg.Methods {
+		if _, dup := byName[m.Name]; dup {
+			t.Fatalf("methods 出现重复动作 %q: %v", m.Name, methodNames(reg.Methods))
 		}
-		byAction[p.Action] = p
+		byName[m.Name] = m
 	}
 
-	// 迁移前的动态 provides（一个示例 import 配置）：标志逐条相同，散文取 Schema description。
-	want := map[string]protocol.Provide{
-		"lookup": {
-			Action: "lookup", Tool: true, LongRunning: false, Batchable: false,
-			Input: "Look up a fixture value", Output: importOutputFinal,
-		},
-		"async_lookup": {
-			Action: "async_lookup", Tool: true, LongRunning: true, Batchable: false,
-			Input: "Look up asynchronously", Output: importOutputAsync,
-		},
-		"bare_lookup": {
-			Action: "bare_lookup", Tool: true, LongRunning: false, Batchable: false,
-			Input: importInputProse, Output: importOutputFinal,
-		},
+	// 迁移前的动态清单（一个示例 import 配置）：标志逐条相同，散文取 Schema description。
+	want := map[string]legacyImportMethod{
+		"lookup":       {tool: true, input: "Look up a fixture value", output: importOutputFinal},
+		"async_lookup": {tool: true, longRunning: true, input: "Look up asynchronously", output: importOutputAsync},
+		"bare_lookup":  {tool: true, input: importInputProse, output: importOutputFinal},
 	}
 	for action, expected := range want {
-		got, ok := byAction[action]
+		got, ok := byName[action]
 		if !ok {
-			t.Fatalf("派生 provides 丢了 import 动作 %q: %+v", action, reg.Provides)
+			t.Fatalf("名片 methods 丢了 import 动作 %q: %v", action, methodNames(reg.Methods))
 		}
-		if got.Tool != expected.Tool || got.LongRunning != expected.LongRunning || got.Batchable != expected.Batchable {
+		if got.Tool != expected.tool || got.LongRunning != expected.longRunning || got.Batchable != expected.batchable {
 			t.Fatalf("动作 %q 的标志与迁移前不同: got tool=%v long_running=%v batchable=%v, want tool=%v long_running=%v batchable=%v",
-				action, got.Tool, got.LongRunning, got.Batchable, expected.Tool, expected.LongRunning, expected.Batchable)
+				action, got.Tool, got.LongRunning, got.Batchable, expected.tool, expected.longRunning, expected.batchable)
 		}
-		if got.Input != expected.Input || got.Output != expected.Output {
+		if protocol.SchemaDescription(got.Input) != expected.input || protocol.SchemaDescription(got.Output) != expected.output {
 			t.Fatalf("动作 %q 的散文应取自 Schema 顶层 description: got input=%q output=%q, want input=%q output=%q",
-				action, got.Input, got.Output, expected.Input, expected.Output)
+				action, protocol.SchemaDescription(got.Input), protocol.SchemaDescription(got.Output), expected.input, expected.output)
 		}
 	}
 
-	// 派生结果覆盖名片里的全部 method；import 之外的动作不是工具，模型可见工具集不变。
-	methodSet := map[string]bool{}
+	// 名片覆盖 import 之外的动作（骨架 / 入站 / owner 控制面）：它们不是工具，
+	// 模型可见工具集恰好是三个 import。
+	var tools, wantTools []string
 	for _, m := range reg.Methods {
-		methodSet[m.Name] = true
-	}
-	if len(methodSet) != len(byAction) {
-		t.Fatalf("provides 的 Action 集合应等于 methods 的名字集合: methods=%d provides=%d\n%+v",
-			len(methodSet), len(byAction), reg.Provides)
-	}
-	for name := range methodSet {
-		if _, ok := byAction[name]; !ok {
-			t.Fatalf("provides 缺少 method %q: %+v", name, reg.Provides)
+		if m.Tool {
+			tools = append(tools, m.Name)
 		}
-	}
-	for _, p := range reg.Provides {
-		if _, isImport := want[p.Action]; isImport {
+		if _, isImport := want[m.Name]; isImport {
 			continue
 		}
-		if p.Tool || p.LongRunning || p.Batchable {
-			t.Fatalf("非 import 动作 %q 不应作为工具/长任务/批量动作暴露: %+v", p.Action, p)
+		if m.Tool || m.LongRunning || m.Batchable {
+			t.Fatalf("非 import 动作 %q 不应作为工具/长任务/批量动作暴露: %+v", m.Name, m)
 		}
 	}
+	for action := range want {
+		wantTools = append(wantTools, action)
+	}
+	sort.Strings(tools)
+	sort.Strings(wantTools)
+	if strings.Join(tools, ",") != strings.Join(wantTools, ",") {
+		t.Fatalf("名片 tools 应恰好是三个 import:\n tools = %v\n want  = %v", tools, wantTools)
+	}
+}
+
+// methodNames 取名片全部 method 的名字（报错时便于定位）。
+func methodNames(methods []spv2.Method) []string {
+	out := make([]string, 0, len(methods))
+	for _, m := range methods {
+		out = append(out, m.Name)
+	}
+	return out
 }
 
 // 固定 method 实际解码 / 回复的载荷结构体（cancel_import 直接从 body 取字段，这里给出等价形状）。
@@ -258,31 +269,29 @@ func TestMCPFixedMethodSchemas(t *testing.T) {
 	}
 }
 
-// TestAvailableReadsMethodFlags：导出可用性以目标卡上的 method 标志为准；
-// 只有 provides 的未迁移对端仍按 provides 回退（过渡期兼容，行为与迁移前一致）。
+// TestAvailableReadsMethodFlags：导出可用性只认目标卡上的 method 标志；
+// 卡上没有对应动作的 method 一律不可用——只认 methods，没有第二条声明面可回退。
 func TestAvailableReadsMethodFlags(t *testing.T) {
 	addr := "ws://127.0.0.1:1/spv2"
 	binding := func(name, service, action string, async bool) Binding {
 		return Binding{Name: name, Service: service, Action: action, Async: async}
 	}
 
-	// method 优先：provides 说 tool=true 而 method 说 tool=false → 不可用。
-	methodWins := startGateway(t, Config{}, []protocol.ServiceCard{{
+	// method 声明 tool=false → 不可用。
+	notTool := startGateway(t, Config{}, []protocol.ServiceCard{{
 		Name: "files", Addr: addr,
-		Methods:  []spv2.Method{{Name: "read", Tool: false}},
-		Provides: []protocol.Provide{{Action: "read", Tool: true}},
+		Methods: []spv2.Method{{Name: "read", Tool: false}},
 	}}, `{"exports":["files__read"]}`)
-	if methodWins.available(binding("files__read", "files", "read", false)) {
-		t.Fatal("method 声明 tool=false 时应不可用（provides 不得推翻 method）")
+	if notTool.available(binding("files__read", "files", "read", false)) {
+		t.Fatal("method 声明 tool=false 时应不可用")
 	}
 
-	// 只上报 provides 的未迁移对端：仍按 provides 读数，行为与迁移前一致。
-	legacy := startGateway(t, Config{}, []protocol.ServiceCard{{
+	// 卡上根本没有这个动作：导出不可用（不回退读旧声明面）。
+	missing := startGateway(t, Config{}, []protocol.ServiceCard{{
 		Name: "files", Addr: addr,
-		Provides: []protocol.Provide{{Action: "read", Tool: true}},
 	}}, `{"exports":["files__read"]}`)
-	if !legacy.available(binding("files__read", "files", "read", false)) {
-		t.Fatal("只上报 provides 的对端应回退按 provides 判定")
+	if missing.available(binding("files__read", "files", "read", false)) {
+		t.Fatal("卡上没有对应 method 时应不可用")
 	}
 
 	// method 声明 tool=true 但 long_running 与绑定的 async 不一致 → 不可用。

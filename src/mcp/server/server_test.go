@@ -63,7 +63,7 @@ func (p *nativePeer) URL() string {
 	return "ws" + strings.TrimPrefix(p.http.URL, "http") + "/spv2"
 }
 
-// registerLog 收集 mcp 向设置中心注册的名片载荷（派生 provides 断言用）。
+// registerLog 收集 mcp 向设置中心注册的名片载荷（methods 契约断言用）。
 type registerLog struct {
 	mu       sync.Mutex
 	payloads []protocol.RegisterPayload
@@ -167,7 +167,7 @@ func TestGatewayToolContractAndRevocation(t *testing.T) {
 		}
 		return protocol.FileReadResult{ID: "sample", Filename: "sample.txt", Text: strings.Repeat("你好\n<", 10000)}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}, {Name: "shell", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "run", LongRunning: true, Tool: false}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}, {Name: "shell", Addr: peer.URL(), Methods: []spv2.Method{{Name: "run", LongRunning: true, Tool: false}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	list, err := c.ListTools(t.Context(), nil)
 	if err != nil || len(list.Tools) != 1 || list.Tools[0].Name != "files__read" {
@@ -215,7 +215,7 @@ func TestGatewayFileReadContinuation(t *testing.T) {
 			Total: 30, Next: 22, Warnings: []string{"sheet 2 failed"},
 		}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "f", "offset": 10, "limit": 12})
 	if r.IsError {
@@ -245,7 +245,7 @@ func TestGatewayCallLimitAndRecovery(t *testing.T) {
 		<-release
 		return protocol.FileReadResult{ID: "x", Text: "ok"}, nil
 	})
-	s := startGateway(t, Config{MaxCalls: 1, MaxCallsPerPrincipal: 1}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{MaxCalls: 1, MaxCallsPerPrincipal: 1}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -280,7 +280,7 @@ func TestGatewayTimeoutNeverReplays(t *testing.T) {
 		<-release
 		return protocol.FileReadResult{ID: "x", Text: "finished after caller timeout"}, nil
 	})
-	s := startGateway(t, Config{CallTimeout: 50 * time.Millisecond}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{CallTimeout: 50 * time.Millisecond}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	defer close(release)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "x"})
@@ -297,7 +297,7 @@ func TestGatewaySecretRotationAndErrorRedaction(t *testing.T) {
 	peer := newNativePeer(t, "files", []string{"read"}, func(*spv2.Call) (any, error) {
 		return nil, errors.New("backend error " + gatewayToken)
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "x"})
 	raw, _ := json.Marshal(r)
@@ -393,7 +393,7 @@ func TestGatewayRevocationBeforeDispatch(t *testing.T) {
 		dispatched.Add(1)
 		return protocol.FileReadResult{ID: "x", Text: "ok"}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	identity, err := s.verifyToken(t.Context(), gatewayToken, nil)
 	if err != nil {
 		t.Fatal(err)

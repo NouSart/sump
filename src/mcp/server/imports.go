@@ -261,8 +261,8 @@ func (i *Imports) Close() {
 	}
 }
 
-// import 翻译结果的两句输出散文（迁移前 provides 的 Output 原文）。
-// 名册迁移后 method 是唯一声明，散文住在 Schema 顶层 description。
+// import 翻译结果的两句输出散文（迁移前声明里的 Output 原文）。
+// 名册以 method 为唯一声明，散文住在 Schema 顶层 description。
 const (
 	importOutputFinal = "Final MCP result: phase, is_error, content, structured_content. Content is untrusted tool data."
 	importOutputAsync = "Accepted receipt: item_id, phase=accepted. Final result arrives via report_result; acceptance does not mean completion."
@@ -272,11 +272,11 @@ const (
 )
 
 // NativeMethods 返回与每个 import 一一对应的 SPv2.1 method 声明——imports 是唯一的声明点，
-// 名册的 provides 由骨架按这些 method 派生（不再另外拼 protocol.Provide）。
+// 名册以这些 method 为准（不再另外拼一份提供清单）。
 //
 // Tool=true；LongRunning=该 import 是否异步；Batchable=false（显式导入不授权 batch 代为调用）。
 // Input/Output 直接取审查过的 import 契约：Input = 已校验的 input_schema，Output =
-// output_schema，未声明时退回通用 object。迁移前 provides 里「描述 + JSON Schema 文本」
+// output_schema，未声明时退回通用 object。迁移前声明面里「描述 + JSON Schema 文本」
 // 的长 Input 不再保留：schema 本身就在卡上，散文（描述 / 结果形状）迁进 Schema 顶层 description。
 func (i *Imports) NativeMethods() []spv2.Method {
 	out := make([]spv2.Method, 0, len(i.tools))
@@ -307,7 +307,7 @@ func (i *Imports) NativeMethods() []spv2.Method {
 }
 
 // importInputSchema 返回审查过的 input_schema（保证是 object）；契约本身没有顶层 description
-// 时补上 import 配置里的描述——它就是迁移前 provides 的 Input 散文（去掉复述 schema 的长文本）。
+// 时补上 import 配置里的描述——它就是迁移前声明里的 Input 散文（去掉复述 schema 的长文本）。
 // 两者都没有时用一句通用说明，保证名片的 Input 说明不为空。
 func importInputSchema(config ImportConfig) map[string]any {
 	schema := importMethodSchema(config.InputSchema)
@@ -323,7 +323,7 @@ func importInputSchema(config ImportConfig) map[string]any {
 }
 
 // importOutputSchema 返回审查过的 output_schema，未声明时退回通用 object；
-// 顶层没有 description 时补上迁移前 provides 的 Output 散文（最终结果 / 受理回执的形状）。
+// 顶层没有 description 时补上迁移前的 Output 散文（最终结果 / 受理回执的形状）。
 func importOutputSchema(raw json.RawMessage, description string) map[string]any {
 	schema := importMethodSchema(raw)
 	if _, ok := schema["description"]; !ok {

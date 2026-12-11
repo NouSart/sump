@@ -13,7 +13,7 @@ import (
 
 // registerNativeMethods 把每个 import 的 method 声明（imports.NativeMethods）注册为原生
 // SPv2.1 method，并为 report_result / cancel_import 注册原生入口。服务只暴露 /spv2，
-// 不再注册同名 v1 action；名册 provides 由这些已注册 method 派生。
+// 不再注册同名 v1 action；名册以这些已注册 method 为准。
 func (s *Server) registerNativeMethods() {
 	for _, method := range s.imports.NativeMethods() {
 		s.svc.HandleNative(method, s.nativeImport(method.Name))

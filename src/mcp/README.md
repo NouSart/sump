@@ -30,7 +30,7 @@ SUMP 调用方 ── WS /spv2 + SPv2.1 Frame ──> mcp 的具名 method
 
 ### 批处理与任务控制
 
-MCP 导入 method 的 `Batchable` 保持 `false`（由 method 派生到名册 `provides`）。显式导入只允许经该绑定调用，不自动授权 batch 代为调用；batch 对同步和异步导入均返回 `BATCH_NOT_BATCHABLE`，不会提交外部执行。这不影响多个直接调用并发运行。若以后需要批处理，须另外定义结果与取消的责任边界。
+MCP 导入 method 的 `Batchable` 保持 `false`（名册 `methods` 上就能看到这个标志）。显式导入只允许经该绑定调用，不自动授权 batch 代为调用；batch 对同步和异步导入均返回 `BATCH_NOT_BATCHABLE`，不会提交外部执行。这不影响多个直接调用并发运行。若以后需要批处理，须另外定义结果与取消的责任边界。
 
 集成项目的 Reasoner 按来源服务、trace 与 item_id 关联补报，并保留原任务身份。派发时先登记，支持补报早于受理回执；最终结果去重。新版回执中的 `kind` 用于区分一次性任务与常驻任务。用户暂停期间仍接收结果，但不据此继续派发工具；恢复后消费已收到的结果。`user_hold` 控制推理推进，不等于取消远端执行。
 

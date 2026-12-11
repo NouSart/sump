@@ -318,11 +318,10 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 			t.Fatalf("foreign server registered as service: %s", card.Name)
 		}
 		if card.Name == "mcp" {
-			// 名册迁移后 provides 由已注册 method 派生，会额外覆盖骨架 / 入站 / owner 控制面
-			// 动作（都不是工具）。断言按 Action 查找三个 import，而不是依赖条数与顺序。
-			byAction := map[string]protocol.Provide{}
-			for _, provide := range card.Provides {
-				byAction[provide.Action] = provide
+			// 名册以 methods 为准：按 method 名查找三个 import，而不是依赖条数与顺序。
+			byName := map[string]spv2.Method{}
+			for _, method := range card.Methods {
+				byName[method.Name] = method
 			}
 			want := map[string]struct{ tool, longRunning, batchable bool }{
 				"async_lookup":   {tool: true, longRunning: true},
@@ -330,20 +329,20 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 				"offline_lookup": {tool: true},
 			}
 			for action, flags := range want {
-				provide, ok := byAction[action]
+				method, ok := byName[action]
 				if !ok {
-					t.Fatalf("mcp 名册缺少 import %q: %+v", action, card.Provides)
+					t.Fatalf("mcp 名册缺少 import %q: %+v", action, card.Methods)
 				}
-				if provide.Tool != flags.tool || provide.LongRunning != flags.longRunning || provide.Batchable != flags.batchable {
-					t.Fatalf("import %q 的声明标志不符: %+v", action, provide)
+				if method.Tool != flags.tool || method.LongRunning != flags.longRunning || method.Batchable != flags.batchable {
+					t.Fatalf("import %q 的声明标志不符: %+v", action, method)
 				}
 			}
-			for _, provide := range card.Provides {
-				if provide.Batchable {
-					t.Fatalf("import acquired implicit batch permission: %+v", provide)
+			for _, method := range card.Methods {
+				if method.Batchable {
+					t.Fatalf("import acquired implicit batch permission: %+v", method)
 				}
-				if _, isImport := want[provide.Action]; provide.Tool && !isImport {
-					t.Fatalf("非 import 动作 %q 不应作为工具暴露: %+v", provide.Action, provide)
+				if _, isImport := want[method.Name]; method.Tool && !isImport {
+					t.Fatalf("非 import 动作 %q 不应作为工具暴露: %+v", method.Name, method)
 				}
 			}
 		}
