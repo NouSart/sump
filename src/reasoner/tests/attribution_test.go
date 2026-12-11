@@ -135,6 +135,16 @@ func TestUserMessageCarriesSenderLabel(t *testing.T) {
 		t.Fatalf("会话号不符: %q", saved.ConversationID)
 	}
 
+	// 先等交付完成：deliver 在 LLM 调用结束后才发出，此时 LastRequest 一定已记录。
+	select {
+	case d := <-boss.delivered:
+		if d.ConversationID != "qq:group:67890" || d.Text != "好的" {
+			t.Fatalf("交付不符: %+v", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("超时：boss 未收到 deliver")
+	}
+
 	// 模型看到的是同一份标注（不是裸文本），否则它无从判断该不该在群里说话。
 	last := fake.LastRequest()
 	joined := ""
@@ -145,15 +155,6 @@ func TestUserMessageCarriesSenderLabel(t *testing.T) {
 	}
 	if !strings.Contains(joined, "[群聊 · ") {
 		t.Fatalf("LLM 上下文里应带来源标注: %q", joined)
-	}
-
-	select {
-	case d := <-boss.delivered:
-		if d.ConversationID != "qq:group:67890" || d.Text != "好的" {
-			t.Fatalf("交付不符: %+v", d)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("超时：boss 未收到 deliver")
 	}
 }
 
