@@ -58,7 +58,10 @@ func startStubCenter(t *testing.T) *stubCenter {
 	t.Cleanup(sc.http.Close)
 	sc.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "roster"}},
+		Methods: []spv2.Method{
+			{Name: "list_settings", Shape: spv2.ShapeCall},
+			{Name: "roster", Shape: spv2.ShapeCall},
+		},
 	}
 	return sc
 }

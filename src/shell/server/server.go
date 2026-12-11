@@ -155,9 +155,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		tracked:          map[string]trackedJob{},
 		cancelWait:       cancelSettleTimeout,
 	}
-	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
-	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
-	// run 的 Schema，见 tests/derived_provides_test.go 的迁移前清单。
+	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
+	// run 的 Schema，见 tests/methods_contract_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
 		Title:             "终端",
@@ -266,7 +266,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 
 	// 原生 SPv2.1 method：同一业务实体（s.run），body 直接是 ShellRunPayload，
 	// 元数据取自帧（work = 链路 id，from.id = 调用方/结果归属）。
-	// 这是 method 的唯一声明：名册的 provides 由骨架从这里派生（见 tests/derived_provides_test.go）。
+	// 这是 method 的唯一声明：名册条目的 methods 就是它（契约测试见 tests/methods_contract_test.go）。
 	s.HandleNative(spv2.Method{
 		Name: "run", Tool: true, LongRunning: true,
 		Description: "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",

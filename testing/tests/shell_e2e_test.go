@@ -113,7 +113,7 @@ func TestShellHotPathE2E(t *testing.T) {
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "shell", 60*time.Second)
 
-	// 断言 a：名片跨进程带来了 async 声明（受理即回执的动作契约）。
+	// 断言 a：名片跨进程带来了 long_running 声明（受理即回执的动作契约）。
 	ctxA, cancelA := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelA()
 	rpRoster := callJump(t, obs, "settings-center", "roster", nil, ctxA)
@@ -129,11 +129,11 @@ func TestShellHotPathE2E(t *testing.T) {
 		if card.Name != "shell" {
 			continue
 		}
-		for _, p := range card.Provides {
-			if p.Action == "run" {
+		for _, m := range card.Methods {
+			if m.Name == "run" {
 				found = true
-				if !p.LongRunning || !p.Tool {
-					t.Fatalf("run 应声明 async + tool: %+v", p)
+				if !m.LongRunning || !m.Tool {
+					t.Fatalf("run 应声明 long_running + tool: %+v", m)
 				}
 			}
 		}
