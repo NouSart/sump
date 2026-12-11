@@ -41,9 +41,6 @@ func (s *Service) buildSPv2() error {
 	methods := make([]spv2.Method, 0, len(nativeNames)+3)
 	seen := map[string]bool{}
 	for _, name := range nativeNames {
-		if s.cfg.NativeFilter != nil && !s.cfg.NativeFilter(name) {
-			continue
-		}
 		m := s.native[name].Method
 		if m.TimeoutMS == 0 {
 			m.TimeoutMS = s.cfg.ActionTimeout.Milliseconds()
@@ -87,10 +84,7 @@ func (s *Service) buildSPv2() error {
 	s.mu.Lock()
 	extraChecks := append([]spv2.HealthChecker(nil), s.healthChecks...)
 	s.mu.Unlock()
-	checks := extraChecks
-	if !s.cfg.Standalone {
-		checks = append([]spv2.HealthChecker{s.centerHealthCheck}, checks...)
-	}
+	checks := append([]spv2.HealthChecker{s.centerHealthCheck}, extraChecks...)
 	opts := []spv2.ServerOption{
 		spv2.WithMaxMessageBytes(maxBody),
 		spv2.WithLogger(s.logger),
@@ -104,9 +98,6 @@ func (s *Service) buildSPv2() error {
 		return err
 	}
 	for _, name := range nativeNames {
-		if s.cfg.NativeFilter != nil && !s.cfg.NativeFilter(name) {
-			continue
-		}
 		srv.Handle(name, spv2.Handler(s.native[name].Handler))
 	}
 	s.spv2Srv = srv
