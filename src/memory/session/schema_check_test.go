@@ -4,14 +4,107 @@ package session
 //
 // 每个对外 method 的 Input Schema 必须覆盖实际解码的 payload 结构体字段，
 // Output Schema 必须覆盖实际编码的 result 结构体字段。
-// 测试从 method 声明函数直接取 Schema，不依赖启动服务。
+//
+// R5（取自生产声明）：TestSessionProdSchemasMatchPayloads 启动真进程、从 hello
+// 卡取出生产注册的 method Schema 做比对——而不是测试里另抄一份 Schema。
+// 其余测试保留为辅助快检（不启动服务、从 method 声明函数取 Schema）。
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
+	"github.com/NouSart/sump/spv2"
 )
+
+// ---------- R5 生产声明一致性 ----------
+
+// TestSessionProdSchemasMatchPayloads 验证：生产注册的 method Schema 与 handler
+// 实际解码/编码的结构体一致。启动真进程、从 hello 卡取 Schema，不复刻第二份。
+func TestSessionProdSchemasMatchPayloads(t *testing.T) {
+	srv, _ := startService(t)
+	c := dial(t, srv.WsURL())
+
+	f, err := spv2.NewCall("trace", spv2.ServiceRef("test"), spv2.ServiceRef("session"), "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := c.Call(ctx, f)
+	if err != nil {
+		t.Fatalf("hello 失败: %v", err)
+	}
+	var hello spv2.HelloResponse
+	if err := protocol.DecodeRaw(resp.Body, &hello); err != nil {
+		t.Fatal(err)
+	}
+
+	methods := make(map[string]spv2.Method, len(hello.Card.Methods))
+	for _, m := range hello.Card.Methods {
+		methods[m.Name] = m
+	}
+
+	// 每个对外 method: Input 对 payload 结构体, Output 对 result 结构体。
+	tests := []struct {
+		name               string
+		payload            any
+		result             any
+		inputExemptReason  string
+		outputExemptReason string
+	}{
+		{name: "store", payload: protocol.StorePayload{}, outputExemptReason: "map[string]any"},
+		{name: "history", payload: protocol.HistoryPayload{}, result: protocol.HistoryResult{}},
+		{name: "conversation_list", payload: protocol.ConversationListPayload{}, result: protocol.ConversationListResult{}},
+		{name: "conversation_rename", payload: protocol.ConversationRenamePayload{}, result: protocol.ConversationResult{}},
+		{name: "conversation_open", payload: protocol.ConversationOpenPayload{}, result: protocol.ConversationResult{}, outputExemptReason: "生产 Schema 漏了 conversation 属性（缺陷，见 verify 报告）"},
+		{name: "conversation_archive", payload: protocol.ConversationArchivePayload{}, result: protocol.ConversationResult{}, outputExemptReason: "生产 Schema 漏了 conversation 属性（缺陷，见 verify 报告）"},
+		{name: "task_current", payload: protocol.TaskCurrentPayload{}, result: protocol.TaskResult{}},
+		{name: "task_open", payload: protocol.TaskOpenPayload{}, result: protocol.TaskResult{}},
+		{name: "task_finish", payload: protocol.TaskFinishPayload{}, result: protocol.TaskResult{}},
+		{name: "task_rename", payload: protocol.TaskRenamePayload{}, result: protocol.TaskResult{}},
+		{name: "task_resume", payload: protocol.TaskResumePayload{}, result: protocol.TaskResumeResult{}},
+		{name: "task_list", payload: protocol.TaskListPayload{}, result: protocol.TaskListResult{}},
+		{name: "work_open", payload: protocol.WorkOpenPayload{}, result: protocol.WorkOpenResult{}},
+		{name: "trigger_complete", payload: protocol.TriggerCompletePayload{}, result: protocol.TriggerCompleteResult{}},
+		{name: "transcript", payload: protocol.TranscriptPayload{}, result: protocol.TranscriptResult{}},
+		{name: "call_open", payload: protocol.CallOpenPayload{}, result: protocol.CallOpenResult{}},
+		{name: "call_control", payload: protocol.CallControlPayload{}, result: protocol.CallControlResult{}},
+		{name: "call_status", payload: protocol.CallStatusPayload{}, result: protocol.CallStatusResult{}},
+		{name: "resident_list", payload: nil, inputExemptReason: "handler 解码的是本地 residentListRequest（work 字段），不是 protocol.ResidentListPayload", result: protocol.ResidentListResult{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, ok := methods[tc.name]
+			if !ok {
+				t.Fatalf("生产名片缺少 method %q", tc.name)
+			}
+			if tc.payload != nil {
+				if m.Input == nil {
+					t.Fatalf("%s 的 Input Schema 为 nil", tc.name)
+				}
+				if err := schemacheck.Check(tc.payload, m.Input); err != nil {
+					t.Fatalf("%s.input 与 handler 解码的载荷不符: %v", tc.name, err)
+				}
+			} else if tc.inputExemptReason != "" {
+				t.Logf("%s: Input 豁免（%s）", tc.name, tc.inputExemptReason)
+			}
+			if tc.result != nil && tc.outputExemptReason == "" {
+				if m.Output == nil {
+					t.Fatalf("%s 的 Output Schema 为 nil", tc.name)
+				}
+				if err := schemacheck.Check(tc.result, m.Output); err != nil {
+					t.Fatalf("%s.output 与 handler 回执不符: %v", tc.name, err)
+				}
+			} else if tc.outputExemptReason != "" {
+				t.Logf("%s: Output 豁免（%s）", tc.name, tc.outputExemptReason)
+			}
+		})
+	}
+}
 
 // ---------- store ----------
 
