@@ -582,6 +582,8 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	defer cancel()
 	opened, err := s.openWork(ctx, boss, trace, cid, taskName)
 	if err != nil {
+		// 任务没开起来就没有黑板状态：先把原因直达结果归属方，再照旧把错误回给入口。
+		s.notifyEntryFailure(boss, trace, cid, err)
 		return nil, err
 	}
 	// 记一条用户消息（同步；失败就不启动本轮，否则 context 的 trigger.item 不存在）。
@@ -590,10 +592,14 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	itemID, err := s.recordTask(cid, boss, trace, opened.TaskID, "user", "user", text,
 		protocol.MessageMeta(p.Sender, p.Images, p.Files))
 	if err != nil {
-		return nil, fmt.Errorf("记录用户消息失败（本轮不启动）: %w", err)
+		cause := fmt.Errorf("记录用户消息失败（本轮不启动）: %w", err)
+		s.notifyEntryFailure(boss, trace, cid, cause)
+		return nil, cause
 	}
 	if itemID == "" {
-		return nil, errors.New("store 未返回 item_id（context 的 trigger.item 无法确定）")
+		cause := errors.New("store 未返回 item_id（context 的 trigger.item 无法确定）")
+		s.notifyEntryFailure(boss, trace, cid, cause)
+		return nil, cause
 	}
 
 	// 用户说话了：解除停手，并把附注拼成前缀块（用户的话与系统附注在数据层是分开的）。
@@ -605,6 +611,7 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	trigger := protocol.Trigger{Kind: "user", Item: itemID}
 	fetched, err := s.fetchContext(ctx, boss, trace, cid, trigger)
 	if err != nil {
+		s.notifyEntryFailure(boss, trace, cid, err)
 		return nil, err
 	}
 	// context/2 的消息只承载模型输入字段（LLMMessage 没有 image_ids）；本轮用户刚发的图片

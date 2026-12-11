@@ -569,6 +569,30 @@ func (s *Server) notifyRoundFailure(st *taskState, cause error) {
 	}
 }
 
+// notifyEntryFailure 是「入口连任务都没开起来」时的失败通知（session 不在名册 / 记账失败 /
+// 拿不到上下文基座）。与 notifyRoundFailure 的分工：
+//
+//   - notifyRoundFailure：任务**已经开着**，这一轮 LLM 没跑起来 —— 任务保留，门户可以按 retry 重跑；
+//   - notifyEntryFailure：任务**从未开启**（没有 taskState、没有 task_id、没有可重试的对象）——
+//     入口已经当场明确失败，这里只把「没有交付、原因是什么」直达结果归属方。
+//
+// 参数直接给（boss / trace / cid / 原因）：这条路径发生时尚无黑板状态可读。
+// 送达失败只记日志：兜底通知本身失败，不该改变返回给调用方的错误回执。
+func (s *Server) notifyEntryFailure(boss, trace, cid string, cause error) {
+	if boss == "" || boss == "self" {
+		return
+	}
+	text := fmt.Sprintf("⚠️ 本轮推理失败（未能开始）：会话服务（session）不可用：%v。请稍后重试。", cause)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := s.CallWithRef(ctx, s.deliverRef(), boss, "deliver",
+		protocol.DeliverPayload{Text: text, ConversationID: cid}, trace); err != nil {
+		s.logger.Printf("会话 %s：入口失败说明没能送达 boss(%s): %v", cid, boss, err)
+		return
+	}
+	s.logger.Printf("会话 %s：入口失败（%v），已把原因告知 boss(%s)", cid, cause, boss)
+}
+
 // retry 让门户对「上一轮失败、任务还开着」的任务再跑一轮。
 //
 // 只认门户：重试是对用户意图的重放，不该让任意服务替用户按下这个按钮。

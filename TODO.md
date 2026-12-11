@@ -45,7 +45,7 @@
 - [ ] **链级失败** — 幂等键机制本身已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控）；但生产 method 尚无声明 `idempotent:true`，链级重试策略与失败上报结果归属方（降级回复）未定
 - [ ] **客户端侧的丢弃留痕** — 服务端四类入站丢弃已计数 + 落日志（`src/spv2/server.go` 的 `countDropped`）；`Client.readLoop` 遇到解不开的帧仍然直接关连接，调用方只拿到 `ErrConnClosed`，看不出"哪一帧被吃了"。补它要先给 Client 加日志落点（API 加法），未做
 - [ ] **memory 域剩余** — 三进程（facade / session / experience）与三包边界已落地，import 规则测试与门面 metrics 聚合已补；剩余：`conversation_get` 补发布标题、`inject.viewer` 读取侧可见性过滤、拆成三个独立 go.mod。方案与实施记录见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md) §13。
-- [ ] **记忆缺席 / 失败** — 当前是硬门（链停在原地、日志可见），重试与降级策略未定
+- [ ] **记忆缺席 / 失败** — 入口是硬门但不再静默：session 缺席 / 记账失败 / 取不到上下文基座时，入口立刻向调用方回明确错误，并把原因 deliver 给结果归属方（`src/reasoner/server/infer.go` 三处 + `notifyEntryFailure`），**不做自动重试**；降级（离线记账 / 有界重试 / 冷却）策略仍未定
 - [ ] **长期记忆** — 自动提炼与巩固线（sleep）、去重 / 冲突
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
 - [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。

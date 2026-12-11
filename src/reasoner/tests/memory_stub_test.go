@@ -54,6 +54,13 @@ type stubMemory struct {
 	// R-030 调用账本：call_open 收到的载荷与 call_open 失败注入。
 	callOpens   []protocol.CallOpenPayload
 	callOpenErr string
+	// store / context_base 的失败注入（非空时一律回 internal 错误）：
+	// 入口硬门的三处失败点里，这两处要「session 在名册但调用报错」才能走到。
+	storeErr   string
+	contextErr string
+	// storeNoItem 让 store 回一个不带 item_id 的"成功"回执：
+	// 入口据此判定 trigger.item 无法确定（同样是"任务没开起来"）。
+	storeNoItem bool
 	// experience.inject 替身：收到的请求、故意拖长的时延（测超时降级）、失败注入。
 	injects     []payloads.InjectPayload
 	injectDelay time.Duration
@@ -79,6 +86,27 @@ func (m *stubMemory) Injects() []payloads.InjectPayload {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]payloads.InjectPayload(nil), m.injects...)
+}
+
+// setStoreError 让后续 store 一律回 internal 错误（空串 = 恢复正常）。
+func (m *stubMemory) setStoreError(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.storeErr = msg
+}
+
+// setContextError 让后续 context_base 一律回 internal 错误（空串 = 恢复正常）。
+func (m *stubMemory) setContextError(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.contextErr = msg
+}
+
+// setStoreNoItem 让 store 回"成功但没有 item_id"（入口据此判定本轮不能启动）。
+func (m *stubMemory) setStoreNoItem(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.storeNoItem = on
 }
 
 // setInjectDelay 让 experience.inject 的回执拖后（测 reasoner 的 experience 超时降级）。
@@ -268,7 +296,15 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.mu.Lock()
 		m.stores = append(m.stores, p)
 		n := len(m.stores)
+		errMsg := m.storeErr
+		noItem := m.storeNoItem
 		m.mu.Unlock()
+		if errMsg != "" {
+			return call.ReplyError(spv2.CodeInternal, errMsg, false, nil)
+		}
+		if noItem {
+			return call.Reply(protocol.StoreResult{Seq: int64(n)})
+		}
 		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
 	})
 	e.handle("context_base", func(_ context.Context, call *spv2.Call) error {
@@ -278,6 +314,11 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		}
 		m.noteWork("context_base", call.Frame.Work)
 		m.mu.Lock()
+		if m.contextErr != "" {
+			errMsg := m.contextErr
+			m.mu.Unlock()
+			return call.ReplyError(spv2.CodeInternal, errMsg, false, nil)
+		}
 		m.recalls++
 		m.contexts = append(m.contexts, req)
 		task := m.task
