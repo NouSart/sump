@@ -31,6 +31,30 @@ const (
 // 与「读库失败」：migrate 保证存量消息 / 任务必有会话行，缺行即无数据）。
 var ErrConversationNotFound = errors.New("会话不存在")
 
+// 门户入口名对齐（一次性订正存量数据）：门户注册到名册的服务名是 frontend，
+// 但旧版门户把会话的 entry 写死成 "web"。读接口按「会话 entry == 调用方帧头 from.id」
+// 做入口隔离，不订正的话这些历史会话在门户里读不到。表结构不变，只改这一列的值。
+const (
+	// PortalEntry 是门户（frontend）的服务名，也是它建会话时写的 entry。
+	PortalEntry = "frontend"
+	// LegacyPortalEntry 是入口名对齐之前门户写死的旧值。
+	LegacyPortalEntry = "web"
+)
+
+// MigrateLegacyPortalEntry 把遗留的 entry="web" 会话行订正为 "frontend"。
+// 幂等：没有匹配行时不做任何写入、返回 0；再次调用也不会重复处理。
+func (s *Store) MigrateLegacyPortalEntry() (int64, error) {
+	res, err := s.db.Exec(`UPDATE conversations SET entry=? WHERE entry=?`, PortalEntry, LegacyPortalEntry)
+	if err != nil {
+		return 0, fmt.Errorf("订正遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("统计遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
+	}
+	return n, nil
+}
+
 // EnsureConversation 保证会话存在（幂等），并记下它的入口。
 //
 // 显式建会话（带名字 / 入口）走这里；`Record` 落库时也会顺带幂等建行（见 touchConversation），

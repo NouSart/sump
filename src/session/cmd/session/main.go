@@ -32,6 +32,15 @@ func main() {
 	}
 	defer st.Close()
 
+	// 入口名对齐：门户注册的服务名是 frontend，旧版门户把会话 entry 写死成 web。
+	// 存量行在这里一次性订正（幂等：没有匹配行就什么都不做），否则门户按入口隔离
+	// 读不到自己建的历史会话。
+	if n, err := st.MigrateLegacyPortalEntry(); err != nil {
+		logger.Fatalf("订正遗留会话入口失败: %v", err)
+	} else if n > 0 {
+		logger.Printf("会话入口订正：%d 条遗留会话的 entry 由 %q 改为 %q", n, store.LegacyPortalEntry, store.PortalEntry)
+	}
+
 	s := session.New(session.Config{
 		Name: *name, Listen: *addr, Center: *center,
 		Store:        st,
