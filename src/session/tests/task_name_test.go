@@ -25,7 +25,8 @@ func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 	opened := caller.openWork(t, srv.WsURL(), "w-name", "qq:group:67890", "你好")
 	caller.storeV2(t, srv.WsURL(), "w-name", "qq:group:67890", opened.TaskID, "user", labeled, "reasoner:name-1")
 
-	rp := caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:group:67890"})
+	// 入口隔离后以 work 绑定身份读任务列表：w-name 的 agent 是 reasoner，会话归属该 work。
+	rp := caller.callAsWork(t, srv.WsURL(), "w-name", "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:group:67890"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}
@@ -43,7 +44,7 @@ func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 	// 2) 超长名字压到 24 个字（与 reasoner 的 clampTitle 同口径）。
 	long := strings.Repeat("长", 40)
 	caller.openWork(t, srv.WsURL(), "w-long", "qq:private:1", long)
-	rp = caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:private:1"})
+	rp = caller.callAsWork(t, srv.WsURL(), "w-long", "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:private:1"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}

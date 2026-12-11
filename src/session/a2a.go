@@ -178,6 +178,10 @@ func (s *Server) nativeMessageAck(ctx context.Context, call *spv2.Call) error {
 	if req.ID == "" {
 		return call.ReplyError(spv2.CodeInvalidArgument, "message_ack 需要 message id", false, nil)
 	}
+	// 归属先于状态推进：越权 ack 不改消息状态。
+	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_ack", callerOf(call)); err != nil {
+		return replyWorkError(call, err)
+	}
 	if err := s.cfg.Store.AckWorkMessage(ctx, req.ID); err != nil {
 		return replyWorkError(call, err)
 	}
@@ -193,6 +197,10 @@ func (s *Server) nativeMessageNack(ctx context.Context, call *spv2.Call) error {
 	}
 	if req.ID == "" {
 		return call.ReplyError(spv2.CodeInvalidArgument, "message_nack 需要 message id", false, nil)
+	}
+	// 归属先于状态推进：越权 nack 不改消息状态、不消耗重试次数。
+	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_nack", callerOf(call)); err != nil {
+		return replyWorkError(call, err)
 	}
 	retried, err := s.cfg.Store.NackWorkMessage(ctx, req.ID, req.Error, req.MaxAttempts)
 	if err != nil {

@@ -18,7 +18,7 @@ func TestConversationTable(t *testing.T) {
 	defer st.Close()
 
 	// 空库：列出来是空切片，不是 nil（前端直接 map 也不会炸）。
-	got, err := st.ListConversations(0, false)
+	got, err := st.ListConversations(0, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestConversationTable(t *testing.T) {
 	if err := st.Append("c1", "user", "你好"); err != nil {
 		t.Fatal(err)
 	}
-	got, err = st.ListConversations(10, false)
+	got, err = st.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestConversationTable(t *testing.T) {
 	if err := st.Append("c2", "user", "在吗"); err != nil {
 		t.Fatal(err)
 	}
-	got, err = st.ListConversations(10, false)
+	got, err = st.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestConversationTable(t *testing.T) {
 	if _, err := st.DB().Exec(`UPDATE conversations SET status='archived' WHERE id='c3'`); err != nil {
 		t.Fatal(err)
 	}
-	got, err = st.ListConversations(10, false)
+	got, err = st.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestConversationTable(t *testing.T) {
 			t.Fatalf("归档会话不该出现在默认列表: %+v", got)
 		}
 	}
-	all, err := st.ListConversations(10, true)
+	all, err := st.ListConversations(10, true, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestConversationTable(t *testing.T) {
 	if c3.Status != store.ConversationArchived {
 		t.Fatalf("写入不该把归档会话顺带激活: %+v", c3)
 	}
-	got, err = st.ListConversations(10, false)
+	got, err = st.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestConversationTitleAndLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := st.ListConversations(0, false)
+	got, err := st.ListConversations(0, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestConversationTitleAndLimit(t *testing.T) {
 		t.Fatalf("limit=0 应按默认 50 条，实际 %d", len(got))
 	}
 	// 超大的 limit 夹到上限（200），**不是**退回默认值 50——两回事，混了会悄悄少给行。
-	if many, err := st.ListConversations(9999, false); err != nil || len(many) <= 50 {
+	if many, err := st.ListConversations(9999, false, true, ""); err != nil || len(many) <= 50 {
 		t.Fatalf("limit=9999 应夹到上限 200（当前会话数 57），不该退回默认 50：实际 %d err=%v", len(many), err)
 	}
 }
@@ -285,7 +285,7 @@ func TestConversationBackfillFromTasks(t *testing.T) {
 	}
 	defer re.Close()
 
-	got, err := re.ListConversations(10, false)
+	got, err := re.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestConversationBackfill(t *testing.T) {
 	}
 	defer st.Close()
 
-	got, err := st.ListConversations(10, false)
+	got, err := st.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,6 +27,10 @@ const (
 	conversationTouchInterval = 30 * time.Second
 )
 
+// ErrConversationNotFound 表示 conversations 行不存在（鉴权层用它区分「冷启动空会话」
+// 与「读库失败」：migrate 保证存量消息 / 任务必有会话行，缺行即无数据）。
+var ErrConversationNotFound = errors.New("会话不存在")
+
 // EnsureConversation 保证会话存在（幂等），并记下它的入口。
 //
 // 显式建会话（带名字 / 入口）走这里；`Record` 落库时也会顺带幂等建行（见 touchConversation），
@@ -90,19 +94,33 @@ func touchConversationVia(ctx context.Context, ex execer, id string, now time.Ti
 }
 
 // ListConversations 列出会话（按最近活跃排序）。零会话时返回空切片，不是 nil。
-func (s *Store) ListConversations(limit int, includeArchived bool) ([]payloads.Conversation, error) {
+// all 为 true 时（owner/runtime）返回全部会话；否则只返回 entry 匹配 entryFilter 的会话。
+func (s *Store) ListConversations(limit int, includeArchived bool, all bool, entryFilter string) ([]payloads.Conversation, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 200 {
 		limit = 200
 	}
-	q := `SELECT id, title, entry, status, created_at, updated_at FROM conversations`
-	if !includeArchived {
-		q += ` WHERE status = 'active'`
+	var q string
+	var args []any
+	if all {
+		q = `SELECT id, title, entry, status, created_at, updated_at FROM conversations`
+		if !includeArchived {
+			q += ` WHERE status = 'active'`
+		}
+		q += ` ORDER BY updated_at DESC LIMIT ?`
+		args = append(args, limit)
+	} else {
+		q = `SELECT id, title, entry, status, created_at, updated_at FROM conversations WHERE entry = ?`
+		args = append(args, entryFilter)
+		if !includeArchived {
+			q += ` AND status = 'active'`
+		}
+		q += ` ORDER BY updated_at DESC LIMIT ?`
+		args = append(args, limit)
 	}
-	q += ` ORDER BY updated_at DESC LIMIT ?`
-	rows, err := s.db.Query(q, limit)
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +143,7 @@ func (s *Store) ConversationByID(id string) (payloads.Conversation, error) {
 		`SELECT id, title, entry, status, created_at, updated_at FROM conversations WHERE id=?`, id,
 	).Scan(&c.ID, &c.Title, &c.Entry, &c.Status, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return c, fmt.Errorf("会话 %q 不存在", id)
+		return c, fmt.Errorf("%w: %q", ErrConversationNotFound, id)
 	}
 	return c, err
 }

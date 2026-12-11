@@ -11,7 +11,13 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// 内部面鉴权：三个入口都先过 authorizeInternal（匿名拒绝；普通调用方必须是名册里的
+// 已知服务），授权发生在任何读写之前——越权请求不改整理池状态。
+
 func (s *Server) nativeStagedPending(_ context.Context, call *spv2.Call) error {
+	if err := s.authorizeInternal("staged_pending", call.Frame.From); err != nil {
+		return replyWorkError(call, err)
+	}
 	var p struct {
 		Limit int `msgpack:"limit"`
 	}
@@ -42,6 +48,9 @@ func (s *Server) nativeStagedPending(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeStagedMark(_ context.Context, call *spv2.Call) error {
+	if err := s.authorizeInternal("staged_mark", call.Frame.From); err != nil {
+		return replyWorkError(call, err)
+	}
 	var p struct {
 		ID      int64  `msgpack:"id"`
 		Status  string `msgpack:"status"`
@@ -60,6 +69,9 @@ func (s *Server) nativeStagedMark(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeStagedRetry(_ context.Context, call *spv2.Call) error {
+	if err := s.authorizeInternal("staged_retry", call.Frame.From); err != nil {
+		return replyWorkError(call, err)
+	}
 	var p struct {
 		ID      int64  `msgpack:"id"`
 		LastErr string `msgpack:"last_error"`

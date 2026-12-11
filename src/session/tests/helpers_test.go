@@ -202,6 +202,27 @@ func (c *stubCaller) callAsWork(t *testing.T, targetURL, work, action string, in
 	return callResult{OK: true, Data: resp.Body}
 }
 
+// callAsRef 同 callAsWork，但调用方身份由用例指定（入口隔离 / owner 视角用）。
+func (c *stubCaller) callAsRef(t *testing.T, targetURL, work string, from spv2.Ref, action string, input any) callResult {
+	t.Helper()
+	conn, err := spv2.Dial(context.Background(), targetURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	call, err := spv2.NewCall(work, from, spv2.ServiceRef("session"), action, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := conn.Call(ctx, call)
+	if err != nil {
+		return callResult{OK: false, Error: err.Error()}
+	}
+	return callResult{OK: true, Data: resp.Body}
+}
+
 func (c *stubCaller) openWork(t *testing.T, targetURL, work, cid, taskName string) protocol.WorkOpenResult {
 	t.Helper()
 	rp := c.callAsWork(t, targetURL, work, "work_open", protocol.WorkOpenPayload{
@@ -250,6 +271,8 @@ func (c *stubCaller) contextFor(t *testing.T, targetURL, work string, trigger pr
 
 type stackConfig struct {
 	Store *store.Store
+	// Registered 为 true 时真的连设置中心并注册（名册闸门测试需要非空名册）。
+	Registered bool
 }
 
 // testStack 是测试里的会话服务栈。
@@ -309,7 +332,7 @@ func startSession(t *testing.T, centerURL string, historyLimit int, opts ...func
 	}
 	logger := log.New(io.Discard, "", 0)
 	sess := session.New(session.Config{
-		Name: "session", Listen: "127.0.0.1:0", Standalone: true,
+		Name: "session", Listen: "127.0.0.1:0", Standalone: !cfg.Registered, Center: centerURL,
 		Store: st, HistoryLimit: historyLimit, DBPath: "test-session.db",
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

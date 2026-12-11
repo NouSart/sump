@@ -170,6 +170,10 @@ func (s *Server) sweepWorks(ctx context.Context) int {
 }
 
 // nativeWorkSweep 暴露一次手动 sweep（运维/测试用；周期 sweep 由 Start 的后台循环负责）。
+// 内部面：匿名拒绝，普通调用方必须是名册里的已知服务（authorizeInternal）。
 func (s *Server) nativeWorkSweep(ctx context.Context, call *spv2.Call) error {
+	if err := s.authorizeInternal("work_sweep", call.Frame.From); err != nil {
+		return replyWorkError(call, err)
+	}
 	return call.Reply(map[string]any{"stalled": s.sweepWorks(ctx)})
 }

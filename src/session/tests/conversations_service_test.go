@@ -5,6 +5,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	sessionpayloads "github.com/NouSart/sump/session/payloads"
+	"github.com/NouSart/sump/spv2"
 )
 
 // TestConversationActions 验证会话表在服务层的接线（不只是 store 的算术）：
@@ -38,8 +39,10 @@ func TestConversationActions(t *testing.T) {
 		t.Fatalf("store 失败: %s", rp.Error)
 	}
 
+	// 入口隔离后普通身份只列本入口的会话：conv-a 归属 frontend，这里以 owner 身份看全部
+	// （断言不放宽：仍要求恰好一条且 entry=frontend；入口过滤本身由新鉴权测试钉住）。
 	var list sessionpayloads.ConversationListResult
-	rp = caller.call(t, srv.WsURL(), "conversation_list", sessionpayloads.ConversationListPayload{})
+	rp = caller.callAsRef(t, srv.WsURL(), "trace-list", spv2.HumanRef("owner"), "conversation_list", sessionpayloads.ConversationListPayload{})
 	if !rp.OK {
 		t.Fatalf("conversation_list 失败: %s", rp.Error)
 	}

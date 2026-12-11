@@ -326,6 +326,9 @@ func (s *Server) registerNative() {
 		Input:       objectSchema(nil),
 		Output:      objectSchema(nil),
 	}, func(_ context.Context, call *spv2.Call) error {
+		if err := s.authorizeSettingsSchema("settings_schema", call.Frame.From); err != nil {
+			return replyWorkError(call, err)
+		}
 		return call.Reply(s.Settings())
 	})
 }
@@ -347,89 +350,108 @@ func (s *Server) nativeStore(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeHistory(_ context.Context, call *spv2.Call) error {
-	out, err := s.history(call.Frame.Body)
+	c := callerOf(call)
+	out, err := s.history(call.Frame.Body, c)
 	if err != nil {
+		var e *spv2.Error
+		if errors.As(err, &e) {
+			return call.ReplyError(e.Code, e.Message, e.Retryable, e.Details)
+		}
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeConversationList(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationList(call.Frame.Body)
+	out, err := s.conversationList(call.Frame.Body, call.Frame.From)
 	if err != nil {
+		var e *spv2.Error
+		if errors.As(err, &e) {
+			return call.ReplyError(e.Code, e.Message, e.Retryable, e.Details)
+		}
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
 	return call.Reply(out)
 }
 
+// replyActionError 把共享实现的错误翻成线上错误码：*spv2.Error（含 permission_denied /
+// not_found / conflict）原样保留，其余按 invalid_argument（与旧路径一致）。
+func replyActionError(call *spv2.Call, err error) error {
+	var e *spv2.Error
+	if errors.As(err, &e) {
+		return call.ReplyError(e.Code, e.Message, e.Retryable, e.Details)
+	}
+	return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+}
+
 func (s *Server) nativeConversationRename(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationRename(call.Frame.Body)
+	out, err := s.conversationRename(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeConversationOpen(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationOpen(call.Frame.Body)
+	out, err := s.conversationOpen(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeConversationArchive(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationArchive(call.Frame.Body)
+	out, err := s.conversationArchive(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskCurrent(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskCurrent(call.Frame.Body)
+	out, err := s.taskCurrent(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskOpen(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskOpen(call.Frame.Body)
+	out, err := s.taskOpen(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskFinish(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskFinish(call.Frame.Body)
+	out, err := s.taskFinish(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskResume(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskResume(call.Frame.Body)
+	out, err := s.taskResume(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskRename(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskRename(call.Frame.Body)
+	out, err := s.taskRename(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }
 
 func (s *Server) nativeTaskList(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskList(call.Frame.Body)
+	out, err := s.taskList(call.Frame.Body, callerOf(call))
 	if err != nil {
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		return replyActionError(call, err)
 	}
 	return call.Reply(out)
 }

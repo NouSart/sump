@@ -16,9 +16,11 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
@@ -87,6 +89,257 @@ func (s *Server) authorizeTargetWork(ctx context.Context, targetWork, callerWork
 		return spv2.Work{}, authDenied(op, "无权操作目标 work")
 	}
 	return w, nil
+}
+
+// ---------- 会话 / 任务归属鉴权（入口隔离 + work 绑定） ----------
+//
+// 「带 work」的判定以 works 账本为准，而不是帧头有没有字符串：SPv2 帧校验强制 work 非空，
+// 门户（frontend / qq）发的是未登记的随机 trace id。因此：
+//   - 帧头 work 已登记（reasoner 执行任务）：身份必须属于该 work（authorizeWork 口径），
+//     且载荷 conversation_id / task_id 必须与该 work 绑定的任务一致；
+//   - 帧头 work 未登记（门户 trace）：按会话 entry 归属隔离（from.ID == conversations.entry）。
+//     随机 trace id 不带来任何额外权限——entry 校验照常执行。
+//
+// 匿名一律拒绝；owner / runtime 保留跨入口通道（与 authorizeWork / authorizeTargetWork 同口径）。
+
+// callerWorkRow 解析帧头 work 对应的已登记 work 行。未登记（门户 trace）时 ok=false；
+// 读库失败原样报错（fail-closed，不退化成门户路径）。
+func (s *Server) callerWorkRow(ctx context.Context, c caller) (spv2.Work, bool, error) {
+	work := strings.TrimSpace(c.work)
+	if work == "" {
+		return spv2.Work{}, false, nil
+	}
+	w, err := s.cfg.Store.GetWork(ctx, work)
+	if err != nil {
+		if spv2.IsCode(err, spv2.CodeNotFound) || errors.Is(err, store.ErrWorkNotFound) {
+			return spv2.Work{}, false, nil
+		}
+		return spv2.Work{}, false, mapCallError(err)
+	}
+	return w, true, nil
+}
+
+// authorizeConversationEntry 按会话的 entry 归属判定：owner/runtime 放行；普通调用方必须
+// from.ID == conversations.entry。匿名一律拒绝。
+// 会话行不存在时按会话号入口前缀核对（migrate 保证存量消息 / 任务必有会话行，缺行即无数据：
+// 读回空、写以调用方为 entry 建行）；无前缀的冷启动 id 放行。
+func (s *Server) authorizeConversationEntry(ctx context.Context, conversationID, op string, from spv2.Ref) error {
+	fromID := strings.TrimSpace(from.ID)
+	if fromID == "" {
+		return authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	switch from.Authority {
+	case spv2.AuthorityRuntime:
+		return nil
+	case spv2.AuthorityOwner:
+		return nil
+	}
+	c, err := s.cfg.Store.ConversationByID(conversationID)
+	if errors.Is(err, store.ErrConversationNotFound) {
+		if prefix := entryOf(conversationID); prefix != "" && prefix != fromID {
+			return authDenied(op, "无权操作该会话（入口不匹配）")
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entry := strings.TrimSpace(c.Entry)
+	if entry == "" {
+		// 无 entry 的会话（旧数据或入口前缀无法解析）：只允许 owner/runtime
+		return authDenied(op, "会话归属不可核对，拒绝操作")
+	}
+	if fromID != entry {
+		return authDenied(op, "无权操作该会话（入口不匹配）")
+	}
+	return nil
+}
+
+// authorizeConversationAccess 是会话读 / 管理接口的统一归属判定（口径见本节注释）。
+// 授权发生在任何读写之前：越权请求不产生行、不改状态。
+func (s *Server) authorizeConversationAccess(ctx context.Context, conversationID, op string, c caller) error {
+	if c.anonymous() {
+		return authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	switch c.from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return nil
+	}
+	w, ok, err := s.callerWorkRow(ctx, c)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if err := authorizeWork(w, c.from); err != nil {
+			return authDenied(op, "无权操作该会话（调用方不属于该 work）")
+		}
+		return s.checkConversationMatchesWork(ctx, conversationID, w, op)
+	}
+	return s.authorizeConversationEntry(ctx, conversationID, op, c.from)
+}
+
+// authorizeHistory 判定调用方可否读取指定会话的历史：先过会话归属，再核对任务过滤条件——
+// 带已登记 work 的调用方只能读该 work 绑定的任务（payload.task_id 不一致时拒绝）。
+// 门户路径的 task_id 不构成越权：History 查询同时按 conversation_id 过滤，跨会话 id 带不出记录。
+func (s *Server) authorizeHistory(ctx context.Context, conversationID, taskID string, c caller, op string) error {
+	if err := s.authorizeConversationAccess(ctx, conversationID, op, c); err != nil {
+		return err
+	}
+	if taskID == "" {
+		return nil
+	}
+	switch c.from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return nil
+	}
+	w, ok, err := s.callerWorkRow(ctx, c)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	bound, err := s.cfg.Store.TaskIDOfWork(ctx, w.ID)
+	if err != nil || bound == "" || bound != taskID {
+		return authDenied(op, "任务与 work 绑定不匹配")
+	}
+	return nil
+}
+
+// checkConversationMatchesWork 校验会话是否与 work 绑定（通过 task）。
+func (s *Server) checkConversationMatchesWork(ctx context.Context, conversationID string, w spv2.Work, op string) error {
+	taskID, err := s.cfg.Store.TaskIDOfWork(ctx, w.ID)
+	if err != nil {
+		return authDenied(op, "work 无关联任务，拒绝访问会话")
+	}
+	if taskID == "" {
+		return authDenied(op, "work 无关联任务，拒绝访问会话")
+	}
+	task, err := s.cfg.Store.TaskByID(taskID)
+	if err != nil {
+		return authDenied(op, "work 关联任务不存在，拒绝访问会话")
+	}
+	if task.ConversationID != conversationID {
+		return authDenied(op, "会话与 work 绑定不匹配")
+	}
+	return nil
+}
+
+// authorizeTaskAccess 判定调用方可否读 / 管理指定任务，并把任务行交回调用方（避免二次读库）。
+//   - 匿名拒绝；owner/runtime 放行；
+//   - 帧头 work 已登记：身份属于该 work，且 task_id 就是该 work 绑定的任务；
+//   - 门户 trace：按任务所属会话的 entry 归属判定。
+//
+// 任务不存在回 not_found（与 authorizeTargetWork 对 ghost work 的口径一致）。
+func (s *Server) authorizeTaskAccess(ctx context.Context, taskID, op string, c caller) (protocol.Task, error) {
+	if c.anonymous() {
+		return protocol.Task{}, authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	t, err := s.cfg.Store.TaskByID(taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Task{}, spv2.ErrCode(spv2.CodeNotFound, op+": 任务 "+taskID+" 不存在", false, nil)
+	}
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	switch c.from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return t, nil
+	}
+	w, ok, err := s.callerWorkRow(ctx, c)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	if ok {
+		if err := authorizeWork(w, c.from); err != nil {
+			return protocol.Task{}, authDenied(op, "无权操作该任务（调用方不属于该 work）")
+		}
+		bound, err := s.cfg.Store.TaskIDOfWork(ctx, w.ID)
+		if err != nil || bound == "" || bound != taskID {
+			return protocol.Task{}, authDenied(op, "任务与 work 绑定不匹配")
+		}
+		return t, nil
+	}
+	if err := s.authorizeConversationEntry(ctx, t.ConversationID, op, c.from); err != nil {
+		return protocol.Task{}, err
+	}
+	return t, nil
+}
+
+// authorizeMessageAckNack 判定调用方可否 ack/nack 一条 A2A 消息。
+// 取消息所属 work，走 authorizeWork 校验；帧头带 work 时必须与消息的 work 一致
+// （同一 agent 服务多 work 时不能拿甲 work 的帧头处置乙 work 的消息，R-011 同口径）。
+func (s *Server) authorizeMessageAckNack(ctx context.Context, msgID, op string, c caller) error {
+	if c.anonymous() {
+		return authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	msg, err := s.cfg.Store.GetWorkMessage(ctx, msgID)
+	if err != nil {
+		return mapCallError(err)
+	}
+	w, err := s.cfg.Store.GetWork(ctx, msg.WorkID)
+	if err != nil {
+		return mapCallError(err)
+	}
+	switch c.from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return nil
+	}
+	if err := authorizeWork(w, c.from); err != nil {
+		return authDenied(op, "无权操作该消息（调用方不是消息所属 work 的 agent / 入口）")
+	}
+	if cw := strings.TrimSpace(c.work); cw != "" && cw != msg.WorkID {
+		return authDenied(op, "调用方 work 与消息所属 work 不一致")
+	}
+	return nil
+}
+
+// authorizeInternal 判定调用方可否使用内部数据面（staged_* / work_sweep）。
+// 匿名拒绝；owner/runtime 放行；其余必须是名册里的已知服务。
+// 名册为空（独立模式 / 未接设置中心，或单测裸 Server）时没有名册可核对，
+// 只要求非匿名的服务身份——生产部署必须接设置中心，名册闸门随之生效。
+func (s *Server) authorizeInternal(op string, from spv2.Ref) error {
+	if strings.TrimSpace(from.ID) == "" {
+		return authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	switch from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return nil
+	}
+	if from.Kind != "service" && from.Kind != "system" {
+		return authDenied(op, "内部面只对服务调用方开放")
+	}
+	if s.Service == nil {
+		return nil
+	}
+	roster := s.Roster()
+	if len(roster) == 0 {
+		return nil
+	}
+	for _, card := range roster {
+		if card.Name == strings.TrimSpace(from.ID) {
+			return nil
+		}
+	}
+	return authDenied(op, "调用方不是名册中的已知服务")
+}
+
+// authorizeSettingsSchema 判定调用方可否读设置声明（settings_schema）。
+// 匿名拒绝；owner/runtime 放行；其余要求非匿名的服务身份。
+// 不做严格名册闸门：门面自检发生在门面注册进名册之前（src/memory/facade 的 Start），
+// 严格闸门会挡死门面启动；本 method 只回设置声明，不含会话数据。门面退役后可收紧。
+func (s *Server) authorizeSettingsSchema(op string, from spv2.Ref) error {
+	if strings.TrimSpace(from.ID) == "" {
+		return authDenied(op, "调用方身份为空，拒绝操作")
+	}
+	switch from.Authority {
+	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
+		return nil
+	}
+	if from.Kind != "service" && from.Kind != "system" {
+		return authDenied(op, "settings_schema 只对服务调用方开放")
+	}
+	return nil
 }
 
 // authorizeCallOp 判定调用方可否控制 / 查询目标 call（S-001 §9；R-011 §2.2）。

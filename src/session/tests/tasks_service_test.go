@@ -163,8 +163,10 @@ func TestTaskActionsValidateInput(t *testing.T) {
 		{"finish_without_id", "task_finish", protocol.TaskFinishPayload{}, "task_id 必填"},
 		{"resume_without_id", "task_resume", sessionpayloads.TaskResumePayload{}, "task_id 必填"},
 		{"rename_without_id", "task_rename", protocol.TaskRenamePayload{}, "task_id 必填"},
-		{"resume_unknown", "task_resume", sessionpayloads.TaskResumePayload{TaskID: "no-such-task"}, "任务不存在"},
-		{"finish_unknown", "task_finish", protocol.TaskFinishPayload{TaskID: "no-such-task"}, "完结任务失败"},
+		// 归属校验先于状态操作：未知 task 现在在鉴权层显式 not_found（不再走到 FinishTask 的
+		// SQL 错误），错误文案仍指明「不存在」——断言口径等价，不放宽。
+		{"resume_unknown", "task_resume", sessionpayloads.TaskResumePayload{TaskID: "no-such-task"}, "不存在"},
+		{"finish_unknown", "task_finish", protocol.TaskFinishPayload{TaskID: "no-such-task"}, "不存在"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -40,7 +40,7 @@ func TestArchivedOnlyLeavesTheDefaultList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.ListConversations(10, false)
+	got, err := s.ListConversations(10, false, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestArchivedOnlyLeavesTheDefaultList(t *testing.T) {
 		t.Errorf("默认列表 = %v，想要只含 c1（归档的 c2 不许冒回来）", ids)
 	}
 
-	all, err := s.ListConversations(10, true)
+	all, err := s.ListConversations(10, true, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestArchivedOnlyLeavesTheDefaultList(t *testing.T) {
 	if c.Status != ConversationArchived {
 		t.Errorf("c2 状态 = %q，写入后仍是 %q 才对", c.Status, ConversationArchived)
 	}
-	if got, err = s.ListConversations(10, false); err != nil {
+	if got, err = s.ListConversations(10, false, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if hasID(listIDs(got), "c2") {
@@ -78,7 +78,7 @@ func TestArchivedOnlyLeavesTheDefaultList(t *testing.T) {
 	if _, err := s.SetConversationStatus("c2", false); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = s.ListConversations(10, false); err != nil {
+	if got, err = s.ListConversations(10, false, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !hasID(listIDs(got), "c2") {

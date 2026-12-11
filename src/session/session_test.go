@@ -90,8 +90,9 @@ func TestStoreThenHistory(t *testing.T) {
 		t.Fatal("work_open 应返回 task_id")
 	}
 	// 故意不传 task_id：work_open 已把 work 挂到任务，store 应从 works.task 派生。
+	// Boss 显式给 portal：会话 entry 归属 portal，下面 history 以 portal 身份读（入口隔离）。
 	if _, err := call(t, c, spv2.ServiceRef("reasoner"), "w-store", "store", protocol.StorePayload{
-		ConversationID: "c-1", Work: "w-store", ClientItemID: "reasoner:t1",
+		ConversationID: "c-1", Work: "w-store", ClientItemID: "reasoner:t1", Boss: "portal",
 		Role: "user", Content: "把这一步记下来",
 	}); err != nil {
 		t.Fatalf("store 失败: %v", err)
