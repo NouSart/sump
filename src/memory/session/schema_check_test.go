@@ -59,8 +59,8 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		{name: "history", payload: protocol.HistoryPayload{}, result: protocol.HistoryResult{}},
 		{name: "conversation_list", payload: protocol.ConversationListPayload{}, result: protocol.ConversationListResult{}},
 		{name: "conversation_rename", payload: protocol.ConversationRenamePayload{}, result: protocol.ConversationResult{}},
-		{name: "conversation_open", payload: protocol.ConversationOpenPayload{}, result: protocol.ConversationResult{}, outputExemptReason: "生产 Schema 漏了 conversation 属性（缺陷，见 verify 报告）"},
-		{name: "conversation_archive", payload: protocol.ConversationArchivePayload{}, result: protocol.ConversationResult{}, outputExemptReason: "生产 Schema 漏了 conversation 属性（缺陷，见 verify 报告）"},
+		{name: "conversation_open", payload: protocol.ConversationOpenPayload{}, result: protocol.ConversationResult{}},
+		{name: "conversation_archive", payload: protocol.ConversationArchivePayload{}, result: protocol.ConversationResult{}},
 		{name: "task_current", payload: protocol.TaskCurrentPayload{}, result: protocol.TaskResult{}},
 		{name: "task_open", payload: protocol.TaskOpenPayload{}, result: protocol.TaskResult{}},
 		{name: "task_finish", payload: protocol.TaskFinishPayload{}, result: protocol.TaskResult{}},
@@ -73,7 +73,7 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		{name: "call_open", payload: protocol.CallOpenPayload{}, result: protocol.CallOpenResult{}},
 		{name: "call_control", payload: protocol.CallControlPayload{}, result: protocol.CallControlResult{}},
 		{name: "call_status", payload: protocol.CallStatusPayload{}, result: protocol.CallStatusResult{}},
-		{name: "resident_list", payload: nil, inputExemptReason: "handler 解码的是本地 residentListRequest（work 字段），不是 protocol.ResidentListPayload", result: protocol.ResidentListResult{}},
+		{name: "resident_list", payload: residentListRequest{}, result: protocol.ResidentListResult{}},
 	}
 
 	for _, tc := range tests {

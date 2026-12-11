@@ -96,7 +96,9 @@ func (s *Server) registerNative() {
 			"title": stringSchema(),
 			"entry": stringSchema(),
 		}, "id"), "{id, title?, entry?}（幂等建会话；不暴露给模型）"),
-		Output: withDesc(objectSchema(nil), "{conversation}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"conversation": map[string]any{"type": "object"},
+		}, "conversation"), "{conversation}"),
 	}, s.nativeConversationOpen)
 	s.HandleNative(spv2.Method{
 		Name:        "conversation_archive",
@@ -105,7 +107,9 @@ func (s *Server) registerNative() {
 			"id":       stringSchema(),
 			"archived": booleanSchema(),
 		}, "id"), "{id, archived}（归档 = 不进默认列表，不拦写入；不暴露给模型）"),
-		Output: withDesc(objectSchema(nil), "{conversation}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"conversation": map[string]any{"type": "object"},
+		}, "conversation"), "{conversation}"),
 	}, s.nativeConversationArchive)
 	s.HandleNative(spv2.Method{
 		Name:        "task_current",
