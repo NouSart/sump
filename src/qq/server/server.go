@@ -35,7 +35,7 @@ type Config struct {
 	Reasoner          string        // 任务跳转目标（reasoner 服务名，默认 reasoner）
 	Images            string        // 图片服务名（默认 images）
 	Files             string        // 文件服务名（默认 files）
-	Memory            string        // 记忆服务名（默认 memory）：群消息"只记录不推理"时直接写进去
+	Session           string        // 会话服务名（默认 session）：群消息"只记录不推理"时直接写进去
 	GroupMode         string        // 群聊策略 observe / mention / judge（默认 judge）
 	SecretFile        string        // 秘密项（napcat.token）的本地持久化路径（空 = data/<名>-secret.json；"-" = 不落盘）
 }
@@ -43,7 +43,7 @@ type Config struct {
 // 群聊三档策略。默认 judge：群消息全部进上下文，说不说由模型按主人设置判断——
 // 这正是"智能体知道自己在哪个群、谁在说话"的意义所在，入口不替它做决定。
 const (
-	GroupObserve = "observe" // 只记录不推理：群消息进记忆，不开推理轮次（省 token）
+	GroupObserve = "observe" // 只记录不推理：群消息进会话记录，不开推理轮次（省 token）
 	GroupMention = "mention" // 没点到我就只记录
 	GroupJudge   = "judge"   // 每条都进推理，回答与否由模型判断
 )
@@ -63,7 +63,7 @@ type Server struct {
 	reasoner    string     // 当前任务跳转目标（reasoner 服务名）
 	images      string     // 当前图片服务名
 	files       string     // 当前文件服务名
-	memory      string     // 当前记忆服务名（群消息只记录时直连它）
+	session     string     // 当前会话服务名（群消息只记录时直连它）
 	groupMode   string     // 当前群聊策略
 
 	locksMu sync.Mutex
@@ -91,8 +91,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.Files == "" {
 		cfg.Files = "files"
 	}
-	if cfg.Memory == "" {
-		cfg.Memory = "memory"
+	if cfg.Session == "" {
+		cfg.Session = "session"
 	}
 	if cfg.GroupMode == "" {
 		cfg.GroupMode = GroupJudge
@@ -105,7 +105,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		reasoner:    cfg.Reasoner,
 		images:      cfg.Images,
 		files:       cfg.Files,
-		memory:      cfg.Memory,
+		session:     cfg.Session,
 		groupMode:   cfg.GroupMode,
 		locks:       map[string]*sync.Mutex{},
 		groups:      map[int64]groupMeta{},
@@ -177,13 +177,13 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}, service.Label("文件服务名"),
 		service.Hint("QQ 里发的文件存到哪个服务"),
 		service.As("service"))
-	s.HandleSetting("memory", cfg.Memory, func(v string) error {
+	s.HandleSetting("session", cfg.Session, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return errors.New("不接受空服务名")
 		}
-		s.setMemory(v)
+		s.setSession(v)
 		return nil
-	}, service.Label("记忆服务名"),
+	}, service.Label("会话服务名"),
 		service.Hint("群消息「只记录不推理」时直接写进哪个服务"),
 		service.As("service"))
 	s.HandleSetting("group.mode", cfg.GroupMode, func(v string) error {
@@ -307,17 +307,17 @@ func (s *Server) setFiles(v string) {
 	s.setMu.Unlock()
 }
 
-// memoryName 返回当前记忆服务名（群消息只记录时写进去的那个）。
-func (s *Server) memoryName() string {
+// sessionName 返回当前会话服务名（群消息只记录时写进去的那个）。
+func (s *Server) sessionName() string {
 	s.setMu.Lock()
 	defer s.setMu.Unlock()
-	return s.memory
+	return s.session
 }
 
-// setMemory 更新记忆服务名。
-func (s *Server) setMemory(v string) {
+// setSession 更新会话服务名。
+func (s *Server) setSession(v string) {
 	s.setMu.Lock()
-	s.memory = v
+	s.session = v
 	s.setMu.Unlock()
 }
 
@@ -368,18 +368,18 @@ func (s *Server) nativeDeliver(ctx context.Context, call *spv2.Call) error {
 }
 
 // authorizeDeliver 按 spec §6.5 校验交付来源：只有 work.agent+runtime 或 work.owner+owner。
-// 校验以 memory 的 work 行为准（qq 是 work.entry，允许读自己那条 work）；查不到就 fail-closed。
+// 校验以 session 的 work 行为准（qq 是 work.entry，允许读自己那条 work）；查不到就 fail-closed。
 func (s *Server) authorizeDeliver(ctx context.Context, call *spv2.Call) error {
 	workID := call.Frame.Work
 	if workID == "" {
 		return &authzError{msg: "deliver 必须带 work（无法定位归属）"}
 	}
 	s.setMu.Lock()
-	mem := s.memory
+	sess := s.session
 	s.setMu.Unlock()
-	data, err := s.Call(ctx, mem, "work_get", map[string]any{"work": workID}, workID)
+	data, err := s.Call(ctx, sess, "work_get", map[string]any{"work": workID}, workID)
 	if err != nil {
-		return &authzError{msg: fmt.Sprintf("deliver 归属校验失败（memory %s 不可用）: %v", mem, err)}
+		return &authzError{msg: fmt.Sprintf("deliver 归属校验失败（session %s 不可用）: %v", sess, err)}
 	}
 	var out struct {
 		Work spv2.Work `msgpack:"work"`
@@ -644,7 +644,7 @@ func (s *Server) callReasoner(action string, payload any) error {
 }
 
 // titleLater 给会话起一个人话标题（门户侧栏显示的就是它）：每个会话只试一次，
-// 并且**不挡消息本身的路**——起名是锦上添花，记忆服务抖动时也不能让聊天卡住。
+// 并且**不挡消息本身的路**——起名是锦上添花，会话服务抖动时也不能让聊天卡住。
 func (s *Server) titleLater(cid, title string) {
 	if title == "" {
 		return
@@ -659,11 +659,11 @@ func (s *Server) titleLater(cid, title string) {
 	go s.titleConversation(cid, title)
 }
 
-// titleConversation 调 memory 的 conversation_open 把标题交上去（只在标题为空时生效）。
+// titleConversation 调 session 的 conversation_open 把标题交上去（只在标题为空时生效）。
 func (s *Server) titleConversation(cid, title string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, err := s.Call(ctx, s.memoryName(), "conversation_open", protocol.ConversationOpenPayload{
+	_, err := s.Call(ctx, s.sessionName(), "conversation_open", protocol.ConversationOpenPayload{
 		ID:    cid,
 		Title: title,
 	}, protocol.NewID())
@@ -733,7 +733,7 @@ func (s *Server) groupInfo(groupID int64) groupMeta {
 // 这样消息的归属（store v2 的 work）不会随进程重启或消息条数变化。
 func quietWork(cid string) string { return "qq-quiet:" + cid }
 
-// storeQuietly 把一条"只记录不推理"的消息写进记忆：上下文里留痕，但不烧推理轮次。
+// storeQuietly 把一条"只记录不推理"的消息写进会话记录：上下文里留痕，但不烧推理轮次。
 //
 // 正文带上与推理侧同样的来源标注（Sender.Label 是协议里的唯一实现），
 // 这样以后模型召回这段历史时知道这句话是谁在群里说的；
@@ -757,7 +757,7 @@ func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, 
 	work := quietWork(cid)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := s.Call(ctx, s.memoryName(), "work_open", protocol.WorkOpenPayload{
+	if _, err := s.Call(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
 		Work:           work,
 		ConversationID: cid,
 		TaskName:       taskName,
@@ -766,7 +766,7 @@ func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, 
 		s.quietStoreFailed(cid, "work_open", err)
 		return
 	}
-	_, err := s.Call(ctx, s.memoryName(), "store", protocol.StorePayload{
+	_, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid,
 		Work:           work,
 		ClientItemID:   s.cfg.Name + ":" + protocol.NewID(),
@@ -793,7 +793,7 @@ func (s *Server) quietStoreFailed(cid, step string, err error) {
 
 // taskNameOf 从消息正文里取一个任务名；正文为空（只发了图 / 文件）时按附件类型兜底——
 // 否则任务名会退化成来源标注那一行。名字的截断规则只有一份（protocol.ClampTaskName），
-// 这样 qq 直接落库与 reasoner 代写记忆得到的是同一个名字。
+// 这样 qq 直接落库与 reasoner 代写会话记录得到的是同一个名字。
 func taskNameOf(text string, images, files []string) string {
 	if name := protocol.ClampTaskName(strings.SplitN(text, "\n", 2)[0]); name != "" {
 		return name

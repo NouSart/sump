@@ -22,7 +22,7 @@ func main() {
 	reasoner := flag.String("reasoner", "reasoner", "任务跳转目标（reasoner 服务名）")
 	images := flag.String("images", "images", "图片服务名")
 	files := flag.String("files", "files", "文件服务名（设置中心 files 可热改）")
-	memory := flag.String("memory", "memory", "记忆服务名（群消息只记录时直连它）")
+	session := flag.String("session", "session", "会话服务名（群消息只记录时直连它）")
 	groupMode := flag.String("group-mode", "judge", "群聊策略：observe（只记录）/ mention（仅@）/ judge（每条都进上下文，由模型判断说不说）")
 	secretFile := flag.String("secret-file", "", "秘密文件路径（空 = data/<服务名>-secret.json；\"-\" = 不落盘）")
 	flag.Parse()
@@ -39,7 +39,7 @@ func main() {
 		Reasoner:    *reasoner,
 		Images:      *images,
 		Files:       *files,
-		Memory:      *memory,
+		Session:     *session,
 		GroupMode:   *groupMode,
 		SecretFile:  *secretFile,
 	}, logger)

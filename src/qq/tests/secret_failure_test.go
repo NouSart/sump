@@ -17,8 +17,8 @@ func TestFailedTokenSavePreservesConnection(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	reasoner := startStubReasoner(t, sc)
-	// deliver 归属校验要读 memory work 行。
-	startStubMemory(t, sc)
+	// deliver 归属校验要读 session work 行。
+	startStubSession(t, sc)
 	path := filepath.Join(t.TempDir(), "secret.json")
 	s := server.New(server.Config{
 		Name: "qq", Listen: "127.0.0.1:0", Center: sc.URL(),
@@ -31,7 +31,7 @@ func TestFailedTokenSavePreservesConnection(t *testing.T) {
 	t.Cleanup(s.Shutdown)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, _, err := s.Resolve("memory"); err == nil {
+		if _, _, err := s.Resolve("session"); err == nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

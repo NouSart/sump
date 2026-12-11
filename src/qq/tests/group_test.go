@@ -1,7 +1,7 @@
 package tests
 
 // 群聊接入：来源标注（谁、哪个群、多少人看得见、有没有@我）、三档策略，
-// 以及"只记录不推理"时写进记忆的那一条。
+// 以及"只记录不推理"时写进会话记录的那一条。
 //
 // 这组是"智能体得知道谁在说话"的接缝测试——标注字段错一个，模型就会把群里陌生人的话
 // 当成主人的指令，或者把该保密的回复发进群。
@@ -19,36 +19,36 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// ---------- stub memory ----------
+// ---------- stub session ----------
 
-type memoryStore struct {
+type sessionStore struct {
 	Payload   protocol.StorePayload
 	Meta      map[string]any // 解析后的 meta（qq 只在"只记录"模式下带）
 	FrameWork string         // 帧头 work（store 的归属，必须与载荷 work 相同）
 }
 
-type memoryWorkOpen struct {
+type sessionWorkOpen struct {
 	Payload   protocol.WorkOpenPayload
-	FrameWork string // 帧头 work（必须与载荷 work 相同，否则真 memory 会拒）
+	FrameWork string // 帧头 work（必须与载荷 work 相同，否则真 session 会拒）
 }
 
-type stubMemory struct {
+type stubSession struct {
 	srv          *spv2.Server
 	http         *httptest.Server
 	mu           sync.Mutex
-	stores       []memoryStore
-	workOpens    []memoryWorkOpen
+	stores       []sessionStore
+	workOpens    []sessionWorkOpen
 	opens        []protocol.ConversationOpenPayload
 	failWorkOpen bool          // 让 work_open 回错（验证"登记失败就不发 store"）
 	failOpen     bool          // 让 conversation_open 回错（验证起名失败的处理）
 	openDelay    time.Duration // 让 conversation_open 慢一点（验证起名不挡消息的路）
 }
 
-func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
+func startStubSession(t *testing.T, center *stubCenter) *stubSession {
 	t.Helper()
-	sm := &stubMemory{}
+	sm := &stubSession{}
 	srv, err := spv2.NewServer(spv2.Card{
-		Protocol: spv2.ProtocolVersion, Name: "memory", Actor: spv2.ServiceRef("memory"),
+		Protocol: spv2.ProtocolVersion, Name: "session", Actor: spv2.ServiceRef("session"),
 		Version: "stub/1", Methods: []spv2.Method{
 			{Name: "store", Shape: spv2.ShapeCall},
 			{Name: "work_open", Shape: spv2.ShapeCall},
@@ -67,11 +67,11 @@ func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
 		sm.mu.Lock()
-		sm.workOpens = append(sm.workOpens, memoryWorkOpen{Payload: p, FrameWork: call.Frame.Work})
+		sm.workOpens = append(sm.workOpens, sessionWorkOpen{Payload: p, FrameWork: call.Frame.Work})
 		fail := sm.failWorkOpen
 		sm.mu.Unlock()
 		if fail {
-			return call.ReplyError(spv2.CodeInternal, "记忆库写不进去", false, nil)
+			return call.ReplyError(spv2.CodeInternal, "会话库写不进去", false, nil)
 		}
 		return call.Reply(protocol.WorkOpenResult{TaskID: "t-stub"})
 	})
@@ -80,7 +80,7 @@ func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
 		if err := call.Frame.DecodeBody(&p); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
-		rec := memoryStore{Payload: p, FrameWork: call.Frame.Work}
+		rec := sessionStore{Payload: p, FrameWork: call.Frame.Work}
 		if p.Meta != "" {
 			_ = json.Unmarshal([]byte(p.Meta), &rec.Meta)
 		}
@@ -110,34 +110,34 @@ func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
 			time.Sleep(delay)
 		}
 		if fail {
-			return call.ReplyError(spv2.CodeInternal, "记忆写不进去", false, nil)
+			return call.ReplyError(spv2.CodeInternal, "会话写不进去", false, nil)
 		}
 		return call.Reply(map[string]any{"ok": true})
 	})
 	sm.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sm.http.Close)
-	registerService(t, center, "memory", sm.URL())
+	registerService(t, center, "session", sm.URL())
 	return sm
 }
 
-func (sm *stubMemory) URL() string {
+func (sm *stubSession) URL() string {
 	return "ws" + strings.TrimPrefix(sm.http.URL, "http") + "/spv2"
 }
 
-func (sm *stubMemory) storesLen() int {
+func (sm *stubSession) storesLen() int {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	return len(sm.stores)
 }
 
-func (sm *stubMemory) workOpensLen() int {
+func (sm *stubSession) workOpensLen() int {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	return len(sm.workOpens)
 }
 
-// waitWorkOpen 等 memory.work_open（qq 的只记录路径先登记 work）。
-func (sm *stubMemory) waitWorkOpen(t *testing.T, timeout time.Duration) memoryWorkOpen {
+// waitWorkOpen 等 session.work_open（qq 的只记录路径先登记 work）。
+func (sm *stubSession) waitWorkOpen(t *testing.T, timeout time.Duration) sessionWorkOpen {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -150,18 +150,18 @@ func (sm *stubMemory) waitWorkOpen(t *testing.T, timeout time.Duration) memoryWo
 		sm.mu.Unlock()
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("等待 memory.work_open 超时")
-	return memoryWorkOpen{}
+	t.Fatal("等待 session.work_open 超时")
+	return sessionWorkOpen{}
 }
 
-func (sm *stubMemory) opensLen() int {
+func (sm *stubSession) opensLen() int {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	return len(sm.opens)
 }
 
-// waitOpen 等 memory.conversation_open（qq 起会话标题时发）。
-func (sm *stubMemory) waitOpen(t *testing.T, timeout time.Duration) protocol.ConversationOpenPayload {
+// waitOpen 等 session.conversation_open（qq 起会话标题时发）。
+func (sm *stubSession) waitOpen(t *testing.T, timeout time.Duration) protocol.ConversationOpenPayload {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -174,11 +174,11 @@ func (sm *stubMemory) waitOpen(t *testing.T, timeout time.Duration) protocol.Con
 		sm.mu.Unlock()
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("等待 memory.conversation_open 超时")
+	t.Fatal("等待 session.conversation_open 超时")
 	return protocol.ConversationOpenPayload{}
 }
 
-func (sm *stubMemory) waitStore(t *testing.T, timeout time.Duration) memoryStore {
+func (sm *stubSession) waitStore(t *testing.T, timeout time.Duration) sessionStore {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -191,8 +191,8 @@ func (sm *stubMemory) waitStore(t *testing.T, timeout time.Duration) memoryStore
 		sm.mu.Unlock()
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("等待 memory.store 超时")
-	return memoryStore{}
+	t.Fatal("等待 session.store 超时")
+	return sessionStore{}
 }
 
 // ---------- 群消息事件 ----------
@@ -268,7 +268,7 @@ func TestGroupMessageCarriesSender(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	startStubMemory(t, sc)
+	startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -303,7 +303,7 @@ func TestGroupOwnerMarked(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	_ = startStubMemory(t, sc)
+	_ = startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -320,12 +320,12 @@ func TestGroupOwnerMarked(t *testing.T) {
 	}
 }
 
-// TestGroupObserveOnlyRecords 观察档：群消息只进上下文（记忆），不开推理轮次。
+// TestGroupObserveOnlyRecords 观察档：群消息只进上下文（会话记录），不开推理轮次。
 func TestGroupObserveOnlyRecords(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -368,7 +368,7 @@ func TestGroupMentionOnlyReasonsWhenMentioned(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -411,7 +411,7 @@ func TestGroupDeliverSendsToGroup(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	_ = startStubMemory(t, sc)
+	_ = startStubSession(t, sc)
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -436,7 +436,7 @@ func TestGroupQuietImageOnlyMessage(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	startStubImages(t, sc)
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
@@ -466,7 +466,7 @@ func TestGroupInfoIsCached(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	startStubMemory(t, sc)
+	startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -490,7 +490,7 @@ func TestGroupInfoFailureIsCachedNotRetriedPerMessage(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	startStubMemory(t, sc)
+	startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -527,7 +527,7 @@ func TestGroupIgnoresOwnMessages(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 

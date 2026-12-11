@@ -87,7 +87,7 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	return nil
 }
 
-// hasService 判断某个替身是否已注册（startQQ 用它避免重复启动 memory 替身）。
+// hasService 判断某个替身是否已注册（startQQ 用它避免重复启动 session 替身）。
 func (sc *stubCenter) hasService(name string) bool {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
@@ -563,9 +563,9 @@ func startQQ(t *testing.T, sc *stubCenter, nc *stubNapCat, owner string) *server
 // startQQWithLog 同 startQQ，但把日志写到指定 writer（断言"失败有信号"时用）。
 func startQQWithLog(t *testing.T, sc *stubCenter, nc *stubNapCat, owner string, out io.Writer) *server.Server {
 	t.Helper()
-	// deliver 归属校验要读 memory 的 work 行；测试没自建 memory 时补一个最小替身。
-	if !sc.hasService("memory") {
-		startStubMemory(t, sc)
+	// deliver 归属校验要读 session 的 work 行；测试没自建 session 时补一个最小替身。
+	if !sc.hasService("session") {
+		startStubSession(t, sc)
 	}
 	logger := log.New(out, "[qq-test] ", log.LstdFlags)
 	srv := server.New(server.Config{
@@ -585,10 +585,10 @@ func startQQWithLog(t *testing.T, sc *stubCenter, nc *stubNapCat, owner string, 
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Shutdown)
-	// deliver 归属校验要解析 memory；等名册广播到 qq 再让用例继续（避免瞬时未知目标服务）。
+	// deliver 归属校验要解析 session；等名册广播到 qq 再让用例继续（避免瞬时未知目标服务）。
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, _, err := srv.Resolve("memory"); err == nil {
+		if _, _, err := srv.Resolve("session"); err == nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

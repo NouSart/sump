@@ -1,7 +1,7 @@
 package tests
 
 // 会话标题：门户侧栏里 "qq:group:67890" 这种号码本身没法看，qq 要在第一次见到会话时
-// 用 memory 的 conversation_open 起一个人话标题（"QQ 群「测试群」" / "QQ 私聊 · 张三"）。
+// 用 session 的 conversation_open 起一个人话标题（"QQ 群「测试群」" / "QQ 私聊 · 张三"）。
 //
 // 这里盯三件事：标题拼得对、不知道名字时不编名字、每个会话只试一次（不为锦上添花
 // 每条消息都多打一次跨服务调用）。
@@ -16,7 +16,7 @@ func TestGroupConversationTitled(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	_ = startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -36,7 +36,7 @@ func TestPrivateConversationTitled(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	_ = startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -59,7 +59,7 @@ func TestPrivateConversationTitledWithIDFallback(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	_ = startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -77,7 +77,7 @@ func TestGroupConversationNotTitledWithoutName(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -95,12 +95,12 @@ func TestGroupConversationNotTitledWithoutName(t *testing.T) {
 }
 
 // TestConversationTitleFailureNotRetried 起名失败也不重试：起名是锦上添花，
-// 记忆服务抖动时不该让每条群消息都先等一次跨服务调用（群消息热路径）。
+// 会话服务抖动时不该让每条群消息都先等一次跨服务调用（群消息热路径）。
 func TestConversationTitleFailureNotRetried(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -124,13 +124,13 @@ func TestConversationTitleFailureNotRetried(t *testing.T) {
 	}
 }
 
-// TestConversationTitleDoesNotBlockMessage 起名慢（记忆服务抖）不能拖住消息本身：
+// TestConversationTitleDoesNotBlockMessage 起名慢（会话服务抖）不能拖住消息本身：
 // 标题是给人看的锦上添花，聊天该先走。
 func TestConversationTitleDoesNotBlockMessage(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
@@ -151,7 +151,7 @@ func TestConversationTitledOnce(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	_ = startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	_ = startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
