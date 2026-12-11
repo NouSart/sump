@@ -155,6 +155,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		tracked:          map[string]trackedJob{},
 		cancelWait:       cancelSettleTimeout,
 	}
+	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
+	// run 的 Schema，见 tests/derived_provides_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
 		Title:             "终端",
@@ -163,16 +166,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		ActionTimeout:     15 * time.Second, // 受理/校验是短动作（执行不在请求路径上，不占这里的超时）
 		Description:       "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
-		Provides: []protocol.Provide{
-			{
-				Action:      "run",
-				Tool:        true,
-				LongRunning: true,
-				Input:       "{command: 要执行的命令行（交给服务的 shell 解释）; work_dir?: 工作目录（须在服务根目录内，可省略）}",
-				Output:      "受理回执 {item_id, phase}；执行结果稍后由 report_result 补报送达（可能在你收尾之后才到）。并行还是串行由你决定：一次派发几条就并行几条，要串行就等上一条的结果再发",
-			},
-		},
-		Logger: logger,
+		Logger:            logger,
 	})
 	// owner 侧控制面（R-029）：owner_status 能给出受理句柄的执行维；cancel 有真实
 	// 终止路径（见 job_control.go）；pause / resume 回 not_supported（见 owner_control.go）。
@@ -272,11 +266,13 @@ func New(cfg Config, logger *log.Logger) *Server {
 
 	// 原生 SPv2.1 method：同一业务实体（s.run），body 直接是 ShellRunPayload，
 	// 元数据取自帧（work = 链路 id，from.id = 调用方/结果归属）。
+	// 这是 method 的唯一声明：名册的 provides 由骨架从这里派生（见 tests/derived_provides_test.go）。
 	s.HandleNative(spv2.Method{
 		Name: "run", Tool: true, LongRunning: true,
 		Description: "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{command: 要执行的命令行（交给服务的 shell 解释）; work_dir?: 工作目录（须在服务根目录内，可省略）}",
 			"properties": map[string]any{
 				"command":  map[string]any{"type": "string", "description": "要执行的命令行（交给服务的 shell 解释）"},
 				"work_dir": map[string]any{"type": "string", "description": "工作目录（须在服务根目录内，可省略）"},
@@ -284,11 +280,13 @@ func New(cfg Config, logger *log.Logger) *Server {
 			"required": []any{"command"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "受理回执 {item_id, phase}；执行结果稍后由 report_result 补报送达（可能在你收尾之后才到）。并行还是串行由你决定：一次派发几条就并行几条，要串行就等上一条的结果再发",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "受理句柄（补报原样带回）"},
 				"phase":   map[string]any{"type": "string", "description": "阶段：queued"},
 			},
+			"required": []any{"item_id", "phase"},
 		},
 	}, s.nativeRun)
 	return s
