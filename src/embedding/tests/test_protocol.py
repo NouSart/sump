@@ -34,9 +34,9 @@ def test_decode_go_register_body() -> None:
     assert p["name"] == "svc-a"
     assert p["addr"] == "ws://127.0.0.1:9999/ws"
     assert p["description"] == "夹具服务"
-    assert p["provides"][0]["action"] == "ping"
-    assert p["provides"][0]["output"] == "pong"
-    assert p["provides"][0]["tool"] is True
+    # 名片与名册删除 provides 后，注册载荷只剩 name / addr / title / description /
+    # methods / settings / heartbeat_ms（夹具已按新载荷重新生成）。
+    assert "provides" not in p
     assert p["settings"][0]["key"] == "demo.setting"
     assert p["settings"][0]["default"] == "5m"
     assert p["heartbeat_ms"] == 15000
@@ -98,7 +98,6 @@ def _fixture_center_link() -> CenterLink:
         center_url="ws://127.0.0.1:9999/spv2",
         self_url="ws://127.0.0.1:9999/ws",
         description="夹具服务",
-        provides=[{"action": "ping", "output": "pong", "tool": True}],
         settings=[{"key": "demo.setting", "default": "5m"}],
         heartbeat_ms=15000,
         log=logging.getLogger("test"),

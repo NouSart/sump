@@ -15,7 +15,7 @@ from websockets.exceptions import InvalidStatus
 
 from sump_embedding import spv2
 from sump_embedding.backends import FakeBackend
-from sump_embedding.service import Config, Service, provides_from_methods
+from sump_embedding.service import Config, Service
 
 TIMEOUT = 15.0
 log = logging.getLogger("embedding-test")
@@ -185,7 +185,11 @@ def test_register_heartbeat_embed_bye() -> None:
             assert reg["addr"] == f"ws://{svc.addr}/spv2"
             assert reg["heartbeat_ms"] == 100
             assert reg["settings"] == []
-            assert reg["provides"][0]["action"] == "embed"
+            # 名片只上报 methods（provides 已从协议删除）：embed 带真实 input/output Schema。
+            methods = {m["name"]: m for m in reg["methods"]}
+            assert "embed" in methods
+            assert methods["embed"]["input"]["properties"]["texts"]["type"] == "array"
+            assert "provides" not in reg
             # 名册（register 回复带回）已到账
             assert "settings-center" in svc.link.roster
             # 心跳按间隔发出
@@ -208,37 +212,30 @@ def test_register_heartbeat_embed_bye() -> None:
     asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
 
 
-def test_provides_derived_from_methods() -> None:
-    """provides 不再手写：由名片里的 methods 派生，迁移前手写清单逐项相同。
+def test_embed_method_keeps_legacy_contract() -> None:
+    """embed 的 method 声明保留迁移前的契约：不是工具 / 长任务 / 批量动作，散文在 Schema 顶层。
 
-    迁移前手写的 provides（acbf325 的 src/embedding/sump_embedding/service.py）作为
-    显式期望；Input/Output 散文已原样迁进 embed Schema 顶层的 description。
+    迁移前手写的能力清单（acbf325 的 src/embedding/sump_embedding/service.py）作为显式期望；
+    provides 字段删除后，散文只住在 Schema 的 description 里。
     """
-    legacy = [
-        {"action": "embed", "input": "{texts:[…], query?}", "output": "{vectors, dim, model}（L2 归一化）"},
-    ]
     svc = Service(Config(), FakeBackend(dim=8), log)
-    methods = svc.native.card["methods"]
-    derived = provides_from_methods(methods)
-    by_action = {p["action"]: p for p in derived}
+    methods = {m["name"]: m for m in svc.native.card["methods"]}
 
-    for want in legacy:
-        got = by_action.get(want["action"])
-        assert got is not None, f"派生 provides 丢了迁移前声明的动作 {want['action']}"
-        assert got["tool"] is False, f"{want['action']}.tool 应与迁移前一致"
-        assert got["long_running"] is False, f"{want['action']}.long_running 应与迁移前一致"
-        assert got["batchable"] is False, f"{want['action']}.batchable 应与迁移前一致"
-        assert got["input"] == want["input"], f"{want['action']}.input 应取 Schema 顶层 description"
-        assert got["output"] == want["output"], f"{want['action']}.output 应取 Schema 顶层 description"
+    embed = methods["embed"]
+    assert embed["tool"] is False, "embed.tool 应与迁移前一致"
+    assert embed.get("long_running", False) is False, "embed.long_running 应与迁移前一致"
+    assert embed.get("batchable", False) is False, "embed.batchable 应与迁移前一致"
+    assert embed["input"]["description"] == "{texts:[…], query?}"
+    assert embed["output"]["description"] == "{vectors, dim, model}（L2 归一化）"
 
-    # 派生覆盖名片里的全部 method（hello / health 也在卡内；都不是工具，也没有旧散文）。
-    assert [p["action"] for p in derived] == [m["name"] for m in methods]
-    assert by_action["hello"]["tool"] is False and by_action["hello"]["input"] == ""
-    assert by_action["health"]["tool"] is False and by_action["health"]["output"] == ""
+    # 名片里的控制面 method（hello / health）不是工具，也没有旧散文。
+    for name in ("hello", "health"):
+        assert methods[name]["tool"] is False
+        assert methods[name]["input"].get("description", "") == ""
 
 
-def test_register_provides_equals_derived_from_registered_methods() -> None:
-    """注册载荷里的 provides 必须等于由同一载荷 methods 派生的结果（单一来源）。"""
+def test_register_methods_are_the_hello_card_methods() -> None:
+    """注册载荷里的 methods 必须与 hello 卡逐条相同（单一来源，不维护第二份）。"""
 
     async def scenario() -> None:
         center = StubCenter()
@@ -247,8 +244,10 @@ def test_register_provides_equals_derived_from_registered_methods() -> None:
         await svc.start()
         try:
             reg = center.registrations[0]
-            assert reg["provides"] == provides_from_methods(reg["methods"])
-            assert {p["action"] for p in reg["provides"]} == {m["name"] for m in reg["methods"]}
+            assert "provides" not in reg
+            hello = svc.native.card["methods"]
+            assert reg["methods"] == hello
+            assert [m["name"] for m in reg["methods"]] == [m["name"] for m in hello]
         finally:
             await svc.stop()
         await center.stop()

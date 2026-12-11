@@ -40,7 +40,6 @@ class CenterLink:
         center_url: str,
         self_url: str,
         description: str,
-        provides: list[dict],
         settings: list[dict],
         heartbeat_ms: int,
         log: logging.Logger,
@@ -50,8 +49,7 @@ class CenterLink:
         self.center_url = center_url
         self.self_url = self_url
         self.description = description
-        self.provides = provides
-        # methods 是完整 method 声明（含 input/output JSON Schema）；
+        # methods 是完整 method 声明（含 input/output JSON Schema），也是名册里唯一的能力清单；
         # 由 NativeEndpoint._build_card() 生成，注册与 hello 卡共用同一份。
         self.methods = methods or []
         self.settings = settings
@@ -132,7 +130,6 @@ class CenterLink:
             "addr": self.self_url,
             "title": "向量",
             "description": self.description,
-            "provides": self.provides,
             "settings": self.settings,
             "heartbeat_ms": self.heartbeat_ms,
         }

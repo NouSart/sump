@@ -202,7 +202,6 @@ def _center_link() -> CenterLink:
         center_url="ws://127.0.0.1:9999/spv2",
         self_url="ws://127.0.0.1:9999/spv2",
         description="夹具服务",
-        provides=[{"action": "ping", "output": "pong", "tool": True}],
         settings=[{"key": "demo.setting", "default": "5m"}],
         heartbeat_ms=15000,
         log=logging.getLogger("test"),
@@ -263,7 +262,7 @@ def test_native_register_heartbeat_and_roster() -> None:
             assert body["heartbeat_ms"] == 100
             assert body["title"] == "向量"
             assert body["settings"] == []
-            assert body["provides"][0]["action"] == "embed"
+            assert "provides" not in body
             # 注册名片带完整 methods（与 hello 卡同源）：embed 有真实 input/output Schema
             methods = {m["name"]: m for m in body["methods"]}
             assert "hello" in methods

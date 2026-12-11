@@ -36,34 +36,6 @@ class Config:
     description: str = "文本 → 向量（本地 ONNX 推理，bge-small-zh-v1.5 量级）：供记忆语义召回使用"
 
 
-def _schema_description(schema: object) -> str:
-    """取 JSON Schema 顶层的 description（散文迁移后的家，没有就留空）。"""
-    if isinstance(schema, dict):
-        desc = schema.get("description")
-        if isinstance(desc, str):
-            return desc
-    return ""
-
-
-def provides_from_methods(methods: list[dict]) -> list[dict]:
-    """由已注册的 method 声明派生名册的 provides（名册迁移期：method 是唯一声明）。
-
-    与 Go 侧 protocol.ProvidesFromMethods 同一口径：action = name；
-    tool / long_running / batchable 取同名标志；input / output 取 Schema 顶层 description。
-    """
-    return [
-        {
-            "action": method.get("name", ""),
-            "input": _schema_description(method.get("input")),
-            "output": _schema_description(method.get("output")),
-            "tool": bool(method.get("tool", False)),
-            "long_running": bool(method.get("long_running", False)),
-            "batchable": bool(method.get("batchable", False)),
-        }
-        for method in methods
-    ]
-
-
 def split_addr(addr: str) -> tuple[str, int]:
     host, _, port = addr.rpartition(":")
     if not host or not port.isdigit():
@@ -144,8 +116,7 @@ class Service:
             center_url=self.cfg.center,
             self_url=f"ws://{self.addr}/spv2",
             description=self.cfg.description,
-            # 过渡期字段：provides 不手写，由名片里的 methods 派生（与 Go 骨架同一口径）。
-            provides=provides_from_methods(self.native.card["methods"]),
+            # 名片只上报 methods：名册里没有第二份能力清单。
             methods=self.native.card["methods"],  # 与 hello 卡同一份声明
             settings=[],  # 零设置项：只声明真正消费的
             heartbeat_ms=self.cfg.heartbeat_ms,

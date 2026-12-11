@@ -1,4 +1,4 @@
-"""Mutation-driven edge cases for the Python embedding service."""
+﻿"""Mutation-driven edge cases for the Python embedding service."""
 
 from __future__ import annotations
 
@@ -51,7 +51,6 @@ def test_roster_skips_non_dict_cards() -> None:
         center_url="ws://127.0.0.1:1/spv2",
         self_url="ws://127.0.0.1:2/spv2",
         description="x",
-        provides=[],
         settings=[],
         heartbeat_ms=1000,
         log=LOG,
@@ -185,7 +184,6 @@ def test_request_spv2_rejects_non_reply_frame() -> None:
         center_url="ws://127.0.0.1:1/spv2",
         self_url="ws://127.0.0.1:2/spv2",
         description="x",
-        provides=[],
         settings=[],
         heartbeat_ms=1000,
         log=LOG,
