@@ -2,7 +2,7 @@
 // 注册 / 心跳 / 断线自愈（重连 + 重注册）/ 名册广播接收 / 跳转调用。
 // 控制面只走 SPv2.1 原生 /spv2：register 是 call，heartbeat 是 event，roster / settings 是事件推送；
 // 与 Go 侧 service/ 骨架同语义（本服务是 TS，等价实现其中这一个子集）。
-import type { Provide, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
+import type { MethodSchema, Provide, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
 import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr } from './spv2.ts';
 import type { SPv2NativeEvent } from './spv2.ts';
 
@@ -14,6 +14,8 @@ export interface CenterOptions {
   selfURL: string;
   description: string;
   provides: Provide[];
+  /** 完整 method 声明（含 input/output JSON Schema）；缺省时注册名片不带 methods。 */
+  methods?: MethodSchema[];
   settings: Setting[];
   heartbeatMS: number;
   log: (msg: string) => void;
@@ -146,7 +148,7 @@ export class CenterLink {
 
   // 注册名片：原生 register call 的 body。
   private registerPayload(): RegisterPayload {
-    return {
+    const payload: RegisterPayload = {
       name: this.opts.name,
       title: this.opts.title,
       addr: this.opts.selfURL,
@@ -155,6 +157,9 @@ export class CenterLink {
       settings: this.opts.settings,
       heartbeat_ms: this.opts.heartbeatMS,
     };
+    // 只增不改：没有 methods 时连键都不出现，老中心/老测试看到的载荷形状不变。
+    if (this.opts.methods !== undefined && this.opts.methods.length > 0) payload.methods = this.opts.methods;
+    return payload;
   }
 
   private async registerNative(session: SPv2Session): Promise<void> {

@@ -9,6 +9,23 @@ export interface Provide {
   tool?: boolean;
 }
 
+/** MethodSchema 是 spv2.Method 的线上形状（名册 methods[] 与 hello 卡共用）。 */
+export interface MethodSchema {
+  name: string;
+  shape?: string;
+  version?: number;
+  tool?: boolean;
+  idempotent?: boolean;
+  idempotency_ttl_ms?: number;
+  streaming?: boolean;
+  long_running?: boolean;
+  batchable?: boolean;
+  timeout_ms?: number;
+  description?: string;
+  input?: Record<string, unknown>;
+  output?: Record<string, unknown>;
+}
+
 export interface Setting {
   key: string;
   default?: string;
@@ -29,6 +46,8 @@ export interface RegisterPayload {
   title?: string;
   description?: string;
   provides?: Provide[];
+  /** 完整 method 声明（含 input/output JSON Schema）；只增不改，老中心忽略。 */
+  methods?: MethodSchema[];
   settings?: Setting[];
   heartbeat_ms?: number;
 }
@@ -39,6 +58,7 @@ export interface ServiceCard {
   title?: string;
   description?: string;
   provides?: Provide[];
+  methods?: MethodSchema[];
   heartbeat_ms?: number;
 }
 

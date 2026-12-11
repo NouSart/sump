@@ -371,6 +371,43 @@ test('门户：注册载荷里带着 deliver（名册里看得见）', async (t)
   assert.ok(actions.includes('deliver'), `注册载荷应含 deliver，实际: ${JSON.stringify(actions)}`);
 });
 
+test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides 的每个动作）', async (t) => {
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const handle = await startWithCenter(centerURL);
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  await waitFor(() => stub.registrations.length > 0, 3000, '注册到达');
+
+  type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
+  const reg = stub.registrations[0] as {
+    provides?: { action: string }[];
+    methods?: { name?: string; input?: Schema; output?: Schema }[];
+  };
+  const methods = reg.methods ?? [];
+  const byName = new Map(methods.map((m) => [m.name ?? '', m]));
+  for (const name of ['deliver', 'progress', 'hello']) {
+    assert.ok(byName.has(name), `methods 缺 ${name}，实际: ${methods.map((m) => m.name).join(',')}`);
+  }
+  for (const action of (reg.provides ?? []).map((p) => p.action)) {
+    assert.ok(byName.has(action), `provides 的 ${action} 没有对应的 method 声明`);
+  }
+  for (const m of methods) {
+    for (const [label, schema] of [
+      ['input', m.input],
+      ['output', m.output],
+    ] as const) {
+      assert.equal(schema?.type, 'object', `${m.name}.${label} 应是 object schema`);
+      assert.ok(Object.keys(schema?.properties ?? {}).length > 0, `${m.name}.${label} 是空占位 schema`);
+      for (const req of schema?.required ?? []) {
+        assert.ok(req in (schema?.properties ?? {}), `${m.name}.${label} 的 required ${req} 不在 properties 中`);
+      }
+    }
+  }
+});
+
 test('门户：注册名片里声明五个只读设置项（参数进面板看得见，但不接受下发）', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();

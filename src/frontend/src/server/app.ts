@@ -15,7 +15,7 @@ import {
   type TerminalUpdate,
   type TrustConfig,
 } from './portal.ts';
-import { attachSPv2Endpoint, parseTimerItems, portalProvides, portalSettings } from './service.ts';
+import { attachSPv2Endpoint, parseTimerItems, portalMethods, portalProvides, portalSettings } from './service.ts';
 import { checkDeliverAuthority, createSPv2WSS, dialSPv2Once, spv2Addr, type Frame } from './spv2.ts';
 
 export const frontendDescription =
@@ -151,6 +151,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     selfURL,
     description: frontendDescription,
     provides: portalProvides,
+    methods: portalMethods,
     settings: portalSettings(cfg),
     heartbeatMS: cfg.heartbeatMS,
     log,
@@ -214,7 +215,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     const work = (res as { work?: { agent?: { kind?: string; id?: string }; owner?: { kind?: string; id?: string } } })?.work;
     return checkDeliverAuthority(work, frame.from);
   };
-  const spv2Wss = createSPv2WSS(cfg.name, log, { onDeliver, onTimers, onApproval, onProgress, onTerminal, authorizeDeliver });
+  const spv2Wss = createSPv2WSS(cfg.name, log, { onDeliver, onTimers, onApproval, onProgress, onTerminal, authorizeDeliver }, portalMethods);
   attachSPv2Endpoint(server, '/spv2', spv2Wss, trust, log);
   link.start();
 

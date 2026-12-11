@@ -2,7 +2,7 @@
 // 线上形状与 src/spv2（Go 参考实现）逐字段对齐：header 是 msgpack map，body 是 bin。
 import { decode, encode } from '@msgpack/msgpack';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
-import { frameBytes, newID } from './protocol.ts';
+import { frameBytes, newID, type MethodSchema } from './protocol.ts';
 import {
   PORTAL_CONVERSATION_ID,
   checkRequestTrust,
@@ -491,7 +491,13 @@ export interface SPv2PortalHandlers {
 
 // createSPv2WSS 生成 /spv2 的端口；upgrade 路由由 service.attachSPv2Endpoint 统一处理，
 // 避免同一 HTTP server 上两个 upgrade 监听互相抢/互相 destroy。
-export function createSPv2WSS(name: string, log: (m: string) => void, handlers: SPv2PortalHandlers): WebSocketServer {
+// methods 是给 hello 卡用的 method 声明（与注册名片同一份，见 app.ts 的 portalMethods）。
+export function createSPv2WSS(
+  name: string,
+  log: (m: string) => void,
+  handlers: SPv2PortalHandlers,
+  methods: MethodSchema[] = [],
+): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   wss.on('connection', (ws: WebSocket) => {
     // spec §5.1：连接后第一帧必须是 hello；未握手前只回错误，不执行业务动作。
@@ -535,7 +541,7 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
             actor: { kind: 'service', id: name },
             version: 'spv2-ts/0.1',
             capabilities: ['msgpack', 'json'],
-            methods: [],
+            methods,
             limits: { max_body: 1 << 20, max_stream: 32 },
             observability: { health: false, metrics: false, format: '' },
           },
