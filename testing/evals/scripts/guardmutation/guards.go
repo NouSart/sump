@@ -759,8 +759,10 @@ var guards = []guard{
 	{
 		name: "归档的会话又冒回默认列表",
 		file: "src/session/store/conversations.go",
-		old:  `	if !includeArchived {`,
-		new:  `	if false && !includeArchived {`,
+		// 锚点带上那一行拼接语句：归属校验新增了 all（owner/runtime）分支后，
+		// 光靠 `if !includeArchived {` 会命中两处；这里守的是**默认列表**（按 entry 过滤）那条。
+		old: "		if !includeArchived {\n			q += ` AND status = 'active'`\n		}",
+		new: "		if false && !includeArchived {\n			q += ` AND status = 'active'`\n		}",
 	},
 
 	// ---------- 复盘归类（src/reasoner/server）----------

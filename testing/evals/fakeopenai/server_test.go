@@ -242,9 +242,9 @@ func TestTailRecordsWhatModelSaw(t *testing.T) {
 // TestToolNamesRecorded：工具暴露面是 harness 的一等公民，必须留痕。
 func TestToolNamesRecorded(t *testing.T) {
 	s := newServer(t, Script{Default: &Step{Name: "d", Reply: Reply{Content: "ok"}}})
-	post(t, s, []map[string]any{user("x")}, []string{"memory__remember", "wait"})
+	post(t, s, []map[string]any{user("x")}, []string{"experience__remember", "wait"})
 	got := s.Records()[0].ToolNames
-	if len(got) != 2 || got[0] != "memory__remember" || got[1] != "wait" {
+	if len(got) != 2 || got[0] != "experience__remember" || got[1] != "wait" {
 		t.Fatalf("工具名单不对: %v", got)
 	}
 }

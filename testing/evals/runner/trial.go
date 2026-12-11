@@ -57,9 +57,9 @@ type Result struct {
 	NegativeControl bool `json:"negative_control,omitempty"`
 	// ExpectFailReason 是负向对照"本该失败"的原因（证据；不参与通过/失败判定）。
 	ExpectFailReason string `json:"expect_fail_reason,omitempty"`
-	// Trajectory 是记忆里这条会话的全部记录（含 reasoning/tool_call/tool_result）——归因的证据。
+	// Trajectory 是会话记录里这条会话的全部记录（含 reasoning/tool_call/tool_result）——归因的证据。
 	Trajectory []HistoryEntry `json:"trajectory,omitempty"`
-	// TrajectoryUnavailable 表示本次 trial 起栈时没有记忆服务，所以没有轨迹可看。
+	// TrajectoryUnavailable 表示本次 trial 起栈时没有会话服务，所以没有轨迹可看。
 	TrajectoryUnavailable bool `json:"trajectory_unavailable,omitempty"`
 }
 
@@ -132,7 +132,7 @@ func RunTask(st *Stack, fake *fakeopenai.Server, task dataset.Task, trial int, c
 	}
 
 	var hist []HistoryEntry
-	if st.HasMemory() {
+	if st.HasSession() {
 		var herr error
 		hist, herr = st.History(convID)
 		if herr != nil {
@@ -140,7 +140,7 @@ func RunTask(st *Stack, fake *fakeopenai.Server, task dataset.Task, trial int, c
 		}
 		res.Trajectory = hist
 	} else {
-		// 依赖缺席：没有记忆服务就没有轨迹。这是被测环境的事实，
+		// 依赖缺席：没有会话服务就没有轨迹。这是被测环境的事实，
 		// 记成"轨迹不可用"，**不能**记成契约违规（否则违规计数会被自己的脚手架污染）。
 		res.TrajectoryUnavailable = true
 	}
@@ -279,9 +279,9 @@ func evaluate(task dataset.Task, res Result, hist []HistoryEntry) []string {
 			if !strings.Contains(string(b), e.FileContains.Text) {
 				failed = append(failed, fmt.Sprintf("文件 %s 不含 %q", e.FileContains.Path, e.FileContains.Text))
 			}
-		case e.MemoryHas != nil:
-			if !memoryHas(hist, e.MemoryHas.Kind, e.MemoryHas.Contains) {
-				failed = append(failed, fmt.Sprintf("记忆里没有 kind=%s 且含 %q 的记录", e.MemoryHas.Kind, e.MemoryHas.Contains))
+		case e.SessionHas != nil:
+			if !sessionHas(hist, e.SessionHas.Kind, e.SessionHas.Contains) {
+				failed = append(failed, fmt.Sprintf("会话记录里没有 kind=%s 且含 %q 的记录", e.SessionHas.Kind, e.SessionHas.Contains))
 			}
 		case e.DeliverContains != "":
 			if !anyContains(res.Answer, e.DeliverContains) {
@@ -326,7 +326,7 @@ func evaluate(task dataset.Task, res Result, hist []HistoryEntry) []string {
 	return failed
 }
 
-func memoryHas(hist []HistoryEntry, kind, contains string) bool {
+func sessionHas(hist []HistoryEntry, kind, contains string) bool {
 	for _, h := range hist {
 		if kind != "" && h.Kind != kind {
 			continue

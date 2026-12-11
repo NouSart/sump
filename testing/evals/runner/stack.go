@@ -245,7 +245,7 @@ type Stack struct {
 	clients []*spv2.Client
 
 	CenterURL   string
-	MemoryURL   string
+	SessionURL  string
 	ReasonerURL string
 	Boss        *bossServer
 
@@ -260,20 +260,20 @@ type StackOptions struct {
 	Bin map[string]string
 	// LLMBase 指向假 OpenAI 服务。
 	LLMBase string
-	// ExtraServices 是除 settings-center / memory / reasoner 之外要起的服务名（如 shell、approval）。
+	// ExtraServices 是除 settings-center / session / experience / reasoner 之外要起的服务名（如 shell、approval）。
 	ExtraServices []string
 	// WorkDir 是 shell/files 的根目录；为空时用 Dir/work。
 	WorkDir string
 	// PolicyPath 是 approval 的策略文件（评测要固定审批策略，否则结果不可比）。
 	PolicyPath string
-	// SkipMemory 故意不启动记忆服务：这是最真实的一种故障（依赖缺席），不该只靠 stub 模拟。
-	SkipMemory bool
+	// SkipSession 故意不启动会话服务：这是最真实的一种故障（依赖缺席），不该只靠 stub 模拟。
+	SkipSession bool
 	// Settings 是启动后要下发到设置中心的键值（用于消融）。
 	Settings map[string]string
 	Logf     func(string, ...any)
 }
 
-// StartStack 起 settings-center + memory + reasoner（+ extras），并注册一个 boss 替身。
+// StartStack 起 settings-center + session + experience + reasoner（+ extras），并注册一个 boss 替身。
 //
 // 端口是跨进程共享资源：FreePort 探测与实际绑定之间有窗口，并行跑多个评测包时
 // 可能被别的测试进程抢走（2026-11-14 全量跑出过一次 TestStackRoundTrip 偶发失败）。
@@ -322,14 +322,9 @@ func startStackOnce(opts StackOptions) (*Stack, error) {
 		return nil, fmt.Errorf("settings-center 未就绪: %w", err)
 	}
 
-	memPort, err := FreePort()
-	if err != nil {
-		s.Close()
-		return nil, err
-	}
-	if opts.SkipMemory {
-		// 故意的"依赖缺席"：不起 memory，reasoner 会在入口就停住。
-		s.logf("按配置不启动 memory（依赖缺席故障）")
+	if opts.SkipSession {
+		// 故意的"依赖缺席"：不起 session，reasoner 会在入口就停住。
+		s.logf("按配置不启动 session（依赖缺席故障）")
 	} else {
 		sessPort, err := FreePort()
 		if err != nil {
@@ -378,41 +373,8 @@ func startStackOnce(opts StackOptions) (*Stack, error) {
 			return nil, fmt.Errorf("experience 未就绪: %w", err)
 		}
 
-		// 等 session 与 experience 注册到名册后起门面
-		obs, err := spv2.Dial(context.Background(), s.CenterURL)
-		if err != nil {
-			s.Close()
-			return nil, fmt.Errorf("连设置中心失败: %w", err)
-		}
-		if err := waitRoster(obs, "session", 30*time.Second); err != nil {
-			obs.Close()
-			s.Close()
-			return nil, fmt.Errorf("session 未注册到名册: %w", err)
-		}
-		if err := waitRoster(obs, "experience", 30*time.Second); err != nil {
-			obs.Close()
-			s.Close()
-			return nil, fmt.Errorf("experience 未注册到名册: %w", err)
-		}
-		obs.Close()
-
-		s.MemoryURL = fmt.Sprintf("ws://127.0.0.1:%d/spv2", memPort)
-		// 过渡期必须传静态对端：门面 Start 先做内部自检（经 Resolve 找 session /
-		// experience）再启动服务端并注册到设置中心，自检时它自己还没进名册，名册是空的，
-		// 所以查不到 session。门面本身将在后续清理阶段删除，届时这段静态对端一并删除。
-		if _, err := s.start("memory",
-			"-name", "memory",
-			"-addr", fmt.Sprintf("127.0.0.1:%d", memPort),
-			"-center", s.CenterURL,
-			"-peers", "session="+sessURL+",experience="+expURL,
-		); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("memory 门面启动失败: %w", err)
-		}
-		if err := waitWS(s.MemoryURL, 30*time.Second); err != nil {
-			s.Close()
-			return nil, fmt.Errorf("memory 门面未就绪: %w", err)
-		}
+		// 会话服务是轨迹断言的读取目标：记下地址，起栈后由 History 直连它（经名册之外的本地点）。
+		s.SessionURL = sessURL
 	}
 
 	boss, err := startBoss()
@@ -474,8 +436,12 @@ func startStackOnce(opts StackOptions) (*Stack, error) {
 			return nil, err
 		}
 	}
-	if !opts.SkipMemory {
-		if err := waitRoster(obs, "memory", 10*time.Second); err != nil {
+	if !opts.SkipSession {
+		if err := waitRoster(obs, "session", 10*time.Second); err != nil {
+			s.Close()
+			return nil, err
+		}
+		if err := waitRoster(obs, "experience", 10*time.Second); err != nil {
 			s.Close()
 			return nil, err
 		}
@@ -541,7 +507,7 @@ func (s *Stack) startWithArgs(name string, args []string) (*proc, error) {
 		return nil, err
 	}
 	cmd := exec.Command(bin, args...)
-	// 子进程的工作目录固定在本次 trial 的临时目录：服务若用了相对默认路径（比如记忆的
+	// 子进程的工作目录固定在本次 trial 的临时目录：服务若用了相对默认路径（比如经验服务的
 	// 共享库 data/experience.db），产物会落在这块可丢弃的地方，而不是仓库模块目录里。
 	cmd.Dir = s.dir
 	cmd.Stdout = f
@@ -675,6 +641,9 @@ type bossServer struct {
 	delivered []string
 }
 
+// evalBossName 是评测入口的服务名：它发起 message，也是本次 trial 会话的 entry（归因身份）。
+const evalBossName = "eval-boss"
+
 // evalBossMethods 是评测入口声明的 method：deliver 收文本、progress 只回执。
 // hello 卡与注册名片共用这一份声明（tools 标志为 false：两者都不暴露给模型）。
 func evalBossMethods() []spv2.Method {
@@ -780,7 +749,7 @@ func registerBoss(centerURL, bossURL string) error {
 	return fmt.Errorf("注册回执里没有 eval-boss: %+v", roster.Services)
 }
 
-// HistoryEntry 是记忆里的一条记录（只取判定需要的最小字段）。
+// HistoryEntry 是会话记录里的一条（只取判定需要的最小字段）。
 type HistoryEntry struct {
 	Seq     int64  `msgpack:"seq" json:"seq"`
 	Role    string `msgpack:"role" json:"role"`
@@ -789,8 +758,8 @@ type HistoryEntry struct {
 	At      string `msgpack:"at" json:"at"`
 }
 
-// historyPayload 是 memory 的 history 入参的最小本地投影。
-// 字段与 msgpack 标签照抄线上载荷：评测夹具不 import 任何业务服务模块（含 memory），
+// historyPayload 是 session 的 history 入参的最小本地投影。
+// 字段与 msgpack 标签照抄线上载荷：评测夹具不 import 任何业务服务模块（含 session / experience），
 // 只按线协议编解码。
 type historyPayload struct {
 	ConversationID string `msgpack:"conversation_id"`
@@ -803,18 +772,22 @@ type historyPayload struct {
 // WorkDir 是 shell/files 的根目录（文件类断言相对它解析）。
 func (s *Stack) WorkDir() string { return s.workDir }
 
-// HasMemory 表示记忆服务在本次 trial 里起着。
+// HasSession 表示会话服务在本次 trial 里起着。
 // 不起时（依赖缺席场景）拿不到轨迹——这是被测环境的事实，不是契约违规。
-func (s *Stack) HasMemory() bool { return s.MemoryURL != "" }
+func (s *Stack) HasSession() bool { return s.SessionURL != "" }
 
 // History 拉取整个会话的记录（含轨迹）。
+//
+// session 的读接口按会话的 entry 归属鉴权：匿名或别的入口身份一律拒绝。
+// 评测里的会话是由 eval-boss 这个入口发起的（reasoner 把 from.id 记成它的 entry），
+// 所以这里用同一个身份读，读到的就是这次 trial 自己的会话。
 func (s *Stack) History(conversationID string) ([]HistoryEntry, error) {
-	c, err := spv2.Dial(context.Background(), s.MemoryURL)
+	c, err := spv2.Dial(context.Background(), s.SessionURL)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("eval"), spv2.ServiceRef("memory"), "history",
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(evalBossName), spv2.ServiceRef("session"), "history",
 		historyPayload{ConversationID: conversationID, AllTasks: true, Limit: 500})
 	if err != nil {
 		return nil, err
@@ -838,7 +811,7 @@ func (s *Stack) Send(conversationID, text string) error {
 		return err
 	}
 	defer c.Close()
-	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("eval-boss"), spv2.ServiceRef("reasoner"), "message",
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(evalBossName), spv2.ServiceRef("reasoner"), "message",
 		map[string]any{"text": text, "conversation": conversationID, "sender": map[string]any{"channel": "private", "owner": true}})
 	if err != nil {
 		return err

@@ -104,10 +104,10 @@ func TestShellPresetPinsPolicy(t *testing.T) {
 	}
 }
 
-// TestNodepPresetSkipsMemory：依赖缺席任务集必须真的不起 memory。
-func TestNodepPresetSkipsMemory(t *testing.T) {
-	if !suitePresets["nodep"].NoMemory {
-		t.Fatal("nodep 任务集应配置为不启动 memory")
+// TestNodepPresetSkipsSession：依赖缺席任务集必须真的不起 session。
+func TestNodepPresetSkipsSession(t *testing.T) {
+	if !suitePresets["nodep"].NoSession {
+		t.Fatal("nodep 任务集应配置为不启动 session")
 	}
 }
 
