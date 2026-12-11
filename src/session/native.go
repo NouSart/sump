@@ -363,7 +363,7 @@ func (s *Server) nativeHistory(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeConversationList(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationList(call.Frame.Body, call.Frame.From)
+	out, err := s.conversationList(call.Frame.Body, callerOf(call))
 	if err != nil {
 		var e *spv2.Error
 		if errors.As(err, &e) {

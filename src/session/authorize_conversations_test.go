@@ -198,7 +198,7 @@ func TestConvAuthzList(t *testing.T) {
 		{ownerConv, []string{"conv-web", "conv-qq", "conv-legacy"}},
 		{runtimeC, []string{"conv-web", "conv-qq", "conv-legacy"}},
 	} {
-		out, err := s.conversationList(body, tc.c.from)
+		out, err := s.conversationList(body, tc.c)
 		if err != nil {
 			t.Fatalf("%s 列表失败: %v", tc.c.from.ID, err)
 		}
@@ -215,7 +215,7 @@ func TestConvAuthzList(t *testing.T) {
 			}
 		}
 	}
-	if _, err := s.conversationList(body, anonConv.from); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if _, err := s.conversationList(body, anonConv); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("匿名 conversation_list 应 permission_denied: %v", err)
 	}
 }

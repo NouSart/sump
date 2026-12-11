@@ -75,17 +75,17 @@ func (s *Server) history(body []byte, c caller) (any, error) {
 // conversationList 列会话（给门户的历史记录页分行）。
 // 不暴露给模型：这是界面导航，不是模型该自己调的决策。
 // owner/runtime 可看全部；普通入口只列本入口（entry == from.ID）的会话。
-func (s *Server) conversationList(body []byte, from spv2.Ref) (any, error) {
+func (s *Server) conversationList(body []byte, c caller) (any, error) {
 	var p payloads.ConversationListPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
-	fromID := strings.TrimSpace(from.ID)
-	if fromID == "" {
+	if c.anonymous() {
 		return nil, authDenied("conversation_list", "调用方身份为空，拒绝操作")
 	}
+	fromID := strings.TrimSpace(c.from.ID)
 	// owner/runtime 看全部。
-	all := from.Authority == spv2.AuthorityOwner || from.Authority == spv2.AuthorityRuntime
+	all := c.from.Authority == spv2.AuthorityOwner || c.from.Authority == spv2.AuthorityRuntime
 	list, err := s.cfg.Store.ListConversations(p.Limit, p.IncludeArchived, all, fromID)
 	if err != nil {
 		return nil, fmt.Errorf("查询会话列表失败: %w", err)
