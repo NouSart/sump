@@ -4,9 +4,12 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -156,6 +159,127 @@ func waitResolve(t *testing.T, svc *service.Service, to string) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// ---------- session（reasoner 的硬依赖）起栈 ----------
+
+// session 起真 session 服务：私有会话库放测试临时目录（文件名保持 memory.db）。
+// memory 门面删除后 reasoner 直接依赖 session（work_open / store / context / 租约），
+// 名册里没有它时链入口会直接失败；所以起完要**等它出现在设置中心的名册里**再继续。
+// 本模块不 import session 的包：只按线协议与本机进程联调（与 testing/tests 同一种写法）。
+func (f *fixture) session(t *testing.T) {
+	t.Helper()
+	bin := buildSessionBinary(t)
+	port := freePort(t)
+	cmd := exec.Command(bin,
+		"-name", "session",
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", f.center,
+		"-db", filepath.Join(t.TempDir(), "memory.db"),
+	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	waitRosterHas(t, f.center, "session", 60*time.Second)
+}
+
+// buildSessionBinary 在仓库根构建 session 二进制（走 go.work），产物放测试临时目录。
+func buildSessionBinary(t *testing.T) string {
+	t.Helper()
+	name := "session"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-o", bin, "github.com/NouSart/sump/session/cmd/session")
+	cmd.Dir = repoRoot(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("构建 session 失败: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// repoRoot 返回仓库根（本模块位于 testing/approval-integration）。
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	abs, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+// freePort 探测一个空闲端口（先占再放，供子进程使用）。
+// 进程内记住已发出的端口：探测后关掉监听器，操作系统可能把同一个端口再发一次，
+// 两个服务抢一个端口时表现为"名册里永远等不到某个服务"。
+var (
+	portMu    sync.Mutex
+	portTaken = map[int]bool{}
+)
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	portMu.Lock()
+	defer portMu.Unlock()
+	for attempt := 0; attempt < 100; attempt++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		if !portTaken[port] {
+			portTaken[port] = true
+			return port
+		}
+	}
+	t.Fatal("连续 100 次都拿到已发过的端口")
+	return 0
+}
+
+// waitRosterHas 轮询设置中心的名册，直到包含指定服务（观察者身份接入，不依赖任何服务内部状态）。
+func waitRosterHas(t *testing.T, centerURL, name string, timeout time.Duration) {
+	t.Helper()
+	c, err := spv2.Dial(context.Background(), centerURL)
+	if err != nil {
+		t.Fatalf("连接设置中心失败: %v", err)
+	}
+	defer c.Close()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if roster, err := fetchRoster(c); err == nil {
+			for _, svc := range roster.Services {
+				if svc.Name == name {
+					return
+				}
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("等待名册出现 %s 超时", name)
+}
+
+// fetchRoster 向设置中心要一次名册。
+func fetchRoster(c *spv2.Client) (protocol.RosterPayload, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("approval-integration-observer"), spv2.ServiceRef("settings-center"), "roster", nil)
+	if err != nil {
+		return protocol.RosterPayload{}, err
+	}
+	resp, err := c.Call(ctx, frame)
+	if err != nil {
+		return protocol.RosterPayload{}, err
+	}
+	var roster protocol.RosterPayload
+	err = protocol.DecodeRaw(resp.Body, &roster)
+	return roster, err
 }
 
 func (f *fixture) req(command string) protocol.CommandApprovalRequest {
@@ -367,6 +491,8 @@ func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
 		return call.Reply(map[string]bool{"ok": true})
 	})
 	f.start(t, boss)
+	// reasoner 要 work_open / store / context，session 必须在它启动前就进名册。
+	f.session(t)
 	fake := &recordingLLM{observed: make(chan string, 64)}
 	r := reasoner.New(reasoner.Config{Name: "reasoner", Listen: "127.0.0.1:0", Center: f.center, LLM: fake}, f.logger)
 	f.start(t, r.Service)
@@ -573,6 +699,8 @@ func TestLLMReviewChain(t *testing.T) {
 	// approval 只有在**自己的名册**里看到门户时才挂起；否则会按“无人裁决”直接 review。
 	waitResolve(t, a.Service, "portal")
 
+	// reasoner 要 work_open / store / context，session 必须在它启动前就进名册。
+	f.session(t)
 	fake := &reviewLLM{observed: make(chan string, 64)}
 	r := reasoner.New(reasoner.Config{Name: "reasoner", Listen: "127.0.0.1:0", Center: f.center, LLM: fake}, f.logger)
 	f.start(t, r.Service)
