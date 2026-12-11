@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
+	sessionpayloads "github.com/NouSart/sump/session/payloads"
 )
 
 // taskResult 解一个单任务回执。
@@ -25,7 +25,7 @@ func taskResult(t *testing.T, rp callResult) sessionpayloads.TaskResult {
 
 func TestTaskActionsLifecycle(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	// 空会话：没有当前任务，返回空 Task 而不是报错。
@@ -151,7 +151,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 
 func TestTaskActionsValidateInput(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	cases := []struct {

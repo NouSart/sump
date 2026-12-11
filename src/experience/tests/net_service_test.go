@@ -9,15 +9,15 @@ package tests
 import (
 	"testing"
 
-	"github.com/NouSart/sump/memory/experience/memnet"
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
+	"github.com/NouSart/sump/experience/memnet"
+	experiencepayloads "github.com/NouSart/sump/experience/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
-// startMemoryWithNet 起一个带经验网的记忆服务（关掉中心化，让假向量的余弦直白可算）。
-func startMemoryWithNet(t *testing.T, centerURL string) *testStack {
+// startExperienceWithNet 起一个带经验网的经验服务（关掉中心化，让假向量的余弦直白可算）。
+func startExperienceWithNet(t *testing.T, centerURL string) *testStack {
 	t.Helper()
-	return startMemory(t, centerURL, 12, func(c *stackConfig) {
+	return startExperience(t, centerURL, 12, func(c *stackConfig) {
 		tune := memnet.DefaultTuning()
 		tune.Center = false // 假向量是二维直角坐标，中心化只会让断言难算
 		c.Shared.Net.SetTuning(tune)
@@ -37,7 +37,7 @@ func TestNetActionsServiceLevel(t *testing.T) {
 		"计数器的另一种说法":         {0.5, 0.866},
 		"配色跟随本地时间":          {-1, 0},
 	})
-	srv := startMemoryWithNet(t, sc.URL())
+	srv := startExperienceWithNet(t, sc.URL())
 	caller := startStubCaller(t, sc.URL())
 	waitRosterName(t, srv, "embedding")
 
@@ -160,7 +160,7 @@ func TestNetActionsServiceLevel(t *testing.T) {
 // TestNetActionsDisabled 验证没开经验网时四个动作都明确报错，而不是空转或崩。
 func TestNetActionsDisabled(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12, func(c *stackConfig) {
+	srv := startExperience(t, sc.URL(), 12, func(c *stackConfig) {
 		c.Shared = nil // 连共享库都不给：四个动作必须明确报错
 	})
 	caller := startStubCaller(t, sc.URL())

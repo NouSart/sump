@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
+	experiencepayloads "github.com/NouSart/sump/experience/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -164,14 +164,14 @@ func TestSemanticRecallRanking(t *testing.T) {
 		"爱吃苹果": {0.9, 0.1}, // cos ≈ 0.994 → 命中
 		"今天天气": {0.1, 0.9}, // cos ≈ 0.110 → 低于阈值被滤掉
 	})
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 	waitRosterName(t, srv, "embedding")
 
 	remember(t, caller, srv, "偏好", "爱吃苹果")
 	remember(t, caller, srv, "知识", "今天天气")
 
-	block := recallBlock(t, caller, srv, "semantic-1")
+	block := sectionText(injectSections(t, caller, srv, "semantic-1", "苹果"))
 	if !strings.Contains(block, "爱吃苹果") {
 		t.Fatalf("语义召回应命中「爱吃苹果」: %q", block)
 	}
@@ -198,7 +198,7 @@ func TestSemanticRecallRanking(t *testing.T) {
 // 并落库；第二次 recall 不再请求条目文本（向量已复用）。
 func TestSemanticBackfillPersists(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12) // 先没有 embedding
+	srv := startExperience(t, sc.URL(), 12) // 先没有 embedding
 	caller := startStubCaller(t, sc.URL())
 
 	remember(t, caller, srv, "偏好", "爱吃苹果")
@@ -212,7 +212,7 @@ func TestSemanticBackfillPersists(t *testing.T) {
 	})
 	waitRosterName(t, srv, "embedding")
 
-	block := recallBlock(t, caller, srv, "backfill-1")
+	block := sectionText(injectSections(t, caller, srv, "backfill-1", "苹果"))
 	if !strings.Contains(block, "爱吃苹果") || strings.Contains(block, "今天天气") {
 		t.Fatalf("懒补齐后语义召回不符: %q", block)
 	}
@@ -220,7 +220,7 @@ func TestSemanticBackfillPersists(t *testing.T) {
 		t.Fatalf("首次召回应补齐「爱吃苹果」向量（1 次），实际 %d", n)
 	}
 
-	block = recallBlock(t, caller, srv, "backfill-2")
+	block = sectionText(injectSections(t, caller, srv, "backfill-2", "苹果"))
 	if !strings.Contains(block, "爱吃苹果") {
 		t.Fatalf("第二次召回仍应命中: %q", block)
 	}
@@ -232,12 +232,12 @@ func TestSemanticBackfillPersists(t *testing.T) {
 // TestSemanticFallbackBigram：embedding 缺席（名册无此服务）→ 静默回落 bigram（子串命中仍有效）。
 func TestSemanticFallbackBigram(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	remember(t, caller, srv, "偏好", "爱吃苹果")
 
-	block := recallBlock(t, caller, srv, "fallback-1")
+	block := sectionText(injectSections(t, caller, srv, "fallback-1", "苹果"))
 	if !strings.Contains(block, "爱吃苹果") {
 		t.Fatalf("bigram 兜底应命中: %q", block)
 	}

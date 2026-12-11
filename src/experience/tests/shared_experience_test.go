@@ -1,34 +1,25 @@
-// 共享经验库在**记忆服务层**的行为：
-//   - 别的会话发布了摘要 → 这一轮 recall 能看到（但看不到它的对话原文）；
+// 共享经验库在 **experience 服务层** 的行为：
+//   - 别的会话发布了摘要 → 这一轮 inject 能看到（但看不到它的对话原文）；
 //   - private 的任务不进目录；
 //   - share.sessions_limit = 0 时本节消失；
 //   - 删除共享物后立刻消失；
-//   - 共享库缺席时 recall 照常成功（本节省略）。
+//   - 共享库缺席时 inject 照常成功（本节省略）。
+//
+// 注入的拼装（章节标题、最近对话）归 memory 门面；这里断言的是 experience 负责的四节之一。
 package tests
 
 import (
 	"strings"
 	"testing"
 
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
-	"github.com/NouSart/sump/memory/facade/compose"
+	experiencepayloads "github.com/NouSart/sump/experience/payloads"
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/spv2"
 )
 
-// recallMemoryBlock 跑一轮 context 并把注入的记忆块取出来（没有就返回空）。
-func recallMemoryBlock(t *testing.T, caller *stubCaller, memoryURL, cid, userText string) string {
+// injectOthers 跑一轮 inject 并返回「其他会话」节的文本（没有就返回空）。
+func injectOthers(t *testing.T, caller *stubCaller, srv *testStack, cid, userText string) string {
 	t.Helper()
-	work := "trace-" + cid
-	opened := caller.openWork(t, memoryURL, work, cid, "共享经验")
-	msg := caller.storeV2(t, memoryURL, work, cid, opened.TaskID, "user", userText, "reasoner:shared-"+spv2.NewID())
-	for _, m := range caller.contextFor(t, memoryURL, work,
-		protocol.Trigger{Kind: "user", Item: msg.ItemID}).Messages {
-		if m.Role == "system" && strings.HasPrefix(m.Content, compose.MemoryPrefix) {
-			return m.Content
-		}
-	}
-	return ""
+	return strings.Join(injectSections(t, caller, srv, cid, userText).Others, "\n")
 }
 
 // publish 以 reasoner 的身份发布会话摘要。
@@ -42,16 +33,14 @@ func publish(t *testing.T, caller *stubCaller, memoryURL string, p protocol.Publ
 }
 
 // TestRecallInjectsOtherSessions 是这一层的核心断言：
-// A 会话干过的事，B 会话看得到摘要，看不到 A 的消息原文与会话 id。
+// A 会话干过的事，B 会话看得到摘要，看不到 A 的会话 id。
 func TestRecallInjectsOtherSessions(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
-	// A 会话：存一条"原文"，再发布摘要。
+	// A 会话发布摘要（experience 拿不到会话原文：会话库不在本服务）。
 	const secret = "机密原文：数据库口令是 hunter2"
-	opened := caller.openWork(t, srv.WsURL(), "trace-qq:private:42", "qq:private:42", "共享原文")
-	caller.storeV2(t, srv.WsURL(), "trace-qq:private:42", "qq:private:42", opened.TaskID, "user", secret, "reasoner:secret")
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: "qq:private:42",
 		TaskID:         "task-a",
@@ -61,11 +50,11 @@ func TestRecallInjectsOtherSessions(t *testing.T) {
 		Capabilities:   []string{"shell", "files"},
 	})
 
-	// B 会话：召回。
-	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "继续改门户")
+	// B 会话：召回其他会话节。
+	block := injectOthers(t, caller, srv, "web:private:owner", "继续改门户")
 
-	if !strings.Contains(block, "（其他会话）") {
-		t.Fatalf("没有注入其他会话一节: %q", block)
+	if block == "" {
+		t.Fatal("没有注入其他会话一节")
 	}
 	if !strings.Contains(block, "QQ「排查 embedding」") {
 		t.Fatalf("摘要缺失: %q", block)
@@ -85,7 +74,7 @@ func TestRecallInjectsOtherSessions(t *testing.T) {
 // TestPublishPrivateNotListed 验证 private 任务连会话行都不写。
 func TestPublishPrivateNotListed(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
@@ -93,8 +82,8 @@ func TestPublishPrivateNotListed(t *testing.T) {
 		Goal: "不该被别的会话看到", Private: true,
 	})
 
-	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "随便问问")
-	if strings.Contains(block, "（其他会话）") {
+	block := injectOthers(t, caller, srv, "web:private:owner", "随便问问")
+	if block != "" {
 		t.Fatalf("private 任务不该进目录: %q", block)
 	}
 }
@@ -102,7 +91,7 @@ func TestPublishPrivateNotListed(t *testing.T) {
 // TestShareSessionsLimitZero 验证预算设为 0 = 不带本节。
 func TestShareSessionsLimitZero(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
@@ -113,8 +102,8 @@ func TestShareSessionsLimitZero(t *testing.T) {
 	}); !rp.OK {
 		t.Fatalf("configure 失败: %s", rp.Error)
 	}
-	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "再问一次")
-	if strings.Contains(block, "（其他会话）") {
+	block := injectOthers(t, caller, srv, "web:private:owner", "再问一次")
+	if block != "" {
 		t.Fatalf("share.sessions_limit=0 时不该注入: %q", block)
 	}
 }
@@ -122,7 +111,7 @@ func TestShareSessionsLimitZero(t *testing.T) {
 // TestSharedForgetRemoves 验证删共享物后本轮立刻看不到。
 func TestSharedForgetRemoves(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
@@ -131,22 +120,22 @@ func TestSharedForgetRemoves(t *testing.T) {
 	if rp := caller.call(t, srv.WsURL(), "shared_forget", experiencepayloads.SharedForgetPayload{SessionID: "qq:private:11"}); !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
-	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "删掉了吗")
+	block := injectOthers(t, caller, srv, "web:private:owner", "删掉了吗")
 	if strings.Contains(block, "这条马上要被删掉") {
 		t.Fatalf("删了还在: %q", block)
 	}
 }
 
-// TestRecallWithoutSharedStore 验证共享库缺席时 recall 照常完成（本节省略，不阻断链）。
+// TestRecallWithoutSharedStore 验证共享库缺席时 inject 照常完成（本节省略，不阻断链）。
 func TestRecallWithoutSharedStore(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12, func(c *stackConfig) {
+	srv := startExperience(t, sc.URL(), 12, func(c *stackConfig) {
 		c.Shared = nil
 	})
 	caller := startStubCaller(t, sc.URL())
 
-	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "没有共享库也要能跑")
-	if strings.Contains(block, "（其他会话）") {
+	block := injectOthers(t, caller, srv, "web:private:owner", "没有共享库也要能跑")
+	if block != "" {
 		t.Fatalf("没有共享库时不该有本节: %q", block)
 	}
 	if rp := caller.call(t, srv.WsURL(), "publish_session", protocol.PublishSessionPayload{
@@ -162,7 +151,7 @@ func TestRecallWithoutSharedStore(t *testing.T) {
 // 那时自己的摘要会跟着混进来，模型对着自己的记录复述，看起来还挺合理。
 func TestRecallExcludesOwnSession(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	const self = "web:private:owner"
@@ -174,7 +163,7 @@ func TestRecallExcludesOwnSession(t *testing.T) {
 		ConversationID: "qq:private:31", TaskID: "task-other", Goal: "别的会话在做的事",
 	})
 
-	block := recallMemoryBlock(t, caller, srv.WsURL(), self, "接着干")
+	block := injectOthers(t, caller, srv, self, "接着干")
 	if !strings.Contains(block, "别的会话在做的事") {
 		t.Fatalf("别的会话的摘要应出现: %q", block)
 	}
@@ -186,7 +175,7 @@ func TestRecallExcludesOwnSession(t *testing.T) {
 // TestSharedSessionsTool 验证工具动作返回目录（并排除自己）。
 func TestSharedSessionsTool(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{

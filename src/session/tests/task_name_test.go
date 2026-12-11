@@ -10,14 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
+	sessionpayloads "github.com/NouSart/sump/session/payloads"
 )
 
 // TestWorkOpenUsesExplicitTaskName 验证 task_name 优先与超长截断。
 func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	// 1) 显式 task_name：正文带标签也不影响任务名。
@@ -62,7 +62,7 @@ func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 // 正文标签不会变成任务名。
 func TestContextHonorsExplicitTaskName(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	opened := caller.openWork(t, srv.WsURL(), "trace-qq99", "qq:group:99", "在吗")

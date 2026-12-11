@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
-	"github.com/NouSart/sump/memory/session/store"
+	sessionpayloads "github.com/NouSart/sump/session/payloads"
+	"github.com/NouSart/sump/session/store"
 )
 
 // TestConversationTable 验证会话表：写入即建行、列表按活跃排序、改名、回填老库。

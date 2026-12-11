@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
+	experiencepayloads "github.com/NouSart/sump/experience/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
 func TestMemoryToolContractAndNegativeInputs(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -25,7 +25,7 @@ func TestMemoryToolContractAndNegativeInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("memory"))
+	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("experience"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestMemoryToolContractAndNegativeInputs(t *testing.T) {
 		}
 	}
 	if tools != 3 {
-		t.Fatalf("memory 应只暴露 3 个工具（dig/remember/shared_sessions），实际 %d", tools)
+		t.Fatalf("experience 应只暴露 3 个工具（dig/remember/shared_sessions），实际 %d", tools)
 	}
 
 	// 必填参数缺失：明确 invalid_argument，不能静默写一条空记忆。

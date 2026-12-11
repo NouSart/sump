@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NouSart/sump/memory/session/store"
+	"github.com/NouSart/sump/session/store"
 )
 
 // TestStoreAppendRecent 验证落库、幂等与按会话查询。

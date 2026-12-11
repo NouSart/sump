@@ -3,8 +3,8 @@ package tests
 import (
 	"testing"
 
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
+	sessionpayloads "github.com/NouSart/sump/session/payloads"
 )
 
 // TestConversationActions 验证会话表在服务层的接线（不只是 store 的算术）：
@@ -13,7 +13,7 @@ import (
 //   - conversation_list / conversation_rename 两个动作通，且改名对不存在的会话报错。
 func TestConversationActions(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	// 空库先列一次：要的是空列表而不是错误（门户冷启动就是这么调的）。

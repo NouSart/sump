@@ -1,26 +1,30 @@
-package tests
+package longterm_test
 
 // 长期记忆 v0 单元测试：条目写入 / 幂等 / 软删 / 旧表迁移；
 // bigram 检索（1~2 字中文词必须命中——FTS5 trigram 会打空）/ 排序 / 预算 / 核心注入。
+//
+// 外部测试包：只经导出的 API 验证行为。库句柄用 modernc.org/sqlite 直接开临时文件，
+// 不 import 其它服务的包（跨服务模块依赖是仓库门禁，测试也不例外）。
 
 import (
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/NouSart/sump/memory/experience/longterm"
-	"github.com/NouSart/sump/memory/session/store"
+	"github.com/NouSart/sump/experience/longterm"
+	_ "modernc.org/sqlite"
 )
 
-// openLT 打开一套临时库（会话库 + 共享句柄的长期库）。
+// openLT 打开一套临时库（独立句柄的长期库）。
 func openLT(t *testing.T) *longterm.Store {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"))
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "m.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
-	lt, err := longterm.Open(st.DB())
+	t.Cleanup(func() { _ = db.Close() })
+	lt, err := longterm.Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,15 +73,15 @@ func TestLongtermMigration(t *testing.T) {
 	const oldShape = `CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT, kind TEXT, content TEXT, created_at TEXT)`
 
 	// 空旧表 → 自动重建。
-	st, err := store.Open(filepath.Join(t.TempDir(), "a.db"))
+	st, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	if _, err := st.DB().Exec(oldShape); err != nil {
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.Exec(oldShape); err != nil {
 		t.Fatal(err)
 	}
-	lt, err := longterm.Open(st.DB())
+	lt, err := longterm.Open(st)
 	if err != nil {
 		t.Fatalf("空旧表应自动重建: %v", err)
 	}
@@ -86,18 +90,18 @@ func TestLongtermMigration(t *testing.T) {
 	}
 
 	// 有数据的旧表 → 报错（人工处理）。
-	st2, err := store.Open(filepath.Join(t.TempDir(), "b.db"))
+	st2, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "b.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st2.Close()
-	if _, err := st2.DB().Exec(oldShape); err != nil {
+	t.Cleanup(func() { _ = st2.Close() })
+	if _, err := st2.Exec(oldShape); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st2.DB().Exec(`INSERT INTO memories(conversation_id, kind, content, created_at) VALUES('c','k','v','t')`); err != nil {
+	if _, err := st2.Exec(`INSERT INTO memories(conversation_id, kind, content, created_at) VALUES('c','k','v','t')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := longterm.Open(st2.DB()); err == nil {
+	if _, err := longterm.Open(st2); err == nil {
 		t.Fatal("有数据的旧占位表应拒绝自动迁移")
 	}
 }

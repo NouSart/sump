@@ -8,7 +8,8 @@ package shared
 // （created_at 都早于 shared_meta 里的迁移时间）。
 // 当时"泄露在形状上不可能发生"这句注释就写在包顶上。
 //
-// 下面所有路径 / 账号 / 令牌都是**造的**形状，不是任何真实值。
+// 下面所有路径 / 账号 / 令牌都是**造的**形状，不是任何真实值（样本值在
+// redline_helpers_test.go，与本包其它红线测试共用）。
 // 每条测试同时问两个问题：**该掩的掩了吗**、**该拒的拒了吗**；
 // 摘掉对应写入路上的守卫，这里必须变红。
 
@@ -18,51 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/memory/experience/longterm"
-	"github.com/NouSart/sump/memory/experience/memnet"
-	"github.com/NouSart/sump/memory/experience/redact"
-	"github.com/NouSart/sump/memory/session/store"
+	"github.com/NouSart/sump/experience/longterm"
+	"github.com/NouSart/sump/experience/memnet"
 )
-
-// mustOpaque 把会话 id 收成库里实际存放的形状（测试拿它比对键）。
-func mustOpaque(t *testing.T, raw string) string {
-	t.Helper()
-	v, err := redact.SessionID(raw)
-	if err != nil {
-		t.Fatalf("SessionID(%q) 出错: %v", raw, err)
-	}
-	return v
-}
-
-// 造的样本值：形状与事故里那几行同类，值本身不对应任何真实账号 / 机器 / 密钥。
-const (
-	fakeQQ        = "987654321"
-	fakeWinPath   = `D:\srv\app\data\x.db`
-	fakeWinFwd    = `C:/Windows/x` // 库里 rowid 80 的原句形状：open('C:/Windows/x','w')
-	fakePosix     = `/srv/app/logs/app.log`
-	fakeURL       = `ws://127.0.0.1:3000`
-	fakeToken     = `sk-abcdefgh12345678`
-	fakeTokenBare = `a1b2c3d4e5f6g7` // 14 位字母数字混合、**无前缀**：reToken 认不出，只能靠上下文
-	fakePhone     = "13812345678"
-	fakeEmail     = "someone@example.com"
-	fakeTaskID    = "t20261101T170150-de9fa74c9a53"
-	fakeCIDPlain  = "qq:private:" + fakeQQ
-)
-
-// leaky 是"绝不能进共享库"的样本值清单：断言直接盯原值，不盯形状，
-// 因为掩码后留下的 "[路径]" 这类标记本身就该在场。
-var leaky = []string{fakeQQ, fakeWinPath, fakeWinFwd, fakePosix, fakeURL, fakeToken, fakeTokenBare, fakePhone, fakeEmail}
-
-// assertNoLeak 断言一批文本里不含任何一个样本原值。
-func assertNoLeak(t *testing.T, what string, texts ...string) {
-	t.Helper()
-	joined := strings.Join(texts, "\n")
-	for _, bad := range leaky {
-		if strings.Contains(joined, bad) {
-			t.Errorf("%s 里泄露了 %q", what, bad)
-		}
-	}
-}
 
 func TestRedlinePublishMasksBodyAndHashesAccount(t *testing.T) {
 	s := openTest(t)
@@ -225,20 +184,16 @@ func TestRedlineNotePathMasksContent(t *testing.T) {
 // 旧库逐行 INSERT 绕过 Add / Attach，历史上就是它把 129 行原样搬进共享库的。
 func TestRedlineMigrationMasksLegacyRows(t *testing.T) {
 	dir := t.TempDir()
-	priv, err := store.Open(filepath.Join(dir, "memory.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = priv.Close() })
+	priv := openLegacyMemoryDB(t, filepath.Join(dir, "memory.db"))
 	// 只为了在旧库里把表建出来——下面故意用裸 INSERT，模拟"守卫之前写下的历史数据"。
-	if _, err := longterm.Open(priv.DB()); err != nil {
+	if _, err := longterm.Open(priv); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := memnet.Open(priv.DB(), time.Now()); err != nil {
+	if _, err := memnet.Open(priv, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := priv.DB().Exec(
+	if _, err := priv.Exec(
 		`INSERT INTO memories(kind, content, priority, source, conversation_id, status, created_at, updated_at)
 		 VALUES('事实', ?, 1, 'reasoner', ?, 'active', '2026-10-19T20:00:00Z', '2026-10-19T20:00:00Z')`,
 		`把 QQ 的 NapCat 默认连接地址改成 `+fakeURL+`，并把 NapCat 令牌 `+fakeTokenBare+` 写成默认，`+fakeWinPath+` 的 qq/main.go 里有 defaultNapCatToken`,
@@ -246,7 +201,7 @@ func TestRedlineMigrationMasksLegacyRows(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := priv.DB().Exec(
+	if _, err := priv.Exec(
 		`INSERT INTO mem_entries(id, content, conversation_id, task_id, source, durability, hits, status,
 		   last_hit_at, created_at, embedding, embedding_model)
 		 VALUES('e-leak', ?, ?, ?, 'reasoner', 'durable', 1, 'active', '2026-10-19T20:00:00Z', '2026-10-19T20:00:00Z', ?, 'fake')`,
@@ -257,7 +212,7 @@ func TestRedlineMigrationMasksLegacyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 一行标识列根本不合规的旧数据：正文要保住，分组键可以丢。
-	if _, err := priv.DB().Exec(
+	if _, err := priv.Exec(
 		`INSERT INTO mem_entries(id, content, conversation_id, task_id, source, durability, hits, status,
 		   last_hit_at, created_at, embedding, embedding_model)
 		 VALUES('e-badcid', '一条没有账号的历史经验', ?, '', 'agent', 'durable', 1, 'active',
@@ -273,7 +228,7 @@ func TestRedlineMigrationMasksLegacyRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sh.Close() })
 
-	migrated, err := sh.MigrateFrom(priv.DB())
+	migrated, err := sh.MigrateFrom(priv)
 	if err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}

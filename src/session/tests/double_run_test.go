@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -106,7 +106,7 @@ func newDoubleRunFixture(t *testing.T) *doubleRunFixture {
 	ctx := context.Background()
 
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	if srv.st == nil {
 		t.Fatal("三进程栈没有暴露会话库句柄")
 	}
@@ -256,7 +256,7 @@ func (fx *doubleRunFixture) callContext(triggerSeq int64) (protocol.ContextRespo
 		Trigger: protocol.Trigger{Kind: "user", Item: item},
 		Schema:  "context/2",
 	}
-	body, err := doubleRunCall(fx.t, fx.srv.WsURL(), doubleRunWorkID, doubleRunAgent, "context", req)
+	body, err := doubleRunCall(fx.t, fx.srv.WsURL(), doubleRunWorkID, doubleRunAgent, "context_base", req)
 	if err != nil {
 		return protocol.ContextResponse{}, err
 	}
@@ -284,10 +284,10 @@ func doubleRunCall(t *testing.T, memoryURL, work, from, action string, input any
 	defer cancel()
 	conn, err := spv2.Dial(ctx, memoryURL)
 	if err != nil {
-		return nil, fmt.Errorf("连接 memory 失败: %w", err)
+		return nil, fmt.Errorf("连接 session 失败: %w", err)
 	}
 	defer conn.Close()
-	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("memory"), action, input)
+	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("session"), action, input)
 	if err != nil {
 		return nil, fmt.Errorf("构造 %s call 失败: %w", action, err)
 	}

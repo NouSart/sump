@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -14,7 +14,7 @@ import (
 // 读 work 行、扣/还租约；越权调用要 permission_denied。
 func TestWorkLedgerViaRecall(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
 	caller.openWork(t, srv.WsURL(), "trace-test", "conv-work", "把这轮跑起来")
@@ -101,7 +101,7 @@ func TestWorkLedgerViaRecall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	f, err := spv2.NewCall("trace-test", spv2.ServiceRef("intruder"), spv2.ServiceRef("memory"), "lease_charge", map[string]any{
+	f, err := spv2.NewCall("trace-test", spv2.ServiceRef("intruder"), spv2.ServiceRef("session"), "lease_charge", map[string]any{
 		"work": "trace-test", "delta": map[string]any{"tool_calls": 1},
 	})
 	if err != nil {
@@ -117,7 +117,7 @@ func TestWorkLedgerViaRecall(t *testing.T) {
 func TestWorkSweepMarksExpiredStalled(t *testing.T) {
 	sc := startStubCenter(t)
 	var workStore *store.Store
-	srv := startMemory(t, sc.URL(), 12, func(c *stackConfig) { workStore = c.Store })
+	srv := startSession(t, sc.URL(), 12, func(c *stackConfig) { workStore = c.Store })
 	caller := startStubCaller(t, sc.URL())
 	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	if _, err := workStore.EnsureWork(context.Background(), spv2.Work{

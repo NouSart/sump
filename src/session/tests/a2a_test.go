@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
 func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 	caller.openWork(t, srv.WsURL(), "trace-test", "conv-a2a", "跑一个 A2A 任务")
 
@@ -85,7 +85,7 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rc.Close()
-	cancelCall, err := spv2.NewCall("trace-test", spv2.Ref{Kind: "agent", ID: "runtime", Authority: spv2.AuthorityRuntime}, spv2.ServiceRef("memory"), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"})
+	cancelCall, err := spv2.NewCall("trace-test", spv2.Ref{Kind: "agent", ID: "runtime", Authority: spv2.AuthorityRuntime}, spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 // §12.3：A2A 队列必须有 sump_queue_depth{state}，且随 claim/ack 真实变化。
 func TestA2AQueueDepthMetric(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 	caller.openWork(t, srv.WsURL(), "trace-test", "conv-depth", "队列深度")
 	if rp := caller.call(t, srv.WsURL(), "message_post", map[string]any{

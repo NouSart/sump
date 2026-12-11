@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/NouSart/sump/memory/session/store"
+	"github.com/NouSart/sump/session/store"
 )
 
 func openStore(t *testing.T) *store.Store {
