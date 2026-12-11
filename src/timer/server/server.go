@@ -117,6 +117,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if s.maxDuration > maxCeiling {
 		s.maxDuration = maxCeiling
 	}
+	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
+	// 对应 Schema，见 tests/derived_provides_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
 		Title:             "定时",
@@ -124,28 +127,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "计时器：受理「N 毫秒后唤醒我」，到点把补报跳回调用方（受理即回执，全程不阻塞）",
-		Provides: []protocol.Provide{
-			{
-				Action:      "sleep",
-				Tool:        true,
-				LongRunning: true,
-				Input:       "{ms, note?}——ms 是时长（毫秒）；note 是到点补报里原样带回来的一句话（给你自己看的备注）",
-				Output:      "受理回执 {item_id, phase, fire_at}；到点后由 report_result 补报送达（可能在你收尾之后才到）",
-			},
-			{
-				Action: "cancel",
-				Tool:   true,
-				Input:  "{item_id}——sleep 受理回执里给出的句柄",
-				Output: "{item_id, status}——canceled（已撤销，补报已发出）/ already_fired（早就到点了）/ unknown（没有这个句柄）",
-			},
-			{
-				// 给门户（或任何想知道"现在有哪些计时在跑"的服务）用；不作为 LLM 工具暴露。
-				Action: "list",
-				Input:  "{}",
-				Output: "{seq, timers:[{item_id, caller, ms, fire_at, note}]}——seq 单调递增，用来丢弃乱序的旧快照",
-			},
-		},
-		Logger: logger,
+		Logger:            logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源见 main.go 的 flag）。
 	s.HandleSetting("max_ms", strconv.FormatInt(cfg.MaxDuration.Milliseconds(), 10), func(v string) error {
@@ -173,34 +155,79 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("最多同时有多少个等唤醒的定时，满了新请求会被拒绝"),
 		service.As("number"),
 		service.Unit("count"))
+	// 三条 method 是唯一声明：名册的 provides 由骨架从这里派生（Tool/LongRunning/Batchable
+	// 取标志，Input/Output 取 Schema 顶层 description）。sleep 是「受理即回执」的长任务；
+	// cancel 是同步回执；list 只给门户，不作为 LLM 工具暴露。
 	s.HandleNative(spv2.Method{
 		Name: "sleep", Tool: true, LongRunning: true,
 		Description: "计时器：N 毫秒后唤醒调用方",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{ms, note?}——ms 是时长（毫秒）；note 是到点补报里原样带回来的一句话（给你自己看的备注）",
 			"properties": map[string]any{
 				"ms":   map[string]any{"type": "integer"},
 				"note": map[string]any{"type": "string"},
 			},
 			"required": []any{"ms"},
 		},
-		Output: map[string]any{"type": "object"},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "受理回执 {item_id, phase, fire_at}；到点后由 report_result 补报送达（可能在你收尾之后才到）",
+			"properties": map[string]any{
+				"item_id": map[string]any{"type": "string"},
+				"phase":   map[string]any{"type": "string"},
+				"fire_at": map[string]any{"type": "string"},
+			},
+			"required": []any{"item_id", "phase", "fire_at"},
+		},
 	}, s.nativeSleep)
 	s.HandleNative(spv2.Method{
 		Name: "cancel", Tool: true,
 		Description: "撤销尚未到点的计时",
 		Input: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"item_id": map[string]any{"type": "string"}},
-			"required":   []any{"item_id"},
+			"type":        "object",
+			"description": "{item_id}——sleep 受理回执里给出的句柄",
+			"properties":  map[string]any{"item_id": map[string]any{"type": "string"}},
+			"required":    []any{"item_id"},
 		},
-		Output: map[string]any{"type": "object"},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "{item_id, status}——canceled（已撤销，补报已发出）/ already_fired（早就到点了）/ unknown（没有这个句柄）",
+			"properties": map[string]any{
+				"item_id": map[string]any{"type": "string"},
+				"status":  map[string]any{"type": "string"},
+			},
+			"required": []any{"item_id", "status"},
+		},
 	}, s.nativeCancel)
 	s.HandleNative(spv2.Method{
 		Name:        "list",
 		Description: "列出当前在计时器（门户冷启动用）",
-		Input:       map[string]any{"type": "object"},
-		Output:      map[string]any{"type": "object"},
+		Input: map[string]any{
+			"type":        "object",
+			"description": "{}",
+		},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "{seq, timers:[{item_id, caller, ms, fire_at, note}]}——seq 单调递增，用来丢弃乱序的旧快照",
+			"properties": map[string]any{
+				"seq": map[string]any{"type": "integer"},
+				"timers": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"item_id": map[string]any{"type": "string"},
+							"caller":  map[string]any{"type": "string"},
+							"ms":      map[string]any{"type": "integer"},
+							"fire_at": map[string]any{"type": "string"},
+							"note":    map[string]any{"type": "string"},
+						},
+					},
+				},
+			},
+			"required": []any{"seq", "timers"},
+		},
 	}, s.nativeList)
 	// owner 侧控制面（R-029）：owner_status 回报在计时器；cancel 复用撤销路径；
 	// pause / resume 没有概念，回 not_supported（见 owner_control.go）。
