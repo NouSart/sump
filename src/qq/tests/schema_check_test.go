@@ -42,11 +42,11 @@ func TestQQDeliverSchemaMatchesPayload(t *testing.T) {
 		t.Fatalf("deliver.output 不该有 properties（回执是空对象）: %+v", props)
 	}
 
-	// 散文只剩 Schema 这一个家：两句都必须与迁移前 provides 的一致。
+	// 散文只剩 Schema 这一个家：两句都必须与迁移前名片声明的散文一致。
 	if got := protocol.SchemaDescription(input); got != "{text, conversation_id}" {
-		t.Fatalf("deliver.input 的顶层 description = %q, 期望迁移前 provides 的散文", got)
+		t.Fatalf("deliver.input 的顶层 description = %q, 期望迁移前声明的散文", got)
 	}
 	if got := protocol.SchemaDescription(output); got != "回执（已发回 QQ）" {
-		t.Fatalf("deliver.output 的顶层 description = %q, 期望迁移前 provides 的散文", got)
+		t.Fatalf("deliver.output 的顶层 description = %q, 期望迁移前声明的散文", got)
 	}
 }

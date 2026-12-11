@@ -119,8 +119,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		SecretFile:        cfg.SecretFile,
 		Description:       "QQ 接入（NapCat/OneBot 11 · 私聊 + 群聊）：消息（带来源标注）→ 任务链；deliver → 发回 QQ",
-		// 名片（provides）不在这里手写：骨架由已注册的 native method 派生
-		// （protocol.ProvidesFromMethods，见 src/service/spv2_center.go）。
+		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
 		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
 		// 都取自下面的 deliver 声明。
 		Logger: logger,
@@ -200,7 +199,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("观察=群消息只进上下文不回答；仅@=被点到才回答，其余只记录；判断=每条都进上下文，说不说由智能体自己判断"),
 		service.As("enum", GroupObserve, GroupMention, GroupJudge))
 	// 原生 SPv2.1 method：deliver 是链终点的 boss 约定动作（不是 LLM 工具、不异步、
-	// 也不能攒批重放）。这三个标志与下面的 Schema 就是名册 provides 的唯一来源。
+	// 也不能攒批重放）。这三个标志与下面的 Schema 就是名册 method 声明的唯一来源。
 	s.HandleNative(spv2.Method{
 		Name: "deliver", Tool: false, LongRunning: false, Batchable: false,
 		Description: "把任务结果发回 QQ 会话（私聊或群聊）",
