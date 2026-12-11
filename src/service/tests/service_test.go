@@ -232,7 +232,6 @@ func TestRegisterReconnectBye(t *testing.T) {
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Description:       "骨架测试服务",
-		Provides:          []protocol.Provide{{Action: "echo", Output: "原样返回"}},
 		Logger:            logger,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

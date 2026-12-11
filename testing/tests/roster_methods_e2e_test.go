@@ -86,9 +86,6 @@ func TestRosterMethodsMatchHelloCards(t *testing.T) {
 		if len(card.Methods) == 0 {
 			t.Fatalf("名册条目 %s 没有 methods", card.Name)
 		}
-		if len(card.Provides) == 0 {
-			t.Errorf("名册条目 %s 的 provides 过渡期字段不该为空", card.Name)
-		}
 
 		// 拿 hello 卡对比：名册与 hello 必须来自同一份声明。
 		hc := dialSPV2(t, card.Addr)
@@ -100,6 +97,21 @@ func TestRosterMethodsMatchHelloCards(t *testing.T) {
 		if !sameStrings(rosterNames, helloNames) {
 			t.Fatalf("%s: 名册 methods 与 hello 卡不一致:\n roster = %v\n  hello = %v",
 				card.Name, rosterNames, helloNames)
+		}
+		// 工具 / 长任务 / 批量标志也必须与 hello 卡一致（同一份声明，不因注册线丢标志）。
+		helloByName := make(map[string]spv2.Method, len(hello.Methods))
+		for _, m := range hello.Methods {
+			helloByName[m.Name] = m
+		}
+		for _, m := range card.Methods {
+			hm, ok := helloByName[m.Name]
+			if !ok {
+				continue // 名称集合已整体比对过
+			}
+			if m.Tool != hm.Tool || m.LongRunning != hm.LongRunning || m.Batchable != hm.Batchable {
+				t.Errorf("%s.%s: 名册上的标志与 hello 卡不一致（roster tool=%v long_running=%v batchable=%v，hello tool=%v long_running=%v batchable=%v）",
+					card.Name, m.Name, m.Tool, m.LongRunning, m.Batchable, hm.Tool, hm.LongRunning, hm.Batchable)
+			}
 		}
 		for _, m := range card.Methods {
 			if len(m.Input) == 0 || len(m.Output) == 0 {

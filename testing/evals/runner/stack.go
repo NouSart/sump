@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -632,15 +633,21 @@ type bossServer struct {
 	delivered []string
 }
 
+// evalBossMethods 是评测入口声明的 method：deliver 收文本、progress 只回执。
+// hello 卡与注册名片共用这一份声明（tools 标志为 false：两者都不暴露给模型）。
+func evalBossMethods() []spv2.Method {
+	return []spv2.Method{
+		{Name: "deliver", Shape: spv2.ShapeCall},
+		{Name: "progress", Shape: spv2.ShapeCall},
+	}
+}
+
 func startBoss() (*bossServer, error) {
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: "eval-boss", Actor: spv2.ServiceRef("eval-boss"),
 		Version: "eval-boss/1", Description: "评测器扮演的入口方",
-		Methods: []spv2.Method{
-			{Name: "deliver", Shape: spv2.ShapeCall},
-			{Name: "progress", Shape: spv2.ShapeCall},
-		},
-		Limits: spv2.Limits{MaxBody: 1 << 20},
+		Methods: evalBossMethods(),
+		Limits:  spv2.Limits{MaxBody: 1 << 20},
 	})
 	if err != nil {
 		return nil, err
@@ -699,7 +706,7 @@ func registerBoss(centerURL, bossURL string) error {
 		Addr:        bossURL,
 		Title:       "评测入口",
 		Description: "评测器扮演的入口方",
-		Provides:    []protocol.Provide{{Action: "deliver", Input: "{text}", Output: "回执"}, {Action: "progress", Input: "{conversation_id,seq,kind,content}", Output: "回执"}},
+		Methods:     evalBossMethods(),
 	})
 	if err != nil {
 		return err
@@ -710,7 +717,25 @@ func registerBoss(centerURL, bossURL string) error {
 	if err := c.CallDecode(ctx, call, &roster); err != nil {
 		return fmt.Errorf("boss 注册失败: %w", err)
 	}
-	return nil
+	// 注册回执里的名片必须带回 methods（工具暴露与调用契约的唯一声明面）。
+	for _, card := range roster.Services {
+		if card.Name != "eval-boss" {
+			continue
+		}
+		got := make([]string, 0, len(card.Methods))
+		for _, m := range card.Methods {
+			if m.Tool {
+				return fmt.Errorf("eval-boss 的 method %q 不该是工具（入口动作不经模型调度）", m.Name)
+			}
+			got = append(got, m.Name)
+		}
+		sort.Strings(got)
+		if want := []string{"deliver", "progress"}; !reflect.DeepEqual(got, want) {
+			return fmt.Errorf("eval-boss 注册名片的 methods = %v, want %v", got, want)
+		}
+		return nil
+	}
+	return fmt.Errorf("注册回执里没有 eval-boss: %+v", roster.Services)
 }
 
 // HistoryEntry 是记忆里的一条记录（只取判定需要的最小字段）。

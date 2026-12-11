@@ -31,12 +31,12 @@ func mcpEmptyConfig(t *testing.T) string {
 
 // methodCallTest 是一次方法调用的期望。
 type methodCallTest struct {
-	Service   string   // 目标服务名
-	Method    string   // method 名
-	DropField string   // 要从 required 里去掉的字段名（空 = 全字段调用）
+	Service   string         // 目标服务名
+	Method    string         // method 名
+	DropField string         // 要从 required 里去掉的字段名（空 = 全字段调用）
 	FullBody  map[string]any // 全字段合法输入
-	ExpectOK  bool     // 期望成功（true = 不因参数形状被拒；false = 期望因缺字段被拒）
-	Note      string   // 特殊说明（如 handler 不强制 required 字段）
+	ExpectOK  bool           // 期望成功（true = 不因参数形状被拒；false = 期望因缺字段被拒）
+	Note      string         // 特殊说明（如 handler 不强制 required 字段）
 }
 
 func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
@@ -56,10 +56,10 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 		args []string
 		port int
 	}{
-		"shell":  {},
-		"timer":  {},
-		"batch":  {},
-		"files":  {},
+		"shell":    {},
+		"timer":    {},
+		"batch":    {},
+		"files":    {},
 		"reasoner": {},
 	}
 
@@ -196,7 +196,7 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 			Method:    tm.method.Name,
 			DropField: dropName,
 			ExpectOK:  fullOK,
-			Note:      fmt.Sprintf("全字段=%v(%s) 缺%s=%v(%s)",
+			Note: fmt.Sprintf("全字段=%v(%s) 缺%s=%v(%s)",
 				fullOK, fullNote, dropName, partialOK, partialNote),
 		})
 		covered++
@@ -375,7 +375,6 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 	for _, svc := range roster.Services {
 		tools := []string{}
 		nonTools := []string{}
-		hasMethods := len(svc.Methods) > 0
 
 		for _, m := range svc.Methods {
 			if m.Tool {
@@ -398,12 +397,6 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 			if len(m.Input) == 0 {
 				t.Logf("    WARN: %s.%s Input Schema 为空（应显式豁免）", svc.Name, m.Name)
 			}
-		}
-
-		// 旧卡标志核对
-		if hasMethods && len(svc.Provides) > 0 {
-			t.Logf("    NOTE: %s 同时有 methods (%d) 与 provides (%d)，过渡期预期",
-				svc.Name, len(svc.Methods), len(svc.Provides))
 		}
 	}
 

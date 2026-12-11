@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
@@ -22,7 +21,6 @@ func TestServiceServesHTTPObservabilityEndpoints(t *testing.T) {
 		Listen:     "127.0.0.1:0",
 		Center:     sc.URL(),
 		SecretFile: "-",
-		Provides:   []protocol.Provide{{Action: "echo", Tool: true, Input: "{text}", Output: "{text}"}},
 	})
 	s.HandleNative(spv2.Method{Name: "echo", Tool: true, Input: map[string]any{"type": "object"}, Output: map[string]any{"type": "object"}},
 		func(_ context.Context, call *spv2.Call) error { return call.Reply("ok") })

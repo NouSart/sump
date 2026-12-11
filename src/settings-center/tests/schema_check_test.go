@@ -4,8 +4,12 @@ package tests
 // （schemacheck 反射比对）。
 //
 // 比对基准是**真实进程的 hello 卡**（与注册共用 selfMethods 那一份声明），不在测试里另抄 Schema。
-// 嵌套对象（名册里的服务卡 / provide / method / setting）也逐个比对：schemacheck 只查一层，
+// 嵌套对象（名册里的服务卡 / method / setting）也逐个比对：schemacheck 只查一层，
 // 外层对了不代表里层没漂移。
+//
+// 设置中心名片只声明 methods：register 入参与名册服务卡都不再声明 provides。
+// protocol.RegisterPayload / ServiceCard 上的 provides 字段正由下一步整体删除，
+// 这里用 schemacheck.Options 显式豁免它——名片故意不再承诺该字段（不靠「没声明就不查」静默放过）。
 
 import (
 	"context"
@@ -43,25 +47,27 @@ func TestSettingsCenterSchemasMatchPayloads(t *testing.T) {
 	}
 
 	// 入 / 出都有载荷结构体的 method：两端都反射比对。
+	// inOpts 是显式豁免：provides 字段已从名片承诺里撤掉（协议里该字段下一步整体删除）。
 	payloads := []struct {
-		name string
-		in   any
-		out  any
+		name   string
+		in     any
+		out    any
+		inOpts []schemacheck.Options
 	}{
-		{"register", protocol.RegisterPayload{}, protocol.RosterPayload{}},
-		{"heartbeat", protocol.HeartbeatPayload{}, nil}, // event：handler 不回结构化结果
-		{"roster", nil, protocol.RosterPayload{}},       // handler 不读请求体，只回快照
-		{"list_settings", protocol.SettingsListPayload{}, protocol.SettingsResult{}},
-		{"set_setting", protocol.SetSettingPayload{}, protocol.SettingsResult{}},
-		{"reset_setting", protocol.ResetSettingPayload{}, protocol.SettingsResult{}},
-		{"report_setting", protocol.ReportSettingPayload{}, protocol.SettingsResult{}},
-		{"report", protocol.ReportPayload{}, nil}, // 回执是内联 map {status}
-		{"ping", nil, nil}, // handler 不读请求体；回执是内联 map {pong, who}
+		{"register", protocol.RegisterPayload{}, protocol.RosterPayload{}, []schemacheck.Options{{ExemptFields: []string{"provides"}}}},
+		{"heartbeat", protocol.HeartbeatPayload{}, nil, nil}, // event：handler 不回结构化结果
+		{"roster", nil, protocol.RosterPayload{}, nil},       // handler 不读请求体，只回快照
+		{"list_settings", protocol.SettingsListPayload{}, protocol.SettingsResult{}, nil},
+		{"set_setting", protocol.SetSettingPayload{}, protocol.SettingsResult{}, nil},
+		{"reset_setting", protocol.ResetSettingPayload{}, protocol.SettingsResult{}, nil},
+		{"report_setting", protocol.ReportSettingPayload{}, protocol.SettingsResult{}, nil},
+		{"report", protocol.ReportPayload{}, nil, nil}, // 回执是内联 map {status}
+		{"ping", nil, nil, nil}, // handler 不读请求体；回执是内联 map {pong, who}
 	}
 	for _, tc := range payloads {
 		m := method(tc.name)
 		if tc.in != nil {
-			if err := schemacheck.Check(tc.in, m.Input); err != nil {
+			if err := schemacheck.Check(tc.in, m.Input, tc.inOpts...); err != nil {
 				t.Fatalf("%s.input 与 handler 解码的载荷不符: %v", tc.name, err)
 			}
 		}
@@ -89,13 +95,12 @@ func TestSettingsCenterSchemasMatchPayloads(t *testing.T) {
 		}
 	}
 
-	// 嵌套 Schema：名册里的服务卡、provide、method、setting 都是实现真正编 / 解码的对象。
+	// 嵌套 Schema：名册里的服务卡、method、setting 都是实现真正编 / 解码的对象。
+	// 服务卡上的 provides 已被名片撤掉（协议里该字段下一步整体删除），显式豁免。
 	register := method("register")
-	if err := schemacheck.Check(protocol.ServiceCard{}, schemaItems(t, schemaProp(t, register.Output, "services"))); err != nil {
+	if err := schemacheck.Check(protocol.ServiceCard{}, schemaItems(t, schemaProp(t, register.Output, "services")),
+		schemacheck.Options{ExemptFields: []string{"provides"}}); err != nil {
 		t.Fatalf("register.output.services 的元素与 ServiceCard 不符: %v", err)
-	}
-	if err := schemacheck.Check(protocol.Provide{}, schemaItems(t, schemaProp(t, register.Input, "provides"))); err != nil {
-		t.Fatalf("register.input.provides 的元素与 Provide 不符: %v", err)
 	}
 	if err := schemacheck.Check(spv2.Method{}, schemaItems(t, schemaProp(t, register.Input, "methods"))); err != nil {
 		t.Fatalf("register.input.methods 的元素与 spv2.Method 不符: %v", err)

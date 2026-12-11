@@ -178,8 +178,7 @@ func TestRegisterPassesMethodsThrough(t *testing.T) {
 	}
 	roster, err := registerMethods(t, c, protocol.RegisterPayload{
 		Name: "svc-methods", Addr: "ws://127.0.0.1:2/spv2",
-		Provides: []protocol.Provide{{Action: "run", Tool: true, LongRunning: true}},
-		Methods:  methods,
+		Methods: methods,
 	})
 	if err != nil {
 		t.Fatalf("合规的 methods 应被接受: %v", err)
@@ -188,11 +187,10 @@ func TestRegisterPassesMethodsThrough(t *testing.T) {
 	if !ok {
 		t.Fatalf("注册回执里没有 svc-methods: %+v", roster)
 	}
-	if len(card.Methods) != 1 || card.Methods[0].Name != "run" || !card.Methods[0].Batchable {
+	// 工具标志随 methods 原样往返（Tool / LongRunning / Batchable）。
+	if len(card.Methods) != 1 || card.Methods[0].Name != "run" ||
+		!card.Methods[0].Tool || !card.Methods[0].LongRunning || !card.Methods[0].Batchable {
 		t.Fatalf("注册回执的 methods 未原样带回: %+v", card.Methods)
-	}
-	if len(card.Provides) != 1 || card.Provides[0].Action != "run" {
-		t.Fatalf("provides 过渡期字段应保留: %+v", card.Provides)
 	}
 
 	var snap protocol.RosterPayload
@@ -249,7 +247,7 @@ func TestSelfCardMethodsAreRealAndShared(t *testing.T) {
 			}
 		}
 	}
-	assertProps("register.input", byName["register"].Input, "name", "addr", "methods", "provides", "settings")
+	assertProps("register.input", byName["register"].Input, "name", "addr", "methods", "settings")
 	assertProps("register.output", byName["register"].Output, "services", "revision")
 	assertProps("ping.output", byName["ping"].Output, "pong", "who")
 	assertProps("roster.output", byName["roster"].Output, "services", "revision")

@@ -75,9 +75,6 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		Addr:        "ws://" + ln.Addr().String() + "/spv2",
 		Description: "服务注册 · 全局信息 · 设置与调度",
 		Methods:     selfMethods(), // 与 hello 卡同一份声明，不维护第二份
-		// 过渡期字段：不手写，由自己的 methods 派生（与骨架同一份实现，见 protocol.ProvidesFromMethods）。
-		// 原有 3 条公开动作的散文已迁进对应 Schema 顶层的 description。
-		Provides: protocol.ProvidesFromMethods(selfMethods()),
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
 	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。

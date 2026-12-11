@@ -211,7 +211,7 @@ func TestVerifySelfCardMethodsRealSchemas(t *testing.T) {
 		}
 	}
 
-	checkHasProps("register", "input", byName["register"].Input, "name", "addr", "methods", "provides", "settings")
+	checkHasProps("register", "input", byName["register"].Input, "name", "addr", "methods", "settings")
 	checkHasProps("register", "output", byName["register"].Output, "services", "revision")
 
 	checkHasProps("set_setting", "input", byName["set_setting"].Input, "service", "key", "value")

@@ -121,7 +121,7 @@ func TestOwnerControlHookDispatch(t *testing.T) {
 	}
 	peer, c := startOwnerPeer(t, "owner", f)
 
-	// 两个 method 在服务卡里，但都不是工具（模型看不见），也不在 provides 里。
+	// 两个 method 在服务卡里，但都不是工具（模型看不见）：管理面只声明、不暴露。
 	card := peer.spv2Srv.Card()
 	for _, name := range []string{"owner_status", "owner_control"} {
 		m, ok := card.Method(name)
@@ -133,11 +133,6 @@ func TestOwnerControlHookDispatch(t *testing.T) {
 		}
 		if len(m.Input) == 0 || len(m.Output) == 0 {
 			t.Fatalf("%s 缺少 input/output schema: %+v", name, m)
-		}
-		for _, p := range peer.cfg.Provides {
-			if p.Action == name {
-				t.Fatalf("%s 不该进 provides: %+v", name, p)
-			}
 		}
 	}
 

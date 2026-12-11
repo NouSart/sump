@@ -26,7 +26,7 @@ import (
 // bridgePeer 起一个只暴露 echo 的原生服务端，把收到的每一帧投到返回的 channel。
 func bridgePeer(t *testing.T, name string, reply func(*spv2.Call)) (wsURL string, frames chan spv2.Frame) {
 	t.Helper()
-	peer := New(Config{Name: name, Provides: bridgePeerCard(name), SecretFile: "-"})
+	peer := New(Config{Name: name, SecretFile: "-"})
 	in := make(chan spv2.Frame, 8)
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,

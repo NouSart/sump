@@ -10,10 +10,6 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-func bridgePeerCard(name string) []protocol.Provide {
-	return []protocol.Provide{{Action: "echo", Tool: true, Input: "{text}", Output: "{text}"}}
-}
-
 func TestSPv2Addr(t *testing.T) {
 	cases := map[string]string{
 		"ws://h:1":      "ws://h:1/spv2",
@@ -28,7 +24,7 @@ func TestSPv2Addr(t *testing.T) {
 }
 
 func TestNativeMethodInbound(t *testing.T) {
-	peer := New(Config{Name: "peer", Provides: bridgePeerCard("peer"), SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
 		Input:  map[string]any{"type": "object"},
@@ -67,7 +63,7 @@ func TestNativeMethodInbound(t *testing.T) {
 }
 
 func TestCallOutbound(t *testing.T) {
-	peer := New(Config{Name: "peer", Provides: bridgePeerCard("peer"), SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
 		Input:  map[string]any{"type": "object"},
@@ -100,7 +96,7 @@ func TestCallOutbound(t *testing.T) {
 
 // TestBuildSPv2Card 验证服务卡只有原生 method + 骨架方法，没有 v1 动作合成的条目。
 func TestBuildSPv2Card(t *testing.T) {
-	peer := New(Config{Name: "peer", Provides: bridgePeerCard("peer"), SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-"})
 	peer.HandleNative(spv2.Method{Name: "echo", Tool: true}, func(_ context.Context, _ *spv2.Call) error { return nil })
 	if err := peer.buildSPv2(); err != nil {
 		t.Fatal(err)
@@ -118,7 +114,7 @@ func TestBuildSPv2Card(t *testing.T) {
 }
 
 func TestSPv2NativeHandler(t *testing.T) {
-	peer := New(Config{Name: "peer", SecretFile: "-", Provides: bridgePeerCard("peer")})
+	peer := New(Config{Name: "peer", SecretFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "native_echo", Tool: true,
 		Input:  map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},

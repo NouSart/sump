@@ -124,8 +124,8 @@ func selfMethods() []spv2.Method {
 // objectSchema 是「空对象」的通用 Schema（协议 method 的输入/输出占位，properties 为空）。
 func objectSchema() map[string]any { return map[string]any{"type": "object"} }
 
-// withDescription 给 Schema 补顶层 description。设置中心的 provides 过渡期字段由 methods 派生，
-// Input/Output 的散文就是这里——迁移前手写 provides 里的那几句原样搬进来。
+// withDescription 给 Schema 补顶层 description。设置中心自己的 method 把给人看的散文放在
+// input/output Schema 顶层 description 里；hello 卡与名册条目共用这一份声明。
 func withDescription(schema map[string]any, desc string) map[string]any {
 	schema["description"] = desc
 	return schema
@@ -172,17 +172,6 @@ func methodSchema() map[string]any {
 		"input":              objectSchema(),
 		"output":             objectSchema(),
 	}, "name", "shape", "version")
-}
-
-func provideSchema() map[string]any {
-	return schemaObject(map[string]any{
-		"action":       schemaString("动作名"),
-		"input":        schemaString("输入描述（散文）"),
-		"output":       schemaString("输出描述（散文）"),
-		"tool":         schemaBoolean("是否暴露给 LLM"),
-		"long_running": schemaBoolean("受理即回执"),
-		"batchable":    schemaBoolean("可被 batch 批量调用"),
-	}, "action")
 }
 
 func settingSchema() map[string]any {
@@ -233,7 +222,6 @@ func serviceCardSchema() map[string]any {
 		"addr":         schemaString("服务 /spv2 地址"),
 		"title":        schemaString("中文短名"),
 		"description":  schemaString("功能简介"),
-		"provides":     schemaArrayOf(provideSchema()),
 		"methods":      schemaArrayOf(methodSchema()),
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
 	}, "name", "addr")
@@ -252,7 +240,6 @@ func registerSchema() map[string]any {
 		"addr":         schemaString("服务 /spv2 地址"),
 		"title":        schemaString("中文短名"),
 		"description":  schemaString("功能简介"),
-		"provides":     schemaArrayOf(provideSchema()),
 		"methods":      schemaArrayOf(methodSchema()),
 		"settings":     schemaArrayOf(settingSchema()),
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),

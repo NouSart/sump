@@ -97,7 +97,7 @@ func (p *poolProbe) close() {
 // startPoolPeer 起一个原生服务端：onCall 非 nil 时由它处理（可以挂住不回包）。
 func startPoolPeer(t *testing.T, name string, onCall func(*spv2.Call)) (string, chan spv2.Frame) {
 	t.Helper()
-	peer := New(Config{Name: name, Provides: bridgePeerCard(name), SecretFile: "-"})
+	peer := New(Config{Name: name, SecretFile: "-"})
 	in := make(chan spv2.Frame, 1024)
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,

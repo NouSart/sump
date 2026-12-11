@@ -1,7 +1,7 @@
 package tests
 
-// 骨架 methods 验收：独立复测名册与 hello 卡一致、provides 派生、配置非 nil 原样使用、
-// 变更传播、体积上限边界（恰好等于上限通过、多 1 字节拒绝）、启动预检错误信息。
+// 骨架 methods 验收：独立复测名册与 hello 卡一致、变更传播、体积上限边界（恰好等于上限
+// 通过、多 1 字节拒绝）、启动预检错误信息。
 
 import (
 	"context"
@@ -147,90 +147,6 @@ func TestVerifyRosterMethodsMatchHelloAcrossMultipleServices(t *testing.T) {
 				t.Errorf("%s: methods 缺少骨架保留 method %q: %v", sv.name, want, regNames)
 			}
 		}
-	}
-}
-
-// TestVerifyProvidesDerivedFromMethods 验证 Config.Provides 为 nil 时派生逻辑。
-func TestVerifyProvidesDerivedFromMethods(t *testing.T) {
-	sc := startStubCenter(t)
-	s := service.New(service.Config{
-		Name: "verify-derive", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond,
-		Logger:            verifyLogger(),
-	})
-	s.HandleNative(spv2.Method{
-		Name: "multi", Shape: spv2.ShapeCall, Version: 1, Tool: true, LongRunning: true, Batchable: true,
-		Input: map[string]any{
-			"type": "object", "description": "入参说明",
-			"properties": map[string]any{"x": map[string]any{"type": "string"}},
-		},
-		Output: map[string]any{
-			"type": "object", "description": "返回值说明",
-			"properties": map[string]any{"y": map[string]any{"type": "integer"}},
-		},
-	}, verifyHandler)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Shutdown)
-
-	reg := sc.Registers()[0]
-	byAction := map[string]protocol.Provide{}
-	for _, p := range reg.Provides {
-		byAction[p.Action] = p
-	}
-	multi, ok := byAction["multi"]
-	if !ok {
-		t.Fatalf("派生 provides 缺少 multi: %+v", reg.Provides)
-	}
-	if !multi.Tool || !multi.LongRunning || !multi.Batchable {
-		t.Fatalf("派生 provides 标志不一致: %+v", multi)
-	}
-	if multi.Input != "入参说明" || multi.Output != "返回值说明" {
-		t.Fatalf("派生 provides 的 Input/Output 应取自 Schema description: %+v", multi)
-	}
-	// 骨架 method 也应在派生 provides 中，但 Tool=false
-	if h, ok := byAction["hello"]; !ok {
-		t.Errorf("派生 provides 缺少骨架 method hello")
-	} else if h.Tool {
-		t.Errorf("hello 的 Tool 应为 false: %+v", h)
-	}
-	// configure 也不应是 Tool
-	if cfg, ok := byAction["configure"]; ok && cfg.Tool {
-		t.Errorf("configure 的 Tool 应为 false: %+v", cfg)
-	}
-}
-
-// TestVerifyProvidesExplicitNotOverwritten 非 nil Provides 原样使用。
-func TestVerifyProvidesExplicitNotOverwritten(t *testing.T) {
-	sc := startStubCenter(t)
-	want := []protocol.Provide{{Action: "custom", Input: "旧的", Output: "旧的", Tool: true, Batchable: true}}
-	s := service.New(service.Config{
-		Name: "verify-explicit", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Provides: want,
-		Logger: verifyLogger(),
-	})
-	s.HandleNative(spv2.Method{
-		Name: "custom", Shape: spv2.ShapeCall, Version: 1, Tool: false, Batchable: false,
-		Input:  map[string]any{"type": "object", "description": "新的"},
-		Output: map[string]any{"type": "object"},
-	}, verifyHandler)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Shutdown)
-
-	reg := sc.Registers()[0]
-	if len(reg.Provides) != 1 || reg.Provides[0] != want[0] {
-		t.Fatalf("显式 provides 应原样使用，不应被 method 派生改写: %+v", reg.Provides)
-	}
-	// methods 仍然上报
-	if len(reg.Methods) == 0 {
-		t.Fatal("显式 provides 时 methods 也需上报")
 	}
 }
 

@@ -1,6 +1,6 @@
 package tests
 
-// 骨架注册名片与 hello 卡的一致性：methods 只有一份来源，provides 在未手写时由 method 派生；
+// 骨架注册名片与 hello 卡的一致性：methods 是唯一声明（注册名片原样复用 hello 卡那一份）；
 // 启动前按设置中心同一套体积口径预检（超限失败并指明 method 与实际字节数）。
 
 import (
@@ -52,9 +52,25 @@ func methodNames(methods []spv2.Method) []string {
 	return names
 }
 
-// TestRegisterCarriesCardMethodsAndDerivesProvides：注册名片带 methods（与 hello 卡逐名一致），
-// Config.Provides 为 nil 时按 method 派生 provides（标志与 description 都取自 method）。
-func TestRegisterCarriesCardMethodsAndDerivesProvides(t *testing.T) {
+// methodByName 在 method 列表里按名取一条。
+func methodByName(methods []spv2.Method, name string) (spv2.Method, bool) {
+	for _, m := range methods {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	return spv2.Method{}, false
+}
+
+// schemaDescription 取 JSON Schema 顶层的 description（没有就留空）。
+func schemaDescription(schema map[string]any) string {
+	desc, _ := schema["description"].(string)
+	return desc
+}
+
+// TestRegisterCarriesCardMethods：注册名片带 methods（与 hello 卡逐名一致），method 的工具
+// 标志与 Schema 散文随注册线原样往返；骨架保留的 method 都不是工具。
+func TestRegisterCarriesCardMethods(t *testing.T) {
 	sc := startStubCenter(t)
 	s := service.New(service.Config{
 		Name: "svc-methods", Listen: "127.0.0.1:0", Center: sc.URL(),
@@ -99,52 +115,26 @@ func TestRegisterCarriesCardMethodsAndDerivesProvides(t *testing.T) {
 		}
 	}
 
-	// 派生 provides：显式标志与 Schema description 原样带入。
-	byAction := map[string]protocol.Provide{}
-	for _, p := range reg.Provides {
-		byAction[p.Action] = p
-	}
-	do, ok := byAction["do"]
+	// method 的工具标志与 Schema 散文在注册线上原样往返（工具暴露与参数契约的载体）。
+	do, ok := methodByName(reg.Methods, "do")
 	if !ok {
-		t.Fatalf("派生的 provides 缺少 do: %+v", reg.Provides)
+		t.Fatalf("注册名片缺少 method do: %v", regNames)
 	}
 	if !do.Tool || !do.LongRunning || !do.Batchable {
-		t.Fatalf("派生 provides 的标志应取自 method: %+v", do)
+		t.Fatalf("注册名片上的工具标志丢失: %+v", do)
 	}
-	if do.Input != "输入说明" || do.Output != "输出说明" {
-		t.Fatalf("派生 provides 的 input/output 应取 Schema description: %+v", do)
+	if do.Description != "do 的说明" || schemaDescription(do.Input) != "输入说明" || schemaDescription(do.Output) != "输出说明" {
+		t.Fatalf("注册名片上的 method 散文丢失: %+v", do)
 	}
-	if h, ok := byAction["hello"]; !ok || h.Tool {
-		t.Fatalf("骨架 method 也应在 derived provides 里（非工具）: %+v", byAction)
-	}
-}
-
-// TestRegisterKeepsExplicitProvides：Config.Provides 显式给出时原样使用，不替服务改写；
-// methods 仍然上报（加法，不影响既有 provides 语义）。
-func TestRegisterKeepsExplicitProvides(t *testing.T) {
-	sc := startStubCenter(t)
-	want := []protocol.Provide{{Action: "echo", Input: "{text}", Output: "原样返回"}}
-	s := service.New(service.Config{
-		Name: "svc-explicit", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond,
-		Provides:          want,
-		Logger:            testLogger(),
-	})
-	s.HandleNative(testMethod("echo", false, false, false), handler)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Shutdown)
-
-	reg := sc.Registers()[0]
-	if len(reg.Provides) != 1 || reg.Provides[0] != want[0] {
-		t.Fatalf("显式 provides 应原样上报: got %+v, want %+v", reg.Provides, want)
-	}
-	if len(reg.Methods) == 0 {
-		t.Fatal("显式 provides 时 methods 仍应上报")
+	// 骨架保留的 method 都在，且都不是工具（管理 / 调试面不暴露给模型）。
+	for _, name := range []string{"configure", "hello", "health", "metrics"} {
+		m, ok := methodByName(reg.Methods, name)
+		if !ok {
+			t.Fatalf("注册名片缺少骨架 method %q: %v", name, regNames)
+		}
+		if m.Tool {
+			t.Fatalf("骨架 method %q 不该是工具: %+v", name, m)
+		}
 	}
 }
 

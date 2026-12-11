@@ -55,7 +55,6 @@ func TestRegisterAndRosterBroadcast(t *testing.T) {
 	// 服务 A 注册
 	rosterA := registerPayload(t, c1, protocol.RegisterPayload{
 		Name: "svc-a", Addr: "ws://127.0.0.1:1/spv2", Description: "测试服务 A",
-		Provides: []protocol.Provide{{Action: "ping", Output: "pong"}},
 	})
 	if len(rosterA.Services) != 2 || rosterA.Services[0].Name != "settings-center" || rosterA.Services[1].Name != "svc-a" {
 		t.Fatalf("A 的注册响应 roster 不符: %+v", rosterA)
