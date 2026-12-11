@@ -408,6 +408,69 @@ test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides �
   }
 });
 
+test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，provides 每个 action 在 methods 里', async (t) => {
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const handle = await startWithCenter(centerURL);
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  await waitFor(() => stub.registrations.length > 0, 3000, '注册到达');
+
+  // 从注册载荷取 methods
+  type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
+  const reg = stub.registrations[0] as {
+    provides?: { action: string }[];
+    methods?: { name?: string; input?: Schema; output?: Schema }[];
+  };
+
+  // 直连门户 /spv2 hello 取卡
+  const url = `ws://${handle.addr}/spv2`;
+  const ws = new WebSocket(url);
+  t.after(() => ws.close());
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve());
+    ws.once('error', reject);
+  });
+
+  const helloFrame = encodeFrame({
+    v: 'spv2.1', id: newID(), type: 'call', work: newID(),
+    from: { kind: 'service', id: 'verify-probe' }, to: { kind: 'service', id: 'frontend' },
+    method: 'hello', content_type: 'application/msgpack',
+    body: encode({ protocol: 'spv2.1', capabilities: ['msgpack'] }),
+  } as never);
+  ws.send(helloFrame);
+
+  const reply = await new Promise<Record<string, unknown>>((resolve) => {
+    ws.once('message', (data) => resolve(
+      decodeFrame(new Uint8Array(data as Buffer)) as unknown as Record<string, unknown>,
+    ));
+  });
+  ws.close();
+
+  const card = (reply.body as Uint8Array) ? decode(new Uint8Array(reply.body as Uint8Array)) as { card?: { methods?: { name?: string; input?: Schema; output?: Schema }[] } } : {};
+  const helloMethods = (card as Record<string, unknown>).card as { methods?: { name?: string; input?: Schema; output?: Schema }[] } | undefined;
+  assert.ok(helloMethods?.methods, 'hello 卡应有 methods');
+  const hm = helloMethods!.methods!;
+
+  // 注册的 methods 与 hello 卡的 methods 名称集合一致
+  const regNames = new Set((reg.methods ?? []).map((m) => m.name ?? ''));
+  const helloNames = new Set(hm.map((m) => m.name ?? ''));
+  for (const name of regNames) {
+    assert.ok(helloNames.has(name), `注册有 ${name} 但 hello 卡没有，hello: ${[...helloNames].join(',')}`);
+  }
+  for (const name of helloNames) {
+    assert.ok(regNames.has(name), `hello 有 ${name} 但注册没有，reg: ${[...regNames].join(',')}`);
+  }
+
+  // provides 的每个 action 都在 methods 里
+  const provides = reg.provides ?? [];
+  for (const p of provides) {
+    assert.ok(helloNames.has(p.action), `provides 有 ${p.action} 但 methods 里没有`);
+  }
+});
+
 test('门户：注册名片里声明五个只读设置项（参数进面板看得见，但不接受下发）', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
