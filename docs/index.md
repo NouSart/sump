@@ -15,7 +15,7 @@
 | 理解一次对话怎么流动、状态落在哪 | [concepts/agent-loop.md](concepts/agent-loop.md) |
 | 知道现在做到哪、下一步该证明什么 | [concepts/roadmap.md](concepts/roadmap.md) |
 | 把 MCP 接到远程 / 先做接入检查 | [guides/mcp-connect.md](guides/mcp-connect.md) |
-| 查某个服务的 method 与设置项 | 服务页：[services/](services/)（images / qq / reasoner / settings-center / approval）；其余看服务目录的 README：[batch](../src/batch/README.md) / [embedding](../src/embedding/README.md) / [files](../src/files/README.md) / [frontend](../src/frontend/README.md) / [mcp](../src/mcp/README.md) / [memnet](../src/memory/experience/memnet/README.md) / [shell](../src/shell/README.md) / [timer](../src/timer/README.md) |
+| 查某个服务的 method 与设置项 | 服务页：[services/](services/)（images / qq / reasoner / settings-center / approval）；其余看服务目录的 README：[batch](../src/batch/README.md) / [embedding](../src/embedding/README.md) / [files](../src/files/README.md) / [frontend](../src/frontend/README.md) / [mcp](../src/mcp/README.md) / [memnet](../src/experience/memnet/README.md) / [shell](../src/shell/README.md) / [timer](../src/timer/README.md) |
 | 交 PR、跑测试、看提交规矩 | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 | 我是 AI 代理，先看红线 | [../AGENTS.md](../AGENTS.md) |
 | 接手团队待办 | [../TODO.md](../TODO.md) |

@@ -1,4 +1,4 @@
-# SUMP v2 本地开发：一键启动服务（settings-center + memory + embedding + images + files + qq + shell + approval + batch + timer + mcp + reasoner + frontend）
+﻿# SUMP v2 本地开发：一键启动服务（settings-center + memory + embedding + images + files + qq + shell + approval + batch + timer + mcp + reasoner + frontend）
 # 用法：.\scripts\run-local.ps1 [-CenterAddr 127.0.0.1:9000] [-MemoryAddr 127.0.0.1:9201] [-EmbeddingAddr 127.0.0.1:9601] [-ImageAddr 127.0.0.1:9401] [-FilesAddr 127.0.0.1:9802] [-QQAddr 127.0.0.1:9301] [-ShellAddr 127.0.0.1:9701] [-TimerAddr 127.0.0.1:9801] [-ApprovalAddr 127.0.0.1:9901] [-BatchAddr 127.0.0.1:9951] [-MCPAddr 127.0.0.1:9902] [-MCPHTTPAddr 127.0.0.1:9903] [-ReasonerAddr 127.0.0.1:9101] [-FrontendAddr 127.0.0.1:9501]
 #       [-NapCatURL ws://127.0.0.1:3000] [-NapCatToken <令牌>] [-Owner 主人QQ] [-LlmKey sk-...] [-LlmModel deepseek-flash]
 # 停止：Ctrl+C（脚本会清理子进程）
@@ -277,6 +277,7 @@ try {
     if (-not (Wait-Port $sessionAddr 60 $memSession)) { throw 'session 未在 60 秒内就绪' }
     $memExperience = Start-Process -FilePath (Join-Path $binDir 'experience.exe') -ArgumentList '-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2", '-embedding', 'embedding' -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $experienceAddr 60 $memExperience)) { throw 'experience 未在 60 秒内就绪' }
+    # memory.exe 是临时保留的门面：它将随清理阶段删除，届时连这一行与 Wait-Process 里的 $mem 一起去掉。
     $mem = Start-Process -FilePath (Join-Path $binDir 'memory.exe') -ArgumentList '-addr', $MemoryAddr, '-center', "ws://$CenterAddr/spv2", '-peers', "session=ws://$sessionAddr/spv2,experience=ws://$experienceAddr/spv2" -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $MemoryAddr 60 $mem)) { throw 'memory 门面未在 60 秒内就绪' }
     $emb = Start-Process -FilePath $embPython -ArgumentList (@('-m', 'sump_embedding') + $embeddingArgs) -WorkingDirectory $root -PassThru -WindowStyle Hidden

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     重载 SUMP 进程栈：先关掉所有 SUMP 进程（含它们派生出来的命令进程），再重新拉起。
 
@@ -102,10 +102,12 @@ function Get-StopRank([string]$name) {
         'qq.exe'              { return 8 }
         'sump-files.exe'      { return 9 }
         'sump-images.exe'     { return 10 }
-        'session.exe'    { return 12 }
-        'experience.exe'    { return 11 }
-        'memory.exe'          { return 10 }
-        'settings-center.exe' { return 12 }
+        # 门面 -> experience / session -> settings-center：先停调用方，最后停被依赖方与基础设施。
+        # memory.exe 是临时保留的门面（清理阶段删除），它调 session / experience，所以排在最前。
+        'memory.exe'          { return 11 }
+        'experience.exe'      { return 12 }
+        'session.exe'         { return 13 }
+        'settings-center.exe' { return 14 }
         default               { return 20 }
     }
 }

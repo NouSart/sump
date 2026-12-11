@@ -133,7 +133,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 - 这些 method **都不作为 LLM 工具**暴露；协议字段均为加法。
 - **owner 侧控制面**（R-029）：`owner_status {ids}` / `owner_control {id, op, ttl_ms?}` 是执行服务对 memory `call_status` / `call_control` 的对端。`id` 是 owner 自己的受理句柄（memory 侧对应 `calls.remote_item_id`，不是 memory 的 `call_id`）。`states` 只含 owner 认识的句柄；`recovery_complete=false`（启动早期、持久受理记录未恢复完）时「不认识」不能判 orphaned。`exec` 成功值为 `paused` / `running` / `cancelled`，空串 = 已确认但未带状态维，其它值 = 未确认（`reason` 说明为什么）；不支持的操作回 `not_supported`、不认识的 id 回 `not_found`，都不假装成功。未接控制面的服务不注册这两个 method（direct call 得 `not_found`）。
 - 旧的按会话现拼 `context`（`{conversation, messages, ...}`）与无幂等键的 `store` 分叉已在 P2c 删除；回滚 = revert 切换提交并保留旧库（不清库）。
-- `transcript` 的默认口径（`snapshot_id` 必填、`budget.max_chars` 按字符计、文本按消息顺序 `role: content`、`omitted` 只数整条丢弃）登记在 [transcript.go](../../src/memory/session/transcript.go) 文件头与 `transcript_test.go`；S-001 §3.2 未定义 budget 与文本格式。
+- `transcript` 的默认口径（`snapshot_id` 必填、`budget.max_chars` 按字符计、文本按消息顺序 `role: content`、`omitted` 只数整条丢弃）登记在 [transcript.go](../../src/session/transcript.go) 文件头与 `transcript_test.go`；S-001 §3.2 未定义 budget 与文本格式。
 - 未闭环项（grants、图片索引、owner 恢复流程等）见 [TODO.md](../../TODO.md)「v2 契约层未闭环」。
 
 ## 6. 异步：受理即回执与补报
@@ -213,7 +213,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | exec 域执行描述字段 | 当前 `plan` 是命令域专用结构；每个字段只保留一个语义 | `version` `command` `work_dir` `shell_path` `args` `dialect` `platform` `profile` `timeout_ms` `max_output_bytes`；`dialect` 只表示 shell 方言，`profile` 只表示执行环境约定 |
 | 域判别字段（将来） | 新增第二个执行域时定义独立字段；当前协议尚未发送，不复用 `dialect` | 建议 `kind`，取值如 `exec` / `fs` / `http`；其他域各自声明执行字段组，裁决包、摘要绑定、有效期、fail-closed 共用 |
 | 审批枚举 | 取值由 approval 服务定义，见 [approval.md](approval.md) | `decision`：`allow` / `deny` / `review`；`reason_code`：`RULE_ALLOW` `POLICY_DENY` `DYNAMIC_BEHAVIOR` `NO_MATCHING_RULE` `PARSE_ERROR` `UNSUPPORTED_DIALECT` `CONTEXT_UNKNOWN` `RUNTIME_MISMATCH` `LIMIT_EXCEEDED`，第二层用户裁决：`USER_APPROVED` `USER_DENIED` |
-| 服务名 | 小写短名 | `settings-center` `reasoner` `memory` `images` `files` `qq` `shell` `timer` `batch` `mcp` `frontend` `embedding` `approval` |
+| 服务名 | 小写短名 | `settings-center` `reasoner` `memory` `session` `experience` `images` `files` `qq` `shell` `timer` `batch` `mcp` `frontend` `embedding` `approval` |
 | 设置键 | `<域>.<名>` 小写 + 下划线；由服务自己声明 | `tool.notify_mode` `tool.concurrency` `tool.timeout_ms` `concurrency` `max_concurrency` `max_inflight` `max_items` `item_timeout_ms` `preview_bytes` `job_ttl_ms` `resume_on_start`（batch 现状是裸键；按本行规则改名属于破坏性变更，见 TODO.md 的命名统一） `context.history_limit` `context.core_limit` `context.core_max_chars` `context.rel_limit` `context.rel_max_chars` `context.embedding` `share.on` `share.sessions_limit` `share.digest_chars` `shared_db` `max_mb` `read_max_chars` `owner` `group.mode` `sweep_ms` `heartbeat_fallback_ms` `exec.shell` `exec.root` `exec.timeout_ms` `exec.max_output_kb` `exec.max_running` `approval.service` `approval.timeout_ms` `policy.json` `max_ms` `max_pending` `portal` `llm.base` `llm.model` `llm.key` `memory` `images` `files` `auto_approve` `reflect.on` `name` `addr` `center` `settings` `napcat.url` `napcat.token` `reasoner` `http.token` `db` `dir` `web` |
 | 名片字段（`methods[]`） | 小写下划线；跨语言一致；method 是名片里唯一的能力清单 | `name` `shape` `version` `tool` `idempotent` `idempotency_ttl_ms` `streaming` `long_running` `batchable` `timeout_ms` `description` `input` `output` |
 

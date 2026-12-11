@@ -1,6 +1,6 @@
 # memory 域拆分目标：门面 + session / experience 服务 + context 模块
 
-> **读者**：要评审或实施 memory 拆分的人 ｜ **读完能做**：判断拆分边界、协议归属与验收方式 ｜ **状态**：**已实施第一阶段（三进程角色化）；源码包拆分未做**，见 §13 ｜ **最后校验**：2026-11-19
+> **读者**：要评审或实施 memory 拆分的人 ｜ **读完能做**：判断拆分边界、协议归属与验收方式 ｜ **状态**：**已实施：session / experience 各自独立模块与进程、直接向设置中心注册；门面暂留待清理**，见 §13、§14 ｜ **最后校验**：2026-12-10
 
 ## 1. 目标
 
@@ -110,8 +110,8 @@ call to=experience method=inject work=w1
 
 ## 8. 设置与发现
 
-- settings-center 只向 `memory` 下发设置；门面按设置键归属，通过 SPv2 `configure` 转发给 session / experience。
-- `session` / `experience` **不注册到 settings-center**，全局名册只有 `memory`。
+- `session` / `experience` **各自向 settings-center 注册**并声明本域设置键；不再有 `-role` 与静态 `-peers` 接线，同伴地址取自名册（见 §14）。
+- 门面（临时保留）仍会聚合内部 `settings_schema` 并按归属转发 `configure`；它与两个内部服务的直接注册同时存在，这份重复属于清理阶段要收掉的那一份。
 - 门面聚合 health / metrics 也走 SPv2 调内部 `health` / `metrics`，不直接引用内部包。
 - 内部地址先由 memory 配置静态给出；内部服务达到 3 个以上、且需要独立扩缩容时，再考虑私有 `memory-registry`（只 `resolve`，不代理数据，不注册全局，协议仍是 SPv2）。
 - 门面不做进程守护；启动顺序与重启由 run-local / systemd / 容器负责。
@@ -129,27 +129,23 @@ call to=experience method=inject work=w1
 
 ## 10. 源码布局
 
-目标布局（**尚未完成**；当前实现见 §13）：
+目标布局（模块边界已落地；2026-12 的拆分记录见 §14）：
 
 ```text
-src/memory/
-  README.md                 # 领域地图：数据权威 / method / 设置 / 失败语义（已建）
-  facade/                   # main + router + context 模块
-    main.go
-    router/
-    context/                # 拼装模块（不出进程）+ 依赖接口
-    clients/                # 基于 spv2.Client 的 session/experience 客户端
-  session/                  # 独立 go.mod + main.go
-    server/
-    store/
-  experience/               # 独立 go.mod + main.go
-    server/
-    longterm/
-    memnet/
-    shared/
-    redact/
-    audit/
-    repair/
+src/memory/               # 门面模块（go.mod）：main.go + facade/
+  facade/                 # 路由、context 拼装（compose）、内部客户端
+src/session/              # 独立模块 + 独立进程：cmd/session、store/、assemble/
+  cmd/session/
+  store/
+  assemble/
+src/experience/           # 独立模块 + 独立进程：cmd/experience、longterm/、memnet/、shared/、redact/、audit/、repair/
+  cmd/experience/
+  longterm/
+  memnet/
+  shared/
+  redact/
+  audit/
+  repair/
 ```
 
 规则：
@@ -208,4 +204,14 @@ src/memory/
 - `conversation_get` 补 `publish_session` 的会话标题（现在 experience 不跨域读标题，缺失留空）。
 - 读取侧可见性过滤（`inject.viewer` 目前只是占位）。
 - 拆成三个独立 `go.mod`（当前同模块、不同包；协议/骨架仍共享）。
+
+## 14. 后续变更（2026-12-10）：session / experience 拆成独立模块
+
+§13 那套「`memory.exe -role session|experience|facade` + 静态 `-peers`」的接线已推翻，现在是：
+
+- **源码**：`src/session/`、`src/experience/` 各自是独立 Go 模块（`go.work` 各一条），`src/memory/` 只剩门面；三个独立 `go.mod` 这一项由此完成。
+- **进程**：`session.exe` 与 `experience.exe` 各自独立启动，**都向设置中心注册**；`-role` 与 `-peers` 都不再存在，同伴地址取自名册。
+- **门面**：`memory.exe` 暂时保留（`-peers` 指向 session / experience），**将在清理阶段删除**；`scripts/run-local.ps1` 里那一行同样标注了这一点。
+
+因此本节之前的这几条已被取代：§8「全局名册只有 memory」、§11 的同名验收项、§12 里「session / experience 注册到全局名册」这条被拒方案（拆分改了取舍，注册改由各域自己负责）。
 

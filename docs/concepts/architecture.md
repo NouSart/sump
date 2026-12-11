@@ -89,7 +89,7 @@ flowchart LR
 
 LLM 服务不自己持有记忆——**每次新任务启动前，都要先向记忆服务要上下文**：
 
-- 收到入口 `message` 时先同步调 memory `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/memory/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息，最后 `context` 按 work + 触发源取基座——**等到组装好的 messages/task 才开黑板**；任一步失败直接回错误，不调 LLM。
+- 收到入口 `message` 时先同步调 memory `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息，最后 `context` 按 work + 触发源取基座——**等到组装好的 messages/task 才开黑板**；任一步失败直接回错误，不调 LLM。
 - 记忆服务只按 `work_open` 已登记的 work 读基座、组装记忆——**注入什么记忆、上下文最终长什么样，全由记忆服务决定**（reasoner 只负责把组装结果交给 LLM API）。
 - 任务内的后续轮次由黑板延续，不再重复取 context；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
 - 结果归属：SPv2 没有 `boss` 字段，归属方就是帧头 `from`——入口服务把 `from` 设成自己，交付时 reasoner 沿它 deliver。
@@ -142,7 +142,7 @@ sequenceDiagram
 | `data/memory.db`（会话库） | **只有当事会话** | `conversations`、`messages`（对话与轨迹）、`tasks` |
 | `data/experience.db`（共享库） | 所有会话（都是提炼物） | `memories`（偏好 / 事实）、经验网三表、`shared_sessions` / `shared_tasks`（会话目录） |
 
-- 共享库里**没有承载原文的字段**：没有 `messages`、没有工具输出、没有文件字节。但形状只是第一道：提炼物由模型写，正文里夹路径 / 链接、标识列里带真实账号都实际发生过。红线现在由代码在每格落库前执行（四条写入路 + 标识列 fail-closed），规则的唯一之家是 [../../src/memory/experience/redact/redact.go](../../src/memory/experience/redact/redact.go) 与 [../../src/memory/experience/shared/db.go](../../src/memory/experience/shared/db.go) 的包头注释，这里不重述。
+- 共享库里**没有承载原文的字段**：没有 `messages`、没有工具输出、没有文件字节。但形状只是第一道：提炼物由模型写，正文里夹路径 / 链接、标识列里带真实账号都实际发生过。红线现在由代码在每格落库前执行（四条写入路 + 标识列 fail-closed），规则的唯一之家是 [../../src/experience/redact/redact.go](../../src/experience/redact/redact.go) 与 [../../src/experience/shared/db.go](../../src/experience/shared/db.go) 的包头注释，这里不重述。
 - 会话目录每条只有「在做什么 / 做到哪了 / 用过哪些能力」，每个会话最多留最近 3 条；任务可标 `private`（只写经验、不进目录）。
 - 模型**没有任何动作**能读别的会话的记录（`history` / `task_*` 都不在名册 `methods` 的 `tool: true` 里）。
 - **人**的界面（门户）能不能看别的入口的会话，是门户侧的事（见 [agent-loop.md](agent-loop.md) §6.3）；模型侧没有任何这类路径。
