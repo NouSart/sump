@@ -8,19 +8,6 @@ import type { WebSocketServer } from 'ws';
 import { checkRequestTrust, type TimerItem, type TrustConfig } from './portal.ts';
 import type { MethodSchema, Provide, Setting } from './protocol.ts';
 
-// portalProvides 是注册时上报的能力清单——名册里因此看得见门户能收 deliver、计时快照、待审命令与任务实况。
-export const portalProvides: Provide[] = [
-  { action: 'deliver', input: '{text, conversation_id}', output: '回执（已送达面板）' },
-  { action: 'timer_state', input: '{boss?, seq, timers[]}', output: '回执（已登记展示；accepted 说明这条快照有没有被采纳）' },
-  { action: 'approval_pending', input: '{item_id, command, work_dir, reason_code, summary, expires_ms}', output: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）' },
-  // progress 是任务进行中的实况（思考 / 命令 / 输出）：只影响"看不看得见中间过程"，
-  // 不参与任何裁决。门户声明它，reasoner 才会推；没声明的入口方（比如 QQ）不会被骚扰。
-  { action: 'progress', input: '{conversation_id, seq, kind, content, meta, at}', output: '回执（已登记实况）' },
-  // report_result 是**异步补报**的落点：门户在终端里执行命令时，shell 的结果从这里回来。
-  // 不声明它，终端就只能拿到"已受理"，永远看不到输出。
-  { action: 'report_result', input: '{item_id, phase, text, final, data}', output: '回执（accepted = 是否认领）' },
-];
-
 // portalMethods 是门户对外 method 的完整声明（真实 input/output JSON Schema）：
 // 注册时与 provides 一起上报，名册消费者应优先读它。schema 与 spv2.ts/portal.ts
 // 里实际的解析字段保持一一对应（见 api.test.ts 的校验）。
@@ -47,6 +34,7 @@ export const portalMethods: MethodSchema[] = [
     description: '智能体 → 用户：把一条答复推给浏览器',
     input: {
       type: 'object',
+      description: '{text, conversation_id}',
       properties: {
         text: { type: 'string', description: '答复正文' },
         conversation_id: { type: 'string' },
@@ -54,7 +42,12 @@ export const portalMethods: MethodSchema[] = [
       },
       required: ['text'],
     },
-    output: { type: 'object', properties: { delivered: { type: 'boolean' } }, required: ['delivered'] },
+    output: {
+      type: 'object',
+      description: '回执（已送达面板）',
+      properties: { delivered: { type: 'boolean' } },
+      required: ['delivered'],
+    },
   },
   {
     name: 'timer_state',
@@ -63,6 +56,7 @@ export const portalMethods: MethodSchema[] = [
     description: 'timer → 门户：当前计时快照',
     input: {
       type: 'object',
+      description: '{boss?, seq, timers[]}',
       properties: {
         boss: { type: 'string' },
         seq: { type: 'integer' },
@@ -82,7 +76,12 @@ export const portalMethods: MethodSchema[] = [
       },
       required: ['seq', 'timers'],
     },
-    output: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+    output: {
+      type: 'object',
+      description: '回执（已登记展示；accepted 说明这条快照有没有被采纳）',
+      properties: { accepted: { type: 'boolean' } },
+      required: ['accepted'],
+    },
   },
   {
     name: 'approval_pending',
@@ -91,6 +90,7 @@ export const portalMethods: MethodSchema[] = [
     description: 'approval → 门户：新增 / 更新一条待审项',
     input: {
       type: 'object',
+      description: '{item_id, command, work_dir, reason_code, summary, expires_ms}',
       properties: {
         item_id: { type: 'string' },
         command: { type: 'string' },
@@ -105,8 +105,15 @@ export const portalMethods: MethodSchema[] = [
       },
       required: ['item_id', 'command'],
     },
-    output: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+    output: {
+      type: 'object',
+      description: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）',
+      properties: { accepted: { type: 'boolean' } },
+      required: ['accepted'],
+    },
   },
+  // progress 是任务进行中的实况（思考 / 命令 / 输出）：只影响"看不看得见中间过程"，
+  // 不参与任何裁决。门户声明它，reasoner 才会推；没声明的入口方（比如 QQ）不会被骚扰。
   {
     name: 'progress',
     shape: 'call',
@@ -114,6 +121,7 @@ export const portalMethods: MethodSchema[] = [
     description: 'reasoner → 门户：任务进行中的实况（思考 / 命令 / 输出）',
     input: {
       type: 'object',
+      description: '{conversation_id, seq, kind, content, meta, at}',
       properties: {
         conversation_id: { type: 'string' },
         task_id: { type: 'string' },
@@ -125,8 +133,15 @@ export const portalMethods: MethodSchema[] = [
       },
       required: ['kind', 'content'],
     },
-    output: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+    output: {
+      type: 'object',
+      description: '回执（已登记实况）',
+      properties: { accepted: { type: 'boolean' } },
+      required: ['accepted'],
+    },
   },
+  // report_result 是**异步补报**的落点：门户在终端里执行命令时，shell 的结果从这里回来。
+  // 不声明它，终端就只能拿到"已受理"，永远看不到输出。
   {
     name: 'report_result',
     shape: 'call',
@@ -134,6 +149,7 @@ export const portalMethods: MethodSchema[] = [
     description: 'shell → 门户：终端里发起的命令补报',
     input: {
       type: 'object',
+      description: '{item_id, phase, text, final, data}',
       properties: {
         item_id: { type: 'string' },
         phase: { type: 'string' },
@@ -155,9 +171,38 @@ export const portalMethods: MethodSchema[] = [
       },
       required: ['item_id', 'phase'],
     },
-    output: { type: 'object', properties: { accepted: { type: 'boolean' } }, required: ['accepted'] },
+    output: {
+      type: 'object',
+      description: '回执（accepted = 是否认领）',
+      properties: { accepted: { type: 'boolean' } },
+      required: ['accepted'],
+    },
   },
 ];
+
+// schemaDescription 取 JSON Schema 顶层的 description（散文迁移后的家，没有就留空）。
+function schemaDescription(schema: Record<string, unknown> | undefined): string {
+  const desc = schema?.description;
+  return typeof desc === 'string' ? desc : '';
+}
+
+// providesFromMethods 由 method 声明派生名册的 provides（与 Go 侧 protocol.ProvidesFromMethods
+// 同一套口径）：action = name；tool / long_running / batchable 取同名标志；
+// input / output 取 Schema 顶层的 description。迁移完成后 provides 由方法生成、不再手写。
+export function providesFromMethods(methods: MethodSchema[]): Provide[] {
+  return methods.map((m) => ({
+    action: m.name,
+    input: schemaDescription(m.input),
+    output: schemaDescription(m.output),
+    tool: m.tool === true,
+    long_running: m.long_running === true,
+    batchable: m.batchable === true,
+  }));
+}
+
+// portalProvides 是注册时上报的能力清单（过渡期字段）：由 portalMethods 派生，不手写。
+// 名册里因此看得见门户能收 deliver、计时快照、待审命令、任务实况与终端补报。
+export const portalProvides: Provide[] = providesFromMethods(portalMethods);
 
 
 // portalSettings 是门户声明的设置项：**全是只读项**——门户的参数是启动参数（改它要重启），

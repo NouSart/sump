@@ -7,6 +7,8 @@ export interface Provide {
   input?: string;
   output?: string;
   tool?: boolean;
+  long_running?: boolean;
+  batchable?: boolean;
 }
 
 /** MethodSchema 是 spv2.Method 的线上形状（名册 methods[] 与 hello 卡共用）。 */

@@ -10,6 +10,7 @@ import { WebSocket } from 'ws';
 import { startFrontend, type FrontendHandle } from '../src/server/app.ts';
 import { SPv2RemoteError, decodeFrame, dialSPv2Once, encodeFrame } from '../src/server/spv2.ts';
 import { newID } from '../src/server/protocol.ts';
+import { portalMethods, portalProvides } from '../src/server/service.ts';
 import { StubNativeCenter } from './stub-native-center.ts';
 import { StubNativeService, type NativeCall } from './stub-native-service.ts';
 import { waitFor } from './util.ts';
@@ -369,6 +370,36 @@ test('门户：注册载荷里带着 deliver（名册里看得见）', async (t)
   const reg = stub.registrations[0] as { provides?: { action: string }[] } | undefined;
   const actions = reg?.provides?.map((p) => p.action) ?? [];
   assert.ok(actions.includes('deliver'), `注册载荷应含 deliver，实际: ${JSON.stringify(actions)}`);
+});
+
+test('门户：portalProvides 由 portalMethods 派生，与迁移前手写清单逐项一致', () => {
+  // 迁移前手写的 provides（acbf325 的 src/frontend/src/server/service.ts），一字未改：
+  // 派生结果在 action / tool / long_running / batchable 与 input/output 散文上必须与它相同。
+  const legacy = [
+    { action: 'deliver', input: '{text, conversation_id}', output: '回执（已送达面板）' },
+    { action: 'timer_state', input: '{boss?, seq, timers[]}', output: '回执（已登记展示；accepted 说明这条快照有没有被采纳）' },
+    { action: 'approval_pending', input: '{item_id, command, work_dir, reason_code, summary, expires_ms}', output: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）' },
+    { action: 'progress', input: '{conversation_id, seq, kind, content, meta, at}', output: '回执（已登记实况）' },
+    { action: 'report_result', input: '{item_id, phase, text, final, data}', output: '回执（accepted = 是否认领）' },
+  ];
+  const byAction = new Map(portalProvides.map((p) => [p.action, p]));
+  for (const want of legacy) {
+    const got = byAction.get(want.action);
+    assert.ok(got, `派生 provides 丢了迁移前声明的动作 ${want.action}`);
+    assert.equal(got.tool ?? false, false, `${want.action}.tool 应与迁移前一致`);
+    assert.equal(got.long_running ?? false, false, `${want.action}.long_running 应与迁移前一致`);
+    assert.equal(got.batchable ?? false, false, `${want.action}.batchable 应与迁移前一致`);
+    assert.equal(got.input, want.input, `${want.action}.input 应取 Schema 顶层 description 且与迁移前一致`);
+    assert.equal(got.output, want.output, `${want.action}.output 应取 Schema 顶层 description 且与迁移前一致`);
+  }
+  // 派生覆盖名片里的全部 method（与骨架「名片即注册内容」同一规则）；新增的 hello 不是工具，
+  // 也没有旧散文——留空，不编造描述。
+  assert.deepEqual([...byAction.keys()].sort(), portalMethods.map((m) => m.name).sort());
+  const hello = byAction.get('hello');
+  assert.ok(hello, '派生 provides 应覆盖 hello');
+  assert.equal(hello.tool ?? false, false, 'hello 不是工具');
+  assert.equal(hello.input, '', 'hello 没有旧散文，input 应留空');
+  assert.equal(hello.output, '', 'hello 没有旧散文，output 应留空');
 });
 
 test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides 的每个动作）', async (t) => {
