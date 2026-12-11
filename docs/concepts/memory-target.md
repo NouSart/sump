@@ -61,7 +61,7 @@ settings-center
 ## 4. 存储：文件名不变
 
 - 会话库仍是 `data/memory.db`，共享经验库仍是 `data/experience.db`——拆分改的是归属与进程，不是文件身份；升级不清库、不换名。
-- 旧库里的长期记忆与经验网迁移到 `experience.db` 时，旧表改名 `legacy_*` 保留字节，不再被读。
+- 旧库里的长期记忆与经验网有一次性迁移实现（`experience/shared` 的 `MigrateFrom`：搬进共享库后旧表改名 `legacy_*`、保留字节），但**当前没有生产入口调用它**——升级前先自行备份 `memory.db`，见 [TODO.md](../../TODO.md)「升级迁移入口」。
 - `data/` 不入库；删掉它等于清空会话、经验、文件与设置。
 
 ## 5. 遗留与未做

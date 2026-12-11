@@ -25,7 +25,7 @@ cd sump
 - `Ctrl+C` 停止（脚本会清理全部子进程）
 - 整栈 12 个 Go 服务进程（门户与 embedding 另计），启动顺序：settings-center → session / experience / embedding → images / files / qq → approval / batch / shell / timer / mcp → reasoner → frontend
 - 数据落在 `data/`（`memory.db` 会话库 / `experience.db` 共享经验库 / `images.db` / `files.db` / `settings.json` / `images/` / `files/` / `models/`），不入库
-- 首次升级会从旧 `memory.db` 里把长期记忆与经验网搬到 `experience.db`：**先复制一份 `memory.db.bak-<时间>`**，旧表只改名 `legacy_*`、不删字节
+- **升级前先自行复制一份 `memory.db`**：旧库里的长期记忆与经验网需要迁移进 `experience.db`，但拆分后**没有生产入口调用迁移**（`experience/shared.MigrateFrom` 只有实现与测试），见 [TODO.md](../TODO.md)「升级迁移入口」；不要直接删旧库
 
 接真模型：
 

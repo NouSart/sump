@@ -48,6 +48,7 @@
 - [ ] **记忆域遗留** — `inject.viewer` 仍是占位（读取侧可见性过滤未做，口径未定）；`consolidate` 不跨域读会话标题，`publish_session` 的标题由 reasoner 带上。不提前声明行为。
 - [ ] **记忆缺席 / 失败** — 入口是硬门但不再静默：session 缺席 / 记账失败 / 取不到上下文基座时，入口立刻向调用方回明确错误，并把原因 deliver 给结果归属方（`src/reasoner/server/infer.go` 三处 + `notifyEntryFailure`），**不做自动重试**；experience 缺席 / 出错 / 超时已按软降级处理（跳过并标注「长期记忆本次不可用」）。session 侧的降级（离线记账 / 有界重试 / 冷却）策略仍未定。
 - [ ] **长期记忆** — 自动提炼与巩固线（sleep）、去重 / 冲突
+- [ ] **升级迁移入口** — `experience/shared.MigrateFrom` 有实现与测试（旧 `memory.db` 的长期记忆 / 经验网搬进共享库，旧表改名 `legacy_*`），但拆分后 `session/cmd/session` 与 `experience/cmd/experience` 都不调用它（原来的调用点在 `memory/main.go`）；旧库数据不会自动进 `experience.db`。先定由谁调用（启动时一次性 / 独立命令），未定前文档不承诺自动迁移。
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
 - [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。
 - [x] ~~**approval-integration 偶发失败**~~ — 已定位为上面的名册窗口并修测试侧（PR #117 首跑红、同提交 main push 绿、重跑绿的那次），不再靠重跑掩盖。
