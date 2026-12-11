@@ -76,6 +76,10 @@ type Service struct {
 
 	native map[string]NativeMethod
 
+	// methods 是 hello 卡上的完整 method 列表（buildSPv2 生成并校验过体积）。
+	// 注册名片原样复用这一份，不另外维护第二份列表；Start 之后只读。
+	methods []spv2.Method
+
 	// ownerControl 是 owner 侧对账 / 控制面的实现（SetOwnerControl 注入；Start 前只写，
 	// 之后只读）。nil = 两个 method 不注册（见 owner_control.go）。
 	ownerControl OwnerControl

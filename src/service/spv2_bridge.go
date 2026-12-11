@@ -65,6 +65,14 @@ func (s *Service) buildSPv2() error {
 			Input:     genericSchema(), Output: genericSchema(),
 		})
 	}
+	// 启动前预检：与设置中心 register 时同一套口径（单 method ≤16KiB、整卡 ≤256KiB）。
+	// 超限直接启动失败并指明是哪个 method 超了多少，不能等到注册时才被中心拒绝。
+	if err := protocol.ValidateMethodsSize(methods); err != nil {
+		return fmt.Errorf("服务卡 methods 超出注册上限: %w", err)
+	}
+	s.mu.Lock()
+	s.methods = methods
+	s.mu.Unlock()
 	maxBody := s.maxMessageBytes()
 	card := spv2.Card{
 		Protocol:      spv2.ProtocolVersion,

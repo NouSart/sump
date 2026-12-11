@@ -21,12 +21,16 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	methods := append([]spv2.Method(nil), s.methods...)
+	s.mu.Unlock()
 	reg := protocol.RegisterPayload{
 		Name:        s.cfg.Name,
 		Addr:        s.selfURL,
 		Title:       s.cfg.Title,
 		Description: s.cfg.Description,
-		Provides:    s.cfg.Provides,
+		Provides:    s.registrationProvides(),
+		Methods:     methods,
 		Settings:    s.declarations(),
 		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
 	}
@@ -219,4 +223,38 @@ func (s *Service) onNativeCenterEvent(f spv2.Frame) {
 	default:
 		s.logger.Printf("未知事件: %s", f.Method)
 	}
+}
+
+// registrationProvides 返回注册名片上的 provides：
+// Config.Provides 显式给了就原样使用（本包不替各服务改写声明）；
+// 为 nil 时按已注册 method 自动派生——Action = method 名，Tool/LongRunning/Batchable
+// 取 method 标志，Input/Output 取该 Schema 的 description（没有则留空）。
+func (s *Service) registrationProvides() []protocol.Provide {
+	if s.cfg.Provides != nil {
+		return s.cfg.Provides
+	}
+	s.mu.Lock()
+	methods := append([]spv2.Method(nil), s.methods...)
+	s.mu.Unlock()
+	out := make([]protocol.Provide, 0, len(methods))
+	for _, m := range methods {
+		out = append(out, protocol.Provide{
+			Action:      m.Name,
+			Input:       schemaDescription(m.Input),
+			Output:      schemaDescription(m.Output),
+			Tool:        m.Tool,
+			LongRunning: m.LongRunning,
+			Batchable:   m.Batchable,
+		})
+	}
+	return out
+}
+
+// schemaDescription 取 Schema 顶层的 description（散文迁移后的唯一来源）；没有就留空。
+func schemaDescription(schema map[string]any) string {
+	if schema == nil {
+		return ""
+	}
+	desc, _ := schema["description"].(string)
+	return desc
 }
