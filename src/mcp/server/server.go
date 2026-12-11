@@ -69,7 +69,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.svc = service.New(service.Config{Name: "mcp", Title: "MCP 协议翻译", Listen: cfg.Listen, Center: cfg.Center, Logger: cfg.Logger, SecretFile: cfg.SecretFile, MaxMessageBytes: cfg.MaxMessageBytes,
 		ActionTimeout: cfg.CallTimeout,
-		Description:   "Translate explicitly enabled capabilities between SUMP and MCP.", Provides: s.imports.Provides(),
+		Description:   "Translate explicitly enabled capabilities between SUMP and MCP.",
+		// provides 不手写：由 NativeMethods 声明、registerNativeMethods 注册的 method 派生
+		// （名册迁移后 method 是唯一声明，见 imports.go 的 NativeMethods）。
 	})
 	s.svc.HandleSecretWithCommit("http.token", validateToken, s.commitToken)
 	for _, r := range p.Remotes {
@@ -229,6 +231,12 @@ func (s *Server) verifyToken(_ context.Context, value string, _ *http.Request) (
 	return &auth.TokenInfo{UserID: c.owner}, nil
 }
 
+// available 判断一条导出绑定当前是否可见 / 可调用：显式导出允许、名册目标声明了该动作且是
+// 工具、异步属性与绑定一致。
+//
+// 声明来源以目标卡上的 method 为准（名册迁移后 provides 由 method 派生，method 是唯一真相）；
+// 尚未迁移、只上报 provides 的对端仍按 provides 回退读取——这是过渡期的兼容读取路径，
+// WP-1.2d 删掉 provides 后移除。两边都有的对端以 method 为准。
 func (s *Server) available(b Binding) bool {
 	if !s.policy.Load().allows(b.Name) {
 		return false
@@ -236,6 +244,11 @@ func (s *Server) available(b Binding) bool {
 	for _, card := range s.svc.Roster() {
 		if card.Name != b.Service {
 			continue
+		}
+		for _, m := range card.Methods {
+			if m.Name == b.Action {
+				return m.Tool && m.LongRunning == b.Async
+			}
 		}
 		for _, p := range card.Provides {
 			if p.Action == b.Action {

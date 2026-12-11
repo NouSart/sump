@@ -318,12 +318,32 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 			t.Fatalf("foreign server registered as service: %s", card.Name)
 		}
 		if card.Name == "mcp" {
-			if len(card.Provides) != 3 || card.Provides[0].Action != "async_lookup" || !card.Provides[0].LongRunning || card.Provides[1].Action != "lookup" || card.Provides[2].Action != "offline_lookup" || !card.Provides[1].Tool || card.Provides[1].LongRunning {
-				t.Fatalf("wrong import declaration: %+v", card.Provides)
+			// 名册迁移后 provides 由已注册 method 派生，会额外覆盖骨架 / 入站 / owner 控制面
+			// 动作（都不是工具）。断言按 Action 查找三个 import，而不是依赖条数与顺序。
+			byAction := map[string]protocol.Provide{}
+			for _, provide := range card.Provides {
+				byAction[provide.Action] = provide
+			}
+			want := map[string]struct{ tool, longRunning, batchable bool }{
+				"async_lookup":   {tool: true, longRunning: true},
+				"lookup":         {tool: true},
+				"offline_lookup": {tool: true},
+			}
+			for action, flags := range want {
+				provide, ok := byAction[action]
+				if !ok {
+					t.Fatalf("mcp 名册缺少 import %q: %+v", action, card.Provides)
+				}
+				if provide.Tool != flags.tool || provide.LongRunning != flags.longRunning || provide.Batchable != flags.batchable {
+					t.Fatalf("import %q 的声明标志不符: %+v", action, provide)
+				}
 			}
 			for _, provide := range card.Provides {
 				if provide.Batchable {
 					t.Fatalf("import acquired implicit batch permission: %+v", provide)
+				}
+				if _, isImport := want[provide.Action]; provide.Tool && !isImport {
+					t.Fatalf("非 import 动作 %q 不应作为工具暴露: %+v", provide.Action, provide)
 				}
 			}
 		}

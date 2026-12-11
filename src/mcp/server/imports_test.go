@@ -69,9 +69,9 @@ func TestImportsSuccessfulTranslation(t *testing.T) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "external:" + arg.Key}}, StructuredContent: map[string]any{"value": "external:" + arg.Key}}, nil
 	})
 	i := newTestImports(t, remote.URL, 2*time.Second, 16384, nil)
-	provides := i.Provides()
-	if len(provides) != 1 || provides[0].Action != "remote_lookup" || !provides[0].Tool || provides[0].LongRunning || provides[0].Batchable {
-		t.Fatalf("wrong provides: %+v", provides)
+	methods := i.NativeMethods()
+	if len(methods) != 1 || methods[0].Name != "remote_lookup" || !methods[0].Tool || methods[0].LongRunning || methods[0].Batchable {
+		t.Fatalf("wrong import method declaration: %+v", methods)
 	}
 	got, err := callImport(i, context.Background(), "你好")
 	if err != nil {

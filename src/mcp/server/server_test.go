@@ -63,10 +63,44 @@ func (p *nativePeer) URL() string {
 	return "ws" + strings.TrimPrefix(p.http.URL, "http") + "/spv2"
 }
 
+// registerLog 收集 mcp 向设置中心注册的名片载荷（派生 provides 断言用）。
+type registerLog struct {
+	mu       sync.Mutex
+	payloads []protocol.RegisterPayload
+}
+
+func (l *registerLog) add(p protocol.RegisterPayload) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.payloads = append(l.payloads, p)
+}
+
+func (l *registerLog) last() (protocol.RegisterPayload, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.payloads) == 0 {
+		return protocol.RegisterPayload{}, false
+	}
+	return l.payloads[len(l.payloads)-1], true
+}
+
 func startGateway(t *testing.T, cfg Config, cards []protocol.ServiceCard, exports string) *Server {
 	t.Helper()
+	s, _ := startGatewayCaptured(t, cfg, cards, exports)
+	return s
+}
+
+// startGatewayCaptured 与 startGateway 相同，但把注册名片载荷留一份给断言用。
+func startGatewayCaptured(t *testing.T, cfg Config, cards []protocol.ServiceCard, exports string) (*Server, *registerLog) {
+	t.Helper()
+	regs := &registerLog{}
 	center := newNativePeer(t, "settings-center", []string{"register", "report"}, func(call *spv2.Call) (any, error) {
 		if call.Frame.Method == "register" {
+			var reg protocol.RegisterPayload
+			if err := call.Frame.DecodeBody(&reg); err != nil {
+				return nil, err
+			}
+			regs.add(reg)
 			return protocol.RosterPayload{Services: cards, Revision: 1}, nil
 		}
 		return map[string]any{"ok": true}, nil
@@ -93,7 +127,7 @@ func startGateway(t *testing.T, cfg Config, cards []protocol.ServiceCard, export
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	return s
+	return s, regs
 }
 
 func gatewayClient(t *testing.T, s *Server, token string) *mcp.ClientSession {
@@ -398,7 +432,7 @@ func TestPolicyImportsRequireRestartWithoutPartialApply(t *testing.T) {
 	if err = s.ReloadPolicy(); err == nil {
 		t.Fatal("runtime import replacement accepted")
 	}
-	if !s.policy.Load().allows("files__read") || s.imports.Provides()[0].Action != "remote_lookup" {
+	if !s.policy.Load().allows("files__read") || s.imports.NativeMethods()[0].Name != "remote_lookup" {
 		t.Fatal("mixed config partially applied")
 	}
 	fresh, err := New(Config{ConfigPath: path, SecretFile: "-"})
@@ -406,7 +440,7 @@ func TestPolicyImportsRequireRestartWithoutPartialApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	if fresh.policy.Load().allows("files__read") || fresh.imports.Provides()[0].Action != "replacement_lookup" {
+	if fresh.policy.Load().allows("files__read") || fresh.imports.NativeMethods()[0].Name != "replacement_lookup" {
 		t.Fatal("restart did not load new declarations")
 	}
 }

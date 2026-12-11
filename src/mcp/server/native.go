@@ -11,9 +11,9 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// registerNativeMethods 把每个动态 provide 注册为原生 SPv2.1 method，
-// 并为 report_result / cancel_import 注册原生入口。服务只暴露 /spv2，
-// 不再注册同名 v1 action。
+// registerNativeMethods 把每个 import 的 method 声明（imports.NativeMethods）注册为原生
+// SPv2.1 method，并为 report_result / cancel_import 注册原生入口。服务只暴露 /spv2，
+// 不再注册同名 v1 action；名册 provides 由这些已注册 method 派生。
 func (s *Server) registerNativeMethods() {
 	for _, method := range s.imports.NativeMethods() {
 		s.svc.HandleNative(method, s.nativeImport(method.Name))
@@ -22,7 +22,8 @@ func (s *Server) registerNativeMethods() {
 		Name:        "report_result",
 		Description: "接收异步调用的补报（调用方按 trace 关联）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id, phase, text?, data?, final?}——补报载荷：受理句柄与阶段",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"phase":   map[string]any{"type": "string"},
@@ -32,21 +33,38 @@ func (s *Server) registerNativeMethods() {
 			},
 			"required": []any{"item_id", "phase"},
 		},
-		Output: map[string]any{"type": "object"},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "{accepted}——是否已入账（重复或无关的补报为 false）",
+			"properties": map[string]any{
+				"accepted": map[string]any{"type": "boolean"},
+			},
+			"required": []any{"accepted"},
+		},
 	}, s.nativeReport)
 	s.svc.HandleNative(spv2.Method{
 		Name:        "cancel_import",
 		Description: "撤销本进程内尚未完成的异步 import 观察",
 		Input: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"item_id": map[string]any{"type": "string"}},
-			"required":   []any{"item_id"},
+			"type":        "object",
+			"description": "{item_id}——异步 import 的受理句柄",
+			"properties":  map[string]any{"item_id": map[string]any{"type": "string"}},
+			"required":    []any{"item_id"},
 		},
-		Output: map[string]any{"type": "object"},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "{item_id, status, remote_outcome}——只撤销本地等待，远端是否停止未知",
+			"properties": map[string]any{
+				"item_id":        map[string]any{"type": "string"},
+				"status":         map[string]any{"type": "string"},
+				"remote_outcome": map[string]any{"type": "string"},
+			},
+			"required": []any{"item_id", "status", "remote_outcome"},
+		},
 	}, s.nativeCancelImport)
 }
 
-// nativeImport 返回某个动态 provide 的原生 handler；method 已在注册时绑定。
+// nativeImport 返回某个 import method 的原生 handler；method 已在注册时绑定。
 func (s *Server) nativeImport(action string) func(context.Context, *spv2.Call) error {
 	return func(ctx context.Context, call *spv2.Call) error {
 		out, err := s.importCall(ctx, action, call.Frame.Body, call.Frame.From.ID, call.Frame.Work)
