@@ -44,7 +44,7 @@ func callOpenMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "call_open",
 		Description: "派发前分配 call_id（本地意图：observe=waiting、exec=created）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work":             stringSchema(),
 			"service":          stringSchema(),
 			"action":           stringSchema(),
@@ -52,8 +52,8 @@ func callOpenMethod() spv2.Method {
 			"pausable":         booleanSchema(),
 			"ttl_ms":           integerSchema(),
 			"exec_deadline_ms": integerSchema(),
-		}, "work", "service"),
-		Output: objectSchema(map[string]any{"call_id": stringSchema()}, "call_id"),
+		}, "work", "service"), "{work, service, action?, mode?, pausable?, ttl_ms?, exec_deadline_ms?}（派发前分配 call_id；本地意图 observe=waiting / exec=created）"),
+		Output: withDesc(objectSchema(map[string]any{"call_id": stringSchema()}, "call_id"), "{call_id}（不暴露给模型）"),
 	}
 }
 
@@ -62,19 +62,19 @@ func callControlMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "call_control",
 		Description: "控制一次调用（cancel 可本地执行；pause/resume 需 owner 确认，未接入 owner 客户端时回 unavailable）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"id":         stringSchema(),
 			"control_id": stringSchema(),
 			"op":         stringSchema(),
 			"ttl_ms":     integerSchema(),
-		}, "id", "control_id", "op"),
-		Output: objectSchema(map[string]any{
+		}, "id", "control_id", "op"), "{id, control_id, op, ttl_ms?}（op=pause|resume|cancel；control_id 幂等；pause/resume 需 owner 确认）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"id":         stringSchema(),
 			"control_id": stringSchema(),
 			"observe":    stringSchema(),
 			"exec":       stringSchema(),
 			"reason":     stringSchema(),
-		}, "id", "control_id", "observe", "exec"),
+		}, "id", "control_id", "observe", "exec"), "{id, control_id, observe, exec, reason}（不暴露给模型）"),
 	}
 }
 
@@ -83,13 +83,13 @@ func callStatusMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "call_status",
 		Description: "按 ids 读调用状态（对账；未接入 owner 客户端时 owner_recovery_complete 恒 false，不判 orphaned）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"ids": map[string]any{"type": "array", "items": stringSchema()},
-		}, "ids"),
-		Output: objectSchema(map[string]any{
+		}, "ids"), "{ids}(≤100)（对账读取；按 calls.remote_item_id 问 owner，未注入客户端时只读本地账本）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"owner_recovery_complete": booleanSchema(),
 			"items":                   map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-		}, "owner_recovery_complete", "items"),
+		}, "owner_recovery_complete", "items"), "{owner_recovery_complete, items:[{id, observe, exec, phase, owner_service, updated_at}]}（不暴露给模型）"),
 	}
 }
 
@@ -98,15 +98,15 @@ func residentListMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "resident_list",
 		Description: "列当前 owner 的常驻调用（按 work 解析 owner；owner 不同不可见）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work":   stringSchema(),
 			"limit":  integerSchema(),
 			"cursor": stringSchema(),
-		}),
-		Output: objectSchema(map[string]any{
+		}), "{work?, limit?, cursor?}（列该 work 所属 owner 的常驻调用）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"items": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 			"next":  stringSchema(),
-		}, "items"),
+		}, "items"), "{items:[{id, kind, title, observe, exec, phase, owner_service, origin_session, created_at, updated_at}], next?}（不暴露给模型）"),
 	}
 }
 

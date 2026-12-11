@@ -21,7 +21,7 @@ func (s *Server) registerNative() {
 	s.HandleNative(spv2.Method{
 		Name:        "store",
 		Description: "记一条会话记录（同一任务下与上一条完全相同则幂等跳过）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
 			"work":            stringSchema(),
 			"boss":            stringSchema(),
@@ -44,109 +44,133 @@ func (s *Server) registerNative() {
 				"data":           map[string]any{"type": "object"},
 				"remote_item_id": stringSchema(),
 			}, "source_service", "report_id", "report_seq", "call_id"),
-		}, "work"),
-		Output: objectSchema(nil),
+		}, "work"), "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"item_id": stringSchema(),
+			"seq":     integerSchema(),
+			"deduped": booleanSchema(),
+		}, "item_id", "seq", "deduped"), "{item_id, seq, deduped}（落库回执；同 work + client_item_id 同内容重放不重复写入）"),
 	}, s.nativeStore)
 	s.HandleNative(spv2.Method{
 		Name:        "history",
 		Description: "取某会话最近的记录（按时间正序；供界面回填）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
 			"limit":           integerSchema(),
 			"after_seq":       integerSchema(),
 			"task_id":         stringSchema(),
 			"all_tasks":       booleanSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{conversation_id, limit}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"conversation_id": stringSchema(),
+			"messages":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "conversation_id", "messages"), "{conversation_id, messages:[{role, content, at}]}（按时间正序；供界面回填，不做记忆组装）"),
 	}, s.nativeHistory)
 	s.HandleNative(spv2.Method{
 		Name:        "conversation_list",
 		Description: "列会话（按最近活跃排序；不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"limit":            integerSchema(),
 			"include_archived": booleanSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{limit?, include_archived?}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"conversations": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "conversations"), "{conversations:[{id, title, entry, status, created_at, updated_at}]}（按最近活跃排序；不暴露给模型 — 给界面列会话，不是给模型的工具）"),
 	}, s.nativeConversationList)
 	s.HandleNative(spv2.Method{
 		Name:        "conversation_rename",
 		Description: "改会话名（空标题 = 清掉名字；不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"id":    stringSchema(),
 			"title": stringSchema(),
-		}, "id"),
-		Output: objectSchema(nil),
+		}, "id"), "{id, title}（空标题 = 清掉名字）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"conversation": map[string]any{"type": "object"},
+		}, "conversation"), "{conversation}（不暴露给模型）"),
 	}, s.nativeConversationRename)
 	s.HandleNative(spv2.Method{
 		Name:        "conversation_open",
 		Description: "幂等建会话（不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"id":    stringSchema(),
 			"title": stringSchema(),
 			"entry": stringSchema(),
-		}, "id"),
-		Output: objectSchema(nil),
+		}, "id"), "{id, title?, entry?}（幂等建会话；不暴露给模型）"),
+		Output: withDesc(objectSchema(nil), "{conversation}"),
 	}, s.nativeConversationOpen)
 	s.HandleNative(spv2.Method{
 		Name:        "conversation_archive",
 		Description: "归档 / 取消归档会话（归档 = 不进默认列表，不拦写入；不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"id":       stringSchema(),
 			"archived": booleanSchema(),
-		}, "id"),
-		Output: objectSchema(nil),
+		}, "id"), "{id, archived}（归档 = 不进默认列表，不拦写入；不暴露给模型）"),
+		Output: withDesc(objectSchema(nil), "{conversation}"),
 	}, s.nativeConversationArchive)
 	s.HandleNative(spv2.Method{
 		Name:        "task_current",
 		Description: "取当前任务（没有就是空）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{conversation_id}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"task": map[string]any{"type": "object"},
+		}), "{task?}（最近活跃的 active 任务；没有就是空）"),
 	}, s.nativeTaskCurrent)
 	s.HandleNative(spv2.Method{
 		Name:        "task_open",
 		Description: "新开一个进行中的任务",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
 			"name":            stringSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{conversation_id, name}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"task": map[string]any{"type": "object"},
+		}, "task"), "{task}"),
 	}, s.nativeTaskOpen)
 	s.HandleNative(spv2.Method{
 		Name:        "task_finish",
 		Description: "完结任务（可顺带把名字改准）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"task_id": stringSchema(),
 			"name":    stringSchema(),
-		}, "task_id"),
-		Output: objectSchema(nil),
+		}, "task_id"), "{task_id, name?}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"task": map[string]any{"type": "object"},
+		}, "task"), "{task}（status=done，之后只读）"),
 	}, s.nativeTaskFinish)
 	s.HandleNative(spv2.Method{
 		Name:        "task_resume",
 		Description: "恢复一个未完结任务：顶成当前任务，并把这一段记录一并带走",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"task_id": stringSchema(),
-		}, "task_id"),
-		Output: objectSchema(nil),
+		}, "task_id"), "{task_id}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"task":     map[string]any{"type": "object"},
+			"messages": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "task", "messages"), "{task, messages[]}（把未完结任务顶成当前，记录一并带走）"),
 	}, s.nativeTaskResume)
 	s.HandleNative(spv2.Method{
 		Name:        "task_rename",
 		Description: "改任务名（不改状态）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"task_id": stringSchema(),
 			"name":    stringSchema(),
-		}, "task_id"),
-		Output: objectSchema(nil),
+		}, "task_id"), "{task_id, name}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"task": map[string]any{"type": "object"},
+		}, "task"), "{task}"),
 	}, s.nativeTaskRename)
 	s.HandleNative(spv2.Method{
 		Name:        "task_list",
 		Description: "列出会话的任务（最近活跃在前）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
 			"limit":           integerSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{conversation_id, limit?}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"tasks": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "tasks"), "{tasks[]}（最近活跃在前）"),
 	}, s.nativeTaskList)
 
 	// ---------- 对外 method：v2 上下文四态（都不是工具） ----------
@@ -417,6 +441,13 @@ func objectSchema(props map[string]any, required ...any) map[string]any {
 		out["required"] = required
 	}
 	return out
+}
+
+func withDesc(schema map[string]any, desc string) map[string]any {
+	if desc != "" {
+		schema["description"] = desc
+	}
+	return schema
 }
 
 func stringSchema() map[string]any  { return map[string]any{"type": "string"} }

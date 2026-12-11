@@ -1,7 +1,6 @@
 package facade
 
 import (
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -92,55 +91,23 @@ var settingOrder = []string{
 	"center",
 }
 
-// provides 是 memory 对外能力名册；顺序与拆分前一致。
-func provides() []protocol.Provide {
-	return []protocol.Provide{
-		{Action: "context", Input: "{work, trigger:{kind,item}, schema?}（context/2：按 work + 触发源取基座，再注入 experience；同一触发复用同一基座快照）", Output: "{schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed}（不暴露给模型）"},
-		{Action: "work_open", Input: "{work, conversation_id?, task_name?, boss?}（建链前登记 work 与所属任务；幂等）", Output: "{task_id}（不暴露给模型）"},
-		{Action: "trigger_complete", Input: "{work, trigger:{kind,item}}（幂等；本轮模型输出与动作安全落库后调用）", Output: "{completed}（不暴露给模型）"},
-		{Action: "transcript", Input: "{work, snapshot_id, budget:{max_chars?}}（v2：只读地把指定快照渲染成文本；snapshot_id 必填）", Output: "{text, truncated, omitted}（不暴露给模型）"},
-		{Action: "call_open", Input: "{work, service, action?, mode?, pausable?, ttl_ms?, exec_deadline_ms?}（v2：派发前分配 call_id；本地意图 observe=waiting / exec=created）", Output: "{call_id}（不暴露给模型）"},
-		{Action: "call_control", Input: "{id, control_id, op, ttl_ms?}（v2：op=pause|resume|cancel；control_id 幂等；pause/resume 需 owner 确认）", Output: "{id, control_id, observe, exec, reason}（不暴露给模型）"},
-		{Action: "call_status", Input: "{ids}(≤100)（v2：对账读取；只读本地账本，owner_recovery_complete 恒 false）", Output: "{owner_recovery_complete, items}（不暴露给模型）"},
-		{Action: "resident_list", Input: "{work?, limit?, cursor?}（v2：列该 work 所属 owner 的常驻调用）", Output: "{items, next?}（不暴露给模型）"},
-		{Action: "store", Input: "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径）", Output: "{item_id, seq, deduped}（落库回执）"},
-		{Action: "history", Input: "{conversation_id, limit}", Output: "{conversation_id, messages:[{role, content, at}]}（按时间正序；供界面回填，不做记忆组装）"},
-		{Action: "conversation_list", Input: "{limit?, include_archived?}", Output: "{conversations:[{id, title, entry, status, created_at, updated_at}]}（按最近活跃排序；不暴露给模型 — 给界面列会话，不是给模型的工具）"},
-		{Action: "conversation_rename", Input: "{id, title}（空标题 = 清掉名字）", Output: "{conversation}（不暴露给模型）"},
-		{Action: "note", Input: "经验 {content, conversation_id?, task_id?, durability?}（core | durable | transient）", Output: "{id, node_ids, duplicate, skipped}（不暴露给模型：整理由复盘流程调；duplicate = 同一件事又说了一遍）"},
-		{Action: "dig", Tool: true, Input: "{entry_id?, node_id?, limit?}（entry_id = 翻同簇兄弟，node_id = 展开整个大类）", Output: "{notes[], total}（顺着线头往下扒）"},
-		{Action: "lineheads", Input: "{query, limit?}", Output: "{heads:[{node_id, text, count, score, task_id, members}]}（一行一条；recall 里自动带）"},
-		{Action: "prune", Input: "{}", Output: "{entries, links}（软剪枝：只标状态、只断干枯的线，不删行）"},
-		{Action: "remember", Tool: true, Input: "长期记忆条目 {kind, content, priority?, salience?}（kind 如 偏好/身份/知识/事件；priority>0 = 核心记忆，每次对话都会带上；salience 0..1 = 重要性，越大遗忘越慢）", Output: "{id, created}（同 kind+content 已有 active 条目时幂等跳过，salience/priority 只升不降）"},
-		{Action: "consolidate", Input: "{}（整理池里有待处理候选时调用）", Output: "{processed, archived, skipped, failed, memnet_failed, conflicts, superseded, unresolved}（不暴露给模型：分类与冲突判断由 reasoner 完成）"},
-		{Action: "publish_session", Input: "任务摘要 {conversation_id, task_id, title?, goal?, outcome?, capabilities?, private?}（复盘调用；已脱敏，不暴露给模型）", Output: "{published, private}"},
-		{Action: "shared_sessions", Tool: true, Input: "{limit?, exclude?, query?}（别的会话在做什么的摘要；看不到它们的对话）", Output: "{sessions:[{entry, title, tasks:[{title, goal, outcome, capabilities, created_at}]}]}"},
-		{Action: "shared_forget", Input: "{session_id?, task_id?}（删共享物；不暴露给模型）", Output: "{sessions, tasks}"},
-		{Action: "conversation_open", Input: "{id, title?, entry?}（幂等建会话；不暴露给模型）", Output: "{conversation}"},
-		{Action: "conversation_archive", Input: "{id, archived}（归档 = 不进默认列表，不拦写入；不暴露给模型）", Output: "{conversation}"},
-		{Action: "task_current", Input: "{conversation_id}", Output: "{task?}（最近活跃的 active 任务；没有就是空）"},
-		{Action: "task_open", Input: "{conversation_id, name}", Output: "{task}"},
-		{Action: "task_finish", Input: "{task_id, name?}", Output: "{task}（status=done，之后只读）"},
-		{Action: "task_rename", Input: "{task_id, name}", Output: "{task}"},
-		{Action: "task_resume", Input: "{task_id}", Output: "{task, messages[]}（把未完任务顶成当前，记录一并带走）"},
-		{Action: "task_list", Input: "{conversation_id, limit?}", Output: "{tasks[]}（最近活跃在前）"},
-		{Action: "forget", Input: "{id}（长期记忆条目 id）", Output: "{id}（删掉一条不再对的记忆）"},
-	}
-}
+// 门面的 provides 已退役：由骨架按已注册 method 自动派生
+//（method 来自对端 session / experience 的 card + 门面本地 contextMethod()）。
+// Config.Provides 已在 facade.go 中设为 nil。
 
 func contextMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "context",
 		Description: "按 work + 触发源取上下文（session 基座 + experience 现注入；completed 只补 ACK）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
 				"kind": stringSchema(),
 				"item": stringSchema(),
 			}, "kind", "item"),
 			"schema": stringSchema(),
-		}, "work", "trigger"),
-		Output: objectSchema(map[string]any{
+		}, "work", "trigger"), "{work, trigger:{kind,item}, schema?}（context/2：按 work + 触发源取基座，再注入 experience；同一触发复用同一基座快照）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"schema":        stringSchema(),
 			"snapshot_id":   stringSchema(),
 			"expires_at":    stringSchema(),
@@ -152,7 +119,7 @@ func contextMethod() spv2.Method {
 			"assembled_at":  stringSchema(),
 			"trigger_state": stringSchema(),
 			"completed":     booleanSchema(),
-		}, "schema", "trigger_state", "snapshot_id"),
+		}, "schema", "trigger_state", "snapshot_id"), "{schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed}（不暴露给模型）"),
 	}
 }
 
@@ -165,6 +132,13 @@ func objectSchema(props map[string]any, required ...any) map[string]any {
 		out["required"] = required
 	}
 	return out
+}
+
+func withDesc(schema map[string]any, desc string) map[string]any {
+	if desc != "" {
+		schema["description"] = desc
+	}
+	return schema
 }
 
 func stringSchema() map[string]any  { return map[string]any{"type": "string"} }

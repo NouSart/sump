@@ -51,7 +51,7 @@ memory 门面（服务）
 
 ## 5. 对外协议：只有 `memory.*`
 
-settings-center 与调用方只看见 `memory`。门面按 method 路由：
+settings-center 与调用方只看见 `memory`。门面按对端卡片的 method 路由（不再手写 provides）：
 
 | 对外 method | 去向 |
 | --- | --- |
@@ -64,7 +64,7 @@ settings-center 与调用方只看见 `memory`。门面按 method 路由：
 
 - 两个内部服务声明了同一个 method → 启动失败；
 - 两个内部服务声明了同一个设置键 → 启动失败；
-- 模块 `provides` 的 `tool` 标记冲突 → 启动失败；
+- 内部服务的 method 声明出现 `tool` 标记冲突 → 启动失败；
 - 对外卡片必须等于所有内部卡片的聚合。
 
 ## 6. 内部协议：直接使用 SPv2

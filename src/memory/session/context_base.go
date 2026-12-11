@@ -53,15 +53,15 @@ func contextBaseMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "context_base",
 		Description: "按 work + 触发源取组装好的上下文；同一触发复用同一快照（不重复组装）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
 				"kind": stringSchema(),
 				"item": stringSchema(),
 			}, "kind", "item"),
 			"schema": stringSchema(),
-		}, "work", "trigger"),
-		Output: objectSchema(map[string]any{
+		}, "work", "trigger"), "{work, trigger:{kind,item}, schema?}（context/2：按 work + 触发源取基座）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"schema":        stringSchema(),
 			"snapshot_id":   stringSchema(),
 			"expires_at":    stringSchema(),
@@ -73,7 +73,7 @@ func contextBaseMethod() spv2.Method {
 			"assembled_at":  stringSchema(),
 			"trigger_state": stringSchema(),
 			"completed":     booleanSchema(),
-		}, "schema", "trigger_state", "snapshot_id"),
+		}, "schema", "trigger_state", "snapshot_id"), "{schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed}（不暴露给模型）"),
 		Tool: false,
 	}
 }
@@ -83,16 +83,16 @@ func triggerCompleteMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "trigger_complete",
 		Description: "标记本轮触发已完成（幂等；必须在模型输出与后续动作安全落库后调用）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
 				"kind": stringSchema(),
 				"item": stringSchema(),
 			}, "kind", "item"),
-		}, "work", "trigger"),
-		Output: objectSchema(map[string]any{
+		}, "work", "trigger"), "{work, trigger:{kind,item}}（幂等；模型输出与后续动作安全落库后调用）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"completed": booleanSchema(),
-		}, "completed"),
+		}, "completed"), "{completed}（不暴露给模型）"),
 		Tool: false,
 	}
 }

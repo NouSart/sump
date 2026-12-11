@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/experience/shared"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 )
 
@@ -126,7 +125,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		SettingFilter:     experienceSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "共享经验服务：长期记忆（remember/forget；语义召回 + bigram 兜底）与经验网（note/dig/lineheads/prune）、会话目录（publish_session/shared_sessions）；不持有会话库",
-		Provides:          provides(),
+		Provides:          nil, // 由骨架按已注册 method 自动派生
 		Logger:            logger,
 	})
 	// 可设置项：只声明本域——注入预算、语义召回与共享目录；库路径是库身份（运行中换库不做）。
@@ -223,23 +222,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
 	return s
-}
-
-// provides 是本域对外的动作名册（schema 描述沿用旧 memory 服务的原话）。
-// 内部 method（inject / settings_schema）不进这里。
-func provides() []protocol.Provide {
-	return []protocol.Provide{
-		{Action: "note", Input: "经验 {content, conversation_id?, task_id?, durability?}（core | durable | transient）", Output: "{id, node_ids, duplicate, skipped}（不暴露给模型：整理由复盘流程调；duplicate = 同一件事又说了一遍）"},
-		{Action: "dig", Tool: true, Input: "{entry_id?, node_id?, limit?}（entry_id = 翻同簇兄弟，node_id = 展开整个大类）", Output: "{notes[], total}（顺着线头往下扒）"},
-		{Action: "lineheads", Input: "{query, limit?}", Output: "{heads:[{node_id, text, count, score, task_id, members}]}（一行一条；recall 里自动带）"},
-		{Action: "prune", Input: "{}", Output: "{entries, links}（软剪枝：只标状态、只断干枯的线，不删行）"},
-		{Action: "remember", Tool: true, Input: "长期记忆条目 {kind, content, priority?, salience?}（kind 如 偏好/身份/知识/事件；priority>0 = 核心记忆，每次对话都会带上；salience 0..1 = 重要性，越大遗忘越慢）", Output: "{id, created}（同 kind+content 已有 active 条目时幂等跳过，salience/priority 只升不降）"},
-		{Action: "consolidate", Input: "{}（整理池里有待处理候选时调用）", Output: "{processed, archived, skipped, failed, memnet_failed, conflicts, superseded, unresolved}（不暴露给模型：分类与冲突判断由 reasoner 完成）"},
-		{Action: "publish_session", Input: "任务摘要 {conversation_id, task_id, title?, goal?, outcome?, capabilities?, private?}（复盘调用；已脱敏，不暴露给模型）", Output: "{published, private}"},
-		{Action: "shared_sessions", Tool: true, Input: "{limit?, exclude?, query?}（别的会话在做什么的摘要；看不到它们的对话）", Output: "{sessions:[{entry, title, tasks:[{title, goal, outcome, capabilities, created_at}]}]}"},
-		{Action: "shared_forget", Input: "{session_id?, task_id?}（删共享物；不暴露给模型）", Output: "{sessions, tasks}"},
-		{Action: "forget", Input: "{id}（长期记忆条目 id）", Output: "{id}（删掉一条不再对的记忆）"},
-	}
 }
 
 // experienceSetting 是本域负责的设置键：注入预算、语义召回、共享目录与共享库路径。

@@ -47,18 +47,18 @@ func transcriptMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "transcript",
 		Description: "把指定快照渲染成文本（只读；与 context_base 共用读取代码）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work":        stringSchema(),
 			"snapshot_id": stringSchema(),
 			"budget": objectSchema(map[string]any{
 				"max_chars": integerSchema(),
 			}),
-		}, "work", "snapshot_id"),
-		Output: objectSchema(map[string]any{
+		}, "work", "snapshot_id"), "{work, snapshot_id, budget:{max_chars?}}（只读；按快照渲染文本，snapshot_id 必填）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"text":      stringSchema(),
 			"truncated": booleanSchema(),
 			"omitted":   integerSchema(),
-		}, "text", "truncated", "omitted"),
+		}, "text", "truncated", "omitted"), "{text, truncated, omitted}（不暴露给模型）"),
 		Tool: false,
 	}
 }

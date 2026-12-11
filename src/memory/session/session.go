@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/session/store"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 )
 
@@ -86,7 +85,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		SettingFilter:     sessionSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "会话服务：对话记录、任务、work 账本与上下文原材料（会话私有数据；不组装记忆）",
-		Provides:          provides(),
+		Provides:          nil, // 由骨架按已注册 method 自动派生
 		Logger:            logger,
 	})
 	// 可设置项：只声明本域——历史条数可调；库路径是库身份（运行中换库不做）。
@@ -107,41 +106,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
 	return s
-}
-
-// provides 是本域对外的动作名册（schema 描述沿用 memory 服务的原话）。
-// context_base 是内部 method（facade 调）；work / A2A / staged_* / settings_schema 同样不进这里。
-func provides() []protocol.Provide {
-	return []protocol.Provide{
-		{Action: "store", Input: "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径）", Output: "{item_id, seq, deduped}（落库回执；同 work + client_item_id 同内容重放不重复写入）"},
-		{Action: "history", Input: "{conversation_id, limit}", Output: "{conversation_id, messages:[{role, content, at}]}（按时间正序；供界面回填，不做记忆组装）"},
-		{Action: "conversation_list", Input: "{limit?, include_archived?}", Output: "{conversations:[{id, title, entry, status, created_at, updated_at}]}（按最近活跃排序；不暴露给模型 — 给界面列会话，不是给模型的工具）"},
-		{Action: "conversation_rename", Input: "{id, title}（空标题 = 清掉名字）", Output: "{conversation}（不暴露给模型）"},
-		{Action: "conversation_open", Input: "{id, title?, entry?}（幂等建会话；不暴露给模型）", Output: "{conversation}"},
-		{Action: "conversation_archive", Input: "{id, archived}（归档 = 不进默认列表，不拦写入；不暴露给模型）", Output: "{conversation}"},
-		// 任务面：reasoner 与门户按名字调用这些（`task_finish` / `task_resume` 就在交付与恢复路径上）。
-		// 不声明它们的后果是"协议面看不到"：第三方按名册实现本服务时，永远不知道要实现它们。
-		{Action: "task_current", Input: "{conversation_id}", Output: "{task?}（最近活跃的 active 任务；没有就是空）"},
-		{Action: "task_open", Input: "{conversation_id, name}", Output: "{task}"},
-		{Action: "task_finish", Input: "{task_id, name?}", Output: "{task}（status=done，之后只读）"},
-		{Action: "task_rename", Input: "{task_id, name}", Output: "{task}"},
-		{Action: "task_resume", Input: "{task_id}", Output: "{task, messages[]}（把未完结任务顶成当前，记录一并带走）"},
-		{Action: "task_list", Input: "{conversation_id, limit?}", Output: "{tasks[]}（最近活跃在前）"},
-		// work_open：建链前登记 work 与它所属的任务；context_base 只读这份归属（R-026 P2c）。
-		{Action: "work_open", Input: "{work, conversation_id?, task_name?, boss?}（登记 work 并解析/创建所属任务；幂等）", Output: "{task_id}（不暴露给模型）"},
-		// v2 上下文四态（内部 method，由 facade 的 context 调用）：按 work + 触发源取基座组装；
-		// 同一触发复用同一快照（S-001 §3.1）。快照只存基座，experience 由 facade 现注入。
-		// 不是工具：模型不该自己决定「要不要重开一轮」或「这轮算不算完」。
-		{Action: "trigger_complete", Input: "{work, trigger:{kind,item}}（幂等；模型输出与后续动作安全落库后调用）", Output: "{completed}（不暴露给模型）"},
-		// transcript（S-001 §3.2）：只读地把指定快照重放成文本；snapshot_id 必填，
-		// 与 context_base 共用快照读取代码。不是工具：模型不自己决定历史要怎么重放。
-		{Action: "transcript", Input: "{work, snapshot_id, budget:{max_chars?}}（只读；按快照渲染文本，snapshot_id 必填）", Output: "{text, truncated, omitted}（不暴露给模型）"},
-		// v2 调用账本与常驻目录（R-023 P3）：都不是工具——模型不自己开调用、不自己判对账。
-		{Action: "call_open", Input: "{work, service, action?, mode?, pausable?, ttl_ms?, exec_deadline_ms?}（派发前分配 call_id；本地意图 observe=waiting / exec=created）", Output: "{call_id}（不暴露给模型）"},
-		{Action: "call_control", Input: "{id, control_id, op, ttl_ms?}（op=pause|resume|cancel；control_id 幂等；pause/resume 需 owner 确认）", Output: "{id, control_id, observe, exec, reason}（不暴露给模型）"},
-		{Action: "call_status", Input: "{ids}(≤100)（对账读取；按 calls.remote_item_id 问 owner，未注入客户端时只读本地账本）", Output: "{owner_recovery_complete, items:[{id, observe, exec, phase, owner_service, updated_at}]}（不暴露给模型）"},
-		{Action: "resident_list", Input: "{work?, limit?, cursor?}（列该 work 所属 owner 的常驻调用）", Output: "{items:[{id, kind, title, observe, exec, phase, owner_service, origin_session, created_at, updated_at}], next?}（不暴露给模型）"},
-	}
 }
 
 // sessionSetting 是本域负责的设置键：历史条数可调；库路径只读。

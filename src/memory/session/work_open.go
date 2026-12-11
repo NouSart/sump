@@ -26,15 +26,15 @@ func workOpenMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "work_open",
 		Description: "登记 work 并解析/创建它所属的任务，返回 task_id（幂等；建链前调用）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"work":            stringSchema(),
 			"conversation_id": stringSchema(),
 			"task_name":       stringSchema(),
 			"boss":            stringSchema(),
-		}, "work"),
-		Output: objectSchema(map[string]any{
+		}, "work"), "{work, conversation_id?, task_name?, boss?}（登记 work 并解析/创建所属任务；幂等）"),
+		Output: withDesc(objectSchema(map[string]any{
 			"task_id": stringSchema(),
-		}, "task_id"),
+		}, "task_id"), "{task_id}（不暴露给模型）"),
 		Tool: false,
 	}
 }

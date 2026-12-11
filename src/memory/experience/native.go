@@ -18,70 +18,102 @@ func (s *Server) registerNative() {
 	s.HandleNative(spv2.Method{
 		Name:        "note",
 		Description: "写一条经验（整理时机由调用方决定；不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"content":         stringSchema(),
 			"conversation_id": stringSchema(),
 			"task_id":         stringSchema(),
 			"durability":      stringSchema(),
-		}, "content"),
-		Output: objectSchema(nil),
+		}, "content"), "经验 {content, conversation_id?, task_id?, durability?}（core | durable | transient）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"id":        stringSchema(),
+			"node_ids":  map[string]any{"type": "array", "items": stringSchema()},
+			"duplicate": booleanSchema(),
+			"skipped":   booleanSchema(),
+		}, "id"), "{id, node_ids, duplicate, skipped}（不暴露给模型：整理由复盘流程调；duplicate = 同一件事又说了一遍）"),
 	}, s.nativeNote)
 	s.HandleNative(spv2.Method{
 		Name:        "dig",
 		Tool:        true,
 		Description: "顺着线头往下扒：entry_id 翻同簇兄弟，node_id 展开整个大类",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"entry_id": stringSchema(),
 			"node_id":  stringSchema(),
 			"limit":    integerSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{entry_id?, node_id?, limit?}（entry_id = 翻同簇兄弟，node_id = 展开整个大类）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"entry_id": stringSchema(),
+			"node_id":  stringSchema(),
+			"content":  stringSchema(),
+			"task_id":  stringSchema(),
+			"notes":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"total":    integerSchema(),
+		}, "content", "notes", "total"), "{notes[], total}（顺着线头往下扒）"),
 	}, s.nativeDig)
 	s.HandleNative(spv2.Method{
 		Name:        "lineheads",
 		Description: "直接要经验线头（门户 / 调试用；recall 里自动带）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"query": stringSchema(),
 			"limit": integerSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{query, limit?}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"heads": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "heads"), "{heads:[{node_id, text, count, score, task_id, members}]}（一行一条；recall 里自动带）"),
 	}, s.nativeLineHeads)
 	s.HandleNative(spv2.Method{
 		Name:        "prune",
 		Description: "经验网软剪枝（只标状态、只断干枯的线，不删行）",
-		Input:       objectSchema(nil),
-		Output:      objectSchema(nil),
+		Input:       withDesc(objectSchema(nil), "{}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"entries": integerSchema(),
+			"links":   integerSchema(),
+		}, "entries", "links"), "{entries, links}（软剪枝：只标状态、只断干枯的线，不删行）"),
 	}, s.nativeNetPrune)
 	s.HandleNative(spv2.Method{
 		Name:        "remember",
 		Tool:        true,
 		Description: "写一条长期记忆；priority>0 = 核心记忆（每次对话都带上）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"kind":            stringSchema(),
 			"content":         stringSchema(),
 			"priority":        integerSchema(),
+			"salience":        map[string]any{"type": "number"},
 			"conversation_id": stringSchema(),
-		}, "kind", "content"),
-		Output: objectSchema(nil),
+		}, "kind", "content"), "长期记忆条目 {kind, content, priority?, salience?}（kind 如 偏好/身份/知识/事件；priority>0 = 核心记忆，每次对话都会带上；salience 0..1 = 重要性，越大遗忘越慢）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"id":      integerSchema(),
+			"created": booleanSchema(),
+		}, "id", "created"), "{id, created}（同 kind+content 已有 active 条目时幂等跳过，salience/priority 只升不降）"),
 	}, s.nativeRemember)
 	s.HandleNative(spv2.Method{
 		Name:        "forget",
 		Description: "软删一条长期记忆（不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"id": integerSchema(),
-		}, "id"),
-		Output: objectSchema(nil),
+		}, "id"), "{id}（长期记忆条目 id）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"id": integerSchema(),
+		}, "id"), "{id}（删掉一条不再对的记忆）"),
 	}, s.nativeForget)
 	s.HandleNative(spv2.Method{
 		Name:        "consolidate",
 		Description: "处理一批整理池候选（reasoner 分类 + 冲突判断；不暴露给模型）",
-		Input:       objectSchema(nil),
-		Output:      objectSchema(nil),
+		Input:       withDesc(objectSchema(nil), "{}（整理池里有待处理候选时调用）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"processed":     integerSchema(),
+			"archived":      integerSchema(),
+			"skipped":       integerSchema(),
+			"failed":        integerSchema(),
+			"memnet_failed": integerSchema(),
+			"conflicts":     integerSchema(),
+			"superseded":    integerSchema(),
+			"unresolved":    integerSchema(),
+		}, "processed", "archived", "skipped", "failed"), "{processed, archived, skipped, failed, memnet_failed, conflicts, superseded, unresolved}（不暴露给模型：分类与冲突判断由 reasoner 完成）"),
 	}, s.nativeConsolidate)
 	s.HandleNative(spv2.Method{
 		Name:        "publish_session",
 		Description: "发布一次任务的摘要（复盘调用；不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"conversation_id": stringSchema(),
 			"task_id":         stringSchema(),
 			"title":           stringSchema(),
@@ -89,36 +121,41 @@ func (s *Server) registerNative() {
 			"outcome":         stringSchema(),
 			"capabilities":    stringArraySchema(),
 			"private":         booleanSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "任务摘要 {conversation_id, task_id, title?, goal?, outcome?, capabilities?, private?}（复盘调用；已脱敏，不暴露给模型）"),
+		Output: withDesc(objectSchema(nil), "{published, private}"),
 	}, s.nativePublishSession)
 	s.HandleNative(spv2.Method{
 		Name:        "shared_sessions",
 		Tool:        true,
 		Description: "看别的会话在做什么（只给摘要，看不到它们的对话）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"limit":   integerSchema(),
 			"exclude": stringSchema(),
 			"query":   stringSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{limit?, exclude?, query?}（别的会话在做什么的摘要；看不到它们的对话）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"sessions": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		}, "sessions"), "{sessions:[{entry, title, tasks:[{title, goal, outcome, capabilities, created_at}]}]}"),
 	}, s.nativeSharedSessions)
 	s.HandleNative(spv2.Method{
 		Name:        "shared_forget",
 		Description: "删共享物（不暴露给模型）",
-		Input: objectSchema(map[string]any{
+		Input: withDesc(objectSchema(map[string]any{
 			"session_id": stringSchema(),
 			"task_id":    stringSchema(),
-		}),
-		Output: objectSchema(nil),
+		}), "{session_id?, task_id?}（删共享物；不暴露给模型）"),
+		Output: withDesc(objectSchema(map[string]any{
+			"sessions": integerSchema(),
+			"tasks":    integerSchema(),
+		}, "sessions", "tasks"), "{sessions, tasks}"),
 	}, s.nativeSharedForget)
 
 	// ---------- 内部 method：只在域内可见，不进 provides ----------
 	s.HandleNative(spv2.Method{
 		Name:        "inject",
 		Description: "共享经验四节注入（内部：核心 / 相关 / 线头 / 其他会话）",
-		Input:       objectSchema(map[string]any{"viewer": stringSchema(), "origin": stringSchema(), "query": stringSchema()}),
-		Output:      objectSchema(nil),
+		Input:       withDesc(objectSchema(map[string]any{"viewer": stringSchema(), "origin": stringSchema(), "query": stringSchema()}), "{viewer, origin, query}（内部）"),
+		Output:      withDesc(objectSchema(nil), "{core, relevant, experience, others}（四节文本）"),
 	}, s.nativeInject)
 	s.HandleNative(spv2.Method{
 		Name:        "settings_schema",
@@ -228,6 +265,13 @@ func objectSchema(props map[string]any, required ...any) map[string]any {
 		out["required"] = required
 	}
 	return out
+}
+
+func withDesc(schema map[string]any, desc string) map[string]any {
+	if desc != "" {
+		schema["description"] = desc
+	}
+	return schema
 }
 
 func stringSchema() map[string]any  { return map[string]any{"type": "string"} }
