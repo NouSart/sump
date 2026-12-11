@@ -30,7 +30,7 @@ var legacyTimerProvides = []protocol.Provide{
 		Action: "cancel",
 		Tool:   true,
 		Input:  "{item_id}——sleep 受理回执里给出的句柄",
-		Output: "{item_id, status}——canceled（已撤销，补报已发出）/ already_fired（早就到点了）/ unknown（没有这个句柄）",
+		Output: "{item_id, status}——canceled（已撤销，补报已发出）/ unknown（没有这个句柄或已到点）",
 	},
 	{
 		// 给门户（或任何想知道"现在有哪些计时在跑"的服务）用；不作为 LLM 工具暴露。

@@ -192,7 +192,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		},
 		Output: map[string]any{
 			"type":        "object",
-			"description": "{item_id, status}——canceled（已撤销，补报已发出）/ already_fired（早就到点了）/ unknown（没有这个句柄）",
+			"description": "{item_id, status}——canceled（已撤销，补报已发出）/ unknown（没有这个句柄或已到点）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"status":  map[string]any{"type": "string"},
