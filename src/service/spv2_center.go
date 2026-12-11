@@ -227,8 +227,8 @@ func (s *Service) onNativeCenterEvent(f spv2.Frame) {
 
 // registrationProvides 返回注册名片上的 provides：
 // Config.Provides 显式给了就原样使用（本包不替各服务改写声明）；
-// 为 nil 时按已注册 method 自动派生——Action = method 名，Tool/LongRunning/Batchable
-// 取 method 标志，Input/Output 取该 Schema 的 description（没有则留空）。
+// 为 nil 时按已注册 method 自动派生——派生规则在 protocol.ProvidesFromMethods，
+// 与设置中心自己的名册条目共用同一份实现。
 func (s *Service) registrationProvides() []protocol.Provide {
 	if s.cfg.Provides != nil {
 		return s.cfg.Provides
@@ -236,25 +236,5 @@ func (s *Service) registrationProvides() []protocol.Provide {
 	s.mu.Lock()
 	methods := append([]spv2.Method(nil), s.methods...)
 	s.mu.Unlock()
-	out := make([]protocol.Provide, 0, len(methods))
-	for _, m := range methods {
-		out = append(out, protocol.Provide{
-			Action:      m.Name,
-			Input:       schemaDescription(m.Input),
-			Output:      schemaDescription(m.Output),
-			Tool:        m.Tool,
-			LongRunning: m.LongRunning,
-			Batchable:   m.Batchable,
-		})
-	}
-	return out
-}
-
-// schemaDescription 取 Schema 顶层的 description（散文迁移后的唯一来源）；没有就留空。
-func schemaDescription(schema map[string]any) string {
-	if schema == nil {
-		return ""
-	}
-	desc, _ := schema["description"].(string)
-	return desc
+	return protocol.ProvidesFromMethods(methods)
 }

@@ -26,6 +26,38 @@ type Provide struct {
 	Batchable bool `msgpack:"batchable,omitempty"`
 }
 
+// ProvidesFromMethods 由已注册的 method 声明派生名册的 provides 列表。
+//
+// 名册迁移后 method 是**唯一**声明：Action = method 名；Tool / LongRunning / Batchable
+// 取 method 上的同名标志；Input / Output 取各自 JSON Schema 顶层的 description
+// （散文迁进 Schema 后的家，没有就留空）。
+//
+// 骨架（service.Config.Provides == nil）与设置中心自己的名册条目都调用它——
+// 派生规则只有这一份实现，避免两处漂移。
+func ProvidesFromMethods(methods []spv2.Method) []Provide {
+	out := make([]Provide, 0, len(methods))
+	for _, m := range methods {
+		out = append(out, Provide{
+			Action:      m.Name,
+			Input:       SchemaDescription(m.Input),
+			Output:      SchemaDescription(m.Output),
+			Tool:        m.Tool,
+			LongRunning: m.LongRunning,
+			Batchable:   m.Batchable,
+		})
+	}
+	return out
+}
+
+// SchemaDescription 取 JSON Schema 顶层的 description（没有就留空）。
+func SchemaDescription(schema map[string]any) string {
+	if schema == nil {
+		return ""
+	}
+	desc, _ := schema["description"].(string)
+	return desc
+}
+
 // Setting 是服务的一个可设置项。
 // 三种声明（互斥）：
 //   - 普通项：值由设置中心保管（覆盖值落盘于中心），注册时全量对齐下发；

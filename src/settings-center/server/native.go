@@ -63,25 +63,27 @@ func selfMethods() []spv2.Method {
 		},
 		{
 			Name: "report", Shape: spv2.ShapeCall, Version: 1,
-			Input: schemaObject(map[string]any{
+			Input: withDescription(schemaObject(map[string]any{
 				"kind":    schemaString("错误类别（上报方自定）"),
 				"message": schemaString("错误简述"),
-			}, "message"),
-			Output:      schemaObject(map[string]any{"status": schemaString("ok")}, "status"),
+			}, "message"), "{kind?, message}"),
+			Output: withDescription(schemaObject(map[string]any{"status": schemaString("ok")}, "status"),
+				"回执（中心记日志并交给消费挂点）"),
 			Description: "错误上报",
 		},
 		{
 			Name: "ping", Shape: spv2.ShapeCall, Version: 1,
 			Input: objectSchema(),
-			Output: schemaObject(map[string]any{
+			Output: withDescription(schemaObject(map[string]any{
 				"pong": schemaBoolean("连通性"),
 				"who":  schemaString("应答方服务名"),
-			}, "pong", "who"),
+			}, "pong", "who"), "pong（连通性测试）"),
 			Description: "连通性测试",
 		},
 		{
 			Name: "roster", Shape: spv2.ShapeCall, Version: 1,
-			Input: objectSchema(), Output: rosterSchema(), Description: "拉取最新全量服务清单",
+			Input: objectSchema(), Output: withDescription(rosterSchema(), "最新全量服务清单（DNS 式拉取）"),
+			Description: "拉取最新全量服务清单",
 		},
 		{
 			Name: "list_settings", Shape: spv2.ShapeCall, Version: 1,
@@ -121,6 +123,13 @@ func selfMethods() []spv2.Method {
 
 // objectSchema 是「空对象」的通用 Schema（协议 method 的输入/输出占位，properties 为空）。
 func objectSchema() map[string]any { return map[string]any{"type": "object"} }
+
+// withDescription 给 Schema 补顶层 description。设置中心的 provides 过渡期字段由 methods 派生，
+// Input/Output 的散文就是这里——迁移前手写 provides 里的那几句原样搬进来。
+func withDescription(schema map[string]any, desc string) map[string]any {
+	schema["description"] = desc
+	return schema
+}
 
 func schemaObject(props map[string]any, required ...string) map[string]any {
 	s := map[string]any{"type": "object"}
