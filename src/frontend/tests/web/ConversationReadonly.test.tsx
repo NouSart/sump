@@ -11,7 +11,7 @@ import { App } from '../../src/web/App';
 import { installFakeEventSource, jsonResponse, overviewOf, rosterOf, stubFetch } from './harness';
 
 const PORTAL = {
-  id: 'web:private:owner',
+  id: 'frontend:private:owner',
   title: '',
   entry: 'web',
   status: 'active' as const,

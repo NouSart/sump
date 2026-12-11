@@ -10,7 +10,7 @@ import (
 )
 
 func TestConversationArchivePayloadRoundTrip(t *testing.T) {
-	raw, err := protocol.EncodePayload(ConversationArchivePayload{ID: "web:private:owner-x", Archived: true})
+	raw, err := protocol.EncodePayload(ConversationArchivePayload{ID: "frontend:private:owner-x", Archived: true})
 	if err != nil {
 		t.Fatal(err)
 	}

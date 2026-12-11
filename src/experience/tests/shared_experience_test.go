@@ -51,7 +51,7 @@ func TestRecallInjectsOtherSessions(t *testing.T) {
 	})
 
 	// B 会话：召回其他会话节。
-	block := injectOthers(t, caller, srv, "web:private:owner", "继续改门户")
+	block := injectOthers(t, caller, srv, "frontend:private:owner", "继续改门户")
 
 	if block == "" {
 		t.Fatal("没有注入其他会话一节")
@@ -82,7 +82,7 @@ func TestPublishPrivateNotListed(t *testing.T) {
 		Goal: "不该被别的会话看到", Private: true,
 	})
 
-	block := injectOthers(t, caller, srv, "web:private:owner", "随便问问")
+	block := injectOthers(t, caller, srv, "frontend:private:owner", "随便问问")
 	if block != "" {
 		t.Fatalf("private 任务不该进目录: %q", block)
 	}
@@ -102,7 +102,7 @@ func TestShareSessionsLimitZero(t *testing.T) {
 	}); !rp.OK {
 		t.Fatalf("configure 失败: %s", rp.Error)
 	}
-	block := injectOthers(t, caller, srv, "web:private:owner", "再问一次")
+	block := injectOthers(t, caller, srv, "frontend:private:owner", "再问一次")
 	if block != "" {
 		t.Fatalf("share.sessions_limit=0 时不该注入: %q", block)
 	}
@@ -120,7 +120,7 @@ func TestSharedForgetRemoves(t *testing.T) {
 	if rp := caller.call(t, srv.WsURL(), "shared_forget", experiencepayloads.SharedForgetPayload{SessionID: "qq:private:11"}); !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
-	block := injectOthers(t, caller, srv, "web:private:owner", "删掉了吗")
+	block := injectOthers(t, caller, srv, "frontend:private:owner", "删掉了吗")
 	if strings.Contains(block, "这条马上要被删掉") {
 		t.Fatalf("删了还在: %q", block)
 	}
@@ -134,12 +134,12 @@ func TestRecallWithoutSharedStore(t *testing.T) {
 	})
 	caller := startStubCaller(t, sc.URL())
 
-	block := injectOthers(t, caller, srv, "web:private:owner", "没有共享库也要能跑")
+	block := injectOthers(t, caller, srv, "frontend:private:owner", "没有共享库也要能跑")
 	if block != "" {
 		t.Fatalf("没有共享库时不该有本节: %q", block)
 	}
 	if rp := caller.call(t, srv.WsURL(), "publish_session", protocol.PublishSessionPayload{
-		ConversationID: "web:private:owner", TaskID: "t", Goal: "x",
+		ConversationID: "frontend:private:owner", TaskID: "t", Goal: "x",
 	}); !rp.OK {
 		t.Fatalf("共享库缺席时 publish 应是无操作而不是错误: %s", rp.Error)
 	}
@@ -154,7 +154,7 @@ func TestRecallExcludesOwnSession(t *testing.T) {
 	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
-	const self = "web:private:owner"
+	const self = "frontend:private:owner"
 	// 自己发布过摘要（另一个任务），同时别的会话也有一条。
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: self, TaskID: "task-self", Goal: "自己上一个任务在做的事",
@@ -181,7 +181,7 @@ func TestSharedSessionsTool(t *testing.T) {
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: "qq:private:21", TaskID: "task-1", Goal: "做了一件别的事",
 	})
-	rp := caller.call(t, srv.WsURL(), "shared_sessions", experiencepayloads.SharedSessionsPayload{Exclude: "web:private:owner"})
+	rp := caller.call(t, srv.WsURL(), "shared_sessions", experiencepayloads.SharedSessionsPayload{Exclude: "frontend:private:owner"})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}

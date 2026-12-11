@@ -4,8 +4,9 @@
 // 自己 jump message 给 reasoner（用户 → 智能体）。设置面板则是它的另一页。
 //
 // 单用户：会话 id 形状与 qq 的 qq:private:<uid> 一致。
-// 默认会话保留老 id（历史记录都挂在它下面）；新会话在它后面接短后缀。
-export const DEFAULT_CONVERSATION_ID = 'web:private:owner';
+// 会话号的命名空间就是门户注册的服务名（session 按「会话号前缀 == 调用方服务名」授权，
+// 写死成别的名字，全新安装的门户连自己的默认会话都开不了）；新会话在默认会话后面接短后缀。
+export const DEFAULT_CONVERSATION_ID = 'frontend:private:owner';
 /** 兼容旧名字：默认会话。 */
 export const PORTAL_CONVERSATION_ID = DEFAULT_CONVERSATION_ID;
 

@@ -384,6 +384,6 @@ test('terminal：report_result 经 SSE 推给浏览器，形状坏的被拒', as
   const input = store?.input as { kind: string; role: string; content: string; conversation_id: string };
   assert.equal(input.kind, 'tool_result');
   assert.equal(input.role, 'tool');
-  assert.equal(input.conversation_id, 'web:private:owner');
+  assert.equal(input.conversation_id, 'frontend:private:owner');
   assert.match(input.content, /^\$ echo hi\nhi/);
 });

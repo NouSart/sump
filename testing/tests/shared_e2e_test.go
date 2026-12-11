@@ -34,7 +34,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 
 	const (
 		ownerCid = "qq:private:42"
-		otherCid = "web:private:owner"
+		otherCid = "frontend:private:owner"
 		secret   = "机密原文：数据库口令是 hunter2"
 	)
 	// 1) A 会话留一条原文（只该待在自己的会话库里）。走完整 context 链路落库，

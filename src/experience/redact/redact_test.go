@@ -253,7 +253,7 @@ func TestSessionIDEdges(t *testing.T) {
 	if strings.Contains(got, ":") {
 		t.Errorf("无入口的 id 不该被安上入口: %q", got)
 	}
-	if _, err := SessionID("web:private:owner@example.com"); err == nil {
+	if _, err := SessionID("frontend:private:owner@example.com"); err == nil {
 		t.Error("含邮箱的会话 id 必须拒绝")
 	}
 	if _, err := SessionID(sampleWin); err == nil {

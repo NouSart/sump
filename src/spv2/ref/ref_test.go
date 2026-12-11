@@ -107,7 +107,7 @@ func TestEntryReasonerMemoryToolDeliver(t *testing.T) {
 	work := spv2.NewID()
 	const (
 		text         = "把门户配色改成深色"
-		conversation = "web:private:owner"
+		conversation = "frontend:private:owner"
 	)
 
 	call, err := spv2.NewCall(work, spv2.HumanRef("portal"), spv2.ServiceRef(ref.ServiceReasoner), "message",
@@ -183,7 +183,7 @@ func TestReasonerRejectsEmptyText(t *testing.T) {
 
 	work := spv2.NewID()
 	call, err := spv2.NewCall(work, spv2.HumanRef("portal"), spv2.ServiceRef(ref.ServiceReasoner), "message",
-		ref.MessageRequest{Conversation: "web:private:owner"})
+		ref.MessageRequest{Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 call 失败: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestReasonerRejectsHumanWithoutOwnerAuthority(t *testing.T) {
 	work := spv2.NewID()
 	from := spv2.HumanRef("portal").WithAuthority(spv2.AuthorityNone)
 	call, err := spv2.NewCall(work, from, spv2.ServiceRef(ref.ServiceReasoner), "message",
-		ref.MessageRequest{Text: "hi", Conversation: "web:private:owner"})
+		ref.MessageRequest{Text: "hi", Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 call 失败: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestReasonerRejectsAgentRuntimeMessage(t *testing.T) {
 	work := spv2.NewID()
 	from := spv2.AgentRef(ref.ServiceReasoner).WithAuthority(spv2.AuthorityRuntime)
 	call, err := spv2.NewCall(work, from, spv2.ServiceRef(ref.ServiceReasoner), "message",
-		ref.MessageRequest{Text: "hi", Conversation: "web:private:owner"})
+		ref.MessageRequest{Text: "hi", Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 call 失败: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestEntryDeliverAuthority(t *testing.T) {
 	work := spv2.NewID()
 	memoryClient := dial(t, c.memoryURL)
 	contextCall, err := spv2.NewCall(work, spv2.AgentRef(ref.ServiceReasoner), spv2.ServiceRef(ref.ServiceMemory), "context",
-		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "web:private:owner"})
+		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 context call 失败: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestEntryDeliverAuthority(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			deliverCall, err := spv2.NewCall(work, tc.from, spv2.ServiceRef(ref.ServiceEntry), "deliver",
-				ref.DeliverRequest{Conversation: "web:private:owner", Text: "投递-" + tc.name, Final: true})
+				ref.DeliverRequest{Conversation: "frontend:private:owner", Text: "投递-" + tc.name, Final: true})
 			if err != nil {
 				t.Fatalf("构造 deliver call 失败: %v", err)
 			}
@@ -314,7 +314,7 @@ func TestMemoryCancelAuthorizesOwner(t *testing.T) {
 	work := spv2.NewID()
 	memoryClient := dial(t, c.memoryURL)
 	contextCall, err := spv2.NewCall(work, spv2.AgentRef(ref.ServiceReasoner), spv2.ServiceRef(ref.ServiceMemory), "context",
-		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "web:private:owner"})
+		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 context call 失败: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestMemoryRenewAuthorizesOwner(t *testing.T) {
 	work := spv2.NewID()
 	memoryClient := dial(t, c.memoryURL)
 	contextCall, err := spv2.NewCall(work, spv2.AgentRef(ref.ServiceReasoner), spv2.ServiceRef(ref.ServiceMemory), "context",
-		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "web:private:owner"})
+		ref.ContextRequest{Owner: spv2.HumanRef("portal"), Conversation: "frontend:private:owner"})
 	if err != nil {
 		t.Fatalf("构造 context call 失败: %v", err)
 	}
@@ -425,7 +425,7 @@ func TestMemoryContextLeaseAndQueue(t *testing.T) {
 		ref.ContextRequest{
 			Messages:     []ref.Message{{Role: "user", Text: "hi"}},
 			Owner:        spv2.HumanRef("portal"),
-			Conversation: "web:private:owner",
+			Conversation: "frontend:private:owner",
 		})
 	if err != nil {
 		t.Fatalf("构造 context call 失败: %v", err)

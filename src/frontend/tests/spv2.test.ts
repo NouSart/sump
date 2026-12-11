@@ -217,11 +217,11 @@ test('createSPv2WSS 处理 deliver 并回执', async () => {
       'reasoner',
       'frontend',
       'deliver',
-      { text: 'hi', conversation_id: 'web:private:owner' },
+      { text: 'hi', conversation_id: 'frontend:private:owner' },
       2000,
     );
     assert.deepEqual(out, { delivered: true });
-    assert.deepEqual(delivered, { conversationId: 'web:private:owner', text: 'hi' });
+    assert.deepEqual(delivered, { conversationId: 'frontend:private:owner', text: 'hi' });
     // conversation_id 为空串时必须回落到门户默认会话，而不是把空串当会话 id。
     const out2 = await dialSPv2Once(
       `ws://127.0.0.1:${port}`,
@@ -232,7 +232,7 @@ test('createSPv2WSS 处理 deliver 并回执', async () => {
       2000,
     );
     assert.deepEqual(out2, { delivered: true });
-    assert.deepEqual(delivered, { conversationId: 'web:private:owner', text: 'again' });
+    assert.deepEqual(delivered, { conversationId: 'frontend:private:owner', text: 'again' });
   } finally {
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>((resolve) => wss.close(() => resolve()));

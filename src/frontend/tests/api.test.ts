@@ -541,7 +541,7 @@ test('门户：GET /api/history 直连 session 取历史（中心只给地址，
   const session = await startStubService({
     ok: true,
     data: {
-      conversation_id: 'web:private:owner',
+      conversation_id: 'frontend:private:owner',
       messages: [
         { role: 'user', content: '上一轮的问题', at: '2026-10-17T10:00:00Z' },
         { role: 'assistant', content: '上一轮的答复', at: '2026-10-17T10:00:02Z' },
@@ -568,17 +568,17 @@ test('门户：GET /api/history 直连 session 取历史（中心只给地址，
   const res = await fetch(`http://${handle.addr}/api/history?limit=7`);
   assert.equal(res.status, 200);
   const body = (await res.json()) as { conversationId?: string; messages?: { role?: string; content?: string }[] };
-  assert.equal(body.conversationId, 'web:private:owner');
+  assert.equal(body.conversationId, 'frontend:private:owner');
   assert.equal(body.messages?.length, 2);
   assert.equal(body.messages?.[0]?.content, '上一轮的问题');
 
   assert.equal(session.calls.length, 1, '应恰好跳一次');
   assert.equal(session.calls[0]?.method, 'history');
-  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'web:private:owner', limit: 7, after_seq: 0 });
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'frontend:private:owner', limit: 7, after_seq: 0 });
 
   // 增量拉取：after_seq 原样带给 session（门户不自己判断"哪些是新的"）
   await fetch(`http://${handle.addr}/api/history?limit=9&after_seq=12`);
-  assert.deepEqual(session.calls[1]?.input, { conversation_id: 'web:private:owner', limit: 9, after_seq: 12 });
+  assert.deepEqual(session.calls[1]?.input, { conversation_id: 'frontend:private:owner', limit: 9, after_seq: 12 });
 });
 
 test('门户：GET /api/history 目标不在名册里 → 明确的错误而不是空列表', async (t) => {
@@ -622,13 +622,13 @@ test('门户：GET /api/tasks 直连 session 列出任务', async (t) => {
   const res = await fetch(`http://${handle.addr}/api/tasks`);
   assert.equal(res.status, 200);
   const body = (await res.json()) as { conversationId?: string; tasks?: { id?: string; name?: string }[] };
-  assert.equal(body.conversationId, 'web:private:owner');
+  assert.equal(body.conversationId, 'frontend:private:owner');
   assert.equal(body.tasks?.length, 1);
   assert.equal(body.tasks?.[0]?.id, 't1');
 
   assert.equal(session.calls.length, 1, '应恰好跳一次');
   assert.equal(session.calls[0]?.method, 'task_list');
-  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'web:private:owner' });
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'frontend:private:owner' });
 });
 
 test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) => {
@@ -758,13 +758,13 @@ test('门户：POST /api/message 跳 message 给 reasoner，只回受理回执',
 
   const res = await postJSON(`http://${handle.addr}/api/message`, { text: '你好' });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true, conversationId: 'web:private:owner' });
+  assert.deepEqual(await res.json(), { ok: true, conversationId: 'frontend:private:owner' });
 
   assert.equal(reasoner.calls.length, 1, '应恰好跳一次');
   assert.equal(reasoner.calls[0]?.method, 'message');
   assert.deepEqual(reasoner.calls[0]?.input, {
     text: '你好',
-    conversation: 'web:private:owner',
+    conversation: 'frontend:private:owner',
     sender: { channel: 'private', owner: true },
   });
   // from 必须是门户自己：原生链路里回答沿 from 回来，少了它回答就没有回程
@@ -828,7 +828,7 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   const ev = await readEvent();
   assert.match(ev, /event: deliver/);
   assert.match(ev, /任务完成/);
-  assert.match(ev, /web:private:owner/, '未给 conversation_id 时用单用户默认会话');
+  assert.match(ev, /frontend:private:owner/, '未给 conversation_id 时用单用户默认会话');
 });
 
 test('门户：deliver 来源不是 work.agent/owner → permission_denied（不静默放行）', async (t) => {
@@ -903,7 +903,7 @@ test('门户：progress 从 WS 端点进来 → 回执 + SSE 推给浏览器；�
     'frontend',
     'progress',
     {
-      conversation_id: 'web:private:owner',
+      conversation_id: 'frontend:private:owner',
       seq: 7,
       kind: 'tool_call',
       content: 'Get-Date',
@@ -962,7 +962,7 @@ test('门户：timer 推来快照 → 回执 + SSE 全量推给浏览器；旧�
       'frontend',
       'timer_state',
       {
-        boss: 'web:private:owner',
+        boss: 'frontend:private:owner',
         seq,
         timers: [{ item_id: 'job-1', caller: 'reasoner', ms: 30000, fire_at: '2030-01-01T00:00:00Z', note: '等构建' }],
       },

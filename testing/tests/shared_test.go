@@ -13,7 +13,7 @@ import (
 
 func TestPublishSessionPayloadRoundTrip(t *testing.T) {
 	in := protocol.PublishSessionPayload{
-		ConversationID: "web:private:owner",
+		ConversationID: "frontend:private:owner",
 		TaskID:         "task-1",
 		Title:          "修序号",
 		Goal:           "把序号倒流修掉",
@@ -98,7 +98,7 @@ func TestSharedSessionsResultRoundTrip(t *testing.T) {
 }
 
 func TestConversationOpenAndArchivePayload(t *testing.T) {
-	raw, err := protocol.EncodePayload(protocol.ConversationOpenPayload{ID: "web:private:owner-x", Title: "新会话", Entry: "web"})
+	raw, err := protocol.EncodePayload(protocol.ConversationOpenPayload{ID: "frontend:private:owner-x", Title: "新会话", Entry: "frontend"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +106,11 @@ func TestConversationOpenAndArchivePayload(t *testing.T) {
 	if err := protocol.DecodeRaw(raw, &opened); err != nil {
 		t.Fatal(err)
 	}
-	if opened.ID != "web:private:owner-x" || opened.Title != "新会话" || opened.Entry != "web" {
+	if opened.ID != "frontend:private:owner-x" || opened.Title != "新会话" || opened.Entry != "frontend" {
 		t.Fatalf("conversation_open 往返不符: %+v", opened)
 	}
 
-	raw, err = protocol.EncodePayload(conversationArchivePayloadMini{ID: "web:private:owner-x", Archived: true})
+	raw, err = protocol.EncodePayload(conversationArchivePayloadMini{ID: "frontend:private:owner-x", Archived: true})
 	if err != nil {
 		t.Fatal(err)
 	}

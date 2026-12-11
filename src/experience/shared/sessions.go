@@ -301,7 +301,7 @@ func (s *Store) Forget(rawSessionID, rawTaskID string) (ForgetResult, error) {
 	}
 }
 
-// EntryOf 从会话 id 的约定形状里取入口（`web:…` → web；`qq:…` → qq）。
+// EntryOf 从会话 id 的约定形状里取入口（`frontend:…` → frontend；`qq:…` → qq）。
 func EntryOf(id string) string {
 	if i := strings.IndexByte(id, ':'); i > 0 {
 		return id[:i]

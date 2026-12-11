@@ -301,7 +301,7 @@ func TestRedlineListExcludesSelfByOpaqueKey(t *testing.T) {
 	now := time.Now()
 	for _, in := range []PublishInput{
 		{SessionID: fakeCIDPlain, TaskID: "t1", Goal: "我的事"},
-		{SessionID: "web:private:owner", TaskID: "t2", Goal: "别人的事"},
+		{SessionID: "frontend:private:owner", TaskID: "t2", Goal: "别人的事"},
 	} {
 		if _, err := s.Publish(now, in); err != nil {
 			t.Fatal(err)
@@ -311,7 +311,7 @@ func TestRedlineListExcludesSelfByOpaqueKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].ID != mustOpaque(t, "web:private:owner") {
+	if len(list) != 1 || list[0].ID != mustOpaque(t, "frontend:private:owner") {
 		t.Fatalf("排除自己失效 = %+v", list)
 	}
 	var got string

@@ -40,7 +40,7 @@ func TestMigrateFromLegacyMemoryDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	memID, _, err := lt.Add("偏好", "配色跟随本地时间", 1, "web:private:owner", "agent")
+	memID, _, err := lt.Add("偏好", "配色跟随本地时间", 1, "frontend:private:owner", "agent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestMigrateFromLegacyMemoryDB(t *testing.T) {
 		`INSERT INTO mem_entries(id, content, conversation_id, task_id, source, durability, hits, status,
 		   last_hit_at, created_at, embedding, embedding_model)
 		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		"e-legacy", "进程内计数器做 seq，重启会倒流", "web:private:owner", "t-legacy", "agent", "durable",
+		"e-legacy", "进程内计数器做 seq，重启会倒流", "frontend:private:owner", "t-legacy", "agent", "durable",
 		1, "active", time.Now().Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano),
 		[]byte{0, 0, 128, 63}, "fake",
 	); err != nil {
@@ -88,8 +88,8 @@ func TestMigrateFromLegacyMemoryDB(t *testing.T) {
 	}
 
 	var notes int
-	// 键是收口后的会话 id：旧库里的 `web:private:owner` 不得原样搬进共享库（见 redline_test.go）。
-	if err := sh.DB().QueryRow(`SELECT COUNT(*) FROM mem_entries WHERE conversation_id = ?`, mustOpaque(t, "web:private:owner")).Scan(&notes); err != nil {
+	// 键是收口后的会话 id：旧库里的 `frontend:private:owner` 不得原样搬进共享库（见 redline_test.go）。
+	if err := sh.DB().QueryRow(`SELECT COUNT(*) FROM mem_entries WHERE conversation_id = ?`, mustOpaque(t, "frontend:private:owner")).Scan(&notes); err != nil {
 		t.Fatal(err)
 	}
 	if notes != 1 {

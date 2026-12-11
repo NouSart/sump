@@ -482,7 +482,7 @@ body: {
   "sender": { ... },          // human 才有
   "intent": "ask | reply | inform",
   "reply_to": "01J...",       // agent 回复才有
-  "conversation": "web:private:owner" // human 入口才有
+  "conversation": "frontend:private:owner" // human 入口才有
 }
 ```
 
@@ -497,7 +497,7 @@ call method=context_base work=w1
 body: {
   "messages": [ ... ],
   "owner": { ... },
-  "conversation": "web:...",
+  "conversation": "frontend:...",
   "task_name": "..."
 }
 → reply body: {
@@ -517,7 +517,7 @@ body: {
 ```jsonc
 call method=deliver work=w1
 body: {
-  "conversation": "web:private:owner",
+  "conversation": "frontend:private:owner",
   "text": "最终答复",
   "final": true
 }
@@ -851,10 +851,10 @@ pending ──claim──▶ claimed ──ack──▶ delivered
    call work=w1 method=message
    from=human:portal authority=owner
    to=service:reasoner
-   body={text:"改一下门户配色", conversation:"web:private:owner"}
+   body={text:"改一下门户配色", conversation:"frontend:private:owner"}
 
-web:...}
-   → reply body={messages:[...], work:{...}}"web:..."}
+frontend:...}
+   → reply body={messages:[...], work:{...}}"frontend:..."}
    → reply body={messages:[...], work:{...}}
 
 3. reasoner → shell
@@ -868,7 +868,7 @@ web:...}
    call work=w1 method=deliver
    from=agent:reasoner authority=runtime
    to=service:frontend
-   body={conversation:"web:...", text:"...", final:true}
+   body={conversation:"frontend:...", text:"...", final:true}
 ```
 
 ### 16.2 A2A
@@ -892,7 +892,7 @@ web:...}
 4. A → entry
    call work=w1 method=deliver
    from=agent:reasoner authority=runtime
-   body={conversation:"web:...", text:"..."}
+   body={conversation:"frontend:...", text:"..."}
 ```
 
 ### 16.3 流式

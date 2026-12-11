@@ -79,11 +79,14 @@ async function fireReport(portalAddr: string, input: unknown): Promise<void> {
 }
 
 test('会话 id：门户的形状（默认会话 + 带后缀的新会话），别的一律不认', () => {
+  // 命名空间 = 门户注册的服务名：session 按「会话号前缀 == 调用方服务名」授权新会话，
+  // 默认会话号写死成别的名字，全新安装的门户就开不了自己的默认会话。
+  assert.equal(DEFAULT_CONVERSATION_ID, 'frontend:private:owner');
   assert.equal(isPortalConversationId(DEFAULT_CONVERSATION_ID), true);
   assert.equal(isPortalConversationId(newPortalConversationId()), true);
   // 边界：别的入口的会话不是门户的（这行断言就是隐私边界本身）。
   assert.equal(isPortalConversationId('qq:private:42'), false);
-  assert.equal(isPortalConversationId('web:private:ownerX'), false);
+  assert.equal(isPortalConversationId('frontend:private:ownerX'), false);
   assert.equal(isPortalConversationId(''), false);
   // 新 id 每次都不同（同一毫秒内也不会撞）。
   const a = newPortalConversationId(1, () => 0.5);
@@ -96,7 +99,7 @@ test('GET /api/conversations：列出所有入口的会话，别的入口的标�
     assert.equal(method, 'conversation_list');
     return {
       conversations: [
-        { id: 'web:private:owner-abc', title: '门户新会话', entry: 'frontend', status: 'active', updated_at: '2026-11-01T10:00:00Z' },
+        { id: 'frontend:private:owner-abc', title: '门户新会话', entry: 'frontend', status: 'active', updated_at: '2026-11-01T10:00:00Z' },
         { id: 'qq:private:42', title: 'QQ 私聊', entry: 'qq', status: 'active', updated_at: '2026-11-01T09:00:00Z' },
       ],
     };
@@ -113,9 +116,9 @@ test('GET /api/conversations：列出所有入口的会话，别的入口的标�
   const body = (await res.json()) as { conversations: { id: string; readonly?: boolean }[] };
   const ids = body.conversations.map((c) => c.id);
   // QQ 里的对话也在这台机器上发生：门户是主人自己开的界面，看得见才知道群里发生了什么。
-  assert.deepEqual(ids, ['web:private:owner-abc', 'qq:private:42', DEFAULT_CONVERSATION_ID]);
+  assert.deepEqual(ids, ['frontend:private:owner-abc', 'qq:private:42', DEFAULT_CONVERSATION_ID]);
   assert.equal(body.conversations.find((c) => c.id === 'qq:private:42')?.readonly, true, 'qq 的会话只能看');
-  assert.equal(body.conversations.find((c) => c.id === 'web:private:owner-abc')?.readonly, false);
+  assert.equal(body.conversations.find((c) => c.id === 'frontend:private:owner-abc')?.readonly, false);
   assert.equal(body.conversations.find((c) => c.id === DEFAULT_CONVERSATION_ID)?.readonly, false);
 
   // 归档的会话默认不列，include_archived=1 时透传给会话服务。

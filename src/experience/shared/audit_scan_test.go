@@ -274,14 +274,14 @@ func smuggle(t *testing.T, s *Store) {
 	t.Helper()
 	now := time.Now()
 	if _, err := s.Publish(now, PublishInput{
-		SessionID: "web:private:owner", TaskID: "t-smug", Goal: "一条正常的摘要",
+		SessionID: "frontend:private:owner", TaskID: "t-smug", Goal: "一条正常的摘要",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	mustUpdate(t, s, `UPDATE shared_tasks SET title = ?, goal = ?, outcome = ? WHERE task_id = 't-smug'`,
 		"密钥：a1b2c3d4e5f6g7h8i9", "轮转后 abCdEf12345GhIjKlMnOp", "备用值 "+fakeTokenBare)
 	mustUpdate(t, s, `UPDATE shared_sessions SET title = ? WHERE id = ?`,
-		"运维 10 位账号 "+fakeAccount10, mustOpaque(t, "web:private:owner"))
+		"运维 10 位账号 "+fakeAccount10, mustOpaque(t, "frontend:private:owner"))
 
 	mustExec(t, s, `INSERT INTO memories(kind, content, priority, source, conversation_id, status, created_at, updated_at)
 		VALUES('事实', ?, 1, 'reasoner', '', 'active', '2026-11-06T00:00:00Z', '2026-11-06T00:00:00Z')`,
@@ -299,14 +299,14 @@ func smuggleCleanable(t *testing.T, s *Store) {
 	t.Helper()
 	now := time.Now()
 	if _, err := s.Publish(now, PublishInput{
-		SessionID: "web:private:owner", TaskID: "t-close", Goal: "一条正常的摘要",
+		SessionID: "frontend:private:owner", TaskID: "t-close", Goal: "一条正常的摘要",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	mustUpdate(t, s, `UPDATE shared_tasks SET title = ?, goal = ?, outcome = ? WHERE task_id = 't-close'`,
 		"令牌 a1b2c3d4e5f6g7h8i9", "api_key = z9Y8x7W6v5U4t3S2r1", "日志见 /srv/app/logs/app.log")
 	mustUpdate(t, s, `UPDATE shared_sessions SET title = ? WHERE id = ?`,
-		"联系 13812345678", mustOpaque(t, "web:private:owner"))
+		"联系 13812345678", mustOpaque(t, "frontend:private:owner"))
 
 	mustExec(t, s, `INSERT INTO memories(kind, content, priority, source, conversation_id, status, created_at, updated_at)
 		VALUES('事实', ?, 1, 'reasoner', '', 'active', '2026-11-06T00:00:00Z', '2026-11-06T00:00:00Z')`,

@@ -26,7 +26,7 @@ const okOverview = (r: RosterView) =>
 // PORTAL_CONVERSATION 是门户默认会话（首屏拉到它之后才会去拉任务与记录）。
 function PORTAL_CONVERSATION() {
   return {
-    id: 'web:private:owner',
+    id: 'frontend:private:owner',
     title: '',
     entry: 'web',
     status: 'active' as const,
@@ -64,16 +64,16 @@ async function boot(
     }
     if (url.startsWith('/api/tasks?') || url === '/api/tasks') {
       return jsonResponse({
-        conversationId: 'web:private:owner',
-        tasks: taskList.map((x) => ({ conversation_id: 'web:private:owner', created_at: x.updated_at, ...x })),
+        conversationId: 'frontend:private:owner',
+        tasks: taskList.map((x) => ({ conversation_id: 'frontend:private:owner', created_at: x.updated_at, ...x })),
       });
     }
     if (url.startsWith('/api/history')) {
-      return jsonResponse({ conversationId: 'web:private:owner', messages: over.history ?? [] });
+      return jsonResponse({ conversationId: 'frontend:private:owner', messages: over.history ?? [] });
     }
     if (url === '/api/message') {
       if (over.messageResponse) return over.messageResponse();
-      return jsonResponse({ ok: true, conversationId: 'web:private:owner' });
+      return jsonResponse({ ok: true, conversationId: 'frontend:private:owner' });
     }
     if (url === '/api/tasks/resume') {
       const id = JSON.parse(String(init?.body ?? '{}')).task_id as string;
@@ -472,7 +472,7 @@ describe('App', () => {
     assert.ok(calls.some((c) => c.url.startsWith('/api/history')), '启动应拉一次历史');
 
     // 同一条答复又被 deliver 推一遍（历史尾巴与实时推送重叠）→ 只画一次
-    await emitSSE('deliver', { text: '早先的答复', conversationId: 'web:private:owner', at: '2026-10-17T10:00:05Z' });
+    await emitSSE('deliver', { text: '早先的答复', conversationId: 'frontend:private:owner', at: '2026-10-17T10:00:05Z' });
     assert.equal(screen.getAllByText('早先的答复').length, 1);
   });
 
@@ -487,7 +487,7 @@ describe('App', () => {
     await boot({ openSettings: false });
     await screen.findByRole('region', { name: '对话' });
 
-    await emitSSE('deliver', { text: '任务完成', conversationId: 'web:private:owner', at: '2026-10-16T08:00:00Z' });
+    await emitSSE('deliver', { text: '任务完成', conversationId: 'frontend:private:owner', at: '2026-10-16T08:00:00Z' });
     await screen.findByText('任务完成');
   });
 
@@ -496,7 +496,7 @@ describe('App', () => {
     await screen.findByRole('region', { name: '对话' });
 
     const md = ['结论如下：', '', '```ts', 'const a = 1;', '```', '', '- 第一条', '- 第二条', '', '执行 `npm test` 即可。'].join('\n');
-    await emitSSE('deliver', { text: md, conversationId: 'web:private:owner', at: '2026-10-17T10:00:00Z' });
+    await emitSSE('deliver', { text: md, conversationId: 'frontend:private:owner', at: '2026-10-17T10:00:00Z' });
 
     await screen.findByText('const a = 1;');
     assert.ok(document.querySelector('.md pre code'), '代码块应渲染成 pre > code');
@@ -562,7 +562,7 @@ describe('App', () => {
       { seq: 4, kind: 'tool_result', content: '2026-10-17 10:00:02\n第二行', meta: '{"tool":"shell__run","call_id":"c1"}' },
     ]) {
       await emitSSE('progress', {
-        conversationId: 'web:private:owner',
+        conversationId: 'frontend:private:owner',
         seq: p.seq,
         kind: p.kind,
         content: p.content,
@@ -587,7 +587,7 @@ describe('App', () => {
 
     // 同一 seq 再推一遍（重连/补发）→ 不画第二遍（只数会话正文，右侧卡片另有一份）
     await emitSSE('progress', {
-      conversationId: 'web:private:owner',
+      conversationId: 'frontend:private:owner',
       seq: 3,
       kind: 'tool_call',
       content: 'Get-Date',
@@ -668,7 +668,7 @@ describe('App', () => {
     stubFetch((url) => {
       if (url === '/api/overview') return jsonResponse(okOverview(rosterOf(['images', 'qq'])));
       if (url === '/api/conversations') return jsonResponse({ conversations: [PORTAL_CONVERSATION()] });
-      if (url.startsWith('/api/tasks')) return jsonResponse({ conversationId: 'web:private:owner', tasks: [] });
+      if (url.startsWith('/api/tasks')) return jsonResponse({ conversationId: 'frontend:private:owner', tasks: [] });
       if (url.startsWith('/api/history')) return historyResponse;
       return undefined;
     });
@@ -681,7 +681,7 @@ describe('App', () => {
 
     resolveHistory(
       jsonResponse({
-        conversationId: 'web:private:owner',
+        conversationId: 'frontend:private:owner',
         messages: [
           { role: 'user', content: '历史里的提问', at: '2026-10-17T09:59:00Z', seq: 1, task_id: 'task-8' },
           { role: 'assistant', content: '历史里的答复', at: '2026-10-17T09:59:30Z', seq: 2, task_id: 'task-8' },

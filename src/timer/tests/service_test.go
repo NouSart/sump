@@ -553,7 +553,7 @@ func TestPortalGetsSnapshots(t *testing.T) {
 	cl := dial(t, "ws://"+listenAddr(t, sc))
 
 	// 带 boss 的受理：门户靠它认领该给谁展示（原生帧里来源即 boss）。
-	call, err := spv2.NewCall("trace-9", spv2.ServiceRef("web:private:owner"), spv2.ServiceRef("timer"), "sleep",
+	call, err := spv2.NewCall("trace-9", spv2.ServiceRef("frontend:private:owner"), spv2.ServiceRef("timer"), "sleep",
 		protocol.TimerSleepPayload{MS: 200, Note: "看倒计时"})
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +570,7 @@ func TestPortalGetsSnapshots(t *testing.T) {
 	}
 
 	first := portal.waitState(t, 1, 5*time.Second)
-	if first.Boss != "web:private:owner" {
+	if first.Boss != "frontend:private:owner" {
 		t.Fatalf("快照的 boss 没带回: %+v", first)
 	}
 	if len(first.Timers) != 1 || first.Timers[0].ItemID != res.ItemID || first.Timers[0].Note != "看倒计时" {

@@ -72,7 +72,7 @@ func TestPublishAndList(t *testing.T) {
 	now := time.Now()
 
 	ok, err := s.Publish(now, PublishInput{
-		SessionID: "web:private:owner", SessionTitle: "门户主会话",
+		SessionID: "frontend:private:owner", SessionTitle: "门户主会话",
 		TaskID: "t1", TaskTitle: "改时间主题",
 		Goal: "把时间主题改成跟随本地时间", Outcome: "做到一半",
 		Capabilities: []string{"shell", "files"},
@@ -85,7 +85,7 @@ func TestPublishAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || list[0].Entry != "web" || list[0].Title != "门户主会话" {
+	if len(list) != 1 || list[0].Entry != "frontend" || list[0].Title != "门户主会话" {
 		t.Fatalf("目录 = %+v", list)
 	}
 	if len(list[0].Tasks) != 1 || list[0].Tasks[0].Goal == "" {
@@ -93,7 +93,7 @@ func TestPublishAndList(t *testing.T) {
 	}
 
 	// 自己排除：当前会话不该出现在自己的目录里。
-	self, err := s.List(5, "web:private:owner", "")
+	self, err := s.List(5, "frontend:private:owner", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestPublishAndList(t *testing.T) {
 func TestPublishPrivateWritesNothing(t *testing.T) {
 	s := openTest(t)
 	ok, err := s.Publish(time.Now(), PublishInput{
-		SessionID: "web:private:owner", TaskID: "t1", Goal: "机密内容", Private: true,
+		SessionID: "frontend:private:owner", TaskID: "t1", Goal: "机密内容", Private: true,
 	})
 	if err != nil {
 		t.Fatal(err)
