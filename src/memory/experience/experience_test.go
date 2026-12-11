@@ -208,10 +208,10 @@ func TestCardOnlyExperienceDomain(t *testing.T) {
 	}
 
 	want := []string{
-		// 对外 method（provides 声明的 10 个）
+		// 对外 method（10 个）
 		"remember", "forget", "consolidate", "note", "dig",
 		"lineheads", "prune", "publish_session", "shared_sessions", "shared_forget",
-		// 内部 method（注册但不进 provides）
+		// 内部 method（注册进名片，但不暴露给模型）
 		"inject", "settings_schema",
 		// 骨架自带
 		"configure", "hello", "health", "metrics",

@@ -38,8 +38,8 @@ var requiredMethods = func() map[string]bool {
 	return out
 }()
 
-// proxyMethods 是门面需要透传的全部 method：对外 provides 的全部动作，
-// 加上 work / A2A 这组“不进入 provides、但调用方仍按 memory 名字调用”的内部面。
+// proxyMethods 是门面需要透传的全部 method：对端名片 methods 里的全部动作，
+// 加上 work / A2A 这组“不作为模型工具、但调用方仍按 memory 名字调用”的内部面。
 var proxyMethods = func() map[string]bool {
 	out := map[string]bool{}
 	for m := range requiredMethods {
@@ -91,9 +91,8 @@ var settingOrder = []string{
 	"center",
 }
 
-// 门面的 provides 已退役：由骨架按已注册 method 自动派生
-//（method 来自对端 session / experience 的 card + 门面本地 contextMethod()）。
-// Config.Provides 已在 facade.go 中设为 nil。
+// 门面不手写动作清单：名片上的 methods 由对端 session / experience 的卡片
+// 加上门面本地 contextMethod() 汇总，骨架按已注册 method 生成名片。
 
 func contextMethod() spv2.Method {
 	return spv2.Method{

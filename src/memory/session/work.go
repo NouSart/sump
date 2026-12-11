@@ -1,7 +1,7 @@
 package session
 
 // work 账本的原生入口（spec §6.8 内部 method）：由入口 / reasoner 内部调用，
-// 不进 provides 名册、不暴露给模型。会话库是 work 账本的唯一权威。
+// 不标 Tool、不暴露给模型。会话库是 work 账本的唯一权威。
 
 import (
 	"context"

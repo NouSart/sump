@@ -119,7 +119,7 @@ func (s *Server) experienceLines(ctx context.Context, trace, query string) []str
 }
 
 // note 写一条经验（整理时机由调用方决定：收尾后、定时、手动都行）。
-// 不进 provides 的 Tool 标记：不给 LLM 随手记东西的按钮——记错的"经验"比没记更糟。
+// 不标 Tool：不给 LLM 随手记东西的按钮——记错的"经验"比没记更糟。
 func (s *Server) note(ctx context.Context, body []byte, meta callMeta) (any, error) {
 	var p protocol.NotePayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {

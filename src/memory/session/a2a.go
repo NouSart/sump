@@ -1,7 +1,7 @@
 package session
 
 // 生产 A2A 队列与 work 生命周期 method（spec §6.8/§7.4/§7.5）：
-// 都是本服务内部 method，不进 provides、不暴露给模型。
+// 都是本服务内部 method，不标 Tool、不暴露给模型。
 
 import (
 	"context"

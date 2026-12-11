@@ -60,7 +60,7 @@ type Server struct {
 	reconcileOwners map[string]ownerReconcileState // owner service → 连续失败次数与下次可问时间
 }
 
-// New 创建实例并注册动作（对外 method 进 provides，内部 method 只注册）。
+// New 创建实例并注册动作（对外 / 内部 method 都进名片，只有对外 method 可能作为模型工具）。
 func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.Name == "" {
 		cfg.Name = defaultName
@@ -85,7 +85,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		SettingFilter:     sessionSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "会话服务：对话记录、任务、work 账本与上下文原材料（会话私有数据；不组装记忆）",
-		Provides:          nil, // 由骨架按已注册 method 自动派生
 		Logger:            logger,
 	})
 	// 可设置项：只声明本域——历史条数可调；库路径是库身份（运行中换库不做）。

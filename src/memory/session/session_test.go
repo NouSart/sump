@@ -265,14 +265,14 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	}
 
 	want := []string{
-		// 对外 method（provides 声明的 19 个）
+		// 对外 method（迁移前手写清单里的 19 个）
 		"store", "history", "conversation_list", "conversation_rename",
 		"conversation_open", "conversation_archive",
 		"task_current", "task_open", "task_finish", "task_resume", "task_rename", "task_list",
 		"work_open", "trigger_complete", "transcript",
 		// v2 调用账本与常驻目录（R-023 P3）
 		"call_open", "call_control", "call_status", "resident_list",
-		// 内部 method（注册但不进 provides）
+		// 内部 method（注册进名片，但不暴露给模型）
 		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",
 		"context_base", "staged_pending", "staged_mark", "staged_retry", "settings_schema",
@@ -286,8 +286,10 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	got := make(map[string]bool, len(hello.Card.Methods))
 	for _, m := range hello.Card.Methods {
 		got[m.Name] = true
-		if m.Tool {
-			t.Fatalf("%s 不应作为模型工具暴露", m.Name)
+		// 迁移前的 session 手写清单里没有一条是工具 / 长任务 / 批量动作。
+		if m.Tool || m.LongRunning || m.Batchable {
+			t.Fatalf("%s 不应作为模型工具 / 长任务 / 批量动作暴露（tool=%v long_running=%v batchable=%v）",
+				m.Name, m.Tool, m.LongRunning, m.Batchable)
 		}
 	}
 	for _, name := range want {

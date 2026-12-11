@@ -51,7 +51,7 @@ memory 门面（服务）
 
 ## 5. 对外协议：只有 `memory.*`
 
-settings-center 与调用方只看见 `memory`。门面按对端卡片的 method 路由（不再手写 provides）：
+settings-center 与调用方只看见 `memory`。门面按对端名片的 `methods` 路由（动作清单只由 `methods` 声明，不再手写）：
 
 | 对外 method | 去向 |
 | --- | --- |

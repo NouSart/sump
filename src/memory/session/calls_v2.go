@@ -31,7 +31,7 @@ import (
 )
 
 // registerCallsV2 注册调用账本 / 常驻目录的原生 method（都不是工具）。
-// Name 一律写成字面量：provides 门禁按字面量比对「名片承诺的动作」与「真的注册了」。
+// Name 一律写成字面量：名片门禁按字面量比对「名片承诺的动作」与「真的注册了」。
 func (s *Server) registerCallsV2() {
 	s.HandleNative(callOpenMethod(), s.nativeCallOpen)
 	s.HandleNative(callControlMethod(), s.nativeCallControl)

@@ -86,7 +86,7 @@ type Server struct {
 	staged stagedStore // 整理池访问器（只走 session 服务的内部 SPv2 method）
 }
 
-// New 创建实例并注册动作（对外 method 进 provides，内部 method 只注册）。
+// New 创建实例并注册动作（对外 / 内部 method 都进名片，只有对外 method 可能作为模型工具）。
 // 本服务不启动 session 的 work sweep；Standalone=true 时骨架只启动 /spv2。
 func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.Name == "" {
@@ -125,7 +125,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		SettingFilter:     experienceSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "共享经验服务：长期记忆（remember/forget；语义召回 + bigram 兜底）与经验网（note/dig/lineheads/prune）、会话目录（publish_session/shared_sessions）；不持有会话库",
-		Provides:          nil, // 由骨架按已注册 method 自动派生
 		Logger:            logger,
 	})
 	// 可设置项：只声明本域——注入预算、语义召回与共享目录；库路径是库身份（运行中换库不做）。

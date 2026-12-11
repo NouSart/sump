@@ -2,9 +2,9 @@ package experience
 
 // SPv2.1 原生入口：/spv2 的 call 直接解 body。
 //
-// 注册分两档：对外 method（provides 里声明的 10 个）与内部 method
-// （inject / settings_schema，只注册、不进 provides）。
-// Tool 与 provides 里的 Tool 对齐：只有 dig / remember / shared_sessions 是工具。
+// 注册分两档：对外 method（10 个）与内部 method（inject / settings_schema：
+// 同样注册进名片，但不作为模型工具、只做内部调用）。
+// Tool 标记写在各 method 上：只有 dig / remember / shared_sessions 是工具。
 
 import (
 	"context"
@@ -150,7 +150,7 @@ func (s *Server) registerNative() {
 		}, "sessions", "tasks"), "{sessions, tasks}"),
 	}, s.nativeSharedForget)
 
-	// ---------- 内部 method：只在域内可见，不进 provides ----------
+	// ---------- 内部 method：只在域内可见，不作为模型工具 ----------
 	s.HandleNative(spv2.Method{
 		Name:        "inject",
 		Description: "共享经验四节注入（内部：核心 / 相关 / 线头 / 其他会话）",

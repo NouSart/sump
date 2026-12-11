@@ -56,7 +56,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Peers:             cfg.Peers,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "记忆服务：对外唯一卡片；context 拼装 + session/experience 路由",
-		Provides:          nil, // 由骨架按已注册 method 自动派生（门面的 method 来自对端 card）
 		MetricsExtra:      s.peerMetrics,
 		Logger:            logger,
 	})

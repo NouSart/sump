@@ -1,13 +1,13 @@
 package tests
 
-// 工具暴露面：provides 里只有 dig / remember / shared_sessions 标了 Tool:true，
+// 工具暴露面：名片 methods 里只有 dig / remember / shared_sessions 标了 Tool:true，
 // 其余动作（recall / store / history / 发布会话摘要 …）不得被模型看见。
 // 改错一个 flag，模型就会多一个不该有的工具；这里钉住。
 
 import (
 	"testing"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/spv2"
 )
 
 func TestToolExposure(t *testing.T) {
@@ -21,10 +21,10 @@ func TestToolExposure(t *testing.T) {
 		t.Fatalf("未找到 memory 名片: %+v", card)
 	}
 
-	tools := map[string]protocol.Provide{}
-	for _, p := range card.Provides {
-		if p.Tool {
-			tools[p.Action] = p
+	tools := map[string]spv2.Method{}
+	for _, m := range card.Methods {
+		if m.Tool {
+			tools[m.Name] = m
 		}
 	}
 	if len(tools) != 3 {

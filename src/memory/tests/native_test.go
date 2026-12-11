@@ -1,7 +1,7 @@
 package tests
 
 // memory 的 SPv2.1 原生入口：直接打 /spv2，确认全部动作只走原生 method。
-// 同时钉住 method 的 Tool 暴露面（与 provides 对齐）与 Input/Output schema。
+// 同时钉住 method 的 Tool 暴露面（与名片 methods 一致）与 Input/Output schema。
 
 import (
 	"context"
@@ -47,7 +47,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 			t.Fatalf("SPv2 卡片缺少原生 method %q", name)
 		}
 		if m.Tool != wantTools[name] {
-			t.Fatalf("method %s 的 Tool=%v，应与 provides 对齐（期望 %v）", name, m.Tool, wantTools[name])
+			t.Fatalf("method %s 的 Tool=%v，应与迁移前清单一致（期望 %v）", name, m.Tool, wantTools[name])
 		}
 		if len(m.Input) == 0 || len(m.Output) == 0 {
 			t.Fatalf("method %s 缺 Input/Output schema", name)

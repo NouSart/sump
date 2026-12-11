@@ -66,7 +66,6 @@ func startStubCenter(t *testing.T) *stubCenter {
 	t.Cleanup(sc.http.Close)
 	sc.cards["stub-center"] = protocol.ServiceCard{
 		Name: "stub-center", Addr: sc.URL(), Description: "设置中心测试替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "roster"}},
 	}
 	return sc
 }
