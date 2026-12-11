@@ -4,14 +4,98 @@ package experience
 //
 // 每个对外 method 的 Input Schema 必须覆盖实际解码的 payload 结构体字段，
 // Output Schema 必须覆盖实际编码的 result 结构体字段。
-// 测试从 method 声明函数直接取 Schema，不依赖启动服务。
+//
+// R5（取自生产声明）：TestExperienceProdSchemasMatchPayloads 启动真进程、从 hello
+// 卡取出生产注册的 method Schema 做比对——而不是测试里另抄一份 Schema。
+// 其余测试保留为辅助快检（不启动服务、从 method 声明函数取 Schema）。
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
+	"github.com/NouSart/sump/spv2"
 )
+
+// ---------- R5 生产声明一致性 ----------
+
+// TestExperienceProdSchemasMatchPayloads 验证：生产注册的 method Schema 与 handler
+// 实际解码/编码的结构体一致。启动真进程、从 hello 卡取 Schema，不复刻第二份。
+func TestExperienceProdSchemasMatchPayloads(t *testing.T) {
+	srv, _ := startExperience(t, Config{})
+	c := dial(t, srv.WsURL())
+
+	f, err := spv2.NewCall("trace", spv2.ServiceRef("test"), spv2.ServiceRef("experience"), "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := c.Call(ctx, f)
+	if err != nil {
+		t.Fatalf("hello 失败: %v", err)
+	}
+	var hello spv2.HelloResponse
+	if err := protocol.DecodeRaw(resp.Body, &hello); err != nil {
+		t.Fatal(err)
+	}
+
+	methods := make(map[string]spv2.Method, len(hello.Card.Methods))
+	for _, m := range hello.Card.Methods {
+		methods[m.Name] = m
+	}
+
+	// 每个对外 method: Input 对 payload 结构体, Output 对 result 结构体。
+	tests := []struct {
+		name               string
+		payload            any // handler 解码的目标结构体（nil = 豁免 Input 检查）
+		result             any // handler 回执的结构体（nil = 豁免 Output 检查）
+		inputExemptReason  string
+		outputExemptReason string
+	}{
+		{name: "note", payload: protocol.NotePayload{}, result: protocol.NoteResult{}},
+		{name: "dig", payload: protocol.DigPayload{}, result: protocol.DigResult{}},
+		{name: "lineheads", payload: protocol.LineHeadsPayload{}, result: protocol.LineHeadsResult{}},
+		{name: "remember", payload: protocol.RememberPayload{}, result: protocol.RememberResult{}},
+		{name: "forget", payload: protocol.ForgetPayload{}, result: protocol.ForgetResult{}},
+		{name: "shared_sessions", payload: protocol.SharedSessionsPayload{}, result: protocol.SharedSessionsResult{}},
+		{name: "shared_forget", payload: protocol.SharedForgetPayload{}, result: protocol.SharedForgetResult{}},
+		{name: "prune", payload: nil, inputExemptReason: "handler 忽略 body", result: protocol.PruneResult{}},
+		{name: "consolidate", payload: nil, inputExemptReason: "handler 忽略 body", result: protocol.ConsolidateResult{}},
+		{name: "publish_session", payload: protocol.PublishSessionPayload{}, outputExemptReason: "map[string]any"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, ok := methods[tc.name]
+			if !ok {
+				t.Fatalf("生产名片缺少 method %q", tc.name)
+			}
+			if tc.payload != nil {
+				if m.Input == nil {
+					t.Fatalf("%s 的 Input Schema 为 nil", tc.name)
+				}
+				if err := schemacheck.Check(tc.payload, m.Input); err != nil {
+					t.Fatalf("%s.input 与 handler 解码的载荷不符: %v", tc.name, err)
+				}
+			} else if tc.inputExemptReason != "" {
+				t.Logf("%s: Input 豁免（%s）", tc.name, tc.inputExemptReason)
+			}
+			if tc.result != nil {
+				if m.Output == nil {
+					t.Fatalf("%s 的 Output Schema 为 nil", tc.name)
+				}
+				if err := schemacheck.Check(tc.result, m.Output); err != nil {
+					t.Fatalf("%s.output 与 handler 回执不符: %v", tc.name, err)
+				}
+			} else if tc.outputExemptReason != "" {
+				t.Logf("%s: Output 豁免（%s）", tc.name, tc.outputExemptReason)
+			}
+		})
+	}
+}
 
 // ---------- note ----------
 
