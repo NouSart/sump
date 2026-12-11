@@ -1,4 +1,4 @@
-﻿# SUMP v2 本地开发：一键启动服务（settings-center + memory + embedding + images + files + qq + shell + approval + batch + timer + mcp + reasoner + frontend）
+# SUMP v2 本地开发：一键启动服务（settings-center + memory + embedding + images + files + qq + shell + approval + batch + timer + mcp + reasoner + frontend）
 # 用法：.\scripts\run-local.ps1 [-CenterAddr 127.0.0.1:9000] [-MemoryAddr 127.0.0.1:9201] [-EmbeddingAddr 127.0.0.1:9601] [-ImageAddr 127.0.0.1:9401] [-FilesAddr 127.0.0.1:9802] [-QQAddr 127.0.0.1:9301] [-ShellAddr 127.0.0.1:9701] [-TimerAddr 127.0.0.1:9801] [-ApprovalAddr 127.0.0.1:9901] [-BatchAddr 127.0.0.1:9951] [-MCPAddr 127.0.0.1:9902] [-MCPHTTPAddr 127.0.0.1:9903] [-ReasonerAddr 127.0.0.1:9101] [-FrontendAddr 127.0.0.1:9501]
 #       [-NapCatURL ws://127.0.0.1:3000] [-NapCatToken <令牌>] [-Owner 主人QQ] [-LlmKey sk-...] [-LlmModel deepseek-flash]
 # 停止：Ctrl+C（脚本会清理子进程）
@@ -79,11 +79,15 @@ foreach ($a in @($CenterAddr, $MemoryAddr, $EmbeddingAddr, $ImageAddr, $FilesAdd
     Assert-PortFree $a
 }
 
-Write-Host '[1/9] 构建 settings-center / memory / images / files / qq / shell / approval / batch / timer / mcp / reasoner ...' -ForegroundColor Cyan
+Write-Host '[1/9] 构建 settings-center / session / experience / memory / images / files / qq / shell / approval / batch / timer / mcp / reasoner ...' -ForegroundColor Cyan
 Push-Location $root
 try {
     go build -o (Join-Path $binDir 'settings-center.exe') 'github.com/NouSart/sump/settings-center'
     if ($LASTEXITCODE -ne 0) { throw 'settings-center 构建失败' }
+    go build -o (Join-Path $binDir 'session.exe') 'github.com/NouSart/sump/session/cmd/session'
+    if ($LASTEXITCODE -ne 0) { throw 'session 构建失败' }
+    go build -o (Join-Path $binDir 'experience.exe') 'github.com/NouSart/sump/experience/cmd/experience'
+    if ($LASTEXITCODE -ne 0) { throw 'experience 构建失败' }
     go build -o (Join-Path $binDir 'memory.exe') 'github.com/NouSart/sump/memory'
     if ($LASTEXITCODE -ne 0) { throw 'memory 构建失败' }
     # 注：images 输出为 sump-images.exe——本机 McAfee 会把 "images.exe" 这个名字当作可疑样本拦截
@@ -268,15 +272,12 @@ try {
     $experienceAddr = '127.0.0.1:9312'
     $dbFile = Join-Path $dataDir 'memory.db'
     $sharedFile = Join-Path $dataDir 'experience.db'
-    # session 是调用账本的 owner：pause/resume/cancel 与 call_status 对账要按服务名找到执行服务。
-    # session 以独立模式启动（不注册中心），所以这些依赖只能靠静态 peers 解析——和 experience 一样。
-    # 不改成给 session 传 -center：内部服务一旦注册，设置中心就会同时收到它们的设置声明，
-    # `context.history_limit` / `context.*` 会出现第二组真相（设置归属仍是门面），见 TODO「owner 恢复」的剩余项。
-    $memSession = Start-Process -FilePath (Join-Path $binDir 'memory.exe') -ArgumentList '-role', 'session', '-addr', $sessionAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-peers', "shell=ws://$ShellAddr/spv2,timer=ws://$TimerAddr/spv2,batch=ws://$BatchAddr/spv2,mcp=ws://$MCPAddr/spv2" -PassThru -WindowStyle Hidden
-    if (-not (Wait-Port $sessionAddr 60 $memSession)) { throw 'memory session 未在 60 秒内就绪' }
-    $memExperience = Start-Process -FilePath (Join-Path $binDir 'memory.exe') -ArgumentList '-role', 'experience', '-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-peers', "session=ws://$sessionAddr/spv2,embedding=ws://$EmbeddingAddr/spv2,reasoner=ws://$ReasonerAddr/spv2" -PassThru -WindowStyle Hidden
-    if (-not (Wait-Port $experienceAddr 60 $memExperience)) { throw 'memory experience 未在 60 秒内就绪' }
-    $mem = Start-Process -FilePath (Join-Path $binDir 'memory.exe') -ArgumentList '-role', 'facade', '-addr', $MemoryAddr, '-center', "ws://$CenterAddr/spv2", '-db', $dbFile, '-shared-db', $sharedFile, '-peers', "session=ws://$sessionAddr/spv2,experience=ws://$experienceAddr/spv2" -PassThru -WindowStyle Hidden
+    # session 与 experience 各自向设置中心注册，同伴地址一律取自名册。
+    $memSession = Start-Process -FilePath (Join-Path $binDir 'session.exe') -ArgumentList '-addr', $sessionAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2" -PassThru -WindowStyle Hidden
+    if (-not (Wait-Port $sessionAddr 60 $memSession)) { throw 'session 未在 60 秒内就绪' }
+    $memExperience = Start-Process -FilePath (Join-Path $binDir 'experience.exe') -ArgumentList '-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2", '-embedding', 'embedding' -PassThru -WindowStyle Hidden
+    if (-not (Wait-Port $experienceAddr 60 $memExperience)) { throw 'experience 未在 60 秒内就绪' }
+    $mem = Start-Process -FilePath (Join-Path $binDir 'memory.exe') -ArgumentList '-addr', $MemoryAddr, '-center', "ws://$CenterAddr/spv2", '-peers', "session=ws://$sessionAddr/spv2,experience=ws://$experienceAddr/spv2" -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $MemoryAddr 60 $mem)) { throw 'memory 门面未在 60 秒内就绪' }
     $emb = Start-Process -FilePath $embPython -ArgumentList (@('-m', 'sump_embedding') + $embeddingArgs) -WorkingDirectory $root -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $EmbeddingAddr 60 $emb)) { throw 'embedding 未在 60 秒内就绪（首次启动需加载模型，或依赖缺失——见上方日志）' }
@@ -321,7 +322,7 @@ try {
 
     Write-Host ''
     Write-Host "settings-center: ws://$CenterAddr/spv2  (PID $($center.Id))"
-    Write-Host "memory:          ws://$MemoryAddr/spv2  (PID $($mem.Id))  db: data/memory.db（门面）"
+    Write-Host "memory:          ws://$MemoryAddr/spv2  (PID $($mem.Id))  门面（仅 facade）"
     Write-Host "  session:       ws://$sessionAddr/spv2  (PID $($memSession.Id))  私有库"
     Write-Host "  experience:    ws://$experienceAddr/spv2  (PID $($memExperience.Id))  共享库"
     Write-Host "embedding:       ws://$EmbeddingAddr/spv2  (PID $($emb.Id))  后端: $(if ($null -ne $modelFile) { 'onnx（真模型）' } else { 'fake（无模型——语义召回不可用）' })"

@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     重载 SUMP 进程栈：先关掉所有 SUMP 进程（含它们派生出来的命令进程），再重新拉起。
 
@@ -62,7 +62,7 @@ $binDir    = Join-Path $env:TEMP 'sump-v2-bin'
 $logDir    = Join-Path $root 'logs'
 $script:LogFile = $null
 
-$serviceExes     = @('settings-center.exe','memory.exe','sump-images.exe','sump-files.exe','qq.exe','shell.exe','sump-approval.exe','batch.exe','sump-mcp.exe','timer.exe','reasoner.exe')
+$serviceExes     = @('settings-center.exe','session.exe','experience.exe','memory.exe','sump-images.exe','sump-files.exe','qq.exe','shell.exe','sump-approval.exe','batch.exe','sump-mcp.exe','timer.exe','reasoner.exe')
 $childExes       = $serviceExes + @('node.exe','python.exe','pythonw.exe')
 $launcherPattern = 'run-local\.ps1|serve\.ps1|start-sump\.cmd'
 
@@ -102,7 +102,9 @@ function Get-StopRank([string]$name) {
         'qq.exe'              { return 8 }
         'sump-files.exe'      { return 9 }
         'sump-images.exe'     { return 10 }
-        'memory.exe'          { return 11 }
+        'session.exe'    { return 12 }
+        'experience.exe'    { return 11 }
+        'memory.exe'          { return 10 }
         'settings-center.exe' { return 12 }
         default               { return 20 }
     }
