@@ -90,7 +90,7 @@ func TestImagePrefetch(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		Images:            "images",
 		LLM:               fake,
 	}, logger)

@@ -1,5 +1,5 @@
 // reasoner 设置项的**全链路样板**测试：三类声明（普通 / 秘密 / 只读）在注册名片里的形态、
-// 普通项热改的真实生效（llm.* 重建客户端打向新 base；memory / images 调用打向新名字）、
+// 普通项热改的真实生效（llm.* 重建客户端打向新 base；session / images 调用打向新名字）、
 // 秘密项落盘与重启带回、只读项拒绝。
 package tests
 
@@ -165,20 +165,21 @@ func (a *stubChatAPI) handleChat(w http.ResponseWriter, r *http.Request) {
 
 // TestSettingsDeclarations：注册名片带上三类新声明——
 // llm.key 只有 Secret 标记（值不上线）；name/addr/center 只读且 Default = 启动值；
-// llm.base/llm.model/memory/images 是普通项（Default = 启动参数）。
+// llm.base/llm.model/session/experience/images 是普通项（Default = 启动参数）。
 func TestSettingsDeclarations(t *testing.T) {
 	sc := startStubCenter(t)
 	startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images",
+		Session: "session", Images: "images",
 		LLMBase: "https://api.example.com", LLMModel: "model-x", LLMKey: "sk-flag",
 	})
 	reg := registerOf(t, sc, "reasoner")
 
 	for key, want := range map[string]string{
-		"llm.base":  "https://api.example.com",
-		"llm.model": "model-x",
-		"memory":    "memory",
-		"images":    "images",
+		"llm.base":   "https://api.example.com",
+		"llm.model":  "model-x",
+		"session":    "session",
+		"experience": "experience",
+		"images":     "images",
 	} {
 		it := settingOf(t, reg, key)
 		if it.Secret || it.ReadOnly || it.Default != want {
@@ -212,7 +213,7 @@ func TestLLMSettingsHotSwap(t *testing.T) {
 	apiB := startStubChatAPI(t, "热改后的答复")
 
 	s := startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images",
+		Session: "session", Images: "images",
 		LLMBase: apiA.URL(), LLMModel: "model-a", LLMKey: "sk-flag",
 	})
 	mem.setReasonerURL(s.WsURL())
@@ -260,33 +261,40 @@ func TestLLMSettingsHotSwap(t *testing.T) {
 	}
 }
 
-// TestMemoryImagesHotSwap：memory / images 热改后，后续调用真的打向新服务名——
-// recall 到新记忆替身（旧的零召回）、fetch 到新图片替身（旧的零取图），且取图结果内联进 LLM 请求。
-func TestMemoryImagesHotSwap(t *testing.T) {
+// TestSessionImagesHotSwap：session / experience / images 热改后，后续调用真的打向新服务名——
+// recall 到新会话替身（旧的零召回）、fetch 到新图片替身（旧的零取图），且取图结果内联进 LLM 请求；
+// experience 的新名生效值可回查（本用例不开复盘，行为级断言由 reflect 用例覆盖）。
+func TestSessionImagesHotSwap(t *testing.T) {
 	sc := startStubCenter(t)
 	boss := startStubBoss(t, sc)
 	mem1 := startStubMemory(t, sc)
-	mem2 := startStubMemoryNamed(t, sc, "memory2")
+	mem2 := startStubMemoryNamed(t, sc, "session2")
+	exp2 := startStubMemoryNamed(t, sc, "experience2")
 	img1 := startStubImages(t, sc)
 	img2 := startStubImagesNamed(t, sc, "images2")
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "换了服务也照常"}}}
 
 	s := startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images", LLM: fake,
+		Session: "session", Images: "images", LLM: fake,
 	})
-	mem1.setReasonerURL(s.WsURL()) // 两个记忆都保留投递能力：靠 recall 计数区分究竟打给了谁
+	mem1.setReasonerURL(s.WsURL()) // 两个会话替身都保留投递能力：靠 recall 计数区分究竟打给了谁
 	mem2.setReasonerURL(s.WsURL())
+	exp2.setReasonerURL(s.WsURL())
 
 	for _, p := range []protocol.ConfigurePayload{
-		{Key: "memory", Value: "memory2", Overridden: true},
+		{Key: "session", Value: "session2", Overridden: true},
+		{Key: "experience", Value: "experience2", Overridden: true},
 		{Key: "images", Value: "images2", Overridden: true},
 	} {
 		if rp := pushConfigure(t, s, p); !rp.OK {
 			t.Fatalf("configure(%s) 未被受理: %s", p.Key, rp.Error)
 		}
 	}
-	if v := s.SettingValue("memory"); v != "memory2" {
-		t.Fatalf("memory 生效值不符: %q", v)
+	if v := s.SettingValue("session"); v != "session2" {
+		t.Fatalf("session 生效值不符: %q", v)
+	}
+	if v := s.SettingValue("experience"); v != "experience2" {
+		t.Fatalf("experience 生效值不符: %q", v)
 	}
 	if v := s.SettingValue("images"); v != "images2" {
 		t.Fatalf("images 生效值不符: %q", v)
@@ -303,10 +311,10 @@ func TestMemoryImagesHotSwap(t *testing.T) {
 	}
 
 	if n := mem2.Recalls(); n < 1 {
-		t.Fatalf("recall 应打向 memory2，实际 %d 次", n)
+		t.Fatalf("recall 应打向 session2，实际 %d 次", n)
 	}
 	if n := mem1.Recalls(); n != 0 {
-		t.Fatalf("旧记忆不该再被调用，实际 recall %d 次", n)
+		t.Fatalf("旧会话替身不该再被调用，实际 recall %d 次", n)
 	}
 	if f := img2.Fetched(); len(f) != 1 || f[0] != "img-1" {
 		t.Fatalf("fetch 应打向 images2，实际 %+v", f)
@@ -325,7 +333,7 @@ func TestSecretConfigureAndReadOnly(t *testing.T) {
 	sc := startStubCenter(t)
 	secretFile := filepath.Join(t.TempDir(), "secret.json")
 	s := startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images",
+		Session: "session", Images: "images",
 		LLMBase: "https://api.example.com", LLMModel: "model-x",
 		SecretFile: secretFile,
 	})
@@ -381,7 +389,7 @@ func TestSecretSurvivesRestart(t *testing.T) {
 
 	// 第一次：面板提交 Key（值落在服务自己的秘密文件里；中心那边没有）。
 	s1 := startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images",
+		Session: "session", Images: "images",
 		LLMBase: api.URL(), LLMModel: "model-r", SecretFile: secretFile,
 	})
 	if rp := pushConfigure(t, s1, protocol.ConfigurePayload{Key: "llm.key", Value: "sk-test", Overridden: true}); !rp.OK {
@@ -394,7 +402,7 @@ func TestSecretSurvivesRestart(t *testing.T) {
 
 	// 第二次：同文件、无启动 Key —— Start 时加载秘密并重建客户端。
 	s2 := startSettingsReasoner(t, sc, server.Config{
-		Memory: "memory", Images: "images",
+		Session: "session", Images: "images",
 		LLMBase: api.URL(), LLMModel: "model-r", SecretFile: secretFile,
 	})
 	mem.setReasonerURL(s2.WsURL())

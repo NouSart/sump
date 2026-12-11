@@ -70,7 +70,7 @@ func TestInjectAgentMessageIntoOpenTask(t *testing.T) {
 	}
 }
 
-// 入口 service + sender 必须真的进人类主链（没有 memory 时失败，不能假受理）。
+// 入口 service + sender 必须真的进人类主链（没有 session 时失败，不能假受理）。
 func TestServiceMessageWithSenderEntersHumanChain(t *testing.T) {
 	s := msgServerForTest()
 	raw, err := protocol.EncodePayload(protocol.MessagePayload{
@@ -81,6 +81,6 @@ func TestServiceMessageWithSenderEntersHumanChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.message(context.Background(), spv2.ServiceRef("entry"), "w1", raw); err == nil {
-		t.Fatal("没有 memory 时人类主链应失败（不能返回假 accepted）")
+		t.Fatal("没有 session 时人类主链应失败（不能返回假 accepted）")
 	}
 }

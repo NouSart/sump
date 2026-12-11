@@ -112,7 +112,7 @@ func TestTryCloseAsksForJudgement(t *testing.T) {
 	t.Run("没有任务就没有判定对象", func(t *testing.T) {
 		s := newCloseServer(t)
 		st := newTask("")
-		st.taskID = "" // 记忆服务没给任务（拿不到就不该拦）
+		st.taskID = "" // session 服务没给任务（拿不到就不该拦）
 		before := len(st.messages)
 
 		s.tryClose(st, st.gen, "答完了")

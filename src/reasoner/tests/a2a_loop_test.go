@@ -1,6 +1,6 @@
 package tests
 
-// spec §6.8 A2A 最小闭环：agent 消息带目标 work → memory 队列入队；
+// spec §6.8 A2A 最小闭环：agent 消息带目标 work → session 队列入队；
 // 该 work 下一次开任务时 claim→注入→ack（跨 work 消息不丢、不假成功）。
 
 import (

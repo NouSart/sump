@@ -2,7 +2,7 @@ package tests
 
 // 来源标注与静默收尾：
 //   1) message 带 sender 时，落库正文与 LLM 上下文都带同一份标注，任务名不带标签；
-//   2) 落库的 user 记录把 task_name 交给记忆侧（任务名取自正文，不取自标注）；
+//   2) 落库的 user 记录把 task_name 交给 session 侧（任务名取自正文，不取自标注）；
 //   3) task_status{silent:true} → 这一轮不发出去，但把文字留在记录里（门户看得见它想过什么）。
 
 import (
@@ -33,7 +33,7 @@ func startAttrEnv(t *testing.T, fake llm.Client) (*server.Server, *stubBoss, *st
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -123,7 +123,7 @@ func TestUserMessageCarriesSenderLabel(t *testing.T) {
 	if n, _ := meta.Sender["group_size"].(float64); n != 12 {
 		t.Fatalf("meta.sender.group_size 应是扩散面 12: %+v", meta.Sender)
 	}
-	// 同一条也随上下文托管给记忆（store 与 recall 并发，两条路径都得给）。
+	// 同一条也随上下文托管给 session（store 与 recall 并发，两条路径都得给）。
 	recalls := mem.RecallContexts()
 	if len(recalls) == 0 {
 		t.Fatal("没有收到 recall")

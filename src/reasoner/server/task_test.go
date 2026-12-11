@@ -1,7 +1,7 @@
 // 任务判定的直接测试。
 //
 // `task_status` 是收尾门禁的输入：模型说 done 才算 done，说 continue 任务就继续。
-// 判定取反会让「继续」被按「已完成」记账（task_finish 发给记忆服务，任务被错误终结）。
+// 判定取反会让「继续」被按「已完成」记账（task_finish 发给session 服务，任务被错误终结）。
 // 之前 task.go 在包内零覆盖 —— 12 个变异体全存活。
 package server
 

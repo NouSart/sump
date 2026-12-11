@@ -29,7 +29,8 @@ type Config struct {
 	Listen            string        // 监听地址 host:port
 	Center            string        // 设置中心 WS 地址
 	HeartbeatInterval time.Duration // 心跳间隔（默认 15s）
-	Memory            string        // 记忆服务名（默认 memory——“完全启动”链的另一半）
+	Session           string        // 会话服务名（默认 session——对话历史、工作、任务、调用账本）
+	Experience        string        // 经验服务名（默认 experience——长期记忆、经验网、共享目录）
 	Images            string        // 图片服务名（默认 images——推理前取图内联）
 	LLM               llm.Client    // 初始 LLM 客户端（测试注入 Fake 用；启动 Key 非空时由服务按 LLMBase/LLMKey/LLMModel 重建）
 	LLMBase           string        // LLM API 地址（llm.base 的启动值）
@@ -82,19 +83,23 @@ type Server struct {
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
 	share   bool          // 复盘摘要是否进共享经验库（share.on）
 
-	liveMu   sync.RWMutex // 可热改运行配置快照锁（LLM 客户端 / 记忆与图片服务名）
-	llm      llm.Client   // 当前 LLM 客户端（llm.base/model/key 任一变化即重建；Key 为空 = nil）
-	llmBase  string       // 当前 LLM API 地址（重建用）
-	llmModel string       // 当前 LLM 模型名（重建用）
-	llmKey   string       // 当前 LLM API Key（重建用；空 = 无 Key）
-	memory   string       // 当前记忆服务名
-	images   string       // 当前图片服务名
+	liveMu     sync.RWMutex // 可热改运行配置快照锁（LLM 客户端 / 服务名）
+	llm        llm.Client   // 当前 LLM 客户端（llm.base/model/key 任一变化即重建；Key 为空 = nil）
+	llmBase    string       // 当前 LLM API 地址（重建用）
+	llmModel   string       // 当前 LLM 模型名（重建用）
+	llmKey     string       // 当前 LLM API Key（重建用；空 = 无 Key）
+	session    string       // 当前会话服务名
+	experience string       // 当前经验服务名
+	images     string       // 当前图片服务名
 }
 
 // New 创建实例并注册动作。
 func New(cfg Config, logger *log.Logger) *Server {
-	if cfg.Memory == "" {
-		cfg.Memory = "memory"
+	if cfg.Session == "" {
+		cfg.Session = "session"
+	}
+	if cfg.Experience == "" {
+		cfg.Experience = "experience"
 	}
 	if cfg.Images == "" {
 		cfg.Images = "images"
@@ -123,11 +128,12 @@ func New(cfg Config, logger *log.Logger) *Server {
 		reflect:      cfg.Reflect,
 		share:        cfg.Share,
 
-		llm:      cfg.LLM,
-		memory:   cfg.Memory,
-		images:   cfg.Images,
-		llmBase:  cfg.LLMBase,
-		llmModel: cfg.LLMModel,
+		llm:        cfg.LLM,
+		session:    cfg.Session,
+		experience: cfg.Experience,
+		images:     cfg.Images,
+		llmBase:    cfg.LLMBase,
+		llmModel:   cfg.LLMModel,
 	}
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
@@ -136,7 +142,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		SecretFile:        cfg.SecretFile,
-		Description:       "LLM 单步推理：任务先同步向记忆服务要 context，拿到组装后的上下文才开黑板并调 LLM API",
+		Description:       "LLM 单步推理：任务先同步向会话服务要上下文基座，拿到组装后的上下文才开黑板并调 LLM API",
 		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
 		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
 		// 都取自 src/reasoner/server/native.go 的 spv2.Method。
@@ -194,7 +200,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}, service.Label("把任务摘要放进共享经验库"),
 		service.Hint("别的会话只能看到一句话摘要（在做什么、做到哪了），看不到对话原文；关掉就只写经验"),
 		service.As("bool"))
-	// 推理侧可热改项：LLM 三件套 + 记忆 / 图片服务名（预设 = main.go 的启动 flag）。
+	// 推理侧可热改项：LLM 三件套 + 会话 / 经验 / 图片服务名（预设 = main.go 的启动 flag）。
 	s.HandleSetting("llm.base", cfg.LLMBase, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return errors.New("不接受空地址")
@@ -213,14 +219,23 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}, service.Label("用哪个模型"),
 		service.Hint("模型名要和上面的接口匹配，例如 deepseek-flash"),
 		service.As("text"))
-	s.HandleSetting("memory", cfg.Memory, func(v string) error {
+	s.HandleSetting("session", cfg.Session, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return errors.New("不接受空服务名")
 		}
-		s.setMemoryName(v)
+		s.setSessionName(v)
 		return nil
-	}, service.Label("记忆服务名"),
-		service.Hint("对话历史与长期记忆交给哪个服务"),
+	}, service.Label("会话服务名"),
+		service.Hint("对话历史、任务与调用账本交给哪个服务"),
+		service.As("service"))
+	s.HandleSetting("experience", cfg.Experience, func(v string) error {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("不接受空服务名")
+		}
+		s.setExperienceName(v)
+		return nil
+	}, service.Label("经验服务名"),
+		service.Hint("长期经验与共享目录交给哪个服务"),
 		service.As("service"))
 	s.HandleSetting("images", cfg.Images, func(v string) error {
 		if strings.TrimSpace(v) == "" {
@@ -330,8 +345,8 @@ func (s *Server) setShareOn(v bool) {
 	s.setMu.Unlock()
 }
 
-// ---------- 可热改运行配置（LLM / 记忆 / 图片） ----------
-// cfg 里的 Memory / Images / LLM 只作启动初值；运行期一律走这里的快照读写。
+// ---------- 可热改运行配置（LLM / 会话 / 经验 / 图片） ----------
+// cfg 里的 Session / Experience / Images / LLM 只作启动初值；运行期一律走这里的快照读写。
 
 // rebuildLLMLocked 用快照里的 base/key/model 重建 LLM 客户端（Key 为空 = 置 nil，轮次停住）。
 // 调用方需持有 liveMu 写锁。
@@ -380,17 +395,31 @@ func (s *Server) deliverRef() spv2.Ref {
 	return spv2.AgentRef(s.cfg.Name).WithAuthority(spv2.AuthorityRuntime)
 }
 
-// memoryName 返回当前记忆服务名（context / store 来源校验用）。
-func (s *Server) memoryName() string {
+// sessionName 返回当前会话服务名（上下文基座与账本类调用用）。
+func (s *Server) sessionName() string {
 	s.liveMu.RLock()
 	defer s.liveMu.RUnlock()
-	return s.memory
+	return s.session
 }
 
-// setMemoryName 更新记忆服务名（后续调用走新名）。
-func (s *Server) setMemoryName(v string) {
+// setSessionName 更新会话服务名（后续调用走新名）。
+func (s *Server) setSessionName(v string) {
 	s.liveMu.Lock()
-	s.memory = v
+	s.session = v
+	s.liveMu.Unlock()
+}
+
+// experienceName 返回当前经验服务名（复盘写经验 / 发布摘要用）。
+func (s *Server) experienceName() string {
+	s.liveMu.RLock()
+	defer s.liveMu.RUnlock()
+	return s.experience
+}
+
+// setExperienceName 更新经验服务名（后续调用走新名）。
+func (s *Server) setExperienceName(v string) {
+	s.liveMu.Lock()
+	s.experience = v
 	s.liveMu.Unlock()
 }
 

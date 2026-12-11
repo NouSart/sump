@@ -158,7 +158,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -197,10 +197,10 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("超时：boss 未收到 deliver（boss 是否没从 Frame.From.ID 承接？）")
 	}
-	// 记忆服务收到的 context 里 boss 也应是 Frame.From.ID（否则开任务后 boss 丢失）。
+	// session 服务收到的 context_base 里 boss 也应是 Frame.From.ID（否则开任务后 boss 丢失）。
 	recalls := mem.RecallContexts()
 	if len(recalls) == 0 {
-		t.Fatal("memory 没收到 context")
+		t.Fatal("session 没收到 context_base")
 	}
 	if recalls[0].Boss != "stub-boss" {
 		t.Fatalf("recall 的 boss = %q, want stub-boss", recalls[0].Boss)
@@ -208,10 +208,10 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 
 	// trace 真的原样沿链（上面注释承诺的事，这里才是断言）：入口 call 的帧头 work 是
 	// "w-native-chain"，它应当出现在链上每一帧的 work 里——
-	//   reasoner → memory 的 context 带着它 →（替身用同一个 work 回 work）→
+	//   reasoner → session 的 context_base 带着它 →（替身用同一个 work 回 work）→
 	//   任务把帧头 work 当作自己的 trace → 交付 deliver 与落库 store 仍带着它。
 	const wantTrace = "w-native-chain"
-	if got := mem.Works("context"); len(got) != 1 || got[0] != wantTrace {
+	if got := mem.Works("context_base"); len(got) != 1 || got[0] != wantTrace {
 		t.Fatalf("context 的帧头 work 应为 [%q]，实际 %q", wantTrace, got)
 	}
 	if got := boss.Works("deliver"); len(got) != 1 || got[0] != wantTrace {
@@ -224,7 +224,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	}
 	stores := mem.Works("store")
 	if len(stores) == 0 {
-		t.Fatal("memory 没收到 store（trace 断言无从落脚）")
+		t.Fatal("session 没收到 store（trace 断言无从落脚）")
 	}
 	for i, w := range stores {
 		if w != wantTrace {

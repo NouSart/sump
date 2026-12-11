@@ -1,7 +1,7 @@
 package server
 
 // 租约与 work 状态的生产接线（spec §6.4/§6.3）：
-// - 每次真正执行远端工具前，向 memory 的 lease_charge 扣一次 tool_calls；
+// - 每次真正执行远端工具前，向 session 的 lease_charge 扣一次 tool_calls；
 // - 轮次边界把 work 状态推进（done/cancelled/waiting）。
 // 扣不到租约就不执行工具：不做"先跑再说"的静默降级。
 
@@ -21,7 +21,7 @@ func (s *Server) chargeToolLease(ctx context.Context, trace string) error {
 	if trace == "" {
 		return errors.New("工具执行缺少 trace，无法扣租约")
 	}
-	_, err := s.Call(ctx, s.memoryName(), "lease_charge", map[string]any{
+	_, err := s.Call(ctx, s.sessionName(), "lease_charge", map[string]any{
 		"work":  trace,
 		"delta": map[string]any{"tool_calls": 1},
 	}, trace)
@@ -47,7 +47,7 @@ func (s *Server) chargeTokenLease(ctx context.Context, trace string, usage llm.U
 	if s.tokenChargeHook != nil {
 		return s.tokenChargeHook(ctx, trace, tokens)
 	}
-	_, err := s.Call(ctx, s.memoryName(), "lease_charge", map[string]any{
+	_, err := s.Call(ctx, s.sessionName(), "lease_charge", map[string]any{
 		"work":  trace,
 		"delta": map[string]any{"tokens": tokens},
 	}, trace)
@@ -75,5 +75,5 @@ func (s *Server) updateWorkStatus(trace, status string) {
 		s.logger.Printf("work 状态推进缺少 trace（status=%s），跳过", status)
 		return
 	}
-	s.Fire(s.memoryName(), "work_update", map[string]any{"work": trace, "status": status}, trace)
+	s.Fire(s.sessionName(), "work_update", map[string]any{"work": trace, "status": status}, trace)
 }

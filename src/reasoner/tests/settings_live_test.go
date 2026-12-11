@@ -32,7 +32,7 @@ func startSlowReasoner(t *testing.T, fake *llm.Fake, slowSleep time.Duration, li
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		ToolConcurrency:   limit,
 		LLM:               fake,
 	}, logger)

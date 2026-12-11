@@ -106,7 +106,7 @@ func TestNextReportIdempotent(t *testing.T) {
 }
 
 // TestRelaySkipsWithoutCallID：call_open 失败时没有 call_id——绝不补报（不用假 id）。
-// 未 Start 的骨架解析不到 memory；如果这里真发了请求，会得到错误而不是 (false,nil)。
+// 未 Start 的骨架解析不到 session；如果这里真发了请求，会得到错误而不是 (false,nil)。
 func TestRelaySkipsWithoutCallID(t *testing.T) {
 	s := asyncTestServer()
 	j := &asyncJob{}
@@ -119,13 +119,13 @@ func TestRelaySkipsWithoutCallID(t *testing.T) {
 	}
 }
 
-// TestRelayFailureIsVisible：有 call_id 但 memory 不可达时必须返回错误（不冒充已入账）。
+// TestRelayFailureIsVisible：有 call_id 但 session 不可达时必须返回错误（不冒充已入账）。
 func TestRelayFailureIsVisible(t *testing.T) {
 	s := asyncTestServer()
 	j := &asyncJob{memCallID: "call-1", source: "worker", cid: "c", trace: "t", name: "worker__run"}
 	stored, err := s.relayReport(j, "k", "item-1", "done", true, "完成", nil, false)
 	if stored || err == nil {
-		t.Fatalf("memory 不可达时 relay 必须失败且 stored=false，实际 stored=%v err=%v", stored, err)
+		t.Fatalf("session 不可达时 relay 必须失败且 stored=false，实际 stored=%v err=%v", stored, err)
 	}
 }
 
@@ -133,6 +133,6 @@ func TestRelayFailureIsVisible(t *testing.T) {
 func TestOpenToolCallFailureDegrades(t *testing.T) {
 	s := asyncTestServer()
 	if got := s.openToolCall(context.Background(), "worker", "run", "trace", true); got != "" {
-		t.Fatalf("memory 不可达时 call_open 应退化返回空串，实际 %q", got)
+		t.Fatalf("session 不可达时 call_open 应退化返回空串，实际 %q", got)
 	}
 }

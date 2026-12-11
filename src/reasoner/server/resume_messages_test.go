@@ -2,7 +2,7 @@ package server
 
 // 黑板消息链的形状（R-026 P2c 后的特征化测试）：
 //
-// 任务提示由 memory 的 assemble 写进基座（system），reasoner **不再二次插入**
+// 任务提示由 session 的 assemble 写进基座（system），reasoner **不再二次插入**
 // （旧 withTaskPrompt 已删除）。这里钉住：
 //   - 一条不丢、一条不被覆盖（内容逐字保留）；
 //   - 角色顺序 = 输入原样，即使第 0 条是 user 也不插 system、不顶掉；
@@ -78,7 +78,7 @@ func assertKept(t *testing.T, got []llm.Message, i int, want llm.Message) {
 }
 
 // TestResumeUserFirstChainKeepsFirstMessage：上下文以 user 开头时，reasoner 不得插任务提示，
-// 第 0 条用户消息原样留着（任务提示由 memory 基座提供）。
+// 第 0 条用户消息原样留着（任务提示由 session 基座提供）。
 func TestResumeUserFirstChainKeepsFirstMessage(t *testing.T) {
 	s := resumeQuietServer(t)
 	in := []llm.Message{
@@ -97,7 +97,7 @@ func TestResumeUserFirstChainKeepsFirstMessage(t *testing.T) {
 	}
 	for _, m := range got {
 		if strings.Contains(m.Content, "当前任务：") {
-			t.Fatalf("任务提示应由 memory 基座提供，reasoner 不得自己插: %q", m.Content)
+			t.Fatalf("任务提示应由 session 基座提供，reasoner 不得自己插: %q", m.Content)
 		}
 	}
 }

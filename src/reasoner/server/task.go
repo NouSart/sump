@@ -1,6 +1,6 @@
 // 任务判定：模型用内置工具 task_status 判定"这次结果算不算把任务做完"。
 //
-// 判定权在这里（模型说 done 才算 done），记忆服务只负责记账。
+// 判定权在这里（模型说 done 才算 done），session 服务只负责记账。
 // 判定是**收尾门禁**的一部分（见 board.go 的 tryClose）：没判定就不许交付。
 package server
 
@@ -13,27 +13,27 @@ import (
 	"github.com/NouSart/sump/reasoner/llm"
 )
 
-// commitJudgement 把这一轮的判定落到记忆里的任务上：done → task_finish（顺带改名），
+// commitJudgement 把这一轮的判定落到 session 账本的任务上：done → task_finish（顺带改名），
 // 否则只改名（任务保持进行中）。**只在真正收尾时调**（交付成功 / 静默收尾）。
 //
 // 为什么不在 task_status 当场落：判定之后这一轮可能被拒收尾（还有工具在跑），或者紧接着又
 // 派发了新工具（判定当场作废）。提前把任务标成 done，后面的工作就会挂在一个"已完成"的任务里，
-// 而记忆服务不会把 done 的任务重新打开（task_resume 拒绝、task_rename 不改状态）——模型下半程
+// 而session 服务不会把 done 的任务重新打开（task_resume 拒绝、task_rename 不改状态）——模型下半程
 // 说的 continue 就成了一句空话。
 func (s *Server) commitJudgement(st *taskState, trace string) {
 	st.mu.Lock()
 	taskID, done, title := st.taskID, st.judgedDone, st.judgedTitle
 	st.mu.Unlock()
 	if taskID == "" {
-		return // 没有任务就没有判定对象（记忆服务没给任务的那一轮）
+		return // 没有任务就没有判定对象（session 服务没给任务的那一轮）
 	}
 	if done {
 		// 完结是终态：顺带把任务名改成模型给的那个（更像人写的标题）。
-		s.Fire(s.memoryName(), "task_finish", protocol.TaskFinishPayload{TaskID: taskID, Name: title}, trace)
+		s.Fire(s.sessionName(), "task_finish", protocol.TaskFinishPayload{TaskID: taskID, Name: title}, trace)
 		return
 	}
 	if title != "" {
-		s.Fire(s.memoryName(), "task_rename", protocol.TaskRenamePayload{TaskID: taskID, Name: title}, trace)
+		s.Fire(s.sessionName(), "task_rename", protocol.TaskRenamePayload{TaskID: taskID, Name: title}, trace)
 	}
 }
 
@@ -47,7 +47,7 @@ func clampTitle(title string) string {
 // 解析不出来 / 值不合法时按"没判清"处理：不算完成（保守），并把用法告诉模型。
 //
 // 判定只记在黑板里，**当场不落库**：这一轮可能随后被拒收尾（还有工具在跑），也可能又派发了
-// 新工具（判定随之作废）。真正把它交给记忆服务的是收尾时的 commitJudgement。
+// 新工具（判定随之作废）。真正把它交给session 服务的是收尾时的 commitJudgement。
 func (s *Server) applyTaskStatus(st *taskState, call llm.ToolCall) string {
 	var args struct {
 		Status string `json:"status"`

@@ -2,7 +2,7 @@ package tests
 
 // 任务门禁：agent 在任务里工作，出结果必须先判定任务是否完成。
 // 1) 有任务但没判定 → 拒绝交付，并把"先判定"的提醒注入下一轮；
-// 2) 调 task_status(done) 后再交付 → 通过，且把任务完结推给记忆；
+// 2) 调 task_status(done) 后再交付 → 通过，且把任务完结推给 session；
 // 3) 系统提示里带着任务名（agent 知道自己在为哪个任务工作）。
 
 import (
@@ -43,7 +43,7 @@ func TestTaskGate(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -96,7 +96,7 @@ func TestTaskGate(t *testing.T) {
 		t.Fatalf("工具列表应包含内置 task_status: %+v", second.Tools)
 	}
 
-	// 判定 done → 任务完结推给记忆，且带回模型给的新标题。
+	// 判定 done → 任务完结推给 session，且带回模型给的新标题。
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && len(mem.Finished()) == 0 {
 		time.Sleep(20 * time.Millisecond)
@@ -122,7 +122,7 @@ func TestTaskContinue(t *testing.T) {
 	logger := log.New(os.Stdout, "[task-test] ", log.LstdFlags)
 	s := server.New(server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Memory: "memory", LLM: fake,
+		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)

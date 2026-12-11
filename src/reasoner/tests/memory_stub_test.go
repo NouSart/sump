@@ -1,6 +1,8 @@
 package tests
 
-// stubMemory 是记忆服务替身（完全启动链）：recall → 注入固定记忆块 → 以 resume 发回 reasoner；
+// stubMemory 是记忆侧替身（完全启动链）：同一份状态按两个服务名注册——
+// session（账本：work_open / context_base / store / lease / A2A…）与
+// experience（note / publish_session）。context_base → 注入固定记忆块；
 // store → 记录（供断言）。全部走原生 /spv2。
 
 import (
@@ -18,11 +20,11 @@ type stubMemory struct {
 	url string
 
 	mu          sync.Mutex
-	name        string // 服务名（默认 memory；服务名热改测试用别的名字）
+	name        string // 服务名（默认 session；服务名热改测试用别的名字）
 	recalls     int    // 收到的 recall 次数
 	reasonerURL string // resume 的投递目标（reasoner 启动后设置）
 	stores      []protocol.StorePayload
-	// workOpens / contexts 是收到的 work_open 与 context 请求（断言任务名与触发源）。
+	// workOpens / contexts 是收到的 work_open 与 context_base 请求（断言任务名与触发源）。
 	workOpens map[string]protocol.WorkOpenPayload
 	contexts  []protocol.ContextRequest
 
@@ -36,7 +38,7 @@ type stubMemory struct {
 	// works 记录每次入站调用的帧头 work（SPv2 的链路 id / trace）：
 	// 「trace 原样沿链」只有在对端留下记录之后才是可断言的事实。
 	works map[string][]string
-	// contextOverride 非空时 context 直接回这组消息（测试消息链形状用）。
+	// contextOverride 非空时 context_base 直接回这组消息（测试消息链形状用）。
 	contextOverride []protocol.LLMMessage
 	// A2A 队列替身：message_post/claim/ack。
 	a2aQueue    map[string][]protocol.A2AMessage
@@ -103,34 +105,75 @@ func (m *stubMemory) Works(method string) []string {
 	return append([]string(nil), m.works[method]...)
 }
 
-// startStubMemory 起一个服务名为 "memory" 的记忆替身。
-func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
-	t.Helper()
-	return startStubMemoryNamed(t, center, "memory")
+// stubSessionMethods 是 session 替身暴露的账本类 method。
+func stubSessionMethods() []spv2.Method {
+	return []spv2.Method{
+		{Name: "work_open", Shape: spv2.ShapeCall},
+		{Name: "call_open", Shape: spv2.ShapeCall},
+		{Name: "context_base", Shape: spv2.ShapeCall},
+		{Name: "trigger_complete", Shape: spv2.ShapeCall},
+		{Name: "store", Shape: spv2.ShapeCall},
+		{Name: "task_finish", Shape: spv2.ShapeCall},
+		{Name: "task_rename", Shape: spv2.ShapeCall},
+		{Name: "lease_charge", Shape: spv2.ShapeCall},
+		{Name: "lease_release", Shape: spv2.ShapeCall},
+		{Name: "work_update", Shape: spv2.ShapeCall},
+		{Name: "message_post", Shape: spv2.ShapeCall},
+		{Name: "message_claim", Shape: spv2.ShapeCall},
+		{Name: "message_ack", Shape: spv2.ShapeCall},
+	}
 }
 
-// startStubMemoryNamed 起一个自定义服务名的记忆替身（服务名热改测试用）。
+// stubExperienceMethods 是 experience 替身暴露的经验类 method。
+func stubExperienceMethods() []spv2.Method {
+	return []spv2.Method{
+		{Name: "note", Shape: spv2.ShapeCall},
+		{Name: "publish_session", Shape: spv2.ShapeCall},
+	}
+}
+
+// newStubMemoryState 建一份空替身状态（两个端点共享同一份，断言仍看同一个对象）。
+func newStubMemoryState() *stubMemory {
+	return &stubMemory{works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}}
+}
+
+// startStubMemory 起记忆侧替身：同一份状态分别以 "session" 与 "experience" 注册进中心。
+func startStubMemory(t *testing.T, center *stubCenter) *stubMemory {
+	t.Helper()
+	m := newStubMemoryState()
+	es := newStubEndpoint(t, "session", stubSessionMethods()...)
+	wireStubMemory(es, m)
+	registerStub(t, center, protocol.RegisterPayload{
+		Name: "session", Addr: es.URL(), Description: "session 测试替身",
+		Methods: es.srv.Card().Methods,
+	})
+	ee := newStubEndpoint(t, "experience", stubExperienceMethods()...)
+	wireStubMemory(ee, m)
+	registerStub(t, center, protocol.RegisterPayload{
+		Name: "experience", Addr: ee.URL(), Description: "experience 测试替身",
+		Methods: ee.srv.Card().Methods,
+	})
+	m.srv, m.url, m.name = es.srv, es.URL(), "session"
+	return m
+}
+
+// startStubMemoryNamed 起一个自定义服务名的记忆替身（服务名热改测试用）：
+// 单名注册全部 method（账本与经验都打向它）。
 func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMemory {
 	t.Helper()
-	e := newStubEndpoint(t, name,
-		spv2.Method{Name: "work_open", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "call_open", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "context", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "trigger_complete", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "store", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "task_finish", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "task_rename", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "note", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "publish_session", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "lease_charge", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "lease_release", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "work_update", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "message_post", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "message_claim", Shape: spv2.ShapeCall},
-		spv2.Method{Name: "message_ack", Shape: spv2.ShapeCall},
-	)
-	m := &stubMemory{srv: e.srv, url: e.URL(), name: name, works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}}
+	m := newStubMemoryState()
+	e := newStubEndpoint(t, name, append(stubSessionMethods(), stubExperienceMethods()...)...)
+	wireStubMemory(e, m)
+	registerStub(t, center, protocol.RegisterPayload{
+		Name: name, Addr: e.URL(), Description: "记忆测试替身",
+		Methods: e.srv.Card().Methods,
+	})
+	m.srv, m.url, m.name = e.srv, e.URL(), name
+	return m
+}
 
+// wireStubMemory 把全部替身 handler 挂到一个端点上（名片只暴露该端点声明的 method）。
+func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 	e.handle("work_open", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.WorkOpenPayload
 		if err := call.Frame.DecodeBody(&p); err != nil {
@@ -184,12 +227,12 @@ func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMe
 		m.mu.Unlock()
 		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
 	})
-	e.handle("context", func(_ context.Context, call *spv2.Call) error {
+	e.handle("context_base", func(_ context.Context, call *spv2.Call) error {
 		var req protocol.ContextRequest
 		if err := call.Frame.DecodeBody(&req); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
-		m.noteWork("context", call.Frame.Work)
+		m.noteWork("context_base", call.Frame.Work)
 		m.mu.Lock()
 		m.recalls++
 		m.contexts = append(m.contexts, req)
@@ -216,7 +259,7 @@ func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMe
 		if task != nil && task.ID != "" {
 			resp.Task = *task
 		}
-		// 与真实 memory 一样：任务提示 system + 历史；测试替身只还原最近一条 user 与记忆块。
+		// 与真实 session 一样：任务提示 system + 历史；测试替身只还原最近一条 user 与记忆块。
 		if len(override) > 0 {
 			resp.Messages = override
 			return call.Reply(resp)
@@ -364,14 +407,6 @@ func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMe
 		return call.Reply(map[string]any{"ok": true})
 	})
 
-	// 把记忆名片注册进中心（reasoner 从 roster 解析它的地址）。
-	registerStub(t, center, protocol.RegisterPayload{
-		Name:        name,
-		Addr:        e.URL(),
-		Description: "记忆测试替身",
-		Methods:     e.srv.Card().Methods,
-	})
-	return m
 }
 
 func (m *stubMemory) URL() string { return m.url }
@@ -382,7 +417,7 @@ func (m *stubMemory) setReasonerURL(u string) {
 	m.mu.Unlock()
 }
 
-// setContextOverride 让 context 直接回这组消息（nil = 走默认注入逻辑）。
+// setContextOverride 让 context_base 直接回这组消息（nil = 走默认注入逻辑）。
 func (m *stubMemory) setContextOverride(msgs []protocol.LLMMessage) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -430,7 +465,7 @@ func (m *stubMemory) Recalls() int {
 	return m.recalls
 }
 
-// RecallContexts 返回 context 请求对应的 work_open 投影（断言任务名 / 会话 / boss 已托管）。
+// RecallContexts 返回 context_base 请求对应的 work_open 投影（断言任务名 / 会话 / boss 已托管）。
 func (m *stubMemory) RecallContexts() []protocol.TaskContext {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -482,7 +517,7 @@ func (m *stubMemory) Publishes() []protocol.PublishSessionPayload {
 	return out
 }
 
-// fireResume 把组装好的上下文发给 reasoner（from=memory → 触发完全启动）。
+// fireResume 把组装好的上下文发给 reasoner（from=session → 触发完全启动）。
 // work 沿用 recall 的 trace，整条链仍是同一个工作号。
 
 // A2AQueueLen 返回某 work 上尚未领取的消息数。

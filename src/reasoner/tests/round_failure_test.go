@@ -44,7 +44,7 @@ func startEnvWithLLM(t *testing.T, sc *stubCenter, client llm.Client) (*server.S
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               client,
 	}, log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

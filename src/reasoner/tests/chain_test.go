@@ -1,6 +1,6 @@
 package tests
 
-// M5 全链测试（异步工具 + 完全启动）：message → memory.context → 工具派发
+// M5 全链测试（异步工具 + 完全启动）：message → session.context_base → 工具派发
 // （即时受理回执）→ boardKick 开轮 → LLM 调 wait 阻塞至结果入账 → 收尾轮 → deliver 直达 boss。
 
 import (
@@ -137,7 +137,7 @@ func TestInferChain(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -277,8 +277,8 @@ func TestInferChain(t *testing.T) {
 		t.Fatalf("store 内容不符（user=%v assistant=%v tool_call=%v tool_result=%v）: %+v",
 			gotUser, gotAssistant, gotCall, gotResult, stores)
 	}
-	// 到达顺序不是契约：reasoner 用 Fire 并发投递，memory 侧按 seq 排序落库与读取
-	// （见 memory/tests/net_resilience_test.go）。这里守的是 seq 体现了因果顺序。
+	// 到达顺序不是契约：reasoner 用 Fire 并发投递，session 侧按 seq 排序落库与读取
+	// （见 session/tests/net_resilience_test.go）。这里守的是 seq 体现了因果顺序。
 	if !(seqUser < seqCall && seqCall < seqResult && seqResult < seqAssistant) {
 		t.Fatalf("seq 应体现因果顺序 user<call<result<assistant，实际 user=%d call=%d result=%d assistant=%d: %+v",
 			seqUser, seqCall, seqResult, seqAssistant, stores)
@@ -312,7 +312,7 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

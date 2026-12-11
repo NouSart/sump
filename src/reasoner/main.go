@@ -18,7 +18,8 @@ func main() {
 	name := flag.String("name", "reasoner", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9101", "监听地址（host:port）")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
-	memorySvc := flag.String("memory", "memory", "记忆服务名（完全启动链的另一半）")
+	sessionSvc := flag.String("session", "session", "会话服务名（对话历史、任务与调用账本；完全启动链的另一半）")
+	expSvc := flag.String("experience", "experience", "经验服务名（长期经验、经验网与共享目录）")
 	imagesSvc := flag.String("images", "images", "图片服务名（推理前取图内联）")
 	llmBase := flag.String("llm-base", "https://api.deepseek.com", "LLM API 地址（OpenAI 兼容；设置中心 llm.base 可热改）")
 	llmKey := flag.String("llm-key", os.Getenv("DEEPSEEK_API_KEY"), "LLM API Key（默认取环境变量 DEEPSEEK_API_KEY；设置中心 llm.key 可热改）")
@@ -37,7 +38,7 @@ func main() {
 	}
 
 	// LLM 客户端由 server.New 按启动值构建（Key 非空才建，空 = nil 轮次停住）；llm.* 可在设置中心热改。
-	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Memory: *memorySvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile}, logger)
+	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Session: *sessionSvc, Experience: *expSvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)
 	}

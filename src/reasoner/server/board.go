@@ -145,7 +145,7 @@ func (s *Server) completeTrigger(st *taskState) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := s.Call(ctx, s.memoryName(), "trigger_complete",
+	if _, err := s.Call(ctx, s.sessionName(), "trigger_complete",
 		protocol.TriggerCompletePayload{Work: trace, Trigger: trigger}, trace); err != nil {
 		s.logger.Printf("会话 %s：trigger_complete(%s/%s) 失败: %v", st.cid, trigger.Kind, trigger.Item, err)
 	}
@@ -453,7 +453,7 @@ func (s *Server) tryClose(st *taskState, gen0 int64, text string) {
 
 	// 收尾门禁：出结果必须先判定任务完成情况（task_status）。
 	// 没判定就催一轮（最多催两次）——两次都不判按"未完成"记账，照常交付（不制造死循环）。
-	// 只有"有任务"时才设门禁：任务由记忆服务在 recall 时保证，拿不到任务就没有判定对象。
+	// 只有"有任务"时才设门禁：任务由 session 服务在 recall 时保证，拿不到任务就没有判定对象。
 	if st.taskID != "" && !st.judged {
 		if st.judgeAsks < 2 {
 			st.judgeAsks++

@@ -75,7 +75,7 @@ type reflectReply struct {
 	} `json:"notes"`
 }
 
-// reflectDigest 是待发布的摘要（已去掉首尾空白；脱敏在记忆服务侧兜底）。
+// reflectDigest 是待发布的摘要（已去掉首尾空白；脱敏在 experience 服务侧兜底）。
 type reflectDigest struct {
 	Goal    string
 	Outcome string
@@ -129,7 +129,7 @@ func (s *Server) reflectOnTask(st *taskState, finalAnswer string) {
 		digest, notes := parseReflect(msg.Content)
 		// 目录摘要与经验各自独立：没有经验也要有"这个会话在干什么"。
 		if s.shareOn() {
-			s.Fire(s.memoryName(), "publish_session", protocol.PublishSessionPayload{
+			s.Fire(s.experienceName(), "publish_session", protocol.PublishSessionPayload{
 				ConversationID: cid,
 				TaskID:         taskID,
 				Title:          taskName,
@@ -144,7 +144,7 @@ func (s *Server) reflectOnTask(st *taskState, finalAnswer string) {
 			return
 		}
 		for _, n := range notes {
-			s.Fire(s.memoryName(), "note", protocol.NotePayload{
+			s.Fire(s.experienceName(), "note", protocol.NotePayload{
 				Content:        n.Content,
 				ConversationID: cid,
 				TaskID:         taskID,

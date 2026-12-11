@@ -28,7 +28,7 @@ func TestLLMUsageChargesTokenLease(t *testing.T) {
 	}
 	s := server.New(server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Memory: "memory", LLM: fake,
+		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
 	}, log.New(os.Stdout, "[token-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)

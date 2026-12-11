@@ -1,6 +1,6 @@
 package tests
 
-// 生产接线（spec §6.4）：每次真正执行远端工具前必须先向 memory 扣一次 tool_calls 租约；
+// 生产接线（spec §6.4）：每次真正执行远端工具前必须先向 session 扣一次 tool_calls 租约；
 // 扣不到租约就不执行工具——不做"先跑再说"的静默降级。
 
 import (
@@ -27,7 +27,7 @@ func startLeaseEnv(t *testing.T, fake llm.Client) (*server.Server, *stubBoss, *s
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, log.New(os.Stdout, "[lease-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -67,8 +67,8 @@ func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 	if calls, _ := slow.Stats(); calls != 1 {
 		t.Fatalf("工具执行次数 = %d, want 1", calls)
 	}
-	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("context")) == 0 || got[0] != mem.Works("context")[0] {
-		t.Fatalf("lease_charge 的 work 应与 context 同一 trace: %v / %v", got, mem.Works("context"))
+	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("context_base")) == 0 || got[0] != mem.Works("context_base")[0] {
+		t.Fatalf("lease_charge 的 work 应与 context_base 同一 trace: %v / %v", got, mem.Works("context_base"))
 	}
 	// boardClose 的 work_update 是异步 Fire：等它到达（经真 WS + 替身）。
 	deadline := time.Now().Add(3 * time.Second)

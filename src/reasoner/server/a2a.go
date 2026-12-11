@@ -1,6 +1,6 @@
 package server
 
-// reasoner 侧 A2A 最小闭环（spec §6.8）：agent 消息带目标 work 时经 memory 队列入队，
+// reasoner 侧 A2A 最小闭环（spec §6.8）：agent 消息带目标 work 时经 session 队列入队，
 // 该 work 下一次开任务时 claim/ack 取回并注入上下文——跨 work 消息不丢、也不假成功。
 
 import (
@@ -28,7 +28,7 @@ func (s *Server) postA2AMessage(ctx context.Context, work, text, trace string) e
 	if s.a2a != nil && s.a2a.post != nil {
 		return s.a2a.post(ctx, work, text, trace)
 	}
-	_, err := s.Call(ctx, s.memoryName(), "message_post", map[string]any{
+	_, err := s.Call(ctx, s.sessionName(), "message_post", map[string]any{
 		"work":   work,
 		"to":     map[string]any{"kind": "agent", "id": s.cfg.Name},
 		"method": "message",
@@ -59,7 +59,7 @@ func (s *Server) claimA2AMessages(ctx context.Context, work string) ([]llm.Messa
 			}
 			res = r
 		} else {
-			raw, err := s.Call(ctx, s.memoryName(), "message_claim", map[string]any{"work": work}, work)
+			raw, err := s.Call(ctx, s.sessionName(), "message_claim", map[string]any{"work": work}, work)
 			if err != nil {
 				if spv2.IsCode(err, spv2.CodeNotFound) {
 					break
@@ -79,7 +79,7 @@ func (s *Server) claimA2AMessages(ctx context.Context, work string) ([]llm.Messa
 			if err := s.a2a.ack(ctx, res.Message.ID); err != nil {
 				return out, err
 			}
-		} else if _, err := s.Call(ctx, s.memoryName(), "message_ack", map[string]any{"id": res.Message.ID}, work); err != nil {
+		} else if _, err := s.Call(ctx, s.sessionName(), "message_ack", map[string]any{"id": res.Message.ID}, work); err != nil {
 			return out, err
 		}
 	}

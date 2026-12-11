@@ -48,7 +48,7 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, trace string, body 
 		if from.Authority != spv2.AuthorityNone {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "agent 的 message 永远 authority=none")}
 		}
-		// A2A：显式带目标 work 的消息经 memory 队列入队，等该 work 下次开任务时注入。
+		// A2A：显式带目标 work 的消息经 session 队列入队，等该 work 下次开任务时注入。
 		if p.Work != "" && p.Work != trace {
 			if err := s.postA2AMessage(ctx, p.Work, p.Text, trace); err != nil {
 				return nil, err

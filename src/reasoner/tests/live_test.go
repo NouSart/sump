@@ -44,7 +44,7 @@ func TestLiveDeepSeek(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 5 * time.Second,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               llm.NewDeepSeekClient("https://api.deepseek.com", key, model),
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

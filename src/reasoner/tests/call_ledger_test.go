@@ -1,6 +1,6 @@
 package tests
 
-// R-030：reasoner 派发接 memory 调用账本的端到端行为（真 reasoner 进程内实例 + 真 WS 对端）。
+// R-030：reasoner 派发接 session 调用账本的端到端行为（真 reasoner 进程内实例 + 真 WS 对端）。
 //   - 派发前 call_open：载荷带 work / service / action / mode / pausable / exec_deadline；
 //   - 受理回执 relay 成 accepted 补报：Report.CallID 来自 call_open，RemoteItemID 来自 owner 句柄；
 //   - owner 后续补报 relay 成 report：同一份报告重试复用 (report_id, report_seq)；
@@ -75,7 +75,7 @@ func ledgerScript() *llm.Fake {
 	}}
 }
 
-// TestDispatchOpensCallAndRelaysReports：一条完整的 reasoner → owner → memory 账本链。
+// TestDispatchOpensCallAndRelaysReports：一条完整的 reasoner → owner → session 账本链。
 func TestDispatchOpensCallAndRelaysReports(t *testing.T) {
 	sc := startStubCenter(t)
 	async := startStubAsync(t, sc, "cmd-ledger")
@@ -113,7 +113,7 @@ func TestDispatchOpensCallAndRelaysReports(t *testing.T) {
 		t.Fatalf("补报应带会话归属: boss=%q", accepted.Boss)
 	}
 
-	// 同一份非终态报告重试：复用同一 report_id / report_seq（memory 才能去重）。
+	// 同一份非终态报告重试：复用同一 report_id / report_seq（session 才能去重）。
 	first := reportUntilAccepted(t, s, trace, "cmd-ledger", "approved", "审批通过，已开始执行", false)
 	if first.Status != "accepted" {
 		t.Fatalf("approved 补报未被受理: %+v", first)

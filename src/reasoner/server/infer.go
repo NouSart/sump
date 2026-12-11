@@ -1,7 +1,7 @@
 package server
 
 // 单步推理：roster → LLM 工具、工具派发（异步）与交付（deliver）。
-// 完全启动链：任务入口同步向记忆服务要 context；拿到组装后的上下文才
+// 完全启动链：任务入口同步向 session 服务要上下文基座（context_base）；拿到组装后的上下文才
 // 才触发对 LLM API 的调用。任务上下文与在跑工具由内存黑板持有（见 board.go）：
 // 工具调用即时回执、结果注入黑板再唤醒下一轮；服务不驻留循环。
 
@@ -460,24 +460,24 @@ type fetchedContext struct {
 	trigger protocol.Trigger
 }
 
-// fetchContext 同步向 memory 要上下文（R-026 P2c）：请求只带 work + trigger；
+// fetchContext 同步向 session 要上下文基座（context_base，R-026 P2c）：请求只带 work + trigger；
 // 调用方 systemPrompt 不再随请求传，拿到基座后在这里 prepend。
 // 拿不到就失败，绝不在没有记忆的状态下继续调 LLM。work / task 已由 work_open 登记。
 func (s *Server) fetchContext(ctx context.Context, boss, trace, conversationID string, trigger protocol.Trigger) (fetchedContext, error) {
-	data, err := s.Call(ctx, s.memoryName(), "context", protocol.ContextRequest{
+	data, err := s.Call(ctx, s.sessionName(), "context_base", protocol.ContextRequest{
 		Work:    trace,
 		Trigger: trigger,
 		Schema:  "context/2",
 	}, trace)
 	if err != nil {
-		return fetchedContext{}, fmt.Errorf("记忆 context 失败（本轮不启动）: %w", err)
+		return fetchedContext{}, fmt.Errorf("session context_base 失败（本轮不启动）: %w", err)
 	}
 	var res protocol.ContextResponse
 	if err := protocol.DecodeRaw(data, &res); err != nil {
 		return fetchedContext{}, fmt.Errorf("context 回执无法解码: %w", err)
 	}
 	if len(res.Messages) == 0 {
-		return fetchedContext{}, errors.New("context 回执为空（memory 必须返回组装后的 messages）")
+		return fetchedContext{}, errors.New("context 回执为空（session 必须返回组装后的 messages）")
 	}
 	msgs := make([]llm.Message, 0, len(res.Messages)+1)
 	msgs = append(msgs, llm.Message{Role: "system", Content: systemPrompt})
@@ -525,7 +525,7 @@ func (s *Server) startTaskWithStream(tc protocol.TaskContext, boss, trace string
 	if tc.Task != nil {
 		taskID, taskName = tc.Task.ID, tc.Task.Name
 	}
-	// 任务提示已由 memory 的 assemble 写进基座（system），这里不再二次插入。
+	// 任务提示已由 session 的 assemble 写进基座（system），这里不再二次插入。
 	st := s.boardOpen(cid, boss, trace, taskID, taskName, tc.Messages)
 	st.stream = stream
 	st.trigger = trigger
@@ -614,16 +614,16 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	return s.startTaskWithStream(fetched.tc, boss, trace, sink, fetched.trigger), nil
 }
 
-// openWork 在 memory 里登记 work 与它所属的任务（建链前唯一登记点）。
+// openWork 在 session 里登记 work 与它所属的任务（建链前唯一登记点）。
 func (s *Server) openWork(ctx context.Context, boss, trace, cid, taskName string) (protocol.WorkOpenResult, error) {
-	data, err := s.Call(ctx, s.memoryName(), "work_open", protocol.WorkOpenPayload{
+	data, err := s.Call(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
 		Work:           trace,
 		ConversationID: cid,
 		TaskName:       taskName,
 		Boss:           boss,
 	}, trace)
 	if err != nil {
-		return protocol.WorkOpenResult{}, fmt.Errorf("记忆 work_open 失败（本轮不启动）: %w", err)
+		return protocol.WorkOpenResult{}, fmt.Errorf("session work_open 失败（本轮不启动）: %w", err)
 	}
 	var res protocol.WorkOpenResult
 	if err := protocol.DecodeRaw(data, &res); err != nil {

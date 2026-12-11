@@ -95,7 +95,7 @@ func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content strin
 	seq := s.nextSeq()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	data, err := s.Call(ctx, s.memoryName(), "store", protocol.StorePayload{
+	data, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid, Work: trace, TaskID: taskID, Boss: boss, Role: role,
 		Content: clamped, Kind: kind, Meta: metaJSON, Seq: seq,
 		ClientItemID: s.clientItemID(boss, kind),

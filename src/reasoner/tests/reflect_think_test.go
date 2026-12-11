@@ -3,7 +3,7 @@ package tests
 // 复盘与单步推理在**服务层**的契约（进程内真服务 + 真 WS，不是纯函数单测）：
 //
 //   - think 真的能调通，且**不出现在给模型的工具列表里**（模型不能自己让自己再想一次）；
-//   - 交付后复盘真的把经验发给了记忆服务（带 task_id 可回溯），多条各发一条；
+//   - 交付后复盘真的把经验发给了 experience 服务（带 task_id 可回溯），多条各发一条；
 //   - 关掉 reflect.on 就一条都不发；
 //   - 复盘自己失败（上游 500）**不影响交付**——老板拿到答复这件事与复盘无关。
 //
@@ -98,7 +98,7 @@ func startReflectEnv(t *testing.T, sc *stubCenter, client llm.Client, opts ...fu
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		NotifyMode:        "each",
 		LLM:               client,
 	}
@@ -199,7 +199,7 @@ func TestReflectSendsNotes(t *testing.T) {
 		{"content":"用户喜欢先看结论","kind":"偏好"}
 	]}`}
 	s, boss, mem := startReflectEnv(t, sc, client, func(c *server.Config) { c.Reflect = true })
-	// 真实链路里任务由记忆服务在 recall 时确定；这里让替身也带回一个任务，
+	// 真实链路里任务由 session 服务在 recall 时确定；这里让替身也带回一个任务，
 	// 才能断言"经验带得上 task_id"（没任务的会话本来就没有可回溯的存档）。
 	mem.setTask(&protocol.Task{ID: "task-reflect", ConversationID: "default", Name: "修序号", Status: "active"})
 

@@ -33,7 +33,7 @@ type asyncJob struct {
 	origin     *taskState
 	at         time.Time
 
-	// R-030：memory 的调用账本对象。memCallID 为空 = call_open 失败，本 job 不补报。
+	// R-030：session 的调用账本对象。memCallID 为空 = call_open 失败，本 job 不补报。
 	memCallID string
 	reports   map[string]asyncReportKey // 报告指纹 → 幂等键（同一份报告重试复用）
 	reportSeq int64                     // 本 call 内已分配的最大 report_seq
@@ -249,7 +249,7 @@ func (s *Server) deliverAsyncLocked(k asyncKey, j *asyncJob, p protocol.AsyncRes
 	if !current {
 		return map[string]any{"status": "ignored"}
 	}
-	// R-030：先把补报 relay 到 memory 的调用账本，再交付给模型。
+	// R-030：先把补报 relay 到 session 的调用账本，再交付给模型。
 	// relay 失败不阻塞交付（owner 已发出 ACK；账本缺一条由日志 + 指标可见），
 	// 终态且未 relay 时退回旧路径直接记 tool_result。
 	stored, relayErr := s.relayReport(j, reportFingerprint(p.ItemID, p), p.ItemID, p.Phase, p.Final, p.Text, p.Data, true)

@@ -29,7 +29,7 @@ func startAsyncEnv(t *testing.T, sc *stubCenter, client llm.Client, notify strin
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		NotifyMode:        notify,
 		LLM:               client,
 	}

@@ -29,7 +29,7 @@ func TestLLMAndToolMetricsOnMetricsEndpoint(t *testing.T) {
 	}
 	s := server.New(server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Memory: "memory",
+		HeartbeatInterval: 100 * time.Millisecond, Session: "session",
 		LLM: fake, LLMModel: "frozen-model",
 	}, log.New(os.Stdout, "[metrics-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

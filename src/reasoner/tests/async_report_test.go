@@ -93,7 +93,7 @@ func startReportEnv(t *testing.T, sc *stubCenter, fake *llm.Fake, setup ...func(
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -451,7 +451,7 @@ func TestReportBeforeAcceptanceResponse(t *testing.T) {
 	if !requestHas(*fake.LastRequest(), "实际早到的输出", "job=early-call", "item=early-item") {
 		t.Fatalf("真实 Reasoner 未收到匹配的早到结果: %+v", fake.LastRequest().Messages)
 	}
-	// 记忆服务当前任务已经改变，历史输出仍必须带上原 task_id，不能依赖服务端猜归属。
+	// session 服务当前任务已经改变，历史输出仍必须带上原 task_id，不能依赖服务端猜归属。
 	deadline := time.Now().Add(5 * time.Second)
 	foundStore := false
 	for time.Now().Before(deadline) && !foundStore {

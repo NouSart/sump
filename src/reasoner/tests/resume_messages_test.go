@@ -38,7 +38,7 @@ func TestNativeContextUserFirstReachesModelUntouched(t *testing.T) {
 		{Role: "assistant", Content: "上一轮的助手发言"},
 		{Role: "user", Content: "这一轮用户又说了"},
 	}
-	// memory 的 context 直接回这组以 user 开头的消息（模拟组装结果）。
+	// session 的 context 直接回这组以 user 开头的消息（模拟组装结果）。
 	mem.setContextOverride(in)
 	sendFrom(t, s, "stub-boss", protocol.MessagePayload{Text: "入口消息", Conversation: "c-native-user-first"})
 

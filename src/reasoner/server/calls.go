@@ -1,6 +1,6 @@
 package server
 
-// R-030：把工具派发接到 memory 的调用账本（S-001 §3.0.2 / §4.3）。
+// R-030：把工具派发接到 session 的调用账本（S-001 §3.0.2 / §4.3）。
 //
 // 只对「受理即回执」（method.long_running）的动作开 call：这类动作有 owner 句柄
 // （item_id）和后续补报，才是 owner 控制 / 对账的对象；同步工具没有句柄也没有补报，
@@ -9,7 +9,7 @@ package server
 // 与 S-001 §3.0.2 字面的偏差（见 reports/R-030-dispatch-wiring.md）：owner 载荷不加
 // call_id，也不要求 owner 在补报里回传。当前 owner 报告经 agent 中转，agent 用
 // (source, trace, item_id) 找回本地 call_id，再把 owner 的 item_id 作为
-// remote_item_id 随补报交还 memory。四个 owner 服务一个字段都不用改。
+// remote_item_id 随补报交还 session。四个 owner 服务一个字段都不用改。
 //
 // 失败一律可见、且不造假：call_open 失败只记日志 + 指标，派发照常但没有 call_id；
 // 没有 call_id 时**绝不**补报（不拿假 id 去写账本）。
@@ -35,23 +35,23 @@ const (
 	callReportFailureMetric = "sump_call_report_failures_total"
 )
 
-// errReportNotMappable 表示这条 owner 补报的 phase/final 不能驱动 memory 账本：
+// errReportNotMappable 表示这条 owner 补报的 phase/final 不能驱动 session 账本：
 // 内容照旧交付给模型，但不往账本里写半真半假的状态。
 var errReportNotMappable = errors.New("补报 phase 不能驱动调用账本")
 
-// asyncReportKey 是一条补报在 memory 侧的幂等键（report_id + 该 call 内的 seq）。
-// 同一份 owner 报告重试时复用同一对值，memory 的 report_receipts 才能去重。
+// asyncReportKey 是一条补报在 session 侧的幂等键（report_id + 该 call 内的 seq）。
+// 同一份 owner 报告重试时复用同一对值，session 的 report_receipts 才能去重。
 type asyncReportKey struct {
 	id  string
 	seq int64
 }
 
-// openToolCall 在派发前向 memory 申请 call_id。失败只记日志与指标并返回空串：
+// openToolCall 在派发前向 session 申请 call_id。失败只记日志与指标并返回空串：
 // 派发继续（工具本身不依赖账本），但空串意味着本次调用后续的补报全部跳过。
 func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, longRunning bool) string {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	data, err := s.Call(cctx, s.memoryName(), "call_open", protocol.CallOpenPayload{
+	data, err := s.Call(cctx, s.sessionName(), "call_open", protocol.CallOpenPayload{
 		Work:    trace,
 		Service: svc,
 		Action:  action,
@@ -76,7 +76,7 @@ func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, lo
 	return res.CallID
 }
 
-// relayAcceptance 把 owner 的受理回执作为一条 accepted 补报交给 memory：
+// relayAcceptance 把 owner 的受理回执作为一条 accepted 补报交给 session：
 // 同时回填 calls.remote_item_id，并给「已受理、结果未到」一个账本状态（exec=running）。
 // 失败不阻塞派发：owner 已经受理，下一次补报仍会带同一个句柄，账本可以自愈。
 func (s *Server) relayAcceptance(j *asyncJob, item, receiptText string) {
@@ -89,7 +89,7 @@ func (s *Server) relayAcceptance(j *asyncJob, item, receiptText string) {
 	}
 }
 
-// relayReport 把一条 owner 补报写成 memory 的 store(tool_result, report{...})。
+// relayReport 把一条 owner 补报写成 session 的 store(tool_result, report{...})。
 // 返回 stored=true 表示消息与 report receipt 已入账（终态时调用方不必再走普通 record）。
 // notifyProgress 与旧 record 路径同口径：入口方声明了 progress 才推实况。
 func (s *Server) relayReport(j *asyncJob, key, item, ownerPhase string, final bool, text string, data []byte, notifyProgress bool) (bool, error) {
@@ -126,7 +126,7 @@ func (s *Server) relayReport(j *asyncJob, key, item, ownerPhase string, final bo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	raw, err := s.Call(ctx, s.memoryName(), "store", payload, j.trace)
+	raw, err := s.Call(ctx, s.sessionName(), "store", payload, j.trace)
 	if err != nil {
 		s.recordCallFailure(callReportFailureMetric, j.source, phase)
 		return false, fmt.Errorf("store 补报（%s item=%s phase=%s）: %w", j.source, item, phase, err)
@@ -146,7 +146,7 @@ func (s *Server) relayReport(j *asyncJob, key, item, ownerPhase string, final bo
 	return true, nil
 }
 
-// reportPhaseOf 把 owner 的补报 phase 翻成 memory 账本认的 phase（S-001 §3.9 词汇）。
+// reportPhaseOf 把 owner 的补报 phase 翻成 session 账本认的 phase（S-001 §3.9 词汇）。
 // ok=false 表示词汇不认识或 phase/final 不自洽（例如 done 却没标 final）：不写账本。
 func reportPhaseOf(ownerPhase string, final bool) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(ownerPhase)) {
