@@ -29,7 +29,6 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		Addr:        s.selfURL,
 		Title:       s.cfg.Title,
 		Description: s.cfg.Description,
-		Provides:    s.registrationProvides(),
 		Methods:     methods,
 		Settings:    s.declarations(),
 		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
@@ -223,18 +222,4 @@ func (s *Service) onNativeCenterEvent(f spv2.Frame) {
 	default:
 		s.logger.Printf("未知事件: %s", f.Method)
 	}
-}
-
-// registrationProvides 返回注册名片上的 provides：
-// Config.Provides 显式给了就原样使用（本包不替各服务改写声明）；
-// 为 nil 时按已注册 method 自动派生——派生规则在 protocol.ProvidesFromMethods，
-// 与设置中心自己的名册条目共用同一份实现。
-func (s *Service) registrationProvides() []protocol.Provide {
-	if s.cfg.Provides != nil {
-		return s.cfg.Provides
-	}
-	s.mu.Lock()
-	methods := append([]spv2.Method(nil), s.methods...)
-	s.mu.Unlock()
-	return protocol.ProvidesFromMethods(methods)
 }

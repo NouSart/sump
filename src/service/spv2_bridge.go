@@ -33,10 +33,6 @@ func (s *Service) buildSPv2() error {
 			Handler: s.nativeConfigure,
 		}
 	}
-	provides := map[string]protocol.Provide{}
-	for _, p := range s.cfg.Provides {
-		provides[p.Action] = p
-	}
 	nativeNames := make([]string, 0, len(s.native))
 	for name := range s.native {
 		nativeNames = append(nativeNames, name)

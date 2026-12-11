@@ -10,45 +10,6 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// Provide 描述服务对外提供的一个动作（“接受什么输入、有什么输出”）。
-type Provide struct {
-	Action string `msgpack:"action"`
-	Input  string `msgpack:"input,omitempty"`
-	Output string `msgpack:"output,omitempty"`
-	// Tool 显式声明该动作是否作为 LLM 工具暴露给模型（默认 false）。
-	// 工具名 = <service>__<action>；链机制保留动作与调试动作即便声明也不暴露（第二道闸）。
-	Tool bool `msgpack:"tool,omitempty"`
-	// LongRunning 显式声明该动作是“受理即回执”：响应只表示已受理（带回句柄 item_id），
-	// 后续进展由该服务以 report_result 补报送达（可能晚于调用方收尾）。
-	LongRunning bool `msgpack:"long_running,omitempty"`
-	// Batchable 显式声明该动作可被 batch 服务批量调用（默认 false）。
-	// 与 Tool 同一套哲学：能力由服务自己表态，不由调度方猜。
-	Batchable bool `msgpack:"batchable,omitempty"`
-}
-
-// ProvidesFromMethods 由已注册的 method 声明派生名册的 provides 列表。
-//
-// 名册迁移后 method 是**唯一**声明：Action = method 名；Tool / LongRunning / Batchable
-// 取 method 上的同名标志；Input / Output 取各自 JSON Schema 顶层的 description
-// （散文迁进 Schema 后的家，没有就留空）。
-//
-// 骨架（service.Config.Provides == nil）与设置中心自己的名册条目都调用它——
-// 派生规则只有这一份实现，避免两处漂移。
-func ProvidesFromMethods(methods []spv2.Method) []Provide {
-	out := make([]Provide, 0, len(methods))
-	for _, m := range methods {
-		out = append(out, Provide{
-			Action:      m.Name,
-			Input:       SchemaDescription(m.Input),
-			Output:      SchemaDescription(m.Output),
-			Tool:        m.Tool,
-			LongRunning: m.LongRunning,
-			Batchable:   m.Batchable,
-		})
-	}
-	return out
-}
-
 // SchemaDescription 取 JSON Schema 顶层的 description（没有就留空）。
 func SchemaDescription(schema map[string]any) string {
 	if schema == nil {
@@ -85,7 +46,6 @@ type RegisterPayload struct {
 	Addr        string        `msgpack:"addr"`
 	Title       string        `msgpack:"title,omitempty"` // 中文短名（面板导航用），如「审批」
 	Description string        `msgpack:"description,omitempty"`
-	Provides    []Provide     `msgpack:"provides,omitempty"`
 	Methods     []spv2.Method `msgpack:"methods,omitempty"` // 完整 method 声明（含 input/output JSON Schema）；只增不改
 	Settings    []Setting     `msgpack:"settings,omitempty"`
 	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；0 = 未声明，中心用默认）
@@ -97,7 +57,6 @@ type ServiceCard struct {
 	Addr        string        `msgpack:"addr"`
 	Title       string        `msgpack:"title,omitempty"` // 中文短名（面板导航用）
 	Description string        `msgpack:"description,omitempty"`
-	Provides    []Provide     `msgpack:"provides,omitempty"`     // 过渡期兼容字段；新消费方应优先读 Methods
 	Methods     []spv2.Method `msgpack:"methods,omitempty"`      // 完整 method 声明（含 input/output JSON Schema）
 	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；离线判定用）
 }
@@ -109,7 +68,6 @@ func (r RegisterPayload) Card() ServiceCard {
 		Addr:        r.Addr,
 		Title:       r.Title,
 		Description: r.Description,
-		Provides:    r.Provides,
 		Methods:     r.Methods,
 		HeartbeatMS: r.HeartbeatMS,
 	}
@@ -437,7 +395,7 @@ type HistoryResult struct {
 }
 
 // ProgressPayload 是 progress 的 payload：任务进行中的一条实况（思考 / 命令 / 输出），
-// 推给**声明了 provides=progress** 的入口方（门户）。收到即渲染，不必等最终答复。
+// 推给**名册里声明了 progress 且 tool 为 false** 的入口方（门户）。收到即渲染，不必等最终答复。
 // 与 store 同源同 seq：落库是真相，progress 只是让界面不必等到最后。
 type ProgressPayload struct {
 	ConversationID string `msgpack:"conversation_id"`
@@ -1180,7 +1138,7 @@ type InjectResult struct {
 	Others     []string `msgpack:"others,omitempty"`
 }
 
-// ForgetPayload 是 forget 的 payload：软删一条长期记忆（不在 provides 里——不给 LLM 删记忆的按钮）。
+// ForgetPayload 是 forget 的 payload：软删一条长期记忆（method 的 tool 为 false——不给 LLM 删记忆的按钮）。
 type ForgetPayload struct {
 	ID int64 `msgpack:"id"`
 }

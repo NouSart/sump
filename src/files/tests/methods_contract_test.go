@@ -13,7 +13,7 @@ import (
 )
 
 // legacyDecl 是迁移前名片里一个动作的声明：名称 + 三个暴露标志 + 输入/输出散文。
-// 迁移前它是手写 provides 里的一条；provides 字段删除后这些期望值原样保留，用来和
+// 迁移前它是手写能力清单里的一条；名片只剩 methods 后这些期望值原样保留，用来和
 // 注册名片里的 method 逐条比对。
 type legacyDecl struct {
 	Name        string

@@ -38,11 +38,10 @@ type Config struct {
 	// SettingFilter 过滤本进程声明/接受的设置键（nil = 全部）。
 	// 内部服务用它只暴露自己域的键，门面据此做冲突检查。
 	SettingFilter     func(key string) bool
-	HeartbeatInterval time.Duration      // 心跳间隔（默认 15s；随名片声明，中心据此判定离线）
-	ActionTimeout     time.Duration      // 单次动作处理超时（默认 30s）
-	Description       string             // 名片：功能简介
-	Provides          []protocol.Provide // 名片：对外提供的动作
-	Logger            *log.Logger        // 日志（默认 log.Default）
+	HeartbeatInterval time.Duration // 心跳间隔（默认 15s；随名片声明，中心据此判定离线）
+	ActionTimeout     time.Duration // 单次动作处理超时（默认 30s）
+	Description       string        // 名片：功能简介
+	Logger            *log.Logger   // 日志（默认 log.Default）
 	// MaxMessageBytes 限制接收的单条 SPv2 消息（含帧）：入站 call/event/补报、
 	// 出站 Call/Fire 的响应，以及中心注册/名册事件。正数生效；零或负数用默认 1 MiB 上限。
 	// 限额在读取/解码前执行，超限关闭该连接；不限制发送方向。

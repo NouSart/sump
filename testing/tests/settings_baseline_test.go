@@ -207,5 +207,16 @@ func isSettingSlice(e ast.Expr) bool {
 	return isTypeName(arr.Elt, "Setting")
 }
 
-// 让 strconv 的引用不被 goimports 判成未使用（stringLit 在本文件与 provides_gate_test.go 共用）。
+// isTypeName 判断表达式是不是叫 name 的类型（兼容 protocol.Setting 与裸 Setting）。
+func isTypeName(e ast.Expr, name string) bool {
+	switch t := e.(type) {
+	case *ast.Ident:
+		return t.Name == name
+	case *ast.SelectorExpr:
+		return t.Sel.Name == name
+	}
+	return false
+}
+
+// 让 strconv 的引用不被 goimports 判成未使用（stringLit 在本文件与 methods_gate_test.go 共用）。
 var _ = strconv.Unquote

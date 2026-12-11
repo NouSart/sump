@@ -2,7 +2,7 @@ package tests
 
 // 设置中心自己的名册条目只声明 methods：迁移前的 3 条公开动作（ping / roster / report）
 // 仍在，散文（Schema 顶层 description）与迁移前一字不差；全部 method 都不是工具 / 长任务 /
-// 批量动作——名片从 provides 迁到 methods 不改变模型可见的工具集。
+// 批量动作——名片只有 methods，迁移前后模型可见的工具集不变。
 
 import (
 	"testing"
@@ -11,7 +11,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// legacySelfMethod 是迁移前手写 provides 里一条动作的公开声明（名称 + 散文）。
+// legacySelfMethod 是迁移前手写能力清单里一条动作的公开声明（名称 + 散文）。
 type legacySelfMethod struct {
 	name   string
 	input  string
@@ -32,8 +32,7 @@ func schemaDesc(schema map[string]any) string {
 	return desc
 }
 
-// TestSelfMethodsKeepLegacyContract：名册条目上 methods 的名称、散文与标志，等价于迁移前
-// 手写 provides 承诺的那份契约（迁移后 provides 不再是名片的字段）。
+// TestSelfMethodsKeepLegacyContract：名册条目上 methods 的名称、散文与标志，等价于迁移前\n// 手写能力清单承诺的那份契约（现在名片上只有 methods）。
 func TestSelfMethodsKeepLegacyContract(t *testing.T) {
 	s := startMethodCenter(t)
 	c := dialCenter(t, centerURL(s))
@@ -70,7 +69,7 @@ func TestSelfMethodsKeepLegacyContract(t *testing.T) {
 		}
 	}
 
-	// 2. 全部 method 都不是工具 / 长任务 / 批量动作：迁移前手写 provides 的这三项标志都是
+	// 2. 全部 method 都不是工具 / 长任务 / 批量动作：迁移前手写能力清单的这三项标志都是
 	//    零值，控制面 method（register / heartbeat / list_settings / set_setting /
 	//    reset_setting / report_setting）当时也不是工具——模型的工具集不因迁移改变。
 	for _, m := range self.Methods {

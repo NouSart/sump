@@ -3,7 +3,7 @@ package service
 // owner 侧的对账 / 控制面（R-029）：把 owner_status / owner_control 两个 native method
 // 接到服务自己的实现上。载荷与取值见 protocol.Owner*Payload 与
 // docs/concepts/protocol.md §5.4——这两个 method 是 memory call_status / call_control 的
-// 执行服务对端，不是工具，也不进 provides。
+// 执行服务对端，不是工具（名册里 `tool: false`）。
 
 import (
 	"context"
@@ -34,7 +34,7 @@ type OwnerControl interface {
 // SetOwnerControl 接入控制面并注册 owner_status / owner_control。
 //
 // 必须在 Start 之前调用：服务卡在 Start 时定稿，之后再注册会造出「卡里没有、却能被直接
-// 调到」的不一致。两个 method 不是工具、不进 provides。
+// 调到」的不一致。两个 method 不是工具（名册里 `tool: false`）。
 func (s *Service) SetOwnerControl(h OwnerControl) {
 	if h == nil {
 		return
