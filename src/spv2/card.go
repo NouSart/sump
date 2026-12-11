@@ -19,7 +19,7 @@ type Method struct {
 	Streaming        bool   `msgpack:"streaming" json:"streaming"`
 	LongRunning      bool   `msgpack:"long_running" json:"long_running"`
 	// Batchable 显式声明该 method 可被 batch 服务批量调用（默认 false），
-	// 与 protocol.Provide.Batchable 同一语义。
+	// 与 Method.Batchable 同一语义。
 	Batchable   bool           `msgpack:"batchable" json:"batchable"`
 	TimeoutMS   int64          `msgpack:"timeout_ms,omitempty" json:"timeout_ms,omitempty"`
 	Description string         `msgpack:"description,omitempty" json:"description,omitempty"`

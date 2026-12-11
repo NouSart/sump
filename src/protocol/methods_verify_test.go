@@ -1,7 +1,8 @@
 package protocol
 
-// 线格式兼容验收：带 methods 的载荷 msgpack 编码后，旧结构体（带 provides、不含 Methods 字段）
-// 解码成功且其余字段完好；空 methods 时键不出现；Schema 内各种数值/嵌套经编码解码不变形。
+// 线格式兼容验收：带 methods 的载荷 msgpack 编码后，不含 Methods 字段的旧结构体仍能解码、
+// 其余字段完好；空 methods 时键不出现；Schema 内各种数值/嵌套经编码解码不变形。
+// 另外钉住新名片的线格式：只剩 methods，不再有 provides 键。
 
 import (
 	"math"
@@ -12,20 +13,12 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// legacyProvide 是 provides 字段还在协议里时的线上形状（只保留旧消费者真正读的键）。
-type legacyProvide struct {
-	Action string `msgpack:"action"`
-	Tool   bool   `msgpack:"tool,omitempty"`
-}
-
-// oldServiceCard 模拟不含 Methods 字段的旧消费者结构体（provides 时代的名片）。
-// 它自己的 provides 类型在本包里已删除，所以用本文件内的 legacyProvide 复刻——
-// 要验证的是「新名片不会把旧消费者读坏」，而不是协议里还留着 Provides 字段。
+// oldServiceCard 模拟不含 Methods 字段的旧消费者结构体（methods 之前的名片形状）。
+// 要验证的是「新名片不会把旧消费者读坏」——未知字段必须忽略。
 type oldServiceCard struct {
-	Name        string          `msgpack:"name"`
-	Addr        string          `msgpack:"addr"`
-	Description string          `msgpack:"description,omitempty"`
-	Provides    []legacyProvide `msgpack:"provides,omitempty"`
+	Name        string `msgpack:"name"`
+	Addr        string `msgpack:"addr"`
+	Description string `msgpack:"description,omitempty"`
 	// 没有 Methods 字段 —— 旧消费者会忽略 methods。
 }
 
@@ -51,9 +44,16 @@ func TestOldConsumerDecodesMethodsField(t *testing.T) {
 	if old.Name != "svc-a" || old.Addr != "ws://127.0.0.1:1/spv2" || old.Description != "测试服务" {
 		t.Fatalf("旧结构体解码后字段丢失: %+v", old)
 	}
-	// 新名片不再写 provides：旧消费者读到的就是空，认识不到它——只能靠 methods。
-	if len(old.Provides) != 0 {
-		t.Fatalf("新名片不应再带 provides，旧消费者却读到了: %+v", old.Provides)
+	// 新名片的线格式：有 methods，没有已删除的 provides 键（旧消费者读不到它，新消费者不认它）。
+	var wire map[string]any
+	if err := msgpack.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("解码成通用映射失败: %v", err)
+	}
+	if _, ok := wire["provides"]; ok {
+		t.Fatalf("新名片不应再写 provides 键: %+v", wire)
+	}
+	if _, ok := wire["methods"]; !ok {
+		t.Fatalf("新名片应写 methods 键: %+v", wire)
 	}
 }
 
