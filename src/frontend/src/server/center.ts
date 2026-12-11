@@ -2,7 +2,7 @@
 // 注册 / 心跳 / 断线自愈（重连 + 重注册）/ 名册广播接收 / 跳转调用。
 // 控制面只走 SPv2.1 原生 /spv2：register 是 call，heartbeat 是 event，roster / settings 是事件推送；
 // 与 Go 侧 service/ 骨架同语义（本服务是 TS，等价实现其中这一个子集）。
-import type { MethodSchema, Provide, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
+import type { MethodSchema, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
 import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr } from './spv2.ts';
 import type { SPv2NativeEvent } from './spv2.ts';
 
@@ -13,7 +13,6 @@ export interface CenterOptions {
   centerURL: string;
   selfURL: string;
   description: string;
-  provides: Provide[];
   /** 完整 method 声明（含 input/output JSON Schema）；缺省时注册名片不带 methods。 */
   methods?: MethodSchema[];
   settings: Setting[];
@@ -153,7 +152,6 @@ export class CenterLink {
       title: this.opts.title,
       addr: this.opts.selfURL,
       description: this.opts.description,
-      provides: this.opts.provides,
       settings: this.opts.settings,
       heartbeat_ms: this.opts.heartbeatMS,
     };

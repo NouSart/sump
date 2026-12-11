@@ -4,9 +4,25 @@
 //  - 状态说人话：默认值 / 已改过 / 待服务确认 / 未送达 / 已设置；
 //  - portalExtra：门户页在标题下注入自己的外观设置（本地偏好，不走服务设置协议）。
 import { useState, type ReactNode } from 'react';
-import type { RowStatus, SettingViewData, ServiceCardView } from '../types';
+import type { MethodView, RowStatus, SettingViewData, ServiceCardView } from '../types';
 import type { Translate } from '../i18n';
 import { IconCheck, IconClose, IconPencil, IconUndo } from './icons';
+
+// 骨架控制面 method：名册里确实有它们（每个服务都有），但不是「这个服务对外提供的能力」，
+// 面板按人的视角列能力时把它们藏起来，免得六个技术名词盖住真正能用的动作。
+const CONTROL_PLANE_METHODS = new Set([
+  'configure',
+  'hello',
+  'health',
+  'metrics',
+  'owner_status',
+  'owner_control',
+]);
+
+// userMethods 取面向用户的 method 声明（保持名册顺序），完整 Schema 留在名册里，面板只显示名字/说明/是否工具。
+function userMethods(service: ServiceCardView): MethodView[] {
+  return (service.methods ?? []).filter((m) => !CONTROL_PLANE_METHODS.has(m.name));
+}
 
 interface Props {
   service: ServiceCardView | null;
@@ -50,6 +66,26 @@ export function SettingsPanel({ service, settings, portalExtra, peers, connected
         <p className="panel-addr">
           {t('ui.settings.address', '内部地址')}：{service.addr}
         </p>
+        {/* 能力清单只看名册里的 methods。骨架控制面（configure / hello / health / metrics /
+            owner_status / owner_control）不是给用户用的能力，不占主列表。 */}
+        {(userMethods(service).length > 0) && (
+          <>
+            <h3 className="set-label">{t('ui.settings.methods', '对外方法')}</h3>
+            <ul className="method-list">
+              {userMethods(service).map((m) => (
+                <li key={m.name}>
+                  <code className="method-name">{m.name}</code>
+                  <span className={m.tool ? 'method-badge method-badge-tool' : 'method-badge'}>
+                    {m.tool
+                      ? t('ui.settings.methodTool', '工具')
+                      : t('ui.settings.methodPlain', '服务间调用')}
+                  </span>
+                  {m.description !== undefined && <span className="method-desc">{m.description}</span>}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </details>
 
       {settings === null ? (

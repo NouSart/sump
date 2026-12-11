@@ -6,10 +6,10 @@
 import type { Server as HttpServer } from 'node:http';
 import type { WebSocketServer } from 'ws';
 import { checkRequestTrust, type TimerItem, type TrustConfig } from './portal.ts';
-import type { MethodSchema, Provide, Setting } from './protocol.ts';
+import type { MethodSchema, Setting } from './protocol.ts';
 
 // portalMethods 是门户对外 method 的完整声明（真实 input/output JSON Schema）：
-// 注册时与 provides 一起上报，名册消费者应优先读它。schema 与 spv2.ts/portal.ts
+// 注册名片只上报它（名册里 methods[] 是唯一的能力清单）。schema 与 spv2.ts/portal.ts
 // 里实际的解析字段保持一一对应（见 api.test.ts 的校验）。
 export const portalMethods: MethodSchema[] = [
   {
@@ -179,31 +179,6 @@ export const portalMethods: MethodSchema[] = [
     },
   },
 ];
-
-// schemaDescription 取 JSON Schema 顶层的 description（散文迁移后的家，没有就留空）。
-function schemaDescription(schema: Record<string, unknown> | undefined): string {
-  const desc = schema?.description;
-  return typeof desc === 'string' ? desc : '';
-}
-
-// providesFromMethods 由 method 声明派生名册的 provides（与 Go 侧 protocol.ProvidesFromMethods
-// 同一套口径）：action = name；tool / long_running / batchable 取同名标志；
-// input / output 取 Schema 顶层的 description。迁移完成后 provides 由方法生成、不再手写。
-export function providesFromMethods(methods: MethodSchema[]): Provide[] {
-  return methods.map((m) => ({
-    action: m.name,
-    input: schemaDescription(m.input),
-    output: schemaDescription(m.output),
-    tool: m.tool === true,
-    long_running: m.long_running === true,
-    batchable: m.batchable === true,
-  }));
-}
-
-// portalProvides 是注册时上报的能力清单（过渡期字段）：由 portalMethods 派生，不手写。
-// 名册里因此看得见门户能收 deliver、计时快照、待审命令、任务实况与终端补报。
-export const portalProvides: Provide[] = providesFromMethods(portalMethods);
-
 
 // portalSettings 是门户声明的设置项：**全是只读项**——门户的参数是启动参数（改它要重启），
 // 进面板只为看得见。门户不消费 configure（只读项中心也不会下发），所以这里不发明一套设置机制。

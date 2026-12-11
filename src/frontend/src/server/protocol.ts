@@ -2,15 +2,6 @@
 // v1 信封（register / jump / response …）已删除——出站与入站只走 SPv2.1 原生帧（见 spv2.ts）。
 import { randomBytes } from 'node:crypto';
 
-export interface Provide {
-  action: string;
-  input?: string;
-  output?: string;
-  tool?: boolean;
-  long_running?: boolean;
-  batchable?: boolean;
-}
-
 /** MethodSchema 是 spv2.Method 的线上形状（名册 methods[] 与 hello 卡共用）。 */
 export interface MethodSchema {
   name: string;
@@ -47,7 +38,6 @@ export interface RegisterPayload {
   addr: string;
   title?: string;
   description?: string;
-  provides?: Provide[];
   /** 完整 method 声明（含 input/output JSON Schema）；只增不改，老中心忽略。 */
   methods?: MethodSchema[];
   settings?: Setting[];
@@ -59,7 +49,7 @@ export interface ServiceCard {
   addr: string;
   title?: string;
   description?: string;
-  provides?: Provide[];
+  /** 完整 method 声明（含 input/output JSON Schema）：名册里唯一的能力清单。 */
   methods?: MethodSchema[];
   heartbeat_ms?: number;
 }

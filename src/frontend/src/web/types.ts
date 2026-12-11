@@ -1,9 +1,10 @@
 // 面板视图类型：与前端服务 /api/* 的 JSON 形状对应。
 
-export interface ProvideView {
-  action: string;
-  input?: string;
-  output?: string;
+// MethodView 是名册里一条 method 声明在面板上要用的部分：名字、人话说明、是否作为
+// LLM 工具暴露。完整 Schema 在名册里（面板不重复解析）。
+export interface MethodView {
+  name: string;
+  description?: string;
   tool?: boolean;
 }
 
@@ -13,7 +14,8 @@ export interface ServiceCardView {
   /** 中文短名（服务自己报的，面板导航用）。 */
   title?: string;
   description?: string;
-  provides?: ProvideView[];
+  /** 服务对外声明的 method（名册里唯一的能力清单）。 */
+  methods?: MethodView[];
   heartbeat_ms?: number;
 }
 

@@ -323,4 +323,40 @@ describe('SettingsPanel', () => {
     assert.equal(screen.queryByText('默认值'), null);
     assert.equal(screen.queryByText('单张图片大小上限'), null);
   });
+
+  // 能力清单只看名册的 methods：原来这里展示的是 provides（已从协议删除），
+  // 现在按 method 的名字 / 说明 / 是否 LLM 工具画，骨架控制面不占主列表。
+  it('关于这个服务：列名册里的 methods（名字 / 说明 / 是否工具），骨架控制面不进主列表', () => {
+    renderPanel({
+      service: {
+        ...svc,
+        methods: [
+          { name: 'fetch', description: '按 id 取图片', tool: true },
+          { name: 'store', description: '存一张图', tool: false },
+          // 骨架控制面：名册里确实有，但不是这个服务对外能用的能力。
+          { name: 'configure', description: '应用设置下发' },
+          { name: 'hello', description: '取服务卡' },
+          { name: 'health' },
+          { name: 'metrics' },
+          { name: 'owner_status' },
+          { name: 'owner_control' },
+        ],
+      },
+    });
+    const list = document.querySelector('.method-list') as HTMLElement | null;
+    assert.ok(list, '应渲染 method 清单');
+    const names = [...list.querySelectorAll('.method-name')].map((el) => el.textContent);
+    assert.deepEqual(names, ['fetch', 'store'], '只列用户能用的 method，且保持名册顺序');
+    assert.ok(screen.getByText('按 id 取图片'), 'method 的说明要显示（method.description）');
+    assert.equal(screen.getAllByText('工具').length, 1, 'tool: true 的 method 带「工具」徽标');
+    assert.equal(screen.getAllByText('服务间调用').length, 1, '非工具 method 标成服务间调用');
+    for (const hidden of ['configure', 'hello', 'health', 'metrics', 'owner_status', 'owner_control']) {
+      assert.equal(screen.queryByText(hidden), null, `控制面 method ${hidden} 不该出现在能力列表里`);
+    }
+  });
+
+  it('名册里没有 methods：不画空清单', () => {
+    renderPanel({ service: { ...svc } });
+    assert.equal(document.querySelector('.method-list'), null);
+  });
 });

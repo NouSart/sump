@@ -15,7 +15,7 @@ import {
   type TerminalUpdate,
   type TrustConfig,
 } from './portal.ts';
-import { attachSPv2Endpoint, parseTimerItems, portalMethods, portalProvides, portalSettings } from './service.ts';
+import { attachSPv2Endpoint, parseTimerItems, portalMethods, portalSettings } from './service.ts';
 import { checkDeliverAuthority, createSPv2WSS, dialSPv2Once, spv2Addr, type Frame } from './spv2.ts';
 
 export const frontendDescription =
@@ -150,7 +150,6 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     centerURL: cfg.centerURL,
     selfURL,
     description: frontendDescription,
-    provides: portalProvides,
     methods: portalMethods,
     settings: portalSettings(cfg),
     heartbeatMS: cfg.heartbeatMS,

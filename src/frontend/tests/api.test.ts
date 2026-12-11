@@ -10,7 +10,7 @@ import { WebSocket } from 'ws';
 import { startFrontend, type FrontendHandle } from '../src/server/app.ts';
 import { SPv2RemoteError, decodeFrame, dialSPv2Once, encodeFrame } from '../src/server/spv2.ts';
 import { newID } from '../src/server/protocol.ts';
-import { portalMethods, portalProvides } from '../src/server/service.ts';
+import { portalMethods } from '../src/server/service.ts';
 import { StubNativeCenter } from './stub-native-center.ts';
 import { StubNativeService, type NativeCall } from './stub-native-service.ts';
 import { waitFor } from './util.ts';
@@ -132,7 +132,7 @@ test('overview：连接状态 + 名册 + 设置清单', async (t) => {
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'reasoner', addr: 'ws://127.0.0.1:8/spv2', provides: [{ action: 'message' }] },
+      { name: 'reasoner', addr: 'ws://127.0.0.1:8/spv2', methods: [{ name: 'message' }] },
     ],
     revision: 5,
   };
@@ -357,7 +357,7 @@ test('SSE：初始 status/roster + 名册广播实时推送', async (t) => {
 
 // ---------- 门户 ----------
 
-test('门户：注册载荷里带着 deliver（名册里看得见）', async (t) => {
+test('门户：注册载荷的 methods 里有 deliver（名册里看得见）', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
   const handle = await startWithCenter(centerURL);
@@ -367,42 +367,46 @@ test('门户：注册载荷里带着 deliver（名册里看得见）', async (t)
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
-  const reg = stub.registrations[0] as { provides?: { action: string }[] } | undefined;
-  const actions = reg?.provides?.map((p) => p.action) ?? [];
-  assert.ok(actions.includes('deliver'), `注册载荷应含 deliver，实际: ${JSON.stringify(actions)}`);
+  const reg = stub.registrations[0] as { methods?: { name: string }[] } | undefined;
+  const names = reg?.methods?.map((m) => m.name) ?? [];
+  assert.ok(names.includes('deliver'), `注册载荷的 methods 应含 deliver，实际: ${JSON.stringify(names)}`);
+  // 名片上不再有第二份能力清单：provides 字段已从协议删除，注册载荷里不该再出现它。
+  assert.ok(!('provides' in (reg ?? {})), `注册载荷不该再带 provides: ${JSON.stringify(reg)}`);
 });
 
-test('门户：portalProvides 由 portalMethods 派生，与迁移前手写清单逐项一致', () => {
-  // 迁移前手写的 provides（acbf325 的 src/frontend/src/server/service.ts），一字未改：
-  // 派生结果在 action / tool / long_running / batchable 与 input/output 散文上必须与它相同。
+test('门户：portalMethods 覆盖迁移前的能力清单，散文迁进 Schema 顶层 description', () => {
+  // 迁移前手写的动作清单（acbf325 的 src/frontend/src/server/service.ts）作为显式期望：
+  // 名称、不是工具、Schema 顶层 description 与迁移前一字不差。
   const legacy = [
-    { action: 'deliver', input: '{text, conversation_id}', output: '回执（已送达面板）' },
-    { action: 'timer_state', input: '{boss?, seq, timers[]}', output: '回执（已登记展示；accepted 说明这条快照有没有被采纳）' },
-    { action: 'approval_pending', input: '{item_id, command, work_dir, reason_code, summary, expires_ms}', output: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）' },
-    { action: 'progress', input: '{conversation_id, seq, kind, content, meta, at}', output: '回执（已登记实况）' },
-    { action: 'report_result', input: '{item_id, phase, text, final, data}', output: '回执（accepted = 是否认领）' },
+    { name: 'deliver', input: '{text, conversation_id}', output: '回执（已送达面板）' },
+    { name: 'timer_state', input: '{boss?, seq, timers[]}', output: '回执（已登记展示；accepted 说明这条快照有没有被采纳）' },
+    { name: 'approval_pending', input: '{item_id, command, work_dir, reason_code, summary, expires_ms}', output: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）' },
+    { name: 'progress', input: '{conversation_id, seq, kind, content, meta, at}', output: '回执（已登记实况）' },
+    { name: 'report_result', input: '{item_id, phase, text, final, data}', output: '回执（accepted = 是否认领）' },
   ];
-  const byAction = new Map(portalProvides.map((p) => [p.action, p]));
+  const byName = new Map(portalMethods.map((m) => [m.name, m]));
+  const descOf = (schema: Record<string, unknown> | undefined): string => {
+    const d = schema?.description;
+    return typeof d === 'string' ? d : '';
+  };
   for (const want of legacy) {
-    const got = byAction.get(want.action);
-    assert.ok(got, `派生 provides 丢了迁移前声明的动作 ${want.action}`);
-    assert.equal(got.tool ?? false, false, `${want.action}.tool 应与迁移前一致`);
-    assert.equal(got.long_running ?? false, false, `${want.action}.long_running 应与迁移前一致`);
-    assert.equal(got.batchable ?? false, false, `${want.action}.batchable 应与迁移前一致`);
-    assert.equal(got.input, want.input, `${want.action}.input 应取 Schema 顶层 description 且与迁移前一致`);
-    assert.equal(got.output, want.output, `${want.action}.output 应取 Schema 顶层 description 且与迁移前一致`);
+    const got = byName.get(want.name);
+    assert.ok(got, `名片丢了迁移前声明的动作 ${want.name}`);
+    assert.equal(got.tool ?? false, false, `${want.name}.tool 应与迁移前一致`);
+    assert.equal(got.long_running ?? false, false, `${want.name}.long_running 应与迁移前一致`);
+    assert.equal(got.batchable ?? false, false, `${want.name}.batchable 应与迁移前一致`);
+    assert.equal(descOf(got.input), want.input, `${want.name}.input 的 description 应与迁移前一致`);
+    assert.equal(descOf(got.output), want.output, `${want.name}.output 的 description 应与迁移前一致`);
+    assert.ok((got.description ?? '').length > 0, `${want.name} 应有一句人话说明（method.description）`);
   }
-  // 派生覆盖名片里的全部 method（与骨架「名片即注册内容」同一规则）；新增的 hello 不是工具，
-  // 也没有旧散文——留空，不编造描述。
-  assert.deepEqual([...byAction.keys()].sort(), portalMethods.map((m) => m.name).sort());
-  const hello = byAction.get('hello');
-  assert.ok(hello, '派生 provides 应覆盖 hello');
+  // 名片覆盖全部 method（与骨架「名片即注册内容」同一规则）；新增的 hello 不是工具。
+  assert.deepEqual([...byName.keys()].sort(), portalMethods.map((m) => m.name).sort());
+  const hello = byName.get('hello');
+  assert.ok(hello, '名片应覆盖 hello');
   assert.equal(hello.tool ?? false, false, 'hello 不是工具');
-  assert.equal(hello.input, '', 'hello 没有旧散文，input 应留空');
-  assert.equal(hello.output, '', 'hello 没有旧散文，output 应留空');
 });
 
-test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides 的每个动作）', async (t) => {
+test('门户：注册载荷里带着 methods（真实 Schema）', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
   const handle = await startWithCenter(centerURL);
@@ -414,16 +418,12 @@ test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides �
 
   type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
   const reg = stub.registrations[0] as {
-    provides?: { action: string }[];
     methods?: { name?: string; input?: Schema; output?: Schema }[];
   };
   const methods = reg.methods ?? [];
   const byName = new Map(methods.map((m) => [m.name ?? '', m]));
   for (const name of ['deliver', 'progress', 'hello']) {
     assert.ok(byName.has(name), `methods 缺 ${name}，实际: ${methods.map((m) => m.name).join(',')}`);
-  }
-  for (const action of (reg.provides ?? []).map((p) => p.action)) {
-    assert.ok(byName.has(action), `provides 的 ${action} 没有对应的 method 声明`);
   }
   for (const m of methods) {
     for (const [label, schema] of [
@@ -439,7 +439,7 @@ test('门户：注册载荷里带着 methods（真实 Schema，覆盖 provides �
   }
 });
 
-test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，provides 每个 action 在 methods 里', async (t) => {
+test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，且每条都是带 Schema 的真声明', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
   const handle = await startWithCenter(centerURL);
@@ -452,7 +452,6 @@ test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，provides �
   // 从注册载荷取 methods
   type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
   const reg = stub.registrations[0] as {
-    provides?: { action: string }[];
     methods?: { name?: string; input?: Schema; output?: Schema }[];
   };
 
@@ -495,10 +494,15 @@ test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，provides �
     assert.ok(regNames.has(name), `hello 有 ${name} 但注册没有，reg: ${[...regNames].join(',')}`);
   }
 
-  // provides 的每个 action 都在 methods 里
-  const provides = reg.provides ?? [];
-  for (const p of provides) {
-    assert.ok(helloNames.has(p.action), `provides 有 ${p.action} 但 methods 里没有`);
+  // hello 卡上的每条 method 也都是真 Schema（名册 / hello 卡是同一份声明，不能一边空一边满）
+  for (const m of hm) {
+    for (const [label, schema] of [
+      ['input', m.input],
+      ['output', m.output],
+    ] as const) {
+      assert.equal(schema?.type, 'object', `hello 卡 ${m.name}.${label} 应是 object schema`);
+      assert.ok(Object.keys(schema?.properties ?? {}).length > 0, `hello 卡 ${m.name}.${label} 是空占位 schema`);
+    }
   }
 });
 
@@ -990,7 +994,7 @@ test('待审命令：approval_pending 推到面板 → 用户裁决经 approval_
     await stubApproval.stop();
   });
   // 名册里要有 approval（门户要能从名册解析出它的地址去送裁决）。
-  stub.roster = { services: [{ name: 'approval', addr: stubApproval.url, provides: [] }], revision: 2 };
+  stub.roster = { services: [{ name: 'approval', addr: stubApproval.url }], revision: 2 };
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
   stub.broadcastRoster();
   await waitFor(() => (handle.link.roster?.services ?? []).length > 0, 3000, '名册到达');
