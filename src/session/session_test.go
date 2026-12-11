@@ -1,8 +1,8 @@
 package session
 
-// 会话服务的真进程级测试：真 WS + 真 SQLite，不依赖设置中心、不依赖外网。
+// 会话服务的真进程级测试：真 WS + 真 SQLite + 设置中心替身，不依赖外网。
 // 覆盖：store→history 回路、context 的授权与正常路径、整理池回执、
-// 名片只含本域 method、独立模式（空 Center）可启动。
+// 名片只含本域 method、默认值对齐。
 
 import (
 	"context"
@@ -19,9 +19,14 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// startService 起一个独立模式（不连设置中心、Center 留空）的会话服务。
-func startService(t *testing.T) (*Server, *store.Store) {
+// startService 起一个接入设置中心替身的会话服务（真 WS + 真 SQLite）。
+// peers 里的名字先放进名册：内部数据面按名册放行调用方。
+func startService(t *testing.T, peers ...string) (*Server, *store.Store) {
 	t.Helper()
+	sc := startStubCenter(t)
+	for _, name := range peers {
+		sc.addPlaceholderCard(t, name)
+	}
 	db := filepath.Join(t.TempDir(), "memory.db")
 	st, err := store.Open(db)
 	if err != nil {
@@ -30,7 +35,7 @@ func startService(t *testing.T) (*Server, *store.Store) {
 	t.Cleanup(func() { _ = st.Close() })
 	srv := New(Config{
 		Listen:            "127.0.0.1:0",
-		Standalone:        true,
+		Center:            sc.URL(),
 		Store:             st,
 		DBPath:            db,
 		HeartbeatInterval: 200 * time.Millisecond,
@@ -207,7 +212,7 @@ func TestWorkOpenLinksWorkTask(t *testing.T) {
 // TestStagedReceipt 钉住整理池回执：item 走 mempayloads.StagedItem，
 // mark / retry 直接落到会话私有库。
 func TestStagedReceipt(t *testing.T) {
-	srv, st := startService(t)
+	srv, st := startService(t, "experience")
 	c := dial(t, srv.WsURL())
 	if _, err := st.Stage("c-stage", "user", "值得过一遍的观察"); err != nil {
 		t.Fatal(err)
@@ -323,12 +328,11 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	}
 }
 
-// TestStandaloneStartsWithEmptyCenter 独立模式（不连设置中心、Center 为空）也能启动，
-// 且默认值对齐：服务名 session、历史条数 12。
-func TestStandaloneStartsWithEmptyCenter(t *testing.T) {
+// TestStartDefaults 接上设置中心后能启动，且默认值对齐：服务名 session、历史条数 12。
+func TestStartDefaults(t *testing.T) {
 	srv, _ := startService(t)
 	if srv.WsURL() == "" {
-		t.Fatal("独立模式启动后应已监听 /spv2")
+		t.Fatal("启动后应已监听 /spv2")
 	}
 	if srv.cfg.Name != "session" {
 		t.Fatalf("默认服务名应为 session，实际 %q", srv.cfg.Name)
@@ -336,11 +340,11 @@ func TestStandaloneStartsWithEmptyCenter(t *testing.T) {
 	if v := srv.SettingValue("context.history_limit"); v != "12" {
 		t.Fatalf("默认历史条数应为 12，实际 %q", v)
 	}
-	// 没有名册也要能应答：真实一跳能回，才说明 /spv2 起来了。
-	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-standalone",
+	// 真实一跳能回，才说明 /spv2 起来了。
+	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-defaults",
 		"conversation_list", payloads.ConversationListPayload{})
 	if err != nil {
-		t.Fatalf("独立模式下应答失败: %v", err)
+		t.Fatalf("应答失败: %v", err)
 	}
 	var res payloads.ConversationListResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {

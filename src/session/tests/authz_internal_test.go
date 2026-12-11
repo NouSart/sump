@@ -41,7 +41,7 @@ func expectDeniedRP(t *testing.T, rp callResult, label string) {
 // TestInternalSurfaceRosterGate 名册闸门：已知服务放行，陌生服务拒绝且整理池零副作用。
 func TestInternalSurfaceRosterGate(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startSession(t, sc.URL(), 12, func(c *stackConfig) { c.Registered = true })
+	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 	waitRosterNonEmpty(t, srv)
 

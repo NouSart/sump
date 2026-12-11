@@ -20,16 +20,14 @@ import (
 
 // Config 是 session 服务的启动配置。
 type Config struct {
-	Name              string            // 服务名（注册用，默认 session）
-	Listen            string            // 监听地址 host:port
-	Center            string            // 设置中心 WS 地址（Standalone=false 时生效）
-	Standalone        bool              // 独立模式：只启动 /spv2，不连设置中心、不注册名册
-	Peers             map[string]string // 静态内部对端（服务名 → ws://.../spv2）
-	Store             *store.Store      // 会话库（私有：messages / tasks / conversations / work）
-	HistoryLimit      int               // context 返回的最近记录条数（默认 12）
-	DBPath            string            // 会话库路径（只读项展示用：换它要重启）
-	HeartbeatInterval time.Duration     // 心跳间隔（默认 15s）
-	Logger            *log.Logger       // 日志（New 的 logger 为空时用它；再空则 log.Default）
+	Name              string        // 服务名（注册用，默认 session）
+	Listen            string        // 监听地址 host:port
+	Center            string        // 设置中心 WS 地址（同伴一律取自名册）
+	Store             *store.Store  // 会话库（私有：messages / tasks / conversations / work）
+	HistoryLimit      int           // context 返回的最近记录条数（默认 12）
+	DBPath            string        // 会话库路径（只读项展示用：换它要重启）
+	HeartbeatInterval time.Duration // 心跳间隔（默认 15s）
+	Logger            *log.Logger   // 日志（New 的 logger 为空时用它；再空则 log.Default）
 	// OwnerClient 是执行服务的可注入口（可选，默认 nil）。
 	// nil 时 pause / resume 回 unavailable、call_status 不判 orphaned、cancel 走本地语义；
 	// 生产实现由 main.go 的 session 角色在 Start 前用 SetOwnerClient 注入
@@ -80,9 +78,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Title:             "会话",
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
-		Standalone:        cfg.Standalone,
-		Peers:             cfg.Peers,
-		SettingFilter:     sessionSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "会话服务：对话记录、任务、work 账本与上下文原材料（会话私有数据；不组装记忆）",
 		Logger:            logger,
@@ -105,11 +100,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
 	return s
-}
-
-// sessionSetting 是本域负责的设置键：历史条数可调；库路径只读。
-func sessionSetting(key string) bool {
-	return key == "context.history_limit" || key == "db"
 }
 
 // parseNonNeg 解析非负整数（设置项校验）。

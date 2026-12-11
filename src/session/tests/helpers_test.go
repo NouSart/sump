@@ -271,8 +271,6 @@ func (c *stubCaller) contextFor(t *testing.T, targetURL, work string, trigger pr
 
 type stackConfig struct {
 	Store *store.Store
-	// Registered 为 true 时真的连设置中心并注册（名册闸门测试需要非空名册）。
-	Registered bool
 }
 
 // testStack 是测试里的会话服务栈。
@@ -287,9 +285,6 @@ func (s *testStack) Roster() []protocol.ServiceCard {
 }
 func (s *testStack) SettingValue(key string) string {
 	return s.Server.SettingValue(key)
-}
-func (s *testStack) addPeer(name, addr string) {
-	s.Server.SetPeer(name, addr)
 }
 
 // metricsOf 读 session 的 SPv2 metrics。
@@ -317,8 +312,7 @@ func metricsOf(t *testing.T, srv *testStack) []spv2.Metric {
 	return out.Metrics
 }
 
-// startSession 起一个独立模式的会话服务（不连设置中心）。
-// 测试通过 WS 直连；名册注册由 stubCenter 管理。
+// startSession 起一个接入设置中心替身的会话服务：注册后按名册互相发现。
 func startSession(t *testing.T, centerURL string, historyLimit int, opts ...func(*stackConfig)) *testStack {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
@@ -332,7 +326,7 @@ func startSession(t *testing.T, centerURL string, historyLimit int, opts ...func
 	}
 	logger := log.New(io.Discard, "", 0)
 	sess := session.New(session.Config{
-		Name: "session", Listen: "127.0.0.1:0", Standalone: !cfg.Registered, Center: centerURL,
+		Name: "session", Listen: "127.0.0.1:0", Center: centerURL,
 		Store: st, HistoryLimit: historyLimit, DBPath: "test-session.db",
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

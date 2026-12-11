@@ -11,7 +11,7 @@ import (
 // sweepInterval 是 spec §6.9 的默认 30s；抽成变量便于测试注入。
 var sweepInterval = 30 * time.Second
 
-// Start 启动 SPv2 服务端（Standalone=true 时不连设置中心），再起 work sweep 与 call 对账
+// Start 启动 SPv2 服务端并接入设置中心，再起 work sweep 与 call 对账
 // 两个后台循环。后台循环监听启动 ctx（进程生命周期）；ctx 结束即退出，不泄漏 goroutine。
 func (s *Server) Start(ctx context.Context) error {
 	if err := s.Service.Start(ctx); err != nil {

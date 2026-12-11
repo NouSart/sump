@@ -85,12 +85,12 @@ func (f *wireFakeOwner) lastControl() (id, op string, calls int) {
 	return f.controlID, f.controlOp, f.controlCalls
 }
 
-// startWireOwner 起一个真实 SPv2 服务端的假 owner；h 为 nil 时两个 method 都不注册
-// （用来覆盖 unknown method 的 not_found）。
-func startWireOwner(t *testing.T, name string, h service.OwnerControl) string {
+// startWireOwner 起一个真实 SPv2 服务端的假 owner（注册到同一个设置中心替身）；
+// h 为 nil 时两个 method 都不注册（用来覆盖 unknown method 的 not_found）。
+func startWireOwner(t *testing.T, centerURL, name string, h service.OwnerControl) string {
 	t.Helper()
 	peer := service.New(service.Config{
-		Name: name, Listen: "127.0.0.1:0", Standalone: true, SecretFile: "-",
+		Name: name, Listen: "127.0.0.1:0", Center: centerURL, SecretFile: "-",
 		Logger: log.New(io.Discard, "", 0),
 	})
 	if h != nil {
@@ -105,9 +105,9 @@ func startWireOwner(t *testing.T, name string, h service.OwnerControl) string {
 	return peer.WsURL()
 }
 
-// newWireOwnerSession 建一个未 Start 的 session 实例：出站一跳只靠静态 Peers 解析，
-// 不需要本服务监听；同时走 main.go 的注入路径（New → SetOwnerClient）。
-func newWireOwnerSession(t *testing.T, ownerName, ownerURL string) (*Server, *store.Store) {
+// newWireOwnerSession 建一个接入设置中心替身的 session 实例：owner 按名册解析成地址
+// （骨架已经没有静态对端），同时走 main.go 的注入路径（New → SetOwnerClient）。
+func newWireOwnerSession(t *testing.T, centerURL, ownerName string) (*Server, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
@@ -115,10 +115,17 @@ func newWireOwnerSession(t *testing.T, ownerName, ownerURL string) (*Server, *st
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	s := New(Config{
-		Store: st, Peers: map[string]string{ownerName: ownerURL},
+		Listen: "127.0.0.1:0", Center: centerURL, Store: st, DBPath: "test-session.db",
 		Logger: log.New(io.Discard, "", 0),
 	}, log.New(io.Discard, "", 0))
 	s.SetOwnerClient(NewSPv2OwnerClient(s.Service))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatalf("启动会话服务: %v", err)
+	}
+	t.Cleanup(s.Shutdown)
+	waitRosterName(t, s, ownerName)
 	return s, st
 }
 
@@ -133,8 +140,9 @@ func TestSPv2OwnerClientStatus(t *testing.T) {
 		},
 		complete: true,
 	}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	states, complete, err := s.owner().Status(context.Background(), "fakeowner", []string{"h1", "h2", "h3"})
 	if err != nil {
@@ -154,8 +162,9 @@ func TestSPv2OwnerClientStatus(t *testing.T) {
 // TestSPv2OwnerClientStatusUnknownMethod：没实现 owner_status 的 owner 回 not_found，
 // 客户端必须报错（带方法名），不能退化成「空 states + 成功」。
 func TestSPv2OwnerClientStatusUnknownMethod(t *testing.T) {
-	url := startWireOwner(t, "plainowner", nil)
-	s, _ := newWireOwnerSession(t, "plainowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "plainowner", nil)
+	s, _ := newWireOwnerSession(t, sc.URL(), "plainowner")
 
 	states, complete, err := s.owner().Status(context.Background(), "plainowner", []string{"h1"})
 	if err == nil {
@@ -172,8 +181,9 @@ func TestSPv2OwnerClientStatusUnknownMethod(t *testing.T) {
 // TestSPv2OwnerClientControlEmptyExec：空 exec = 已确认但未带状态维，原样带回（判定在调用点）。
 func TestSPv2OwnerClientControlEmptyExec(t *testing.T) {
 	fake := &wireFakeOwner{}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	exec, err := s.owner().Pause(context.Background(), "fakeowner", "remote-1")
 	if err != nil {
@@ -190,8 +200,9 @@ func TestSPv2OwnerClientControlEmptyExec(t *testing.T) {
 // TestSPv2OwnerClientControlContradiction：owner 答还在跑时客户端不加工，调用点按未确认处理。
 func TestSPv2OwnerClientControlContradiction(t *testing.T) {
 	fake := &wireFakeOwner{execByOp: map[string]string{protocol.OwnerOpCancel: protocol.OwnerExecRunning}}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	exec, err := s.owner().Cancel(context.Background(), "fakeowner", "remote-1")
 	if err != nil {
@@ -206,8 +217,9 @@ func TestSPv2OwnerClientControlContradiction(t *testing.T) {
 func TestSPv2OwnerClientControlNotFound(t *testing.T) {
 	fake := &wireFakeOwner{controlErr: spv2.ErrCode(spv2.CodeNotFound,
 		"没有这个受理句柄: remote-9", false, nil)}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	_, err := s.owner().Cancel(context.Background(), "fakeowner", "remote-9")
 	if !spv2.IsCode(err, spv2.CodeNotFound) {
@@ -222,8 +234,9 @@ func TestSPv2OwnerClientControlNotFound(t *testing.T) {
 func TestSPv2OwnerClientControlNotSupported(t *testing.T) {
 	fake := &wireFakeOwner{controlErr: spv2.ErrCode(spv2.CodeNotSupported,
 		"shell 没有终止执行中命令的路径", false, nil)}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	_, err := s.owner().Cancel(context.Background(), "fakeowner", "remote-1")
 	if !spv2.IsCode(err, spv2.CodeNotSupported) {
@@ -237,8 +250,9 @@ func TestSPv2OwnerClientControlNotSupported(t *testing.T) {
 // TestSPv2OwnerClientTimeout：ctx 超时必须返回错误（errors.Is 可判定），不得吞成 nil 成功。
 func TestSPv2OwnerClientTimeout(t *testing.T) {
 	fake := &wireFakeOwner{controlWait: true, statusWait: true}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, _ := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, _ := newWireOwnerSession(t, sc.URL(), "fakeowner")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
@@ -287,8 +301,9 @@ func TestSPv2OwnerClientThroughStateMachine(t *testing.T) {
 		protocol.OwnerOpPause:  protocol.OwnerExecPaused,
 		protocol.OwnerOpCancel: protocol.OwnerExecRunning,
 	}}
-	url := startWireOwner(t, "fakeowner", fake)
-	s, st := newWireOwnerSession(t, "fakeowner", url)
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "fakeowner", fake)
+	s, st := newWireOwnerSession(t, sc.URL(), "fakeowner")
 	seedCallsWork(t, st, "w1", "alice", "reasoner")
 
 	// cancel：owner 答「还在跑」→ 未确认，不能写 cancelled。

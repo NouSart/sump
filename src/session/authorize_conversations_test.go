@@ -509,7 +509,7 @@ func TestConvAuthzInternalPrimitives(t *testing.T) {
 			t.Fatalf("%s 匿名应 permission_denied: %v", op, err)
 		}
 		if err := s.authorizeInternal(op, spv2.ServiceRef("experience")); err != nil {
-			t.Fatalf("%s 独立模式（无名册）服务身份应放行: %v", op, err)
+			t.Fatalf("%s 无名册（裸 Server）服务身份应放行: %v", op, err)
 		}
 		if err := s.authorizeInternal(op, spv2.AgentRef("reasoner")); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 			t.Fatalf("%s 非服务身份应拒绝: %v", op, err)

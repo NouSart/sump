@@ -296,7 +296,7 @@ func (s *Server) authorizeMessageAckNack(ctx context.Context, msgID, op string, 
 
 // authorizeInternal 判定调用方可否使用内部数据面（staged_* / work_sweep）。
 // 匿名拒绝；owner/runtime 放行；其余必须是名册里的已知服务。
-// 名册为空（独立模式 / 未接设置中心，或单测裸 Server）时没有名册可核对，
+// 名册为空（未接设置中心，或单测裸 Server）时没有名册可核对，
 // 只要求非匿名的服务身份——生产部署必须接设置中心，名册闸门随之生效。
 func (s *Server) authorizeInternal(op string, from spv2.Ref) error {
 	if strings.TrimSpace(from.ID) == "" {
