@@ -32,13 +32,25 @@ func main() {
 	}
 	defer st.Close()
 
-	// 入口名对齐：门户注册的服务名是 frontend，旧版门户把会话 entry 写死成 web。
-	// 存量行在这里一次性订正（幂等：没有匹配行就什么都不做），否则门户按入口隔离
-	// 读不到自己建的历史会话。
-	if n, err := st.MigrateLegacyPortalEntry(); err != nil {
-		logger.Fatalf("订正遗留会话入口失败: %v", err)
-	} else if n > 0 {
-		logger.Printf("会话入口订正：%d 条遗留会话的 entry 由 %q 改为 %q", n, store.LegacyPortalEntry, store.PortalEntry)
+	// 门户命名空间统一：门户注册的服务名是 frontend，会话号前缀必须等于调用方服务名。
+	// 旧版门户默认会话号写死成 web:private:owner、entry 也写死成 web；存量数据在这里
+	// 一次性迁移（同一事务、幂等：没有匹配行就什么都不做），否则已有会话读得到、
+	// 但全新安装的门户开不出自己的默认会话。
+	mig, err := st.MigrateLegacyPortal()
+	if err != nil {
+		logger.Fatalf("门户会话迁移失败: %v", err)
+	}
+	switch {
+	case mig.Conflict:
+		logger.Printf("默认会话迁移：新旧两个默认会话（%q 与 %q）同时存在，保留两条、不改名，只把旧的 entry 订正为 %q",
+			store.LegacyPortalConversationID, store.PortalConversationID, store.PortalEntry)
+	case mig.Renamed:
+		logger.Printf("默认会话改名：%q → %q（conversations %d 行、messages %d 行、tasks %d 行、memory_staging %d 行、seq_counters %d 行，共 %d 行）",
+			store.LegacyPortalConversationID, store.PortalConversationID,
+			mig.Rows.Conversations, mig.Rows.Messages, mig.Rows.Tasks, mig.Rows.MemoryStaging, mig.Rows.SeqCounters, mig.Rows.Total())
+	}
+	if mig.EntryFixed > 0 {
+		logger.Printf("会话入口订正：%d 条遗留会话的 entry 由 %q 改为 %q", mig.EntryFixed, store.LegacyPortalEntry, store.PortalEntry)
 	}
 
 	s := session.New(session.Config{

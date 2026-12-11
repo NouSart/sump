@@ -1,10 +1,12 @@
 package tests
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
 	sessionpayloads "github.com/NouSart/sump/session/payloads"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -72,5 +74,38 @@ func TestConversationActions(t *testing.T) {
 	rp = caller.call(t, srv.WsURL(), "conversation_rename", sessionpayloads.ConversationRenamePayload{ID: "nope", Title: "x"})
 	if rp.OK {
 		t.Fatal("给不存在的会话改名应失败")
+	}
+}
+
+// TestPortalDefaultConversationOnFreshStore：门户命名空间统一之后，全新的空库上
+// 门户（from=frontend）打开自己的默认会话必须成功——默认会话号前缀写错成 web 时，
+// 这一步会被入口隔离拒绝，导致全新安装的门户连自己的默认会话都开不出来。
+// 同时钉住旧命名空间不再被门户冒用（拒绝且零写入）。
+func TestPortalDefaultConversationOnFreshStore(t *testing.T) {
+	sc := startStubCenter(t)
+	srv := startSession(t, sc.URL(), 12) // 新库：store.Open(t.TempDir()/memory.db)
+	caller := startStubCaller(t, sc.URL())
+
+	rp := caller.callAsRef(t, srv.WsURL(), "trace-portal-open", spv2.ServiceRef("frontend"), "conversation_open",
+		protocol.ConversationOpenPayload{ID: "frontend:private:owner", Title: "门户默认会话"})
+	if !rp.OK {
+		t.Fatalf("全新空库上以 frontend 身份开门户默认会话失败: %s", rp.Error)
+	}
+	var opened sessionpayloads.ConversationResult
+	if err := protocol.DecodeRaw(rp.Data, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened.Conversation.ID != "frontend:private:owner" || opened.Conversation.Entry != "frontend" {
+		t.Fatalf("门户默认会话不符: %+v", opened.Conversation)
+	}
+
+	// 旧默认会话号属于 web 命名空间，不是门户的：拒绝，而且不建行。
+	rp = caller.callAsRef(t, srv.WsURL(), "trace-portal-legacy", spv2.ServiceRef("frontend"), "conversation_open",
+		protocol.ConversationOpenPayload{ID: "web:private:owner"})
+	if rp.OK {
+		t.Fatal("frontend 不该能打开 web: 前缀的会话")
+	}
+	if _, err := srv.st.ConversationByID("web:private:owner"); !errors.Is(err, store.ErrConversationNotFound) {
+		t.Fatalf("被拒的 conversation_open 不该建会话行（读到 %v）", err)
 	}
 }

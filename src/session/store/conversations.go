@@ -31,28 +31,124 @@ const (
 // 与「读库失败」：migrate 保证存量消息 / 任务必有会话行，缺行即无数据）。
 var ErrConversationNotFound = errors.New("会话不存在")
 
-// 门户入口名对齐（一次性订正存量数据）：门户注册到名册的服务名是 frontend，
-// 但旧版门户把会话的 entry 写死成 "web"。读接口按「会话 entry == 调用方帧头 from.id」
-// 做入口隔离，不订正的话这些历史会话在门户里读不到。表结构不变，只改这一列的值。
+// 门户命名空间统一（一次性迁移存量数据）：门户注册到名册的服务名是 frontend，会话号前缀
+// 必须等于调用方的服务名（session 按前缀授权新会话）。旧版门户把入口写死成 "web"、默认会话号
+// 也写死成 "web:private:owner"，于是已有会话订正 entry 后能读，却开不出新的默认会话。
+// 这里一次事务里做两件事：把旧默认会话号改名成新的，并把遗留 entry="web" 订正为 "frontend"。
+// 表结构不变，只改值；幂等：没有匹配行时零写入。
 const (
 	// PortalEntry 是门户（frontend）的服务名，也是它建会话时写的 entry。
 	PortalEntry = "frontend"
 	// LegacyPortalEntry 是入口名对齐之前门户写死的旧值。
 	LegacyPortalEntry = "web"
+
+	// PortalConversationID 是门户的默认会话号（命名空间 = 服务名）。
+	PortalConversationID = PortalEntry + ":private:owner"
+	// LegacyPortalConversationID 是旧版门户写死的默认会话号。
+	LegacyPortalConversationID = LegacyPortalEntry + ":private:owner"
 )
 
-// MigrateLegacyPortalEntry 把遗留的 entry="web" 会话行订正为 "frontend"。
-// 幂等：没有匹配行时不做任何写入、返回 0；再次调用也不会重复处理。
-func (s *Store) MigrateLegacyPortalEntry() (int64, error) {
-	res, err := s.db.Exec(`UPDATE conversations SET entry=? WHERE entry=?`, PortalEntry, LegacyPortalEntry)
+// PortalMigration 是一次门户命名空间迁移的结果（给启动日志与测试用）。
+type PortalMigration struct {
+	// Renamed 为 true 表示默认会话号已由旧值改成新值（Rows 记录各表改了多少行）。
+	Renamed bool
+	// Conflict 为 true 表示新旧两个默认会话号同时存在：不改名（保留两条），只订正 entry。
+	Conflict bool
+	// Rows 是改名在各表里影响的行数。
+	Rows PortalMigrationRows
+	// EntryFixed 是 entry 由 "web" 订正为 "frontend" 的会话数。
+	EntryFixed int64
+}
+
+// PortalMigrationRows 是会话号改名逐表影响的行数。
+type PortalMigrationRows struct {
+	Conversations int64 // conversations.id
+	Messages      int64 // messages.conversation_id
+	Tasks         int64 // tasks.conversation_id
+	MemoryStaging int64 // memory_staging.conversation_id
+	SeqCounters   int64 // seq_counters.conversation_id
+}
+
+// Total 返回改名总共影响的行数。
+func (r PortalMigrationRows) Total() int64 {
+	return r.Conversations + r.Messages + r.Tasks + r.MemoryStaging + r.SeqCounters
+}
+
+// MigrateLegacyPortal 把旧门户的默认会话号改成新值，并订正遗留的 entry="web"。
+//
+// 规则：
+//   - 旧默认会话号存在、新默认会话号不存在：在**同一个事务**里把 conversations.id 以及
+//     messages / tasks / memory_staging / seq_counters 的 conversation_id 逐表改名；
+//   - 新旧两个默认会话号同时存在：不覆盖、不改名，保留两条，只把旧的 entry 订正为 frontend
+//     （调用方据此写日志说明存在新旧两个默认会话）；
+//   - 其余 web: 前缀的会话：不改名，只沿用 entry 订正。
+//
+// 幂等：没有匹配行时不做任何写入；再次调用不会重复处理。
+func (s *Store) MigrateLegacyPortal() (PortalMigration, error) {
+	var out PortalMigration
+	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("订正遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
+		return out, fmt.Errorf("开始门户会话迁移事务: %w", err)
 	}
-	n, err := res.RowsAffected()
+	defer func() { _ = tx.Rollback() }()
+
+	var hasOld, hasNew int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM conversations WHERE id=?`, LegacyPortalConversationID).Scan(&hasOld); err != nil {
+		return out, fmt.Errorf("查旧默认会话 %q: %w", LegacyPortalConversationID, err)
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM conversations WHERE id=?`, PortalConversationID).Scan(&hasNew); err != nil {
+		return out, fmt.Errorf("查新默认会话 %q: %w", PortalConversationID, err)
+	}
+	if hasOld > 0 && hasNew > 0 {
+		out.Conflict = true
+	} else if err := renamePortalConversation(tx, &out.Rows); err != nil {
+		return out, err
+	} else {
+		out.Renamed = out.Rows.Total() > 0
+	}
+
+	res, err := tx.Exec(`UPDATE conversations SET entry=? WHERE entry=?`, PortalEntry, LegacyPortalEntry)
 	if err != nil {
-		return 0, fmt.Errorf("统计遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
+		return out, fmt.Errorf("订正遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
 	}
-	return n, nil
+	if out.EntryFixed, err = res.RowsAffected(); err != nil {
+		return out, fmt.Errorf("统计遗留会话入口 %q → %q: %w", LegacyPortalEntry, PortalEntry, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return out, fmt.Errorf("提交门户会话迁移: %w", err)
+	}
+	return out, nil
+}
+
+// renamePortalConversation 在事务里把旧默认会话号逐表改成新值。
+// 表清单来自建表语句（store.go / schema_v2.go）：以会话号为键或外键的都要跟上，
+// 否则消息、任务会留在旧会话号下面，改名后的会话看起来是空的。
+func renamePortalConversation(tx *sql.Tx, rows *PortalMigrationRows) error {
+	for _, step := range []struct {
+		table  string
+		column string
+		n      *int64
+	}{
+		{"conversations", "id", &rows.Conversations},
+		{"messages", "conversation_id", &rows.Messages},
+		{"tasks", "conversation_id", &rows.Tasks},
+		{"memory_staging", "conversation_id", &rows.MemoryStaging},
+		{"seq_counters", "conversation_id", &rows.SeqCounters},
+	} {
+		res, err := tx.Exec(
+			"UPDATE "+step.table+" SET "+step.column+"=? WHERE "+step.column+"=?",
+			PortalConversationID, LegacyPortalConversationID,
+		)
+		if err != nil {
+			return fmt.Errorf("默认会话改名 %s.%s: %w", step.table, step.column, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("统计默认会话改名 %s.%s: %w", step.table, step.column, err)
+		}
+		*step.n = n
+	}
+	return nil
 }
 
 // EnsureConversation 保证会话存在（幂等），并记下它的入口。
