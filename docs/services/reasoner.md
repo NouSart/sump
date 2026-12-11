@@ -27,7 +27,7 @@
 | `user_hold` | `{conversation_id, hold?, paused_items?, notes?}` | `{status, level}` | 入站：入口服务的停手 / 继续控制面（不是模型工具） |
 | `think` | `{prompt, system?, model?, max_tokens?}` | `{text}` | 一次补全：不带工具、不开任务；所有非任务型模型调用的统一出口 |
 | `retry` | `{conversation_id}` | `{retried, conversation_id}` | 门户专用：对上一轮失败、任务还开着的会话再跑一轮 |
-| `echo` / `debug_jump` | 任意 | 原样 / 目标响应 | 调试与测试（不暴露给模型） |
+| `echo` / `debug_call` | 任意 | 原样 / 目标响应 | 调试与测试（不暴露给模型） |
 
 ## 设置项
 
