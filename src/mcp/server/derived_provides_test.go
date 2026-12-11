@@ -80,6 +80,14 @@ func TestImportMethodsCarryReviewedSchemas(t *testing.T) {
 	if plain.LongRunning || plain.Description == "" || !reflect.DeepEqual(plain.Input, plainInput) {
 		t.Fatalf("同步 import 的 Input 应原样取审查过的 input_schema（只补 description 散文），且 Method.Description 非空: %+v", plain)
 	}
+	// 示例 import 的 method input 必须是**带 type 的对象 Schema**，不是迁移前 provides 里
+	// 「描述 + JSON Schema: …」那段文本：模型拿到的工具参数要能直接用。
+	if plain.Input["type"] != "object" {
+		t.Fatalf("import method 的 input 应是 type:object 的 Schema，实际 %#v", plain.Input)
+	}
+	if desc, _ := plain.Input["description"].(string); strings.HasPrefix(desc, "JSON Schema:") || strings.Contains(desc, "JSON Schema:") {
+		t.Fatalf("import 的 input description 不该再复述 JSON Schema 文本: %q", desc)
+	}
 	if !reflect.DeepEqual(withoutDescription(plain.Output), rawSchema(t, lookupOutput)) ||
 		plain.Output["description"] != importOutputFinal {
 		t.Fatalf("同步 import 的 Output 应取审查过的 output_schema 并带上结果形状散文: %+v", plain.Output)
