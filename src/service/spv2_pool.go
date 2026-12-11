@@ -35,7 +35,8 @@ const (
 	defaultPoolMaxTotal           = 64
 	defaultPoolAcquireTimeout     = 2 * time.Second
 	defaultPoolDialAttempts       = 2
-	// defaultRosterWaitTimeout 是名册未命中时的有界等待上限（R-027 名册窗口）。
+	// defaultRosterWaitTimeout 是「名册刚变化」窗口的长度（R-027）：只有在这个窗口内
+	// 未命中才做有界等待，窗口外立即报错（见 resolveWithinWindow）。
 	defaultRosterWaitTimeout = 1500 * time.Millisecond
 )
 

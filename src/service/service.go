@@ -57,9 +57,10 @@ type Config struct {
 	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
 	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
 	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
-	// RosterWaitTimeout 是名册未命中时的有界等待上限（默认 1.5s，受调用 ctx 约束）：
-	// 「注册回执先于 roster 广播」的窗口里，别的服务还没收到广播，立刻失败会让整条链停住。
-	// Resolve 本身不等待，语义不变。
+	// RosterWaitTimeout 是「名册刚变化」窗口的长度（默认 1.5s，受调用 ctx 约束）：
+	// 「注册回执先于 roster 广播」的瞬间，别的服务还没收到广播，立刻失败会让整条链停住；
+	// 但名册长期没变时同一个名字就是真的不存在，等待只会白拖调用方。所以只有距最近一次
+	// 名册加载/变化不足这个时长时才做有界等待（见 resolveWithinWindow）。Resolve 不等待。
 	RosterWaitTimeout time.Duration
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
@@ -99,7 +100,12 @@ type Service struct {
 	roster map[string]protocol.ServiceCard
 	// rosterWake 在每次名册替换时关闭并换新：等名册的调用方据此立刻重试 Resolve，
 	// 而不是轮询（见 resolveWithinWindow）。
-	rosterWake   chan struct{}
+	rosterWake chan struct{}
+	// rosterLoadedAt 是最近一次名册加载/变化的时间（New 时置为启动时刻）：名册未命中的
+	// 有界等待只在这个时间点之后的 RosterWaitTimeout 内生效（见 resolveWithinWindow）。
+	rosterLoadedAt time.Time
+	// rosterPullAt 是上次异步拉名册的时间（全局限速，见 requestRosterRefresh）。
+	rosterPullAt time.Time
 	peerOverride map[string]string // SetPeer 注入的地址（优先于 Config.Peers）
 	selfURL      string
 	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
@@ -157,6 +163,7 @@ func New(cfg Config) *Service {
 		appliedSecrets: map[string]bool{},
 		roster:         map[string]protocol.ServiceCard{},
 		rosterWake:     make(chan struct{}),
+		rosterLoadedAt: time.Now(), // 刚启动视为「名册刚载入」：第一个未命中调用仍可等一个窗口
 	}
 	s.pool = newConnPool(po, s.dialPeer, s.spv2Metrics)
 	return s
@@ -393,15 +400,49 @@ func (s *Service) Shutdown() {
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------
 
 func (s *Service) setRoster(r protocol.RosterPayload) {
+	s.replaceRoster(r, true)
+}
+
+// applyRosterPull 应用主动拉取到的名册（requestRosterRefresh 的回执）：与广播一样替换名册、
+// 叫醒等名册的调用方，但只在内容确实变化时推进「名册刚变化」的窗口（见 replaceRoster）。
+func (s *Service) applyRosterPull(r protocol.RosterPayload) {
+	s.replaceRoster(r, false)
+}
+
+// replaceRoster 安装新名册。名册总是整份替换（名片里的 methods 也会更新）；只有当
+// 「名字 → 地址」真的变了才叫醒等名册的调用方、清池内连接、推进窗口。重复收到同一份
+// 快照是常态（最终一致），按名字集合判断「变化」是为了不被主动拉取反复重开窗口——
+// 否则「窗口外立即报错」会重新变回「每个调用都等满上限」。
+// bump=true 用于启动/重连的注册回执与 roster 广播：它们都算「名册刚加载或刚变化」，
+// 即使内容没变也推进窗口；主动拉取传 false，只有名册真的变了才推进。
+func (s *Service) replaceRoster(r protocol.RosterPayload, bump bool) {
 	addrs := make(map[string]bool, len(r.Services))
-	s.mu.Lock()
-	s.roster = make(map[string]protocol.ServiceCard, len(r.Services))
+	cards := make(map[string]protocol.ServiceCard, len(r.Services))
 	for _, c := range r.Services {
-		s.roster[c.Name] = c
+		cards[c.Name] = c
 		if c.Addr != "" {
 			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
 			addrs[spv2Addr(c.Addr)] = true
 		}
+	}
+	now := time.Now()
+	s.mu.Lock()
+	changed := len(s.roster) != len(cards)
+	if !changed {
+		for name, card := range s.roster {
+			if next, ok := cards[name]; !ok || next.Addr != card.Addr {
+				changed = true
+				break
+			}
+		}
+	}
+	s.roster = cards
+	if changed || bump {
+		s.rosterLoadedAt = now
+	}
+	if !changed {
+		s.mu.Unlock()
+		return
 	}
 	wake := s.rosterWake
 	s.rosterWake = make(chan struct{})
@@ -417,7 +458,8 @@ func (s *Service) setRoster(r protocol.RosterPayload) {
 // ---------- 出站：跳转调用 ----------
 
 // Call 访问目标服务：发一跳并等响应。to 支持 "self" 与服务名（查名册）。
-// 连接按目标地址从池里借（复用，hello 只做一次）；名册未命中时有界等待（R-027）。
+// 连接按目标地址从池里借（复用，hello 只做一次）；名册未命中时只在「名册刚变化」的
+// 时间窗内做有界等待（R-027），窗口外立即报错并异步拉一次名册（见 resolveWithinWindow）。
 // 结果归属由帧头 from 逐跳自定（骨架在 spv2_bridge 里填本服务名），不是调用方的参数。
 // 送达后的失败不重试——可能已被处理，重试需要幂等键（待定）。
 func (s *Service) Call(ctx context.Context, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
@@ -481,7 +523,6 @@ func (s *Service) SetPeer(name, addr string) {
 }
 
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
-// Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
 // 它自己**从不等待**：解析不到就立刻返回"未知目标服务"。有界等待在调用侧
 // （resolveWithinWindow），这样查询名册的地方不会被拖住。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
@@ -504,15 +545,21 @@ func (s *Service) Resolve(to string) (name, addr string, err error) {
 	return "", "", fmt.Errorf("未知目标服务: %s", to)
 }
 
-// resolveWithinWindow 与 Resolve 相同，但"未知目标服务"时做有界等待（R-027）：
-// 名册是每进程一份的最终一致快照，注册回执先于 roster 广播，窗口期内立刻失败会让
-// 整条链停住。等到名册出现该名字就继续；等到上限仍是同一个错误，语义不比现在更弱。
+// resolveWithinWindow 与 Resolve 相同，但"未知目标服务"时只在名册窗口内有界等待（R-027）：
+// 名册是每进程一份的最终一致快照，注册回执先于 roster 广播；窗口期（距最近一次名册
+// 加载/变化不足 RosterWaitTimeout）内立刻失败会让整条链停住，所以等到名册出现该名字
+// （名册一变即被叫醒）。窗口外名册长期没变：这个名字就是真的不存在，立即回同一个错误
+// （恢复连接池工作包之前的语义），并异步拉一次最新名册，让「对端刚注册、广播丢了」自愈。
 func (s *Service) resolveWithinWindow(ctx context.Context, to string) (name, addr string, err error) {
 	name, addr, err = s.Resolve(to)
 	if err == nil {
 		return name, addr, nil
 	}
-	deadline := time.Now().Add(s.cfg.RosterWaitTimeout)
+	deadline, inWindow := s.rosterWindowDeadline()
+	if !inWindow {
+		s.requestRosterRefresh()
+		return "", "", err
+	}
 	for {
 		s.mu.Lock()
 		wake := s.rosterWake
@@ -535,6 +582,19 @@ func (s *Service) resolveWithinWindow(ctx context.Context, to string) (name, add
 			return name, addr, nil
 		}
 	}
+}
+
+// rosterWindowDeadline 返回当前名册窗口的截止时间（最近一次名册加载/变化 + RosterWaitTimeout）；
+// 窗口已关闭或从未开启时 inWindow=false。
+func (s *Service) rosterWindowDeadline() (deadline time.Time, inWindow bool) {
+	s.mu.Lock()
+	loaded := s.rosterLoadedAt
+	s.mu.Unlock()
+	if loaded.IsZero() {
+		return time.Time{}, false
+	}
+	deadline = loaded.Add(s.cfg.RosterWaitTimeout)
+	return deadline, time.Now().Before(deadline)
 }
 
 // encodeInput 把任意载荷编码为 msgpack；已是 RawMessage 的原样透传。

@@ -1,7 +1,8 @@
 package service
 
 // R-027 名册窗口的验收用例：名册是每进程一份的最终一致快照，注册回执先于 roster 广播，
-// 窗口期内别的服务还看不到新服务。Call/CallWithRef 做有界等待，Resolve 保持非阻塞。
+// 窗口期内别的服务还看不到新服务。Call/CallWithRef 只在「名册刚加载/刚变化」的时间窗内
+// 做有界等待；窗口外立刻回同一个错误，并异步拉一次名册。Resolve 保持非阻塞。
 
 import (
 	"context"
@@ -41,8 +42,23 @@ func TestCallWaitsForRosterWindow(t *testing.T) {
 	}
 }
 
-// TestCallRosterWindowTimesOutWithSameError：始终不出现 → 在上限时间内回「未知目标服务」。
+// TestCallStartupCountsAsWindow：刚启动（名册刚载入，哪怕是空的）算窗口内 → 有界等待。
+func TestCallStartupCountsAsWindow(t *testing.T) {
+	caller := newPoolCaller(t, Config{RosterWaitTimeout: 250 * time.Millisecond})
+	start := time.Now()
+	_, err := caller.Call(context.Background(), "ghost", "echo", "hi", "w-ghost-startup")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "未知目标服务: ghost") {
+		t.Fatalf("错误 = %v, want 未知目标服务: ghost", err)
+	}
+	if elapsed < 200*time.Millisecond {
+		t.Fatalf("只等了 %v：刚启动应视为窗口内，要等满窗口", elapsed)
+	}
+}
+
+// TestCallRosterWindowTimesOutWithSameError：窗口内始终不出现 → 在上限时间内回「未知目标服务」。
 func TestCallRosterWindowTimesOutWithSameError(t *testing.T) {
+	// 刚创建 = 窗口内；目标在窗口内始终不出现。
 	caller := newPoolCaller(t, Config{RosterWaitTimeout: 250 * time.Millisecond})
 	start := time.Now()
 	_, err := caller.Call(context.Background(), "ghost", "echo", "hi", "w-ghost")
@@ -55,6 +71,43 @@ func TestCallRosterWindowTimesOutWithSameError(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("等了 %v：超过窗口上限", elapsed)
+	}
+}
+
+// TestCallUnknownOutsideWindowFailsImmediately：名册长时间没变、目标不存在 → 立即回同一个错误，
+// 不再为每次调用白等一个窗口（连接池工作包引入的回归）。
+func TestCallUnknownOutsideWindowFailsImmediately(t *testing.T) {
+	caller := newPoolCaller(t, Config{RosterWaitTimeout: 800 * time.Millisecond})
+	time.Sleep(900 * time.Millisecond) // 启动窗口过去，此后名册一直没变
+
+	start := time.Now()
+	_, err := caller.Call(context.Background(), "ghost", "echo", "hi", "w-ghost-outside")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "未知目标服务: ghost") {
+		t.Fatalf("错误 = %v, want 未知目标服务: ghost", err)
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("等了 %v：窗口外应立即返回「未知目标服务」，而不是等满 %v", elapsed, 800*time.Millisecond)
+	}
+}
+
+// TestCallWindowReopensAfterRosterBroadcast：名册一变（广播到达）窗口重新打开 → 新的未命中又有界等待。
+func TestCallWindowReopensAfterRosterBroadcast(t *testing.T) {
+	peerURL, _ := startPoolPeer(t, "peer-reopen", nil)
+	caller := newPoolCaller(t, Config{RosterWaitTimeout: 400 * time.Millisecond})
+	time.Sleep(500 * time.Millisecond) // 启动窗口过去
+
+	// 相当于收到一次 roster 广播：名册变了，窗口从此刻重新起算。
+	callerRoster(caller, "peer-reopen", peerURL)
+
+	start := time.Now()
+	_, err := caller.Call(context.Background(), "ghost", "echo", "hi", "w-ghost-reopen")
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "未知目标服务: ghost") {
+		t.Fatalf("错误 = %v, want 未知目标服务: ghost", err)
+	}
+	if elapsed < 300*time.Millisecond {
+		t.Fatalf("只等了 %v：名册刚变化后应重新进入窗口（上限 %v）", elapsed, 400*time.Millisecond)
 	}
 }
 
