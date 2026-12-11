@@ -3,6 +3,7 @@ go 1.26.0
 use (
 	./src/approval
 	./src/batch
+	./src/experience
 	./src/files
 	./src/images
 	./src/mcp
@@ -12,6 +13,7 @@ use (
 	./src/qq
 	./src/reasoner
 	./src/service
+	./src/session
 	./src/settings-center
 	./src/shell
 	./src/timer

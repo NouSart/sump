@@ -7,7 +7,6 @@ require (
 	github.com/NouSart/sump/service v0.0.0
 	github.com/NouSart/sump/spv2 v0.0.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
-	modernc.org/sqlite v1.59.0
 )
 
 require (
@@ -23,6 +22,7 @@ require (
 	modernc.org/libc v1.75.7 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
+	modernc.org/sqlite v1.59.0 // indirect
 )
 
 replace github.com/NouSart/sump/protocol => ../protocol

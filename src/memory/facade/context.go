@@ -5,19 +5,17 @@ package facade
 // R-026-D1=(a)：session 的快照只存基座（messages / task / work），experience 每次现注入。
 // 处理顺序固定：
 //  1. 解码 ContextRequest（形状错误在门面就拒绝）；
-//  2. 原样转发给 session.context_base（授权 / 触发状态 / 快照都在 session）；
+//  2. 原样转发到 session.context_base（授权 / 触发状态 / 快照都在 session）；
 //  3. completed 直通——不读快照、不调 experience（R-026-D2）；
-//  4. 其余：用基座最后一条 user 消息做召回查询，取 experience 四节，注入后返回。
+//  4. 其余：用基座最后一条 user 消息做召回查询，调 experience 四节，注入后返回。
 //
 // 快照语义因此是「基座冻结」：assembled 重取时 messages/task/work 逐字不变，
-// 【记忆】段可能随 experience 现算结果变化；调用方不得把它当成整份响应的冻结。
-
+// 【记忆】段可能因 experience 现算结果变化；调用方不得把它当成整份响应的冻结。
 import (
 	"context"
 	"strings"
 
 	"github.com/NouSart/sump/memory/facade/compose"
-	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 	"github.com/vmihailenco/msgpack/v5"
@@ -47,15 +45,16 @@ func (s *Server) nativeContext(ctx context.Context, call *spv2.Call) error {
 	if cid == "" {
 		cid = "default"
 	}
-	injectRaw, err := s.CallWithRef(ctx, from, "experience", "inject", mempayloads.InjectPayload{
+	injectPayload := InjectPayload{
 		Viewer: from.ID,
 		Origin: cid,
 		Query:  recallQuery(resp.Messages),
-	}, call.Frame.Work)
+	}
+	injectRaw, err := s.CallWithRef(ctx, from, "experience", "inject", injectPayload, call.Frame.Work)
 	if err != nil {
 		return replyForwardError(call, "experience", "inject", err)
 	}
-	var injected mempayloads.InjectResult
+	var injected InjectResult
 	if err := protocol.DecodeRaw(injectRaw, &injected); err != nil {
 		return call.ReplyError(spv2.CodeInternal, "inject 回执无法解码: "+err.Error(), true, nil)
 	}
