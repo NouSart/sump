@@ -3,7 +3,6 @@ module github.com/NouSart/sump/spv2
 go 1.26
 
 require (
-	github.com/NouSart/sump/protocol v0.0.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/vmihailenco/msgpack/v5 v5.4.1
@@ -22,5 +21,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-
-replace github.com/NouSart/sump/protocol => ../protocol

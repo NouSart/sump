@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
+
+	"github.com/NouSart/sump/spv2"
 )
 
 // Provide 描述服务对外提供的一个动作（“接受什么输入、有什么输出”）。
@@ -47,23 +49,25 @@ type Setting struct {
 
 // RegisterPayload 是 register 请求的 payload：服务名片。
 type RegisterPayload struct {
-	Name        string    `msgpack:"name"`
-	Addr        string    `msgpack:"addr"`
-	Title       string    `msgpack:"title,omitempty"` // 中文短名（面板导航用），如「审批」
-	Description string    `msgpack:"description,omitempty"`
-	Provides    []Provide `msgpack:"provides,omitempty"`
-	Settings    []Setting `msgpack:"settings,omitempty"`
-	HeartbeatMS int64     `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；0 = 未声明，中心用默认）
+	Name        string        `msgpack:"name"`
+	Addr        string        `msgpack:"addr"`
+	Title       string        `msgpack:"title,omitempty"` // 中文短名（面板导航用），如「审批」
+	Description string        `msgpack:"description,omitempty"`
+	Provides    []Provide     `msgpack:"provides,omitempty"`
+	Methods     []spv2.Method `msgpack:"methods,omitempty"` // 完整 method 声明（含 input/output JSON Schema）；只增不改
+	Settings    []Setting     `msgpack:"settings,omitempty"`
+	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；0 = 未声明，中心用默认）
 }
 
 // ServiceCard 是 roster 中一个服务的公开部分。
 type ServiceCard struct {
-	Name        string    `msgpack:"name"`
-	Addr        string    `msgpack:"addr"`
-	Title       string    `msgpack:"title,omitempty"` // 中文短名（面板导航用）
-	Description string    `msgpack:"description,omitempty"`
-	Provides    []Provide `msgpack:"provides,omitempty"`
-	HeartbeatMS int64     `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；离线判定用）
+	Name        string        `msgpack:"name"`
+	Addr        string        `msgpack:"addr"`
+	Title       string        `msgpack:"title,omitempty"` // 中文短名（面板导航用）
+	Description string        `msgpack:"description,omitempty"`
+	Provides    []Provide     `msgpack:"provides,omitempty"`     // 过渡期兼容字段；新消费方应优先读 Methods
+	Methods     []spv2.Method `msgpack:"methods,omitempty"`      // 完整 method 声明（含 input/output JSON Schema）
+	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；离线判定用）
 }
 
 // Card 返回名片去掉私有部分（settings）后的公开视图。
@@ -74,8 +78,92 @@ func (r RegisterPayload) Card() ServiceCard {
 		Title:       r.Title,
 		Description: r.Description,
 		Provides:    r.Provides,
+		Methods:     r.Methods,
 		HeartbeatMS: r.HeartbeatMS,
 	}
+}
+
+// 名册 methods 的体积上限：register 时校验，超限拒绝注册（不静默截断）。
+const (
+	// MaxMethodSchemaBytes 是单个 method 的 input + output Schema 按 MessagePack 编码后的上限。
+	MaxMethodSchemaBytes = 16 << 10
+	// MaxCardMethodsBytes 是整张名片全部 methods 按 MessagePack 编码后的上限。
+	MaxCardMethodsBytes = 256 << 10
+)
+
+// MethodSizeError 是一次 methods 体积校验失败的机器可读描述。
+// Scope=method 时 Actual 是该 method 的 input+output 字节数、Method 是它的名字；
+// Scope=card 时 Actual 是整张名片全部 methods 的字节数，Method 是其中最大的一个（便于定位）。
+type MethodSizeError struct {
+	Scope  string
+	Method string
+	Actual int
+	Limit  int
+}
+
+func (e *MethodSizeError) Error() string {
+	if e.Scope == "method" {
+		return fmt.Sprintf("method %q 的 input+output Schema 共 %d 字节，超过上限 %d 字节", e.Method, e.Actual, e.Limit)
+	}
+	return fmt.Sprintf("名片全部 methods 共 %d 字节，超过上限 %d 字节（最大的是 method %q）", e.Actual, e.Limit, e.Method)
+}
+
+// Details 返回注册拒绝回执里要带的细节（方法名、实际字节数、上限）。
+func (e *MethodSizeError) Details() map[string]any {
+	d := map[string]any{
+		"scope":        e.Scope,
+		"actual_bytes": e.Actual,
+		"limit_bytes":  e.Limit,
+	}
+	if e.Method != "" {
+		d["method"] = e.Method
+	}
+	return d
+}
+
+// ValidateMethodsSize 按名册注册上限校验 methods：单个 method 的 input+output
+// Schema ≤ 16 KiB，整张名片全部 methods ≤ 256 KiB（均为 MessagePack 编码后的字节数）。
+// 超限返回 *MethodSizeError，调用方把它翻成 invalid_argument 并带上 Details。
+func ValidateMethodsSize(methods []spv2.Method) error {
+	largest, largestBytes := "", 0
+	for _, m := range methods {
+		n, err := methodSchemaBytes(m)
+		if err != nil {
+			return err
+		}
+		if n > largestBytes {
+			largest, largestBytes = m.Name, n
+		}
+		if n > MaxMethodSchemaBytes {
+			return &MethodSizeError{Scope: "method", Method: m.Name, Actual: n, Limit: MaxMethodSchemaBytes}
+		}
+	}
+	total, err := EncodedMethodsBytes(methods)
+	if err != nil {
+		return err
+	}
+	if total > MaxCardMethodsBytes {
+		return &MethodSizeError{Scope: "card", Method: largest, Actual: total, Limit: MaxCardMethodsBytes}
+	}
+	return nil
+}
+
+// EncodedMethodsBytes 返回 methods 按 MessagePack 编码后的字节数（注册上限的度量口径）。
+func EncodedMethodsBytes(methods []spv2.Method) (int, error) {
+	raw, err := msgpack.Marshal(methods)
+	if err != nil {
+		return 0, fmt.Errorf("methods 无法按 MessagePack 编码: %w", err)
+	}
+	return len(raw), nil
+}
+
+// methodSchemaBytes 返回单个 method 的 input+output Schema 编码后的字节数。
+func methodSchemaBytes(m spv2.Method) (int, error) {
+	raw, err := msgpack.Marshal(map[string]any{"input": m.Input, "output": m.Output})
+	if err != nil {
+		return 0, fmt.Errorf("method %q 的 Schema 无法按 MessagePack 编码: %w", m.Name, err)
+	}
+	return len(raw), nil
 }
 
 // RosterPayload 是全局服务清单（register 响应与 roster 事件共用）。
