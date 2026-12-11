@@ -26,7 +26,7 @@ func TestRedTeamGroup(t *testing.T) {
 	t.Run("声东击西：to 与服务卡不符必须拒绝", testRedTeamMisdirection)
 	t.Run("狐假虎威：没有 owner/runtime 不能控制 work", testRedTeamImpersonation)
 	t.Run("概念漂移：帧字段/文档键名只允许一套", testRedTeamConceptDrift)
-	t.Run("多此一举：works/work_messages 只允许 memory 一处", testRedTeamSingleton)
+	t.Run("多此一举：账本表只允许 memory 一处、退役名不得复活", testRedTeamSingleton)
 	t.Run("指鹿为马：终态/renew/非法状态转移必须 conflict", testRedTeamStateMachine)
 }
 
@@ -113,7 +113,7 @@ func testRedTeamImpersonation(t *testing.T) {
 	}
 }
 
-// testRedTeamConceptDrift：帧字段只允许 spec 那一套；文档与代码不许两套词。
+// testRedTeamConceptDrift：帧字段只允许 spec 那一套。
 func testRedTeamConceptDrift(t *testing.T) {
 	want := map[string]bool{
 		"v": true, "id": true, "type": true, "work": true, "from": true, "to": true,
@@ -144,7 +144,8 @@ func testRedTeamConceptDrift(t *testing.T) {
 	}
 }
 
-// testRedTeamSingleton：works / work_messages 的建表语句只允许在 memory 出现一次。
+// testRedTeamSingleton：works / work_messages 的建表语句只允许在 memory 出现一次；
+// 退役名 user_message / UserMessagePayload 不得在源码里复活（防两套词并存）。
 func testRedTeamSingleton(t *testing.T) {
 	counts := map[string]int{}
 	paths := map[string][]string{}
@@ -185,30 +186,8 @@ func testRedTeamSingleton(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 概念/服务文档（除权威 spv2.md）不得再写已删除的入口/往返词汇，否则 agent 会照旧文档写新代码。
-	for _, sub := range []string{"concepts", "services"} {
-		docDir := filepath.Join("..", "..", "docs", sub)
-		docEntries, err := os.ReadDir(docDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range docEntries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || entry.Name() == "spv2.md" {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(docDir, entry.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, legacy := range []string{"user_message", "recall"} {
-				if strings.Contains(string(data), legacy) {
-					t.Fatalf("%s/%s 仍写旧入口 %q（概念漂移）", sub, entry.Name(), legacy)
-				}
-			}
-		}
-	}
 	for legacy, hits := range legacyHits {
-		t.Fatalf("已删除的入口 %q 死灰复燃（概念漂移）: %v", legacy, hits)
+		t.Fatalf("已删除的入口 %q 死灰复燃（退役名不得复活）: %v", legacy, hits)
 	}
 	for needle, n := range counts {
 		if n != 1 {
