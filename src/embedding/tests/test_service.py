@@ -15,7 +15,7 @@ from websockets.exceptions import InvalidStatus
 
 from sump_embedding import spv2
 from sump_embedding.backends import FakeBackend
-from sump_embedding.service import Config, Service
+from sump_embedding.service import Config, Service, provides_from_methods
 
 TIMEOUT = 15.0
 log = logging.getLogger("embedding-test")
@@ -203,6 +203,54 @@ def test_register_heartbeat_embed_bye() -> None:
             await svc.stop()
         # 关停：bye 已发出（中心据此立即摘除名册）
         assert "bye" in center.heartbeats
+        await center.stop()
+
+    asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
+
+
+def test_provides_derived_from_methods() -> None:
+    """provides 不再手写：由名片里的 methods 派生，迁移前手写清单逐项相同。
+
+    迁移前手写的 provides（acbf325 的 src/embedding/sump_embedding/service.py）作为
+    显式期望；Input/Output 散文已原样迁进 embed Schema 顶层的 description。
+    """
+    legacy = [
+        {"action": "embed", "input": "{texts:[…], query?}", "output": "{vectors, dim, model}（L2 归一化）"},
+    ]
+    svc = Service(Config(), FakeBackend(dim=8), log)
+    methods = svc.native.card["methods"]
+    derived = provides_from_methods(methods)
+    by_action = {p["action"]: p for p in derived}
+
+    for want in legacy:
+        got = by_action.get(want["action"])
+        assert got is not None, f"派生 provides 丢了迁移前声明的动作 {want['action']}"
+        assert got["tool"] is False, f"{want['action']}.tool 应与迁移前一致"
+        assert got["long_running"] is False, f"{want['action']}.long_running 应与迁移前一致"
+        assert got["batchable"] is False, f"{want['action']}.batchable 应与迁移前一致"
+        assert got["input"] == want["input"], f"{want['action']}.input 应取 Schema 顶层 description"
+        assert got["output"] == want["output"], f"{want['action']}.output 应取 Schema 顶层 description"
+
+    # 派生覆盖名片里的全部 method（hello / health 也在卡内；都不是工具，也没有旧散文）。
+    assert [p["action"] for p in derived] == [m["name"] for m in methods]
+    assert by_action["hello"]["tool"] is False and by_action["hello"]["input"] == ""
+    assert by_action["health"]["tool"] is False and by_action["health"]["output"] == ""
+
+
+def test_register_provides_equals_derived_from_registered_methods() -> None:
+    """注册载荷里的 provides 必须等于由同一载荷 methods 派生的结果（单一来源）。"""
+
+    async def scenario() -> None:
+        center = StubCenter()
+        url = await center.start()
+        svc = make_service(url)
+        await svc.start()
+        try:
+            reg = center.registrations[0]
+            assert reg["provides"] == provides_from_methods(reg["methods"])
+            assert {p["action"] for p in reg["provides"]} == {m["name"] for m in reg["methods"]}
+        finally:
+            await svc.stop()
         await center.stop()
 
     asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
