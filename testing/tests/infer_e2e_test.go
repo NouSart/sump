@@ -52,7 +52,7 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 		switch {
 		case toolFirst && call == 1:
 			// 第 1 轮并发派发两个调用：echo（未提供——验证执行侧闸门拒绝）与 memory__remember
-			//（后者验证 memory 的 provides 自动变成 LLM 工具、reasoner 零改动）。
+			//（后者验证 memory 名册 method 上的 tool 声明自动变成 LLM 工具、reasoner 零改动）。
 			msg = map[string]any{
 				"role": "assistant",
 				"tool_calls": []any{
@@ -195,7 +195,8 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 		Name:        "e2e-boss",
 		Addr:        b.URL(),
 		Description: "e2e 老板替身",
-		Provides:    []protocol.Provide{{Action: "deliver", Input: "{text}", Output: "回执"}},
+		// 动作声明只来自替身自己的 method 表（名册条目直接带 methods）。
+		Methods: []spv2.Method{{Name: "deliver", Shape: spv2.ShapeCall}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +359,7 @@ func TestInferChainE2E(t *testing.T) {
 	}
 	reqs := fakeLLM.Requests()
 
-	// 工具列表（显式声明制）：memory 的 remember（provides 里 tool:true）自动变成 LLM 工具——reasoner 零改动；
+	// 工具列表（显式声明制）：memory 的 remember（method 上 tool:true）自动变成 LLM 工具——reasoner 零改动；
 	// 未声明的动作（settings-center 的 ping/roster、qq/boss 的 deliver、链机制动作）一律不暴露。
 	tools1, _ := reqs[0]["tools"].([]any)
 	toolNames := map[string]bool{}

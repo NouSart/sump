@@ -59,7 +59,7 @@ func startStubImagesNamed(t *testing.T, center *stubCenter, name string) *stubIm
 		Name:        name,
 		Addr:        e.URL(),
 		Description: "图片测试替身",
-		Provides:    []protocol.Provide{{Action: "save"}, {Action: "fetch"}, {Action: "fetch_full"}},
+		Methods:     e.srv.Card().Methods,
 	})
 	return m
 }

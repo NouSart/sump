@@ -132,8 +132,7 @@ func TestRelayFailureIsVisible(t *testing.T) {
 // TestOpenToolCallFailureDegrades：call_open 失败只返回空串（派发继续），不 panic、不造假。
 func TestOpenToolCallFailureDegrades(t *testing.T) {
 	s := asyncTestServer()
-	if got := s.openToolCall(context.Background(), "worker", "run", "trace",
-		protocol.Provide{LongRunning: true}); got != "" {
+	if got := s.openToolCall(context.Background(), "worker", "run", "trace", true); got != "" {
 		t.Fatalf("memory 不可达时 call_open 应退化返回空串，实际 %q", got)
 	}
 }

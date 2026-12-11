@@ -151,8 +151,8 @@ func TestVerifyReservedAndDebugMethodsNotExposed(t *testing.T) {
 	}
 }
 
-// 执行面验证：toolAdvertised 走 provideOf → provideOfCard → toolExposed，与广告面同一判据。
-// 在包内单测直接用 provideOfCard + toolExposed 验证，不依赖 Service 骨架。
+// 执行面验证：toolAdvertised 走 methodOf → methodOfCard → toolExposed，与广告面同一判据。
+// 在包内单测直接用 methodOfCard + toolExposed 验证，不依赖 Service 骨架。
 func TestVerifyToolAdvertisedUsesSameGateAsRosterTools(t *testing.T) {
 	card := protocol.ServiceCard{
 		Name: "svc",
@@ -163,28 +163,28 @@ func TestVerifyToolAdvertisedUsesSameGateAsRosterTools(t *testing.T) {
 		},
 	}
 
-	// provideOfCard 返回 methods 上的标志，再经 toolExposed 过滤
-	p, ok := provideOfCard(card, "tool_action")
-	if !ok || !p.Tool {
-		t.Fatalf("tool_action 应被 provideOfCard 找到且 Tool=true: %+v ok=%v", p, ok)
+	// methodOfCard 返回 methods 上的标志，再经 toolExposed 过滤
+	m, ok := methodOfCard(card, "tool_action")
+	if !ok || !m.Tool {
+		t.Fatalf("tool_action 应被 methodOfCard 找到且 Tool=true: %+v ok=%v", m, ok)
 	}
-	if !toolExposed("tool_action", p.Tool) {
+	if !toolExposed("tool_action", m.Tool) {
 		t.Fatal("tool_action 应通过 toolExposed 闸门")
 	}
 
-	p, ok = provideOfCard(card, "debug_call")
-	if !ok || !p.Tool {
-		t.Fatalf("debug_call 应被 provideOfCard 找到且 Tool=true: %+v", p)
+	m, ok = methodOfCard(card, "debug_call")
+	if !ok || !m.Tool {
+		t.Fatalf("debug_call 应被 methodOfCard 找到且 Tool=true: %+v", m)
 	}
-	if toolExposed("debug_call", p.Tool) {
+	if toolExposed("debug_call", m.Tool) {
 		t.Fatal("debug_call 即便 Tool=true 也不应通过 toolExposed 闸门（与广告面同一判据）")
 	}
 
-	p, ok = provideOfCard(card, "not_tool")
-	if !ok || p.Tool {
-		t.Fatalf("not_tool 的 Tool 应为 false: %+v", p)
+	m, ok = methodOfCard(card, "not_tool")
+	if !ok || m.Tool {
+		t.Fatalf("not_tool 的 Tool 应为 false: %+v", m)
 	}
-	if toolExposed("not_tool", p.Tool) {
+	if toolExposed("not_tool", m.Tool) {
 		t.Fatal("not_tool（Tool=false）不应通过 toolExposed")
 	}
 }
@@ -263,69 +263,54 @@ func TestVerifyMultiCardMissingAggregates(t *testing.T) {
 	}
 }
 
-// ---------- T4：旧卡回退 provides ----------
+// ---------- T4：没有 methods 的卡不产生工具，也不报错 ----------
 
-func TestVerifyLegacyCardFallbackBehaviorExactlyAsBefore(t *testing.T) {
+func TestVerifyCardWithoutMethodsExposesNothing(t *testing.T) {
 	card := protocol.ServiceCard{
 		Name:        "legacy",
 		Description: "旧版对端",
-		Provides: []protocol.Provide{
-			{Action: "do_thing", Tool: true, Input: "{x}", Output: "{result}"},
-			{Action: "hidden", Input: "{secret}", Output: "{ok}"},
-		},
 	}
 
 	tools, missing := toolTestServer().toolsForCard(card)
+	if len(tools) != 0 {
+		t.Fatalf("没有 methods 的卡不该产生工具: %+v", tools)
+	}
 	if len(missing) != 0 {
-		t.Fatalf("旧卡没有 methods，不应报缺 Schema: %v", missing)
-	}
-	if len(tools) != 1 || tools[0].Function.Name != "legacy__do_thing" {
-		t.Fatalf("旧卡只暴露 tool:true 的 provides: %+v", tools)
-	}
-
-	params := tools[0].Function.Parameters
-	if len(params) != 1 || params["type"] != "object" {
-		t.Fatalf("旧卡的工具参数应是通用对象，实际 %#v", params)
-	}
-
-	wantDesc := "服务 legacy（旧版对端）的动作 do_thing：输入 {x}；输出 {result}"
-	if tools[0].Function.Description != wantDesc {
-		t.Fatalf("旧卡说明文字与迁移前不一致:\n got = %q\nwant = %q", tools[0].Function.Description, wantDesc)
+		t.Fatalf("没有 methods 的卡不该报缺 Schema: %v", missing)
 	}
 }
 
-// ---------- T5：provideOf / toolAdvertised / bossWantsProgress 以 methods 为准 ----------
+// ---------- T5：methodOf / toolAdvertised / bossWantsProgress 只认 methods ----------
 
-func TestVerifyProvideOfMethodsPrevailsOverProvides(t *testing.T) {
+func TestVerifyMethodOfReadsOnlyMethods(t *testing.T) {
 	card := protocol.ServiceCard{
 		Name: "svc",
 		Methods: []spv2.Method{
 			{Name: "action_a", Tool: true, LongRunning: true},
 			{Name: "action_b", Tool: false},
 		},
-		Provides: []protocol.Provide{
-			{Action: "action_a", Tool: false, LongRunning: false}, // provides 说谎
-			{Action: "action_c", Tool: true},                      // methods 里没有
-		},
 	}
 
-	p, ok := provideOfCard(card, "action_a")
-	if !ok || !p.Tool || !p.LongRunning {
-		t.Fatalf("provideOfCard 应读 methods 标志（Tool=true LongRunning=true），实际 %+v ok=%v", p, ok)
+	m, ok := methodOfCard(card, "action_a")
+	if !ok || !m.Tool || !m.LongRunning {
+		t.Fatalf("methodOfCard 应读 methods 标志（Tool=true LongRunning=true），实际 %+v ok=%v", m, ok)
 	}
 
-	p, ok = provideOfCard(card, "action_b")
-	if !ok || p.Tool {
-		t.Fatalf("provideOfCard 的 action_b 应为 Tool=false: %+v", p)
+	m, ok = methodOfCard(card, "action_b")
+	if !ok || m.Tool {
+		t.Fatalf("methodOfCard 的 action_b 应为 Tool=false: %+v", m)
 	}
 
-	if _, ok := provideOfCard(card, "action_c"); ok {
-		t.Fatal("methods 里没有的 action 不应从 provides 补出")
+	if _, ok := methodOfCard(card, "action_c"); ok {
+		t.Fatal("methods 里没有的 action 不该被找到")
+	}
+
+	if _, ok := methodOfCard(protocol.ServiceCard{Name: "old"}, "action_a"); ok {
+		t.Fatal("没有 methods 的卡不该找到任何 action")
 	}
 }
 
-func TestVerifyBossWantsProgressReadsMethodsNotProvides(t *testing.T) {
-	// methods 优先
+func TestVerifyBossWantsProgressReadsMethodsOnly(t *testing.T) {
 	with := protocol.ServiceCard{
 		Name:    "portal",
 		Methods: []spv2.Method{{Name: "progress"}},
@@ -334,23 +319,17 @@ func TestVerifyBossWantsProgressReadsMethodsNotProvides(t *testing.T) {
 		t.Fatal("methods 里有 progress 时应为真")
 	}
 
-	// methods 里有其他 method、provides 里有 progress：不应读 provides
 	without := protocol.ServiceCard{
-		Name:     "portal",
-		Methods:  []spv2.Method{{Name: "deliver"}},
-		Provides: []protocol.Provide{{Action: "progress"}},
+		Name:    "portal",
+		Methods: []spv2.Method{{Name: "deliver"}},
 	}
 	if cardDeclaresProgress(without) {
-		t.Fatal("有 methods 时只应读 methods：provides 里的 progress 不该生效")
+		t.Fatal("methods 里没有 progress 时应为假")
 	}
 
-	// 旧卡没有 methods
-	legacy := protocol.ServiceCard{
-		Name:     "portal",
-		Provides: []protocol.Provide{{Action: "progress"}},
-	}
-	if !cardDeclaresProgress(legacy) {
-		t.Fatal("没有 methods 的旧卡应回退 provides")
+	empty := protocol.ServiceCard{Name: "portal"}
+	if cardDeclaresProgress(empty) {
+		t.Fatal("没有 methods 的卡不该被当作声明了 progress")
 	}
 }
 
@@ -570,4 +549,3 @@ var _ = json.Marshal
 var _ = log.Default
 var _ = reflect.ValueOf
 var _ = spv2.Method{}
-var _ = protocol.Provide{}

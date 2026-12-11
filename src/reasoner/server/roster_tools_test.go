@@ -5,7 +5,7 @@ package server
 //   - Parameters 与 method.input 经 JSON 往返后深度相等（嵌套结构也不丢）；
 //   - 说明文字齐全：method.Description + 服务 / 动作 / 输入散文 / 输出散文；
 //   - 空 Schema 回退通用对象并**报出来**（missing 列表），顶层缺 type 补 object；
-//   - 保留 / 调试 method 即便被误标 tool:true 也不暴露；没有 methods 的旧卡回退 provides。
+//   - 保留 / 调试 method 即便被误标 tool:true 也不暴露；没有 methods 的卡不产生工具。
 
 import (
 	"encoding/json"
@@ -168,52 +168,38 @@ func TestRosterToolsAddsObjectTypeWhenMissing(t *testing.T) {
 	}
 }
 
-func TestRosterToolsFallBackToProvidesForLegacyCard(t *testing.T) {
+func TestRosterToolsEmptyMethodsYieldsNothing(t *testing.T) {
 	card := protocol.ServiceCard{
 		Name:        "stub-center",
 		Description: "设置中心替身",
-		Provides: []protocol.Provide{
-			{Action: "ping", Tool: true, Input: "{pong}", Output: "pong"},
-			{Action: "hidden_no_tool", Output: "未声明 tool"},
-		},
 	}
 	tools, missing := toolTestServer().toolsForCard(card)
+	if len(tools) != 0 {
+		t.Fatalf("没有 methods 的卡不该产生工具: %+v", tools)
+	}
 	if len(missing) != 0 {
-		t.Fatalf("旧卡没有 methods，不该报缺 Schema: %v", missing)
-	}
-	if len(tools) != 1 || tools[0].Function.Name != "stub-center__ping" {
-		t.Fatalf("旧卡应回退 provides 生成 ping 工具: %+v", tools)
-	}
-	if got := tools[0].Function.Parameters; len(got) != 1 || got["type"] != "object" {
-		t.Fatalf("旧卡的参数仍应是通用对象（迁移前行为不变），实际 %#v", got)
-	}
-	want := "服务 stub-center（设置中心替身）的动作 ping：输入 {pong}；输出 pong"
-	if tools[0].Function.Description != want {
-		t.Fatalf("旧卡说明文字应与迁移前一致:\n got = %q\nwant = %q", tools[0].Function.Description, want)
+		t.Fatalf("没有 methods 的卡不该报缺 Schema: %v", missing)
 	}
 }
 
-func TestProvideOfCardPrefersMethodsOverProvides(t *testing.T) {
+func TestMethodOfCardReadsOnlyMethods(t *testing.T) {
 	card := protocol.ServiceCard{
 		Name:    "timer",
 		Methods: []spv2.Method{{Name: "sleep", Tool: true, LongRunning: true, Input: map[string]any{"type": "object", "description": "{ms}"}}},
-		// 过渡期字段与 methods 不一致时，methods 说了算（不读 provides）。
-		Provides: []protocol.Provide{{Action: "sleep", Tool: false, Input: "旧散文"}},
 	}
-	p, ok := provideOfCard(card, "sleep")
-	if !ok || !p.Tool || !p.LongRunning {
-		t.Fatalf("provideOfCard 应读 methods 上的标志: %+v ok=%v", p, ok)
+	m, ok := methodOfCard(card, "sleep")
+	if !ok || !m.Tool || !m.LongRunning {
+		t.Fatalf("methodOfCard 应返回 methods 上的标志: %+v ok=%v", m, ok)
 	}
-	if p.Input != "{ms}" {
-		t.Fatalf("provideOfCard 的散文应取 Schema 顶层 description，实际 %q", p.Input)
+	if got := protocol.SchemaDescription(m.Input); got != "{ms}" {
+		t.Fatalf("methodOfCard 的输入散文应取 Schema 顶层 description，实际 %q", got)
 	}
-	if _, ok := provideOfCard(card, "context"); ok {
-		t.Fatal("methods 里没有的 action 不该从 provides 里补出来")
+	if _, ok := methodOfCard(card, "context"); ok {
+		t.Fatal("methods 里没有的 action 不该被找到")
 	}
 
-	legacy := protocol.ServiceCard{Name: "old", Provides: []protocol.Provide{{Action: "ping", Tool: true, Input: "{x}"}}}
-	if p, ok := provideOfCard(legacy, "ping"); !ok || !p.Tool || p.Input != "{x}" {
-		t.Fatalf("没有 methods 的旧卡应回退 provides: %+v ok=%v", p, ok)
+	if _, ok := methodOfCard(protocol.ServiceCard{Name: "old"}, "ping"); ok {
+		t.Fatal("没有 methods 的卡不该找到任何 action")
 	}
 }
 
@@ -234,21 +220,16 @@ func TestToolExposedKeepsReservedAndDebugGates(t *testing.T) {
 	}
 }
 
-func TestCardDeclaresProgressPrefersMethods(t *testing.T) {
+func TestCardDeclaresProgressReadsOnlyMethods(t *testing.T) {
 	withProgress := protocol.ServiceCard{Name: "portal", Methods: []spv2.Method{{Name: "progress"}}}
 	if !cardDeclaresProgress(withProgress) {
 		t.Fatal("methods 里声明 progress 时应为真")
 	}
-	methodsWithout := protocol.ServiceCard{
-		Name:     "portal",
-		Methods:  []spv2.Method{{Name: "deliver"}},
-		Provides: []protocol.Provide{{Action: "progress"}},
+	without := protocol.ServiceCard{Name: "portal", Methods: []spv2.Method{{Name: "deliver"}}}
+	if cardDeclaresProgress(without) {
+		t.Fatal("methods 里没有 progress 时应为假")
 	}
-	if cardDeclaresProgress(methodsWithout) {
-		t.Fatal("有 methods 时只读 methods：provides 里的 progress 不该生效")
-	}
-	legacy := protocol.ServiceCard{Name: "portal", Provides: []protocol.Provide{{Action: "progress"}}}
-	if !cardDeclaresProgress(legacy) {
-		t.Fatal("没有 methods 的旧卡应回退 provides 判断 progress")
+	if cardDeclaresProgress(protocol.ServiceCard{Name: "portal"}) {
+		t.Fatal("没有 methods 的卡不该被当作声明了 progress")
 	}
 }

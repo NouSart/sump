@@ -2,7 +2,7 @@ package server
 
 // R-030：把工具派发接到 memory 的调用账本（S-001 §3.0.2 / §4.3）。
 //
-// 只对「受理即回执」（Provide.LongRunning）的动作开 call：这类动作有 owner 句柄
+// 只对「受理即回执」（method.long_running）的动作开 call：这类动作有 owner 句柄
 // （item_id）和后续补报，才是 owner 控制 / 对账的对象；同步工具没有句柄也没有补报，
 // 开一条永远停在 created 的 call 只会让对账把它误判成「派发未确认」。
 //
@@ -47,7 +47,7 @@ type asyncReportKey struct {
 
 // openToolCall 在派发前向 memory 申请 call_id。失败只记日志与指标并返回空串：
 // 派发继续（工具本身不依赖账本），但空串意味着本次调用后续的补报全部跳过。
-func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, p protocol.Provide) string {
+func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, longRunning bool) string {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	data, err := s.Call(cctx, s.memoryName(), "call_open", protocol.CallOpenPayload{
@@ -57,7 +57,7 @@ func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, p 
 		// 没有服务声明「常驻」：LongRunning 只表示受理即回执，不是 resident 归属，
 		// 因此一律 once；pausable 由 long_running 保守推定（pause 是否真支持由 owner 回执决定）。
 		Mode:           "once",
-		Pausable:       p.LongRunning,
+		Pausable:       longRunning,
 		ExecDeadlineMS: s.toolTimeout().Milliseconds(),
 	}, trace)
 	if err != nil {

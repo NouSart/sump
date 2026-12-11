@@ -5,9 +5,9 @@ package server
 //   - 直接解 call.Frame.Body，调共享实现；
 //   - 用 call.Reply / call.ReplyError 回应。
 //
-// 这张 method 表是**唯一**声明：注册名片的 provides 由骨架按它派生
-// （action = 名字，tool / long_running / batchable = 同名标志，input/output 散文 =
-// Schema 顶层 description）。所以这里没有第二份手写名片可漂移；改动作语义只改这里。
+// 这张 method 表是**唯一**声明：注册名片时原样带上这些 method（action = 名字，
+// tool / long_running / batchable = 同名标志，input/output 就是这里的 JSON Schema）。
+// 所以这里没有第二份手写名片可漂移；改动作语义只改这里。
 //
 // 信封里曾经的元信息改从帧头取：from = Frame.From.ID、trace = Frame.Work、
 // boss = Frame.From.ID（SPv2 没有 boss 字段，from 就是结果的归属方）。
@@ -38,7 +38,7 @@ func replyNativeError(call *spv2.Call, err error) error {
 
 // registerNativeMethods 注册 7 个原生 method。
 //
-// 标志一律显式写出来（不靠零值）：它们就是名册 provides 上的 tool / long_running /
+// 标志一律显式写出来（不靠零值）：它们就是名册 method 上的 tool / long_running /
 // batchable，读名片的人只该看到一处答案。
 //   - Tool：只有 message 按 spec §7.9 是模型工具；其余是服务间链路的控制面/调试面。
 //   - LongRunning：reasoner 的动作都当场回应（受理即开轮），没有「受理后再补报」的动作；

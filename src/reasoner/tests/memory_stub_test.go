@@ -369,11 +369,7 @@ func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMe
 		Name:        name,
 		Addr:        e.URL(),
 		Description: "记忆测试替身",
-		Provides: []protocol.Provide{
-			{Action: "context"}, {Action: "work_open"}, {Action: "call_open"}, {Action: "trigger_complete"},
-			{Action: "store"}, {Action: "task_finish"}, {Action: "task_rename"},
-			{Action: "note"}, {Action: "publish_session"},
-		},
+		Methods:     e.srv.Card().Methods,
 	})
 	return m
 }

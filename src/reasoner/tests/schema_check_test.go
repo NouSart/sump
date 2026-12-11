@@ -2,7 +2,7 @@ package tests
 
 // 名片里的 Schema 必须覆盖实现真正解码 / 回复的载荷结构体（schemacheck 反射比对）。
 //
-// 这是名册迁移的另一半：provides 由 method 派生之后，Input/Output 的散文与字段说明都只剩
+// 这是名册迁移的另一半：动作声明只剩 method 一份之后，Input/Output 的散文与字段说明都只剩
 // Schema 这一个家——Schema 缺字段就等于对外承诺错参数。工具 method 与非工具 method 一视同仁
 // （入站动作的 Schema 同样会被别的服务照着调）。
 

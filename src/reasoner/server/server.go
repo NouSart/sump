@@ -137,8 +137,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		SecretFile:        cfg.SecretFile,
 		Description:       "LLM 单步推理：任务先同步向记忆服务要 context，拿到组装后的上下文才开黑板并调 LLM API",
-		// 名片（provides）不在这里手写：骨架由已注册的 native method 派生
-		// （protocol.ProvidesFromMethods，见 src/service/spv2_center.go）。
+		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
 		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
 		// 都取自 src/reasoner/server/native.go 的 spv2.Method。
 		Logger: logger,

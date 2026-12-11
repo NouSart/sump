@@ -69,16 +69,20 @@ func startStubCenter(t *testing.T) *stubCenter {
 	t.Cleanup(sc.http.Close)
 
 	// 工具端点单起一个 /spv2 服务（Actor 必须是 stub-center——SPv2 校验 to == 服务自己的 actor）。
-	sc.tools = newStubEndpoint(t, "stub-center", spv2.Method{Name: "ping", Shape: spv2.ShapeCall})
+	sc.tools = newStubEndpoint(t, "stub-center",
+		spv2.Method{
+			Name: "ping", Shape: spv2.ShapeCall, Tool: true,
+			Input: map[string]any{"type": "object", "description": "{}"},
+		},
+		// 未声明 tool 的对照动作：名册里有它，但它不该出现在模型工具列表里。
+		spv2.Method{Name: "hidden_no_tool", Shape: spv2.ShapeCall},
+	)
 	sc.tools.handle("ping", func(_ context.Context, call *spv2.Call) error {
 		return call.Reply(map[string]any{"pong": true, "who": "stub-center"})
 	})
 	registerStub(t, sc, protocol.RegisterPayload{
 		Name: "stub-center", Addr: sc.tools.URL(), Description: "设置中心测试替身",
-		Provides: []protocol.Provide{
-			{Action: "ping", Tool: true, Output: "pong"},
-			{Action: "hidden_no_tool", Output: "未声明 tool,不应暴露"},
-		},
+		Methods: sc.tools.srv.Card().Methods,
 	})
 	return sc
 }
@@ -157,7 +161,7 @@ func (sc *stubCenter) withSettings(t *testing.T, res protocol.SettingsResult) {
 	defer sc.mu.Unlock()
 	sc.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "set_setting"}, {Action: "reset_setting"}},
+		Methods: []spv2.Method{{Name: "list_settings"}, {Name: "set_setting"}, {Name: "reset_setting"}},
 	}
 	sc.settings = &res
 }

@@ -43,7 +43,10 @@ func startStubAsync(t *testing.T, center *stubCenter, itemID string, kinds ...st
 	if len(kinds) > 0 {
 		a.kind = kinds[0]
 	}
-	e := newStubEndpoint(t, "stub-async", spv2.Method{Name: "run", Shape: spv2.ShapeCall})
+	e := newStubEndpoint(t, "stub-async", spv2.Method{
+		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
+		Input: map[string]any{"type": "object", "description": "{command}"},
+	})
 	a.srv, a.url = e.srv, e.URL()
 	e.handle("run", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.ShellRunPayload
@@ -66,7 +69,7 @@ func startStubAsync(t *testing.T, center *stubCenter, itemID string, kinds ...st
 
 	registerStub(t, center, protocol.RegisterPayload{
 		Name: "stub-async", Addr: e.URL(), Description: "异步工具测试替身",
-		Provides: []protocol.Provide{{Action: "run", Tool: true, LongRunning: true, Input: "{command}", Output: "受理回执"}},
+		Methods: e.srv.Card().Methods,
 	})
 	return a
 }
@@ -401,7 +404,7 @@ func TestReportBeforeAcceptanceResponse(t *testing.T) {
 		b.progress = make(chan protocol.ProgressPayload, 64)
 		sc.mu.Lock()
 		card := sc.cards["stub-boss"]
-		card.Provides = append(card.Provides, protocol.Provide{Action: "progress"})
+		card.Methods = append(card.Methods, spv2.Method{Name: "progress"})
 		sc.cards["stub-boss"] = card
 		sc.mu.Unlock()
 	})

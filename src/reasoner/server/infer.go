@@ -91,7 +91,7 @@ var taskStatusTool = llm.Tool{
 const taskJudgeReminder = "【系统】你还没有调用 task_status 判定这个任务是否完成。请先调用 task_status（status=done 或 continue，title 填任务标题），再输出最终答复。"
 
 // 工具暴露的两道闸（protocol.md §5.3）：
-//  1. 服务自己显式声明 tool:true（名册迁移后 `methods[].tool` 是唯一来源，provides 只作过渡回退）；
+//  1. 服务自己显式声明 tool:true（名册 method 上的 tool 标志是唯一来源）；
 //  2. 链机制保留 method 与调试 / 测试 method 即便被误标成工具也不暴露。
 //
 // 判据只有这一份：广告面（rosterTools）与执行面（toolAdvertised）都走 toolExposed。
@@ -162,45 +162,28 @@ func (s *Server) rosterTools() []llm.Tool {
 
 // toolsForCard 把一张名册卡映射成 LLM 工具。
 //
-// `methods` 是唯一声明：只有还没迁移的旧对端（card.Methods 为空）才回退读 provides，
-// 行为与迁移前一致。返回值 missing 是「声明为工具但 input Schema 为空、已回退通用对象」
-// 的工具名——调用方统一记日志与指标。
+// `methods` 是唯一声明：没有 methods 的卡不产生任何工具（不猜测、不报错）。
+// 返回值 missing 是「声明为工具但 input Schema 为空、已回退通用对象」的工具名——
+// 调用方统一记日志与指标。
 func (s *Server) toolsForCard(card protocol.ServiceCard) (tools []llm.Tool, missing []string) {
-	if len(card.Methods) > 0 {
-		for _, m := range card.Methods {
-			if !toolExposed(m.Name, m.Tool) {
-				continue
-			}
-			params, ok := toolParameters(m.Input)
-			if !ok {
-				missing = append(missing, card.Name+"__"+m.Name)
-			}
-			tools = append(tools, llm.Tool{
-				Type: "function",
-				Function: llm.ToolFunction{
-					Name:        card.Name + "__" + m.Name,
-					Description: methodToolDescription(card, m),
-					Parameters:  params,
-				},
-			})
-		}
-		return tools, missing
-	}
-	// 过渡期回退：尚未迁移的旧对端只有 provides，参数只能是通用对象（迁移前行为）。
-	for _, p := range card.Provides {
-		if !toolExposed(p.Action, p.Tool) {
+	for _, m := range card.Methods {
+		if !toolExposed(m.Name, m.Tool) {
 			continue
+		}
+		params, ok := toolParameters(m.Input)
+		if !ok {
+			missing = append(missing, card.Name+"__"+m.Name)
 		}
 		tools = append(tools, llm.Tool{
 			Type: "function",
 			Function: llm.ToolFunction{
-				Name:        card.Name + "__" + p.Action,
-				Description: fmt.Sprintf("服务 %s（%s）的动作 %s：输入 %s；输出 %s", card.Name, card.Description, p.Action, p.Input, p.Output),
-				Parameters:  map[string]any{"type": "object"},
+				Name:        card.Name + "__" + m.Name,
+				Description: methodToolDescription(card, m),
+				Parameters:  params,
 			},
 		})
 	}
-	return tools, nil
+	return tools, missing
 }
 
 // toolParameters 返回给模型看的参数 Schema：服务自己声明的 input 的**深拷贝**
@@ -310,45 +293,36 @@ func rawToJSONText(raw msgpack.RawMessage) string {
 }
 
 // toolAdvertised 判断某服务动作当前是否为“对 LLM 提供”的工具。
-// 与 rosterTools 同一把尺子（methods 优先、provides 过渡回退，外加保留 / 调试闸门）——
+// 与 rosterTools 同一把尺子（名册 method 的 tool 标志，外加保留 / 调试闸门）——
 // 执行侧复查，用于拒绝指名调用未提供的动作。
 func (s *Server) toolAdvertised(service, action string) bool {
-	p, ok := s.provideOf(service, action)
-	return ok && toolExposed(action, p.Tool)
+	m, ok := s.methodOf(service, action)
+	return ok && toolExposed(action, m.Tool)
 }
 
-// provideOf 在名册里取某服务动作的声明：优先读 methods，未迁移的旧对端回退 provides。
-func (s *Server) provideOf(service, action string) (protocol.Provide, bool) {
+// methodOf 在名册里取某服务的方法声明：名册条目的 Methods 是唯一来源。
+func (s *Server) methodOf(service, action string) (spv2.Method, bool) {
 	for _, card := range s.Roster() {
 		if card.Name != service {
 			continue
 		}
-		return provideOfCard(card, action)
+		return methodOfCard(card, action)
 	}
-	return protocol.Provide{}, false
+	return spv2.Method{}, false
 }
 
-// provideOfCard 在一张卡里取动作声明：methods 是唯一来源，provides 只在没有 methods 时作回退。
-func provideOfCard(card protocol.ServiceCard, action string) (protocol.Provide, bool) {
-	if len(card.Methods) > 0 {
-		for _, m := range card.Methods {
-			if m.Name == action {
-				// 与名册 provides 同一份派生实现，避免两处标志 / 散文漂移。
-				return protocol.ProvidesFromMethods([]spv2.Method{m})[0], true
-			}
-		}
-		return protocol.Provide{}, false
-	}
-	for _, p := range card.Provides {
-		if p.Action == action {
-			return p, true
+// methodOfCard 在一张卡的 Methods 里按名查找：没有就是没有，没有第二份回退。
+func methodOfCard(card protocol.ServiceCard, action string) (spv2.Method, bool) {
+	for _, m := range card.Methods {
+		if m.Name == action {
+			return m, true
 		}
 	}
-	return protocol.Provide{}, false
+	return spv2.Method{}, false
 }
 
 // runToolCall 执行一次工具调用并返回给 LLM 的内容文本（JSON）。
-// 声明为异步（Provide.LongRunning）的动作：受理回执带回句柄，登记到在途表等补报（见 async.go）。
+// 声明为异步（method.long_running）的动作：受理回执带回句柄，登记到在途表等补报（见 async.go）。
 func (s *Server) runToolCall(ctx context.Context, st *taskState, call llm.ToolCall) (out string, err error) {
 	start := time.Now()
 	defer func() { s.recordTool(call.Function.Name, start, err) }()
@@ -365,9 +339,9 @@ func (s *Server) runToolCall(ctx context.Context, st *taskState, call llm.ToolCa
 	}
 	// 先登记待回执，再派发：远端后台补报可能抢在受理响应之前到达。
 	var pending *asyncJob
-	var provide protocol.Provide
-	if p, ok := s.provideOf(svc, action); ok && p.LongRunning {
-		provide = p
+	var longRunning bool
+	if m, ok := s.methodOf(svc, action); ok && m.LongRunning {
+		longRunning = true
 		pending, err = s.beginAsync(svc, st, call)
 		if err != nil {
 			return "", err
@@ -381,7 +355,7 @@ func (s *Server) runToolCall(ctx context.Context, st *taskState, call llm.ToolCa
 	// R-030：扣到租约、确定要派发之后才开 call（租约失败不会派发，账本不该留 created）。
 	// 失败只退化为「没有账本对象」，派发继续；空 call_id 时后续补报全部跳过。
 	if pending != nil {
-		pending.memCallID = s.openToolCall(ctx, svc, action, st.trace, provide)
+		pending.memCallID = s.openToolCall(ctx, svc, action, st.trace, longRunning)
 	}
 	data, err := s.Call(ctx, svc, action, rawIn, st.trace)
 	if err != nil {

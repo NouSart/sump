@@ -99,11 +99,12 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 		return call.Reply(map[string]any{"ok": true})
 	})
 	// 把 boss 名片注册进中心（reasoner 从 roster 解析它的地址）。
+	// 动作声明只来自替身自己的 method 表（不再另抄一份清单）。
 	registerStub(t, center, protocol.RegisterPayload{
 		Name:        "stub-boss",
 		Addr:        e.URL(),
 		Description: "老板测试替身",
-		Provides:    []protocol.Provide{{Action: "deliver", Input: "{text}", Output: "回执"}},
+		Methods:     e.srv.Card().Methods,
 	})
 	return b
 }
