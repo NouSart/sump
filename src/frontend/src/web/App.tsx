@@ -507,7 +507,7 @@ export function App() {
   // 侧栏的树是"会话 → 任务"，点任务 = 跳到那一段（不切换视图、不过滤）。
   const taskIdsWithRecords = useMemo(() => new Set(messages.map((m) => m.taskId ?? '')), [messages]);
 
-  // 当前任务 = 最近活跃（updated_at 最大）的进行中任务，与 memory 的 CurrentTask 同判据。
+  // 当前任务 = 最近活跃（updated_at 最大）的进行中任务，与 session 的 CurrentTask 同判据。
   // 用"最早创建的 active"会在恢复了旧任务时续错任务。
   const currentTask = useMemo(() => {
     let best: TaskView | null = null;
@@ -555,7 +555,7 @@ export function App() {
   );
 
   // onJumpTask：侧栏点任务。已经在会话里就跳过去；不在就先把它这一段取回来——
-  // 进行中的任务走 task_resume（记忆服务会把它顶成当前任务），已完结的直接按 task_id 读历史。
+  // 进行中的任务走 task_resume（会话服务会把它顶成当前任务），已完结的直接按 task_id 读历史。
   // 只读会话（QQ）以及它的记录：**不能** resume（那是在改那扇门的当前任务），按 task_id 读，
   // 并且必须带上会话号——不带就会读到门户自己会话里同 id 的任务（读不到，白跑一趟）。
   const onJumpTask = useCallback(
@@ -592,7 +592,7 @@ export function App() {
     [jumpToTask, tasks, t, pushToast, readOnly, activeCid],
   );
 
-  // onSend：消息永远发进"当前任务"——进行中就直接续，没有进行中的就由记忆服务新开一个。
+  // onSend：消息永远发进"当前任务"——进行中就直接续，没有进行中的就由会话服务新开一个。
   // 返回值 = 是否被受理：未被受理时撤掉本地回显（界面不该显示一条其实没送出的消息），
   // 并把草稿留在输入框里让用户重试。
   const onSend = useCallback(

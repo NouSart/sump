@@ -20,8 +20,8 @@ export function fetchOverview(): Promise<Overview> {
   return request<Overview>('/api/overview');
 }
 
-// fetchHistory 取某个任务的记录（门户回填；真相在 memory 服务，门户不自己存）。
-// taskId 为空 = 当前任务（由记忆服务决定）。返回按 seq/落库顺序排好的完整条目（含思考与工具轨迹）。
+// fetchHistory 取某个任务的记录（门户回填；真相在 session 服务，门户不自己存）。
+// taskId 为空 = 当前任务（由会话服务决定）。返回按 seq/落库顺序排好的完整条目（含思考与工具轨迹）。
 export async function fetchHistory(
   limit = 100,
   afterSeq = 0,
@@ -244,8 +244,8 @@ export function sendMessage(
   });
 }
 
-// resumeTask 恢复一个未完结任务：记忆服务把它顶成当前任务，并把这一段记录带回来。
-// 已完结的任务由记忆服务明确拒绝——门户不自己判断能不能继续。
+// resumeTask 恢复一个未完结任务：会话服务把它顶成当前任务，并把这一段记录带回来。
+// 已完结的任务由会话服务明确拒绝——门户不自己判断能不能继续。
 // conversationId 一并带上：任务属于哪个会话必须由门户说明，服务端才能确认"这一步不越界"。
 export async function resumeTask(taskId: string, conversationId = ''): Promise<PortalMessage[]> {
   const r = await request<{

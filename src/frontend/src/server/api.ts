@@ -31,8 +31,8 @@ export interface ApiConfig {
   webDir: string;
   /** 门户的对话对象：用户消息跳给它（与 qq 的 -reasoner 同名同义）。 */
   reasoner: string;
-  /** 记忆服务名：历史回填直连它取（中心只提供名册地址，不转发）。 */
-  memory: string;
+  /** 会话服务名：历史 / 任务 / 对话记录直连它取（中心只提供名册地址，不转发）。 */
+  session: string;
   /** 语言包目录（扫描其中的 <locale>.json）。 */
   localesDir: string;
   /** 启动语言：服务端自用（浏览器可另选，见 /api/i18n）。 */
@@ -195,7 +195,7 @@ function readableConversation(raw: unknown): string {
   return id;
 }
 
-// ConvRow 是会话列表里的一行：记忆服务给的字段原样保留，再补一个 readonly 标记。
+// ConvRow 是会话列表里的一行：会话服务给的字段原样保留，再补一个 readonly 标记。
 type ConvRow = Record<string, unknown> & { id: string; readonly: boolean };
 
 /** 上传附件的描述：浏览器上传成功后拿到，发送消息时原样带回来。 */
@@ -482,14 +482,14 @@ export function createRequestHandler(
     sendJSON(res, 200, { itemId, phase: typeof receipt?.phase === 'string' ? receipt.phase : 'queued' });
   };
 
-  // fetchHistory 把该会话最近的对话从 memory 取回来（门户启动时回填界面用）。
-  // 与 message 同一条链路：从名册解析 memory 的地址后直连，中心不转发。
+  // fetchTasks 把该会话的任务从 session 取回来（门户启动时回填界面用）。
+  // 与 message 同一条链路：从名册解析 session 的地址后直连，中心不转发。
   // 读是宽的：QQ 里面发生的事也要能在门户里看（见 readableConversation）。
   const fetchTasks = async (res: ServerResponse, rawCid: unknown): Promise<void> => {
     const conversationId = readableConversation(rawCid);
     let data: { tasks?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'task_list', {
+      data = (await center.callService(cfg.session, 'task_list', {
         conversation_id: conversationId,
       })) as { tasks?: unknown };
     } catch (err) {
@@ -500,7 +500,7 @@ export function createRequestHandler(
   };
 
   // resumeTask 恢复一个未完结任务：把"当前任务"顶到它（下一条用户消息就落在这个任务里）。
-  // 已完结的任务会被记忆服务明确拒绝——门户不自己判断任务能不能继续。
+  // 已完结的任务会被会话服务明确拒绝——门户不自己判断任务能不能继续。
   // 会话归属走**写入**边界（conversationFrom）：恢复是在改那个会话的当前任务指针，
   // 门户只该改自己的会话；QQ 那种会话的记录看得到，但"下一步落哪个任务"归那扇门自己管。
   const resumeTask = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -509,7 +509,7 @@ export function createRequestHandler(
     const conversationId = conversationFrom(body.conversation_id);
     let data: { task?: unknown; messages?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'task_resume', { task_id: taskId })) as {
+      data = (await center.callService(cfg.session, 'task_resume', { task_id: taskId })) as {
         task?: unknown;
         messages?: unknown;
       };
@@ -540,7 +540,7 @@ export function createRequestHandler(
     sendJSON(res, 200, { retried: data?.retried === true });
   };
 
-  // fetchHistory 取某任务（默认当前任务）的记录：直连记忆服务，中心只当地址簿。
+  // fetchHistory 取某任务（默认当前任务）的记录：直连会话服务，中心只当地址簿。
   // 读是宽的（别的入口的会话也能看，见 readableConversation）——门户要能展示 QQ 里发生的事。
   const fetchHistory = async (
     res: ServerResponse,
@@ -553,7 +553,7 @@ export function createRequestHandler(
     const conversationId = readableConversation(rawCid);
     let data: { messages?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'history', {
+      data = (await center.callService(cfg.session, 'history', {
         conversation_id: conversationId,
         limit,
         after_seq: afterSeq,
@@ -569,13 +569,13 @@ export function createRequestHandler(
 
   // ---- 会话：列表 / 新建 / 改名 / 归档 ----
   //
-  // 名字住在记忆服务（会话是它的一行），门户只翻译。列表**列所有入口的会话**：
+  // 名字住在会话服务（会话是它的一行），门户只翻译。列表**列所有入口的会话**：
   // 门户 / QQ 私聊 / QQ 群都在这台机器上发生，用户在门户里就该看得见；
   // 但只有门户自己的会话能在这里新建 / 改名 / 归档 / 发消息（见 conversationFrom）。
   const listConversations = async (res: ServerResponse, includeArchived: boolean): Promise<void> => {
     let data: { conversations?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'conversation_list', {
+      data = (await center.callService(cfg.session, 'conversation_list', {
         limit: 50,
         include_archived: includeArchived,
       })) as { conversations?: unknown };
@@ -591,7 +591,7 @@ export function createRequestHandler(
       return [{ ...c, id, readonly: !isPortalConversationId(id) }];
     });
     // 默认会话可能还没落库（一条消息都没发过）：补一行占位，界面才有东西可选。
-    // 它不是假数据——第一次发消息时记忆服务会用同一个 id 建行。
+    // 它不是假数据——第一次发消息时会话服务会用同一个 id 建行。
     if (!conversations.some((c) => c.id === DEFAULT_CONVERSATION_ID)) {
       conversations.push({
         id: DEFAULT_CONVERSATION_ID,
@@ -612,7 +612,7 @@ export function createRequestHandler(
     const id = newPortalConversationId();
     let data: { conversation?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'conversation_open', { id, title, entry: 'web' })) as {
+      data = (await center.callService(cfg.session, 'conversation_open', { id, title, entry: 'web' })) as {
         conversation?: unknown;
       };
     } catch (err) {
@@ -627,7 +627,7 @@ export function createRequestHandler(
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 60) : '';
     let data: { conversation?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'conversation_rename', { id, title })) as { conversation?: unknown };
+      data = (await center.callService(cfg.session, 'conversation_rename', { id, title })) as { conversation?: unknown };
     } catch (err) {
       throw mapCenterError(err);
     }
@@ -643,7 +643,7 @@ export function createRequestHandler(
     const archived = body.archived !== false; // 缺省 = 归档
     let data: { conversation?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.memory, 'conversation_archive', { id, archived })) as {
+      data = (await center.callService(cfg.session, 'conversation_archive', { id, archived })) as {
         conversation?: unknown;
       };
     } catch (err) {

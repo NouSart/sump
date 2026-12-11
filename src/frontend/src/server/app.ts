@@ -28,8 +28,8 @@ export interface FrontendConfig {
   webDir: string;
   heartbeatMS: number;
   reasoner: string;
-  /** 记忆服务名：门户启动时向它要该会话的历史，用来回填对话（真相在服务，门户不自己存）。 */
-  memory: string;
+  /** 会话服务名：门户向它要该会话的历史、任务、对话记录（真相在服务，门户不自己存）。 */
+  session: string;
   /** 语言包目录（<locale>.json 的存放处）。 */
   localesDir: string;
   /** 启动语言（默认 zh-CN）。 */
@@ -89,11 +89,11 @@ function urlHost(host: string): string {
 // recordTerminal 把终端里跑过的命令写进会话记录。
 //
 // 终端与 agent 共享同一个工作现场：用户自己跑过什么，模型下一轮必须看得见，
-// 否则"共享终端"就只是个并排的窗口。写进记忆用 kind=tool_result——记忆服务对空 kind
+// 否则"共享终端"就只是个并排的窗口。写进记忆用 kind=tool_result——会话服务对空 kind
 // 或 "user" 会 EnsureTask（凭空造一个任务），tool_result 只挂到最近那个任务上。
 function recordTerminal(
   link: CenterLink,
-  memory: string,
+  sessionName: string,
   u: TerminalUpdate,
   conversationId: string,
   log: (m: string) => void,
@@ -105,7 +105,7 @@ function recordTerminal(
     out === '' ? `${head}\n（无输出，exit ${String(u.exitCode)}）` : `${head}\n${out}${u.truncated ? '\n（输出已截断）' : ''}`;
   void link
     .callService(
-      memory,
+      sessionName,
       'store',
       { conversation_id: conversationId, role: 'tool', kind: 'tool_result', content },
       5000,
@@ -167,7 +167,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
         centerURL: cfg.centerURL,
         webDir: cfg.webDir,
         reasoner: cfg.reasoner,
-        memory: cfg.memory,
+        session: cfg.session,
         localesDir: cfg.localesDir,
         lang: cfg.lang,
         portal: { on: hub.on },
@@ -195,16 +195,16 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
   const onTerminal = (u: TerminalUpdate): boolean => {
     const conversationId = terminalOwners.get(u.itemId) ?? DEFAULT_CONVERSATION_ID;
     terminal.publish({ ...u, conversationId });
-    if (u.final) recordTerminal(link, cfg.memory, u, conversationId, log);
+    if (u.final) recordTerminal(link, cfg.session, u, conversationId, log);
     return true;
   };
-  // spec §6.5：deliver 归属校验——问 memory 要 work 行，只放行 work.agent+runtime 或 work.owner+owner。
+  // spec §6.5：deliver 归属校验——问 session 要 work 行，只放行 work.agent+runtime 或 work.owner+owner。
   // 校验失败一律拒绝（fail-closed）；门户是 entry，允许读自己那条 work。
   const authorizeDeliver = async (frame: Frame): Promise<string | null> => {
     if (!frame.work) return 'deliver 必须带 work（无法定位归属）';
     if (!link.connected) return '设置中心未连接，无法校验 deliver 归属';
-    const card = (link.roster?.services ?? []).find((svc) => svc.name === cfg.memory);
-    if (card?.addr === undefined || card.addr === '') return 'memory 不在名册，无法校验 deliver 归属';
+    const card = (link.roster?.services ?? []).find((svc) => svc.name === cfg.session);
+    if (card?.addr === undefined || card.addr === '') return 'session 不在名册，无法校验 deliver 归属';
     let res: unknown;
     try {
       res = await dialSPv2Once(spv2Addr(card.addr), cfg.name, card.name, 'work_get', { work: frame.work }, 5000);

@@ -22,7 +22,7 @@ async function makeWebDir(): Promise<string> {
   return dir;
 }
 
-// startStub：冒充 shell / memory（真 /spv2 端点，按 to 分辨），记录收到的 call。
+// startStub：冒充 shell / session（真 /spv2 端点，按 to 分辨），记录收到的 call。
 async function startStub(reply: { ok: boolean; data?: unknown; error?: string }): Promise<{
   url: string;
   calls: NativeCall[];
@@ -49,7 +49,7 @@ async function startPortal(
       webDir: await makeWebDir(),
       heartbeatMS: 50,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       localesDir: await makeWebDir(),
       lang: 'zh-CN',
@@ -201,7 +201,7 @@ test('terminal：report_result 缺 item_id 或 phase 都不认领', async (t) =>
 test('terminal：终态没有输出时入账写「无输出」，超长输出被剪', async (t) => {
   const stub = await startStub({ ok: true, data: { item_id: 'sh-5', phase: 'queued' } });
   t.after(stub.stop);
-  const { handle, stub: center } = await startPortal([{ name: 'memory', addr: stub.url }]);
+  const { handle, stub: center } = await startPortal([{ name: 'session', addr: stub.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -269,11 +269,11 @@ test('createTerminalHub：只留最近 keep 条，订阅可退订', async () => 
   assert.deepEqual(seen, ['a', 'b', 'c', 'd'], '退订后不再收到');
 });
 
-test('terminal：入账失败只记日志，终端照样显示（记忆不在名册）', async (t) => {
+test('terminal：入账失败只记日志，终端照样显示（会话服务不在名册）', async (t) => {
   const stub = await startStub({ ok: true, data: { item_id: 'sh-7', phase: 'queued' } });
   t.after(stub.stop);
   const logs: string[] = [];
-  // 名册里没有 memory：入账必然失败——这是"日志兜底"的用法，不能让终端哑掉。
+  // 名册里没有 session：入账必然失败——这是"日志兜底"的用法，不能让终端哑掉。
   const { handle, stub: center } = await startPortal([{ name: 'shell', addr: stub.url }], (m) => {
     logs.push(m);
   });
@@ -300,7 +300,7 @@ test('terminal：入账失败只记日志，终端照样显示（记忆不在名
 test('terminal：过程态（approved）不算终态，也不入账', async (t) => {
   const stub = await startStub({ ok: true, data: { item_id: 'sh-8', phase: 'queued' } });
   t.after(stub.stop);
-  const { handle, stub: center } = await startPortal([{ name: 'shell', addr: stub.url }, { name: 'memory', addr: stub.url }]);
+  const { handle, stub: center } = await startPortal([{ name: 'shell', addr: stub.url }, { name: 'session', addr: stub.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -323,7 +323,7 @@ test('terminal：过程态（approved）不算终态，也不入账', async (t) 
   assert.equal(update.final, false);
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(
-    stub.calls.some((j) => j.to === 'memory' && j.method === 'store'),
+    stub.calls.some((j) => j.to === 'session' && j.method === 'store'),
     false,
     '过程态不该写进会话记录',
   );
@@ -332,7 +332,7 @@ test('terminal：过程态（approved）不算终态，也不入账', async (t) 
 test('terminal：report_result 经 SSE 推给浏览器，形状坏的被拒', async (t) => {
   const stub = await startStub({ ok: true, data: { item_id: 'sh-2', phase: 'queued' } });
   t.after(stub.stop);
-  const { handle, stub: center } = await startPortal([{ name: 'shell', addr: stub.url }, { name: 'memory', addr: stub.url }]);
+  const { handle, stub: center } = await startPortal([{ name: 'shell', addr: stub.url }, { name: 'session', addr: stub.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -376,11 +376,11 @@ test('terminal：report_result 经 SSE 推给浏览器，形状坏的被拒', as
 
   // 终态要进会话记录（终端与 agent 共享同一个工作现场）。
   await waitFor(
-    () => stub.calls.some((j) => j.to === 'memory' && j.method === 'store'),
+    () => stub.calls.some((j) => j.to === 'session' && j.method === 'store'),
     3000,
     '终端结果入账',
   );
-  const store = stub.calls.find((j) => j.to === 'memory' && j.method === 'store');
+  const store = stub.calls.find((j) => j.to === 'session' && j.method === 'store');
   const input = store?.input as { kind: string; role: string; content: string; conversation_id: string };
   assert.equal(input.kind, 'tool_result');
   assert.equal(input.role, 'tool');

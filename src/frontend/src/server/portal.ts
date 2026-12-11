@@ -53,7 +53,7 @@ export function createDeliverHub(): DeliverHub {
 // ---------- 任务实况（reasoner → 门户 → 浏览器）----------
 //
 // 实况是**过程**不是结果：思考、终端命令、终端输出。门户只负责转手给浏览器，
-// 不做任何判断——真相在记忆里（history），这里只是让界面不必等到最后才看见。
+// 不做任何判断——真相在会话里（history），这里只是让界面不必等到最后才看见。
 
 export interface ProgressUpdate {
   conversationId: string;

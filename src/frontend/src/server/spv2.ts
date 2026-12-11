@@ -565,7 +565,7 @@ export function createSPv2WSS(
             : PORTAL_CONVERSATION_ID;
         const taskId = typeof input.task_id === 'string' ? input.task_id : '';
         // spec §6.5：deliver 只有 work.agent+runtime 或 work.owner+owner 能发。
-        // 校验是异步的（要问 memory 的 work 行），失败一律 permission_denied，不静默放行。
+        // 校验是异步的（要问 session 的 work 行），失败一律 permission_denied，不静默放行。
         const authorize = handlers.authorizeDeliver;
         const check = async (): Promise<void> => {
           if (authorize === undefined) {

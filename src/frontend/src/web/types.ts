@@ -154,7 +154,7 @@ export interface AttachmentRef {
 // PortalMessage 是门户对话里的一条消息：
 //  - user/assistant 是**对话**（用户发的本地回显 / 智能体经 deliver 送来的）；
 //  - reasoning / tool_call / tool_result 是**过程轨迹**（深度思考 / 终端命令 / 终端输出），
-//    由 reasoner 记进 memory，经 progress 实时推来、或在回填历史时一起取回。
+//    由 reasoner 记进 session，经 progress 实时推来、或在回填历史时一起取回。
 export interface PortalMessage {
   author: 'user' | 'agent';
   text: string;

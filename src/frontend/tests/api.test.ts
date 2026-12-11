@@ -32,7 +32,7 @@ async function startWithCenter(centerURL: string, heartbeatMS = 50): Promise<Fro
       webDir: await makeWebDir(),
       heartbeatMS,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       trustedHosts: [],
     },
@@ -537,8 +537,8 @@ test('门户：注册名片里声明五个只读设置项（参数进面板看�
   assert.match(byKey.get('addr')?.default ?? '', /^127\.0\.0\.1:\d+$/);
 });
 
-test('门户：GET /api/history 直连 memory 取历史（中心只给地址，不转发）', async (t) => {
-  const memory = await startStubService({
+test('门户：GET /api/history 直连 session 取历史（中心只给地址，不转发）', async (t) => {
+  const session = await startStubService({
     ok: true,
     data: {
       conversation_id: 'web:private:owner',
@@ -553,7 +553,7 @@ test('门户：GET /api/history 直连 memory 取历史（中心只给地址，�
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -561,7 +561,7 @@ test('门户：GET /api/history 直连 memory 取历史（中心只给地址，�
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
@@ -572,13 +572,13 @@ test('门户：GET /api/history 直连 memory 取历史（中心只给地址，�
   assert.equal(body.messages?.length, 2);
   assert.equal(body.messages?.[0]?.content, '上一轮的问题');
 
-  assert.equal(memory.calls.length, 1, '应恰好跳一次');
-  assert.equal(memory.calls[0]?.method, 'history');
-  assert.deepEqual(memory.calls[0]?.input, { conversation_id: 'web:private:owner', limit: 7, after_seq: 0 });
+  assert.equal(session.calls.length, 1, '应恰好跳一次');
+  assert.equal(session.calls[0]?.method, 'history');
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'web:private:owner', limit: 7, after_seq: 0 });
 
-  // 增量拉取：after_seq 原样带给 memory（门户不自己判断"哪些是新的"）
+  // 增量拉取：after_seq 原样带给 session（门户不自己判断"哪些是新的"）
   await fetch(`http://${handle.addr}/api/history?limit=9&after_seq=12`);
-  assert.deepEqual(memory.calls[1]?.input, { conversation_id: 'web:private:owner', limit: 9, after_seq: 12 });
+  assert.deepEqual(session.calls[1]?.input, { conversation_id: 'web:private:owner', limit: 9, after_seq: 12 });
 });
 
 test('门户：GET /api/history 目标不在名册里 → 明确的错误而不是空列表', async (t) => {
@@ -595,10 +595,10 @@ test('门户：GET /api/history 目标不在名册里 → 明确的错误而不�
   const res = await fetch(`http://${handle.addr}/api/history`);
   assert.notEqual(res.status, 200);
   const body = (await res.json()) as { error?: string };
-  assert.match(body.error ?? '', /memory/);
+  assert.match(body.error ?? '', /session/);
 });
-test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
-  const memory = await startStubService({
+test('门户：GET /api/tasks 直连 session 列出任务', async (t) => {
+  const session = await startStubService({
     ok: true,
     data: { tasks: [{ id: 't1', name: '写测试', status: 'active' }] },
   });
@@ -607,7 +607,7 @@ test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -615,7 +615,7 @@ test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
@@ -626,13 +626,13 @@ test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
   assert.equal(body.tasks?.length, 1);
   assert.equal(body.tasks?.[0]?.id, 't1');
 
-  assert.equal(memory.calls.length, 1, '应恰好跳一次');
-  assert.equal(memory.calls[0]?.method, 'task_list');
-  assert.deepEqual(memory.calls[0]?.input, { conversation_id: 'web:private:owner' });
+  assert.equal(session.calls.length, 1, '应恰好跳一次');
+  assert.equal(session.calls[0]?.method, 'task_list');
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'web:private:owner' });
 });
 
 test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) => {
-  const memory = await startStubService({
+  const session = await startStubService({
     ok: true,
     data: {
       task: { id: 't1', name: '写测试', status: 'active' },
@@ -644,7 +644,7 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -652,7 +652,7 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
@@ -665,16 +665,16 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   assert.equal(body.task?.id, 't1');
   assert.equal(body.task?.status, 'active');
   assert.equal(body.messages?.[0]?.content, '之前的消息');
-  assert.equal(memory.calls[0]?.method, 'task_resume');
-  assert.deepEqual(memory.calls[0]?.input, { task_id: 't1' });
+  assert.equal(session.calls[0]?.method, 'task_resume');
+  assert.deepEqual(session.calls[0]?.input, { task_id: 't1' });
 
-  // 缺 task_id：门户自己拦下（400），不打扰 memory。
-  const before = memory.calls.length;
+  // 缺 task_id：门户自己拦下（400），不打扰 session。
+  const before = session.calls.length;
   const bad = await postJSON(`http://${handle.addr}/api/tasks/resume`, {});
   assert.equal(bad.status, 400);
   const badBody = (await bad.json()) as { error?: string };
   assert.match(badBody.error ?? '', /task_id/);
-  assert.equal(memory.calls.length, before, '参数不合法时不应跳转');
+  assert.equal(session.calls.length, before, '参数不合法时不应跳转');
 });
 
 test('语言包：列目录 / 按语言读取 / 非法标识 400', async (t) => {
@@ -699,7 +699,7 @@ test('语言包：列目录 / 按语言读取 / 非法标识 400', async (t) => 
       webDir: await makeWebDir(),
       heartbeatMS: 50,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       localesDir: locales,
       lang: 'zh-CN',
@@ -783,7 +783,7 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
-  // spec §6.5：deliver 要先问 memory 的 work 行；这里起一个记忆替身并让它进名册。
+  // spec §6.5：deliver 要先问 session 的 work 行；这里起一个会话替身并让它进名册。
   const mem = new StubNativeService();
   mem.replyFor = (method) =>
     method === 'work_get'
@@ -793,9 +793,9 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   t.after(async () => {
     await mem.stop();
   });
-  stub.roster = { services: [{ name: 'memory', addr: memURL }], revision: 9 };
+  stub.roster = { services: [{ name: 'session', addr: memURL }], revision: 9 };
   stub.broadcastRoster();
-  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'memory'), 3000, 'memory 入名册');
+  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'session'), 3000, 'session 入名册');
 
   // 先订阅再投递，否则事件赶在订阅之前。
   const res = await fetch(`http://${handle.addr}/api/events`, { signal: ctrl.signal });
@@ -846,9 +846,9 @@ test('门户：deliver 来源不是 work.agent/owner → permission_denied（不
   t.after(async () => {
     await mem.stop();
   });
-  stub.roster = { services: [{ name: 'memory', addr: memURL }], revision: 9 };
+  stub.roster = { services: [{ name: 'session', addr: memURL }], revision: 9 };
   stub.broadcastRoster();
-  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'memory'), 3000, 'memory 入名册');
+  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'session'), 3000, 'session 入名册');
   // agent 但 authority=none：不能 deliver（runtime 不是随便写的）。
   const denied = await rawDeliver(handle.addr, { kind: 'agent', id: 'reasoner', authority: 'none' }, 'w-deliver', { text: 'x' });
   assert.equal(denied.status, 'error');

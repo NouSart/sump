@@ -1,4 +1,4 @@
-// 多会话：门户是"一个用户 + 多个会话"，会话本身住在记忆服务（它的一行），门户只做翻译。
+// 多会话：门户是"一个用户 + 多个会话"，会话本身住在会话服务（它的一行），门户只做翻译。
 //
 // 这里守的是三件事：
 //   1. 列表**列所有入口的会话**（门户 / QQ 私聊 / QQ 群都是这台机器主人的对话），
@@ -27,7 +27,7 @@ async function makeWebDir(): Promise<string> {
   return dir;
 }
 
-// startStub 冒充 reasoner / memory / shell（真 /spv2 端点，按 to 分辨）。
+// startStub 冒充 reasoner / session / shell（真 /spv2 端点，按 to 分辨）。
 // replyFor 允许按方法给不同答复（会话列表与「跳过去」需要的形状不一样）。
 async function startStub(replyFor: (method: string, input: unknown) => unknown): Promise<{
   url: string;
@@ -52,7 +52,7 @@ async function startPortal(roster: { name: string; addr: string }[]): Promise<{ 
       webDir: await makeWebDir(),
       heartbeatMS: 50,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       localesDir: await makeWebDir(),
       lang: 'zh-CN',
@@ -92,7 +92,7 @@ test('会话 id：门户的形状（默认会话 + 带后缀的新会话），�
 });
 
 test('GET /api/conversations：列出所有入口的会话，别的入口的标成只读', async (t) => {
-  const memory = await startStub((method) => {
+  const session = await startStub((method) => {
     assert.equal(method, 'conversation_list');
     return {
       conversations: [
@@ -101,8 +101,8 @@ test('GET /api/conversations：列出所有入口的会话，别的入口的标�
       ],
     };
   });
-  t.after(memory.stop);
-  const { handle, center } = await startPortal([{ name: 'memory', addr: memory.url }]);
+  t.after(session.stop);
+  const { handle, center } = await startPortal([{ name: 'session', addr: session.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -118,20 +118,20 @@ test('GET /api/conversations：列出所有入口的会话，别的入口的标�
   assert.equal(body.conversations.find((c) => c.id === 'web:private:owner-abc')?.readonly, false);
   assert.equal(body.conversations.find((c) => c.id === DEFAULT_CONVERSATION_ID)?.readonly, false);
 
-  // 归档的会话默认不列，include_archived=1 时透传给记忆服务。
+  // 归档的会话默认不列，include_archived=1 时透传给会话服务。
   await fetch(`http://${handle.addr}/api/conversations?include_archived=1`);
-  const last = memory.calls.at(-1)?.input as { include_archived?: boolean };
+  const last = session.calls.at(-1)?.input as { include_archived?: boolean };
   assert.equal(last.include_archived, true);
 });
 
 test('POST /api/conversations：新建会话用门户的 id，标题截到 60 字', async (t) => {
-  const memory = await startStub((method, input) => {
+  const session = await startStub((method, input) => {
     assert.equal(method, 'conversation_open');
     const p = input as { id: string; title: string; entry: string };
     return { conversation: { id: p.id, title: p.title, entry: p.entry, status: 'active' } };
   });
-  t.after(memory.stop);
-  const { handle, center } = await startPortal([{ name: 'memory', addr: memory.url }]);
+  t.after(session.stop);
+  const { handle, center } = await startPortal([{ name: 'session', addr: session.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -146,12 +146,12 @@ test('POST /api/conversations：新建会话用门户的 id，标题截到 60 �
 });
 
 test('POST /api/conversations/rename：改名透传；别的入口的会话一律 400 且不跳', async (t) => {
-  const memory = await startStub((_method, input) => {
+  const session = await startStub((_method, input) => {
     const p = input as { id: string; title: string };
     return { conversation: { id: p.id, title: p.title, status: 'active' } };
   });
-  t.after(memory.stop);
-  const { handle, center } = await startPortal([{ name: 'memory', addr: memory.url }]);
+  t.after(session.stop);
+  const { handle, center } = await startPortal([{ name: 'session', addr: session.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -162,25 +162,25 @@ test('POST /api/conversations/rename：改名透传；别的入口的会话一�
     title: '  改名了  ',
   });
   assert.equal(ok.status, 200);
-  assert.deepEqual(memory.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-x1`, title: '改名了' });
+  assert.deepEqual(session.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-x1`, title: '改名了' });
 
-  const before = memory.calls.length;
+  const before = session.calls.length;
   const bad = await postJSON(`http://${handle.addr}/api/conversations/rename`, {
     conversation_id: 'qq:private:42',
     title: '偷改别人的会话',
   });
   assert.equal(bad.status, 400);
   assert.match(((await bad.json()) as { error: string }).error, /不属于门户/);
-  assert.equal(memory.calls.length, before, '被拒的请求不该真的跳出去');
+  assert.equal(session.calls.length, before, '被拒的请求不该真的跳出去');
 });
 
 test('POST /api/conversations/archive：默认会话不可归档，其余透传', async (t) => {
-  const memory = await startStub((action, input) => {
+  const session = await startStub((action, input) => {
     const p = input as { id: string; archived: boolean };
     return { conversation: { id: p.id, status: p.archived ? 'archived' : 'active' } };
   });
-  t.after(memory.stop);
-  const { handle, center } = await startPortal([{ name: 'memory', addr: memory.url }]);
+  t.after(session.stop);
+  const { handle, center } = await startPortal([{ name: 'session', addr: session.url }]);
   t.after(async () => {
     await handle.close();
     await center.stop();
@@ -190,33 +190,33 @@ test('POST /api/conversations/archive：默认会话不可归档，其余透传'
     conversation_id: DEFAULT_CONVERSATION_ID,
   });
   assert.equal(bad.status, 400);
-  assert.equal(memory.calls.length, 0);
+  assert.equal(session.calls.length, 0);
 
   const ok = await postJSON(`http://${handle.addr}/api/conversations/archive`, {
     conversation_id: `${DEFAULT_CONVERSATION_ID}-y2`,
   });
   assert.equal(ok.status, 200);
-  assert.deepEqual(memory.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-y2`, archived: true });
+  assert.deepEqual(session.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-y2`, archived: true });
 
   // archived:false = 取消归档。
   await postJSON(`http://${handle.addr}/api/conversations/archive`, {
     conversation_id: `${DEFAULT_CONVERSATION_ID}-y2`,
     archived: false,
   });
-  assert.deepEqual(memory.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-y2`, archived: false });
+  assert.deepEqual(session.calls.at(-1)?.input, { id: `${DEFAULT_CONVERSATION_ID}-y2`, archived: false });
 });
 
 test('消息 / 历史 / 任务都按会话走：读能看别的入口，写只在门户自己的会话', async (t) => {
   const reasoner = await startStub(() => ({ ok: true }));
   t.after(reasoner.stop);
-  const memory = await startStub((method) => {
+  const session = await startStub((method) => {
     if (method === 'history') return { messages: [] };
     return { tasks: [] };
   });
-  t.after(memory.stop);
+  t.after(session.stop);
   const { handle, center } = await startPortal([
     { name: 'reasoner', addr: reasoner.url },
-    { name: 'memory', addr: memory.url },
+    { name: 'session', addr: session.url },
   ]);
   t.after(async () => {
     await handle.close();
@@ -227,9 +227,9 @@ test('消息 / 历史 / 任务都按会话走：读能看别的入口，写只�
   await postJSON(`http://${handle.addr}/api/message`, { text: '你好' });
   assert.equal((reasoner.calls.at(-1)?.input as { conversation: string }).conversation, DEFAULT_CONVERSATION_ID);
   await fetch(`http://${handle.addr}/api/history?limit=5`);
-  assert.equal((memory.calls.at(-1)?.input as { conversation_id: string }).conversation_id, DEFAULT_CONVERSATION_ID);
+  assert.equal((session.calls.at(-1)?.input as { conversation_id: string }).conversation_id, DEFAULT_CONVERSATION_ID);
   await fetch(`http://${handle.addr}/api/tasks`);
-  assert.equal((memory.calls.at(-1)?.input as { conversation_id: string }).conversation_id, DEFAULT_CONVERSATION_ID);
+  assert.equal((session.calls.at(-1)?.input as { conversation_id: string }).conversation_id, DEFAULT_CONVERSATION_ID);
 
   // 指定会话：原样透传。
   const custom = `${DEFAULT_CONVERSATION_ID}-z3`;
@@ -239,7 +239,7 @@ test('消息 / 历史 / 任务都按会话走：读能看别的入口，写只�
   const hist = await fetch(`http://${handle.addr}/api/history?conversation_id=${custom}`);
   assert.equal(((await hist.json()) as { conversationId: string }).conversationId, custom);
   await fetch(`http://${handle.addr}/api/tasks?conversation_id=${custom}`);
-  assert.equal((memory.calls.at(-1)?.input as { conversation_id: string }).conversation_id, custom);
+  assert.equal((session.calls.at(-1)?.input as { conversation_id: string }).conversation_id, custom);
 
   // 别的入口的会话：**读**可以（门户里要能看见 QQ 里发生了什么），**写**不行
   //（回复走哪扇门回哪扇门，门户不替 QQ 说话）。
@@ -251,10 +251,10 @@ test('消息 / 历史 / 任务都按会话走：读能看别的入口，写只�
 
   const readHist = await fetch(`http://${handle.addr}/api/history?conversation_id=qq:private:42`);
   assert.equal(readHist.status, 200);
-  assert.equal((memory.calls.at(-1)?.input as { conversation_id: string }).conversation_id, 'qq:private:42');
+  assert.equal((session.calls.at(-1)?.input as { conversation_id: string }).conversation_id, 'qq:private:42');
   const readTasks = await fetch(`http://${handle.addr}/api/tasks?conversation_id=qq:group:67890`);
   assert.equal(readTasks.status, 200);
-  assert.equal((memory.calls.at(-1)?.input as { conversation_id: string }).conversation_id, 'qq:group:67890');
+  assert.equal((session.calls.at(-1)?.input as { conversation_id: string }).conversation_id, 'qq:group:67890');
 
   // 会话号不是随便什么都行：形状不对就明确拒绝，不把奇怪的东西传下去。
   const badShape = await fetch(`http://${handle.addr}/api/history?conversation_id=${encodeURIComponent('bad id!')}`);
@@ -268,16 +268,16 @@ test('消息 / 历史 / 任务都按会话走：读能看别的入口，写只�
   assert.equal(resumeForeign.status, 400);
   assert.match(((await resumeForeign.json()) as { error: string }).error, /不属于门户/);
   assert.ok(
-    memory.calls.every((j) => j.method !== 'task_resume'),
-    '被拒的恢复不该跳到记忆服务',
+    session.calls.every((j) => j.method !== 'task_resume'),
+    '被拒的恢复不该跳到会话服务',
   );
   const resumeOwn = await postJSON(`http://${handle.addr}/api/tasks/resume`, {
     task_id: 'task-8',
     conversation_id: custom,
   });
   assert.equal(resumeOwn.status, 200);
-  assert.equal(memory.calls.at(-1)?.method, 'task_resume');
-  assert.equal((memory.calls.at(-1)?.input as { task_id: string }).task_id, 'task-8');
+  assert.equal(session.calls.at(-1)?.method, 'task_resume');
+  assert.equal((session.calls.at(-1)?.input as { task_id: string }).task_id, 'task-8');
 });
 
 // 重试：失败的那一轮可能发生在 QQ 会话里（入口自己才是那扇门），门户只是把请求转过去；
@@ -363,7 +363,7 @@ test('终端：命令发起的会话被记住，补报按该会话推送并入�
   t.after(stub.stop);
   const { handle, center } = await startPortal([
     { name: 'shell', addr: stub.url },
-    { name: 'memory', addr: stub.url },
+    { name: 'session', addr: stub.url },
   ]);
   t.after(async () => {
     await handle.close();
