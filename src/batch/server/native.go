@@ -1,6 +1,7 @@
 package server
 
-// batch 的原生 SPv2.1 method：Provides 里的每个动作都注册成一个 method。
+// batch 的原生 SPv2.1 method：名片里的每个动作都注册成一个 method，
+// 名册的 provides 由这些 method 派生（单一声明）。
 // 业务实现在共享函数（run/status/result/list/control）；
 // 这里只从 Frame 取调用元数据、调用共享函数并回 reply。
 
@@ -13,10 +14,14 @@ import (
 // registerNativeMethods 注册全部原生 method（必须在 Start 前调用）。
 func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
-		Name: "run", Tool: true, LongRunning: true,
+		// batch 自己的动作不允许再被批量调用（BATCH_NESTED），Batchable 恒为 false。
+		Name: "run", Tool: true, LongRunning: true, Batchable: false,
 		Description: "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
 		Input: map[string]any{
 			"type": "object",
+			// 迁移前手写 provides 的 Input 散文原样搬进来（名册 provides 由此派生）。
+			"description": "{service, action, items:[{input, key?, tag?}], concurrency?, on_error?, timeout_ms?, kind?, wake?}——" +
+				"对目标服务的某个动作批量执行；key 标记关键项，wake.mode=key 时关键项全部结束会提前叫你",
 			"properties": map[string]any{
 				"service": map[string]any{"type": "string", "description": "目标服务名"},
 				"action":  map[string]any{"type": "string", "description": "目标动作名（必须声明可批量）"},
@@ -53,7 +58,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"service", "action", "items"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "受理回执 {item_id, total, phase, kind}；之后最多三条补报（key 唤醒 / 首次失败 / 终态）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "任务句柄（补报、状态、明细、控制都用它）"},
 				"total":   map[string]any{"type": "integer"},
@@ -65,17 +71,19 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeRun)
 
 	s.HandleNative(spv2.Method{
-		Name: "status", Tool: true,
+		Name: "status", Tool: true, Batchable: false,
 		Description: "查单个批量任务的进度快照",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id}——run 回执里的句柄",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "run 回执里的句柄"},
 			},
 			"required": []any{"item_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{phase, total, ok, failed, skipped, pending, key_total, key_done, woken, elapsed_ms}",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"service": map[string]any{"type": "string"},
@@ -98,10 +106,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeStatus)
 
 	s.HandleNative(spv2.Method{
-		Name: "result", Tool: true,
+		Name: "result", Tool: true, Batchable: false,
 		Description: "分页读取批量任务的明细（只存摘要，完整结果要就再调一次目标动作）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id, offset?, limit?, status?}——分页取明细；status 可只看 ok / failed / skipped / pending",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "run 回执里的句柄"},
 				"offset":  map[string]any{"type": "integer", "minimum": 0},
@@ -112,7 +121,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"item_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{matched, items:[{seq, tag, key, status, error, preview, size, ms}]}",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"offset":  map[string]any{"type": "integer"},
@@ -142,10 +152,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeResult)
 
 	s.HandleNative(spv2.Method{
-		Name: "list", Tool: true,
+		Name: "list", Tool: true, Batchable: false,
 		Description: "查批量任务队列（模型与前端共用；拉取不唤醒模型）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{phase?, limit?, caller?}——查任务队列（模型与前端共用）",
 			"properties": map[string]any{
 				"phase": map[string]any{"type": "string",
 					"enum":        []any{"accepted", "running", "paused", "done", "failed", "cancelled"},
@@ -155,7 +166,8 @@ func (s *Server) registerNativeMethods() {
 			},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{jobs:[...], counts:{running, paused, done, failed}}",
 			"properties": map[string]any{
 				"jobs": map[string]any{
 					"type": "array",
@@ -197,10 +209,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeList)
 
 	s.HandleNative(spv2.Method{
-		Name: "control", Tool: true,
+		Name: "control", Tool: true, Batchable: false,
 		Description: "暂停 / 恢复 / 停止批量任务",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{op: pause|resume|cancel, scope?: one|all, item_id?}——暂停可恢复，停止是终态",
 			"properties": map[string]any{
 				"op":    map[string]any{"type": "string", "enum": []any{"pause", "resume", "cancel"}},
 				"scope": map[string]any{"type": "string", "enum": []any{"one", "all"}, "description": "缺省为 one"},
@@ -210,7 +223,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"op"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{op, scope, affected, paused, running}",
 			"properties": map[string]any{
 				"op":       map[string]any{"type": "string"},
 				"scope":    map[string]any{"type": "string"},

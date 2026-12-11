@@ -125,40 +125,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "批处理：一次声明 N 项工作 + 并发度 + 唤醒时机；受理即回执，跑完推一条汇总",
-		Provides: []protocol.Provide{
-			{
-				Action:      "run",
-				Tool:        true,
-				LongRunning: true,
-				Input: "{service, action, items:[{input, key?, tag?}], concurrency?, on_error?, timeout_ms?, kind?, wake?}——" +
-					"对目标服务的某个动作批量执行；key 标记关键项，wake.mode=key 时关键项全部结束会提前叫你",
-				Output: "受理回执 {item_id, total, phase, kind}；之后最多三条补报（key 唤醒 / 首次失败 / 终态）",
-			},
-			{
-				Action: "status",
-				Tool:   true,
-				Input:  "{item_id}——run 回执里的句柄",
-				Output: "{phase, total, ok, failed, skipped, pending, key_total, key_done, woken, elapsed_ms}",
-			},
-			{
-				Action: "result",
-				Tool:   true,
-				Input:  "{item_id, offset?, limit?, status?}——分页取明细；status 可只看 ok / failed / skipped / pending",
-				Output: "{matched, items:[{seq, tag, key, status, error, preview, size, ms}]}",
-			},
-			{
-				Action: "list",
-				Tool:   true,
-				Input:  "{phase?, limit?, caller?}——查任务队列（模型与前端共用）",
-				Output: "{jobs:[...], counts:{running, paused, done, failed}}",
-			},
-			{
-				Action: "control",
-				Tool:   true,
-				Input:  "{op: pause|resume|cancel, scope?: one|all, item_id?}——暂停可恢复，停止是终态",
-				Output: "{op, scope, affected, paused, running}",
-			},
-		},
+		// provides 不手写：由 registerNativeMethods 注册的 method 派生（名册迁移后
+		// method 是唯一声明，见 native.go 的 Input/Output 顶层 description）。
 		Logger: logger,
 	})
 	s.declareSettings()
