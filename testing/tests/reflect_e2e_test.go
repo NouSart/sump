@@ -140,7 +140,7 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// 记忆服务带经验网；embedding 后上线，顺带覆盖"种子向量懒补齐"。
-	memoryURL := startMemoryStack(t, centerURL, map[string]string{"embedding": spv2URL(embPort)})
+	memoryURL := startMemoryStack(t, centerURL)
 
 	bossClient := boss.register(t, centerURL)
 	t.Cleanup(func() { _ = bossClient.Close() })

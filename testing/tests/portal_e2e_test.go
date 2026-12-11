@@ -74,6 +74,15 @@ func openSSE(t *testing.T, url string) <-chan sseEvent {
 	go func() {
 		defer close(ch)
 		sc := bufio.NewScanner(resp.Body)
+		// roster 事件是单行 JSON，名册里的服务越多越长（三进程栈之后 memory 域就有
+		// session / experience / memory 三张卡）。Scanner 默认单行上限 64KB，超了会静默
+		// 结束扫描、把流当"已关闭"——这里给足缓冲并报出真实错误，别把"读不下"当成"断了"。
+		sc.Buffer(make([]byte, 0, 256*1024), 8*1024*1024)
+		defer func() {
+			if err := sc.Err(); err != nil {
+				t.Logf("SSE 读取中断: %v", err)
+			}
+		}()
 		name := ""
 		for sc.Scan() {
 			line := sc.Text()
@@ -130,7 +139,7 @@ func TestPortalChainE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// memory 先起：reasoner 的记忆往返要能从名册解析到它。
-	_ = startMemoryStack(t, centerURL, nil)
+	_ = startMemoryStack(t, centerURL)
 
 	startProc(t, alBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),

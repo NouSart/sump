@@ -28,7 +28,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 	sharedDB := filepath.Join(dir, "experience.db")
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStackAt(t, centerURL, nil, privDB, sharedDB)
+	memURL, _, _ := startMemoryStackAt(t, centerURL, privDB, sharedDB)
 	obs, _ := registerObserver(t, centerURL)
 	waitRosterHas(t, obs, "memory", 60*time.Second)
 

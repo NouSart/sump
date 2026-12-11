@@ -154,7 +154,7 @@ func TestQQFileE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	_ = startMemoryStack(t, centerURL, nil)
+	_ = startMemoryStack(t, centerURL)
 
 	startProc(t, filBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", filPort),

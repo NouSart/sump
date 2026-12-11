@@ -12,15 +12,15 @@ import (
 
 func TestContextRejectsMissingWorkAndTrigger(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	memURL := startMemory(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
 
-	rp := caller.call(t, srv.WsURL(), "context", protocol.ContextRequest{})
+	rp := caller.call(t, memURL, "context", protocol.ContextRequest{})
 	if rp.OK || !strings.Contains(rp.Error, "work 必填") {
 		t.Fatalf("空上下文应说明 work 必填: ok=%v err=%q", rp.OK, rp.Error)
 	}
-	caller.openWork(t, srv.WsURL(), "w-valid", "c-valid", "校验任务")
-	rp = caller.call(t, srv.WsURL(), "context", protocol.ContextRequest{Work: "w-valid"})
+	caller.openWork(t, memURL, "w-valid", "c-valid", "校验任务")
+	rp = caller.call(t, memURL, "context", protocol.ContextRequest{Work: "w-valid"})
 	if rp.OK || !strings.Contains(rp.Error, "trigger.kind") {
 		t.Fatalf("缺 trigger 应被拒: ok=%v err=%q", rp.OK, rp.Error)
 	}

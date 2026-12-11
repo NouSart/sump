@@ -141,7 +141,7 @@ func TestCallLedgerE2E(t *testing.T) {
 
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	memURL := startMemoryStackAt(t, centerURL, nil, dbFile, filepath.Join(dir, "experience.db"))
+	memURL, _, _ := startMemoryStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 
 	boss := startE2EBoss(t)
 	bossClient := boss.register(t, centerURL)

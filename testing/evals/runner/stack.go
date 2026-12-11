@@ -29,6 +29,22 @@ func BuildBinaries(repoRoot string, outDir string, names []string) (map[string]s
 	return BuildBinariesCached(repoRoot, outDir, names, false)
 }
 
+// servicePackages 是「服务名 → main 包所在目录」的例外表：服务名（名册/二进制名）
+// 与包目录不必同名。session / experience 拆成独立模块后，main 在 <模块>/cmd/<名字>，
+// 不登记就会去找不存在的 src/<名字> 包（评测报错「缺少二进制: session」的另一半原因）。
+// 未登记的名字沿用旧约定：包路径 = 服务名（src/settings-center 等）。
+var servicePackages = map[string]string{
+	"session":    "session/cmd/session",
+	"experience": "experience/cmd/experience",
+}
+
+func servicePackage(name string) string {
+	if pkg, ok := servicePackages[name]; ok {
+		return pkg
+	}
+	return name
+}
+
 // BuildBinariesCached 与 BuildBinaries 相同，但当二进制比源码新时跳过编译。
 //
 // 为什么要缓存：这台机器同时开着一堆进程，反复 go build 五个服务会把换页文件顶满
@@ -60,7 +76,7 @@ func BuildBinariesCached(repoRoot string, outDir string, names []string, force b
 					}
 				}
 			}
-			pkg := "github.com/NouSart/sump/" + name
+			pkg := "github.com/NouSart/sump/" + servicePackage(name)
 			tmp := fmt.Sprintf("%s.tmp-%d", bin, os.Getpid())
 			cmd := exec.Command("go", "build", "-o", tmp, pkg)
 			cmd.Dir = repoRoot
@@ -329,43 +345,69 @@ func startStackOnce(opts StackOptions) (*Stack, error) {
 		sharedFile := filepath.Join(s.dir, "experience.db")
 		sessURL := fmt.Sprintf("ws://127.0.0.1:%d/spv2", sessPort)
 		expURL := fmt.Sprintf("ws://127.0.0.1:%d/spv2", expPort)
-		s.bin["memory-session"] = s.bin["memory"]
-		s.bin["memory-experience"] = s.bin["memory"]
-		s.bin["memory-facade"] = s.bin["memory"]
-		if _, err := s.start("memory-session",
-			"-role", "session",
+
+		// 起 session（独立二进制）
+		if _, err := s.start("session",
+			"-name", "session",
 			"-addr", fmt.Sprintf("127.0.0.1:%d", sessPort),
-			"-db", dbFile, "-shared-db", sharedFile,
+			"-center", s.CenterURL,
+			"-db", dbFile,
+			"-history", "12",
 		); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("memory session 启动失败: %w", err)
+			return nil, fmt.Errorf("session 启动失败: %w", err)
 		}
 		if err := waitWS(sessURL, 30*time.Second); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("memory session 未就绪: %w", err)
+			return nil, fmt.Errorf("session 未就绪: %w", err)
 		}
-		if _, err := s.start("memory-experience",
-			"-role", "experience",
+
+		// 起 experience（独立二进制）
+		if _, err := s.start("experience",
+			"-name", "experience",
 			"-addr", fmt.Sprintf("127.0.0.1:%d", expPort),
-			"-db", dbFile, "-shared-db", sharedFile,
-			"-peers", "session="+sessURL,
+			"-center", s.CenterURL,
+			"-db", dbFile,
+			"-shared-db", sharedFile,
 		); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("memory experience 启动失败: %w", err)
+			return nil, fmt.Errorf("experience 启动失败: %w", err)
 		}
 		if err := waitWS(expURL, 30*time.Second); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("memory experience 未就绪: %w", err)
+			return nil, fmt.Errorf("experience 未就绪: %w", err)
 		}
+
+		// 等 session 与 experience 注册到名册后起门面
+		obs, err := spv2.Dial(context.Background(), s.CenterURL)
+		if err != nil {
+			s.Close()
+			return nil, fmt.Errorf("连设置中心失败: %w", err)
+		}
+		if err := waitRoster(obs, "session", 30*time.Second); err != nil {
+			obs.Close()
+			s.Close()
+			return nil, fmt.Errorf("session 未注册到名册: %w", err)
+		}
+		if err := waitRoster(obs, "experience", 30*time.Second); err != nil {
+			obs.Close()
+			s.Close()
+			return nil, fmt.Errorf("experience 未注册到名册: %w", err)
+		}
+		obs.Close()
+
 		s.MemoryURL = fmt.Sprintf("ws://127.0.0.1:%d/spv2", memPort)
-		if _, err := s.start("memory-facade",
-			"-role", "facade",
+		// 过渡期必须传静态对端：门面 Start 先做内部自检（经 Resolve 找 session /
+		// experience）再启动服务端并注册到设置中心，自检时它自己还没进名册，名册是空的，
+		// 所以查不到 session。门面本身将在后续清理阶段删除，届时这段静态对端一并删除。
+		if _, err := s.start("memory",
+			"-name", "memory",
 			"-addr", fmt.Sprintf("127.0.0.1:%d", memPort),
 			"-center", s.CenterURL,
 			"-peers", "session="+sessURL+",experience="+expURL,
 		); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("memory facade 启动失败: %w", err)
+			return nil, fmt.Errorf("memory 门面启动失败: %w", err)
 		}
 		if err := waitWS(s.MemoryURL, 30*time.Second); err != nil {
 			s.Close()

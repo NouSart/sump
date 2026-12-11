@@ -1,15 +1,16 @@
 package tests
 
-// 本地栈的静态对端接线（R-029 ⑨）：
-// session 是调用账本的 owner——pause / resume / cancel 与 call_status 对账都要**按服务名**
-// 找到执行服务。它不注册设置中心（独立模式），所以这些名字只能来自 run-local 的 `-peers`；
-// 脚本漏配的症状是控制与对账全部 fail-visible（不假成功，但也永远不成），
-// 而且没有测试盯着：一次脚本合并就能把它悄悄改回去，或"顺手"改成注册中心。
+// 本地栈的静态接线（R-029 ⑨ 之后的目标形态）：
+// session 与 experience 已从 memory 拆成两个独立服务——各自的可执行文件、各自的进程，
+// 各自向设置中心注册；控制与对账要按服务名找到执行服务，名字取自名册而不是静态对端。
 //
 // 这里只钉接线本身，不判断服务是否真的在线（那是 e2e 的事）：
-//   - 四个 owner 服务名必须都在 session 的静态对端里；
-//   - session 不许改成连设置中心——内部服务一注册，设置中心就会同时收到它们的设置声明，
-//     `context.history_limit` / `context.*` 会出现第二组真相（设置归属仍是门面），见 TODO「owner 恢复」⑤。
+//   - session.exe / experience.exe 是两条独立的启动行（不是同一个 exe 加 -role 演两个角色）；
+//   - 两条都带 -center（内部服务自己注册设置中心）；
+//   - 两条都不带 -peers、也不带 -role（旧设计的这两个开关都已废弃）。
+//     留着 -peers 说明有人还在照旧设计接线；两条都不注册中心则会出现第二组设置真相。
+//
+// 门面那行（memory.exe）是临时保留项，断言按脚本现状写，见下面用例末尾的注释。
 //
 // 为什么盯脚本文本：接线就写在这里，没有别的可执行载体；断言的是"这一行带了什么"，
 // 不改脚本行为，也不启动任何进程。
@@ -21,32 +22,62 @@ import (
 	"testing"
 )
 
+// startLine 返回 run-local.ps1 里唯一一条启动某个可执行文件的行。
+// 只看 Start-Process 行：同一个文件名在 go build 行里也会出现一次，那是构建不是接线。
+func startLine(t *testing.T, script, exe string) string {
+	t.Helper()
+	var found []string
+	for _, l := range strings.Split(script, "\n") {
+		if !strings.Contains(l, "Start-Process") || !strings.Contains(l, "'"+exe+"'") {
+			continue
+		}
+		found = append(found, l)
+	}
+	if len(found) != 1 {
+		t.Fatalf("run-local.ps1 里 %s 的启动行应恰好 1 处，实际 %d 处（多了一处就先决定该盯哪一处）", exe, len(found))
+	}
+	return found[0]
+}
+
 func TestRunLocalSessionOwnerPeers(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "scripts", "run-local.ps1"))
 	if err != nil {
 		t.Fatalf("读 run-local.ps1 失败: %v", err)
 	}
-	var line string
-	for _, l := range strings.Split(string(raw), "\n") {
-		if !strings.Contains(l, "'-role', 'session'") {
-			continue
-		}
-		if line != "" {
-			t.Fatalf("run-local 里 session 有不止一处启动，先决定该盯哪一处")
-		}
-		line = l
+	script := string(raw)
+
+	// -role 是旧设计的招牌（一个 exe 按角色演三个服务）。整个脚本里都不该再有它：
+	// 出现一次就说明还有人照旧设计接线，而那种接线下 session / experience 不注册中心。
+	if strings.Contains(script, "'-role'") {
+		t.Fatalf("run-local.ps1 里仍有 '-role'：session / experience 已各自独立成可执行文件，那个开关随旧设计一起废弃")
 	}
-	if line == "" {
-		t.Fatal("run-local.ps1 里找不到 '-role', 'session' 的启动行")
-	}
-	for _, name := range []string{"shell", "timer", "batch", "mcp"} {
-		if !strings.Contains(line, name+"=ws://") {
-			t.Fatalf("session 的静态对端缺 %s（按服务名解析不到，控制与对账会一直失败）：%s",
-				name, strings.TrimSpace(line))
+
+	for _, exe := range []string{"session.exe", "experience.exe"} {
+		line := startLine(t, script, exe)
+		if !strings.Contains(line, "'-center'") {
+			t.Fatalf("%s 未带 -center：拆分后它自己向设置中心注册，同伴地址取自名册：%s", exe, strings.TrimSpace(line))
+		}
+		if strings.Contains(line, "'-peers'") {
+			t.Fatalf("%s 不应带 -peers（静态对端是旧设计的接线，现在按名册解析）：%s", exe, strings.TrimSpace(line))
 		}
 	}
-	if strings.Contains(line, "'-center'") {
-		t.Fatalf("session 不应连设置中心（注册后设置键会出现第二组真相）：%s", strings.TrimSpace(line))
+
+	// 门面（memory.exe）是临时保留项：脚本现状仍是起它，并让它用 -peers 指向两个新服务。
+	//
+	// 【门面将在清理阶段删除】删掉那行启动时，把这一整段断言一起删——
+	// 不要改成"找不到门面也算通过"（那样的守卫会静默空转），也不要把 -peers 断言平移到
+	// session / experience 上（它们已不接静态对端）。
+	facade := startLine(t, script, "memory.exe")
+	if !strings.Contains(facade, "'-center'") {
+		t.Fatalf("门面那行按脚本现状应带 -center：%s", strings.TrimSpace(facade))
+	}
+	if !strings.Contains(facade, "'-peers'") {
+		t.Fatalf("门面那行按脚本现状应带 -peers（指向 session / experience）：%s", strings.TrimSpace(facade))
+	}
+	for _, peer := range []string{"session=ws://", "experience=ws://"} {
+		if !strings.Contains(facade, peer) {
+			t.Fatalf("门面的静态对端缺 %s：%s", peer, strings.TrimSpace(facade))
+		}
 	}
 }

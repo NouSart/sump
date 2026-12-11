@@ -199,8 +199,9 @@ func startRedTeamV2Stack(t *testing.T) string {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	dir := t.TempDir()
-	return startMemoryStackAt(t, centerURL, nil,
+	memURL, _, _ := startMemoryStackAt(t, centerURL,
 		filepath.Join(dir, "memory.db"), filepath.Join(dir, "experience.db"))
+	return memURL
 }
 
 // seedRedTeamWork 用 work_open（facade → session.work_open）登记一条 work：

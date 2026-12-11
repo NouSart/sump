@@ -28,7 +28,7 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStack(t, centerURL, map[string]string{"embedding": spv2URL(embPort)})
+	memURL := startMemoryStack(t, centerURL)
 
 	obs, _ := registerObserver(t, centerURL)
 	waitRosterHas(t, obs, "memory", 60*time.Second)

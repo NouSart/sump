@@ -191,10 +191,14 @@ func testRedTeamSingleton(t *testing.T) {
 	}
 	for needle, n := range counts {
 		if n != 1 {
-			t.Fatalf("%q 出现 %d 次（只允许 memory 一处）: %v", needle, n, paths[needle])
+			t.Fatalf("%q 出现 %d 次（只允许 memory 域一处）: %v", needle, n, paths[needle])
 		}
-		if !strings.Contains(paths[needle][0], "memory") {
-			t.Fatalf("%q 不在 memory 模块: %v", needle, paths[needle])
+		// 红线是"生产服务里只有一处"。三进程分裂后 works / work_messages 的数据归属
+		// 从门面 memory 移到了 session（store 在 src/session/store），所以判定范围从
+		// src/memory 扩到 memory 域（memory / session / experience）；"只有一处"不变。
+		if p := filepath.ToSlash(paths[needle][0]); !strings.Contains(p, "/src/memory/") &&
+			!strings.Contains(p, "/src/session/") && !strings.Contains(p, "/src/experience/") {
+			t.Fatalf("%q 不在 memory 域（src/memory|src/session|src/experience）: %v", needle, paths[needle][0])
 		}
 	}
 }
@@ -282,37 +286,16 @@ func waitMetric(t *testing.T, srv *spv2.Server, name string, labels map[string]s
 	t.Fatalf("指标 %s%v 没出现: %+v", name, labels, srv.Metrics().Snapshot())
 }
 
-// startRedTeamMemory 起 设置中心 + memory 真进程，返回 memory URL。
+// startRedTeamMemory 起 设置中心 + memory 三进程栈，返回门面 URL。
+// 走 startMemoryStack：-role 的多角色单进程形态已退役，session / experience 是独立二进制。
 func startRedTeamMemory(t *testing.T) string {
 	t.Helper()
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
-	memBin := buildService(t, "github.com/NouSart/sump/memory")
 	scPort := freePort(t)
-	sessPort := freePort(t)
-	expPort := freePort(t)
-	memPort := freePort(t)
 	centerURL := spv2URL(scPort)
-	sessURL := spv2URL(sessPort)
-	expURL := spv2URL(expPort)
-	memURL := spv2URL(memPort)
-	dir := t.TempDir()
-	dbFile := filepath.Join(dir, "memory.db")
-	sharedFile := filepath.Join(dir, "experience.db")
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	startProc(t, memBin, "-role", "session", "-addr", fmt.Sprintf("127.0.0.1:%d", sessPort),
-		"-db", dbFile, "-shared-db", sharedFile)
-	waitWSReady(t, sessURL, 60*time.Second)
-	startProc(t, memBin, "-role", "experience", "-addr", fmt.Sprintf("127.0.0.1:%d", expPort),
-		"-db", dbFile, "-shared-db", sharedFile, "-peers", "session="+sessURL)
-	waitWSReady(t, expURL, 60*time.Second)
-	startProc(t, memBin, "-role", "facade",
-		"-addr", fmt.Sprintf("127.0.0.1:%d", memPort),
-		"-center", centerURL,
-		"-peers", "session="+sessURL+",experience="+expURL,
-	)
-	waitWSReady(t, memURL, 60*time.Second)
-	return memURL
+	return startMemoryStack(t, centerURL)
 }
 
 // contextWork 用固定 work id 从 reasoner 身份登记 work / 任务（work_open）。

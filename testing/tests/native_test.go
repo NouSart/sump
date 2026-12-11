@@ -102,9 +102,9 @@ func wsURL(h *httptest.Server) string {
 	return "ws" + strings.TrimPrefix(h.URL, "http") + "/spv2"
 }
 
-// registerService 以 name 身份把替身注册进真中心；连接保持到测试结束，
+// registerServiceWithDesc 以 name 身份把替身注册进真中心（含 description）；连接保持到测试结束，
 // 中心据此维持在线状态（连接一断即视为离线）。
-func registerService(t *testing.T, centerURL, name, addr, description string) {
+func registerServiceWithDesc(t *testing.T, centerURL, name, addr, description string) {
 	t.Helper()
 	c := dialSPV2(t, centerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

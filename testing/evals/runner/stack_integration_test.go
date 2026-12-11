@@ -24,7 +24,7 @@ func TestStackRoundTrip(t *testing.T) {
 	}
 	root := repoRootForTest(t)
 	cache := filepath.Join(root, "data", "evals", "bin")
-	bins, err := BuildBinariesCached(root, cache, []string{"settings-center", "memory", "reasoner"}, false)
+	bins, err := BuildBinariesCached(root, cache, []string{"settings-center", "session", "experience", "memory", "reasoner"}, false)
 	if err != nil {
 		t.Fatalf("编译服务失败: %v", err)
 	}

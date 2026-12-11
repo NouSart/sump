@@ -1,6 +1,6 @@
 // 共享经验库 / 多会话的载荷形状：MessagePack 往返之后字段不丢，
 // 且**发布载荷里没有任何承载原文的字段**（这条边界靠结构保证，不靠调用方自觉）。
-package protocol_test
+package tests
 
 import (
 	"os"
@@ -9,9 +9,6 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
-
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 )
 
 func TestPublishSessionPayloadRoundTrip(t *testing.T) {
@@ -62,11 +59,11 @@ func TestPublishSessionHasNoRawContent(t *testing.T) {
 
 func TestSharedSessionsPayloadDefaults(t *testing.T) {
 	// 全部字段可选：模型经常只给一个 query。
-	raw, err := protocol.EncodePayload(experiencepayloads.SharedSessionsPayload{Query: "embedding"})
+	raw, err := protocol.EncodePayload(sharedSessionsPayloadMini{Query: "embedding"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out experiencepayloads.SharedSessionsPayload
+	var out sharedSessionsPayloadMini
 	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -76,10 +73,10 @@ func TestSharedSessionsPayloadDefaults(t *testing.T) {
 }
 
 func TestSharedSessionsResultRoundTrip(t *testing.T) {
-	in := experiencepayloads.SharedSessionsResult{Sessions: []experiencepayloads.SharedSessionView{{
+	in := sharedSessionsFullResult{Sessions: []sharedSessionViewMini{{
 		SessionID: "web:x", Entry: "门户", Title: "配色调整",
 		UpdatedAt: "2026-11-01T10:00:00Z",
-		Tasks: []experiencepayloads.SharedTaskView{{
+		Tasks: []sharedTaskViewMini{{
 			Title: "改主题", Goal: "跟随本地时间", Outcome: "没定稿",
 			Capabilities: []string{"shell"}, CreatedAt: "2026-11-01T09:00:00Z",
 		}},
@@ -88,7 +85,7 @@ func TestSharedSessionsResultRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out experiencepayloads.SharedSessionsResult
+	var out sharedSessionsFullResult
 	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +110,11 @@ func TestConversationOpenAndArchivePayload(t *testing.T) {
 		t.Fatalf("conversation_open 往返不符: %+v", opened)
 	}
 
-	raw, err = protocol.EncodePayload(sessionpayloads.ConversationArchivePayload{ID: "web:private:owner-x", Archived: true})
+	raw, err = protocol.EncodePayload(conversationArchivePayloadMini{ID: "web:private:owner-x", Archived: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var archived sessionpayloads.ConversationArchivePayload
+	var archived conversationArchivePayloadMini
 	if err := protocol.DecodeRaw(raw, &archived); err != nil {
 		t.Fatal(err)
 	}
@@ -127,11 +124,11 @@ func TestConversationOpenAndArchivePayload(t *testing.T) {
 }
 
 func TestSharedForgetPayloadRoundTrip(t *testing.T) {
-	raw, err := protocol.EncodePayload(experiencepayloads.SharedForgetPayload{TaskID: "task-1"})
+	raw, err := protocol.EncodePayload(sharedForgetPayloadMini{TaskID: "task-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out experiencepayloads.SharedForgetPayload
+	var out sharedForgetPayloadMini
 	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}

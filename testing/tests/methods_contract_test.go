@@ -1,7 +1,10 @@
 package tests
 
-// 名片契约测试（WP-1.2d）：用真三进程栈断言注册名片里的 methods 与迁移前
+// 名片契约测试（WP-1.2d）：用真进程 + 真 WS 断言注册名片里的 methods 与迁移前
 // d80fe83 的手写清单逐条相同（名称 / Tool / LongRunning / Batchable 四项）。
+//
+// 本文件不 import 任何业务服务模块（session / experience / memory）：它只当第三方
+// 调用方——起真正的服务进程（接入真实的设置中心），连上去发 hello 取名片，再比对。
 //
 // 三组断言：
 //  1. session 名片的外部 method 与迁移前 session 手写清单逐条一致（19 条，全部不是工具/长任务/批量动作）
@@ -9,22 +12,16 @@ package tests
 //  3. 门面的 method 与迁移前门面手写清单逐条一致（30 条；控制面方法另列不参与对比但三项标志全 false）
 //     暴露给模型的工具恰好仍是 dig/remember/shared_sessions 三个
 //
-// session/experience 是 standalone 模式（不连设置中心），通过 WS hello 获取名片。
-// 门面通过设置中心注册获取名片。
+// 起栈方式：先起真设置中心，再只起需要的那个服务进程（session / experience 单独起；
+// 门面用 startMemoryStack 起 session + experience + 门面三进程）；卡片一律经 hello 取。
 
 import (
 	"context"
 	"fmt"
-	"io"
-	"log"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/memory/experience"
-	"github.com/NouSart/sump/memory/experience/shared"
-	"github.com/NouSart/sump/memory/session"
-	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -135,89 +132,100 @@ var facadeInternalMethods = map[string]bool{
 // controlPlaneMethods 是服务骨架自带的控制面 method：不在迁移前清单里，三项标志必须全 false。
 var controlPlaneMethods = []string{"hello", "health", "metrics", "configure"}
 
-func callDecodeHello(t *testing.T, wsURL, name string, out any) error {
+// startRealSettingsCenter 起一个真实的设置中心进程，返回它的 WS 地址。
+// 服务进程的注册 / 名册都走它，测试里不再用设置中心替身。
+func startRealSettingsCenter(t *testing.T) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c, err := spv2.Dial(ctx, wsURL)
-	if err != nil {
-		return fmt.Errorf("连接 %s 失败: %w", wsURL, err)
-	}
-	defer c.Close()
-	call, err := spv2.NewCall("hello-test", spv2.ServiceRef("test"), spv2.ServiceRef(name), "hello", nil)
-	if err != nil {
-		return err
-	}
-	return c.CallDecode(ctx, call, out)
+	bin := buildService(t, "github.com/NouSart/sump/settings-center")
+	port := freePort(t)
+	url := spv2URL(port)
+	startProc(t, bin, "-addr", fmt.Sprintf("127.0.0.1:%d", port))
+	waitWSReady(t, url, 60*time.Second)
+	return url
+}
+
+// startSessionProc 只起 session 一个服务进程（接入真实设置中心），返回它的 WS 地址。
+func startSessionProc(t *testing.T, centerURL string) string {
+	t.Helper()
+	bin := buildService(t, "github.com/NouSart/sump/session/cmd/session")
+	port := freePort(t)
+	url := spv2URL(port)
+	startProc(t, bin,
+		"-name", "session",
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", centerURL,
+		"-db", filepath.Join(t.TempDir(), "memory.db"),
+		"-history", "12",
+	)
+	waitWSReady(t, url, 60*time.Second)
+	return url
+}
+
+// startExperienceProc 只起 experience 一个服务进程（接入真实设置中心），返回它的 WS 地址。
+func startExperienceProc(t *testing.T, centerURL string) string {
+	t.Helper()
+	bin := buildService(t, "github.com/NouSart/sump/experience/cmd/experience")
+	dir := t.TempDir()
+	port := freePort(t)
+	url := spv2URL(port)
+	startProc(t, bin,
+		"-name", "experience",
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", centerURL,
+		"-db", filepath.Join(dir, "memory.db"),
+		"-shared-db", filepath.Join(dir, "experience.db"),
+	)
+	waitWSReady(t, url, 60*time.Second)
+	return url
 }
 
 // fetchCardViaHello 通过 WS 连接服务并发送 hello 获取名片。
 func fetchCardViaHello(t *testing.T, wsURL, name string) spv2.Card {
 	t.Helper()
-	var resp spv2.HelloResponse
-	if err := callDecodeHello(t, wsURL, name, &resp); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := spv2.Dial(ctx, wsURL)
+	if err != nil {
+		t.Fatalf("连接 %s 失败: %v", wsURL, err)
 	}
-	return resp.Card
+	defer c.Close()
+	card, err := c.Hello(ctx, spv2.ServiceRef("test"), spv2.ServiceRef(name))
+	if err != nil {
+		t.Fatalf("向 %s 发 hello 取卡失败: %v", name, err)
+	}
+	if card.Name != name {
+		t.Fatalf("%s 名片自报名 %q 与目标处 %q 不一致", wsURL, card.Name, name)
+	}
+	return card
 }
 
 // ---------- session ----------
 
 func TestSessionMethodsMatchLegacy(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	logger := log.New(io.Discard, "", 0)
-	srv := session.New(session.Config{
-		Name: "session", Listen: "127.0.0.1:0", Standalone: true,
-		Store: st, DBPath: "test.db",
-	}, logger)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Shutdown()
+	centerURL := startRealSettingsCenter(t)
+	sessionURL := startSessionProc(t, centerURL)
 
-	card := fetchCardViaHello(t, srv.WsURL(), "session")
+	card := fetchCardViaHello(t, sessionURL, "session")
 	assertCardMethodsMatchLegacy(t, "session", card.Methods, legacySessionMethods, sessionInternalMethods, nil)
 }
 
 // ---------- experience ----------
 
 func TestExperienceMethodsMatchLegacy(t *testing.T) {
-	sh, err := shared.Open(filepath.Join(t.TempDir(), "experience.db"), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sh.Close()
-	logger := log.New(io.Discard, "", 0)
-	srv := experience.New(experience.Config{
-		Name: "experience", Listen: "127.0.0.1:0", Standalone: true,
-		Shared: sh, SharedPath: "test.db",
-	}, logger)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Shutdown()
+	centerURL := startRealSettingsCenter(t)
+	experienceURL := startExperienceProc(t, centerURL)
 
-	card := fetchCardViaHello(t, srv.WsURL(), "experience")
+	card := fetchCardViaHello(t, experienceURL, "experience")
 	assertCardMethodsMatchLegacy(t, "experience", card.Methods, legacyExperienceMethods, experienceInternalMethods, wantModelTools)
 }
 
 // ---------- facade ----------
 
 func TestFacadeMethodsMatchLegacy(t *testing.T) {
-	sc := startStubCenter(t)
-	_ = startMemory(t, sc.URL(), 12)
+	centerURL := startRealSettingsCenter(t)
+	facadeURL := startMemoryStack(t, centerURL)
 
-	sc.mu.Lock()
-	card := sc.cards["memory"]
-	sc.mu.Unlock()
+	card := fetchCardViaHello(t, facadeURL, "memory")
 	if card.Name != "memory" {
 		t.Fatalf("未找到 memory 名片")
 	}

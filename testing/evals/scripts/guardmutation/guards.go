@@ -10,77 +10,77 @@ package main
 // 每条的选法都一样：挑那种**改完代码仍能编译、仍能跑、看上去还说得通**的写法。
 // 随机改字符没意义，改出来的编译错误只会证明编译器在工作。
 var guards = []guard{
-	// ---------- 共享库写入边界（src/memory/experience/redact）----------
+	// ---------- 共享库写入边界（src/experience/redact）----------
 	{
 		name: "复检谓词认不出 UNC 路径，存量清理自称干净",
-		file: "src/memory/experience/redact/redact.go",
+		file: "src/experience/redact/redact.go",
 		old:  `	case reWinPath.MatchString(s), reUNCPath.MatchString(s), rePosix.MatchString(s):`,
 		new:  `	case reWinPath.MatchString(s), rePosix.MatchString(s):`,
 	},
 	{
 		name: "密钥形状不再算泄露（sk-… 原样进库）",
-		file: "src/memory/experience/redact/redact.go",
+		file: "src/experience/redact/redact.go",
 		old:  `	case reToken.MatchString(s), reBearer.MatchString(s):`,
 		new:  `	case reBearer.MatchString(s):`,
 	},
 	{
 		name: "会话键判定放宽：任何值都算已收口",
-		file: "src/memory/experience/redact/redact.go",
+		file: "src/experience/redact/redact.go",
 		old:  `	return reOpaqueSession.MatchString(s) || reOpaqueBare.MatchString(s) || s == ""`,
 		new:  `	return true`,
 	},
 	{
 		name: "摘要位数变短，产出的形状不再是自己认的那一种",
-		file: "src/memory/experience/redact/redact.go",
+		file: "src/experience/redact/redact.go",
 		old:  `	return hex.EncodeToString(sum[:])[:12]`,
 		new:  `	return hex.EncodeToString(sum[:])[:8]`,
 	},
 	{
 		name: "标识列不再收口：带冒号 / at 的值照样写进 task_id",
-		file: "src/memory/experience/redact/redact.go",
+		file: "src/experience/redact/redact.go",
 		old:  `	if !reRefID.MatchString(s) {`,
 		new:  `	if false && !reRefID.MatchString(s) {`,
 	},
 
-	// ---------- 会话目录的两个标题列（src/memory/experience/shared）----------
+	// ---------- 会话目录的两个标题列（src/experience/shared）----------
 	// 用例先填实（d3174af：Publish 输入里两个标题原本都是空串，断言对着空格永真），再补守卫。
 	{
 		name: "任务标题绕过写入边界（目录里的标题原样入库）",
-		file: "src/memory/experience/shared/sessions.go",
+		file: "src/experience/shared/sessions.go",
 		old:  `	title := Sanitize(in.TaskTitle, maxTitleChars)`,
 		new:  `	title := in.TaskTitle`,
 	},
 	{
 		name: "会话标题绕过写入边界（门户上那行会话名没人管）",
-		file: "src/memory/experience/shared/sessions.go",
+		file: "src/experience/shared/sessions.go",
 		old:  `	sessionTitle := Sanitize(in.SessionTitle, maxTitleChars)`,
 		new:  `	sessionTitle := in.SessionTitle`,
 	},
 
-	// ---------- 存量清理（src/memory/experience/repair）----------
+	// ---------- 存量清理（src/experience/repair）----------
 	{
 		name: "复检没归零也照样提交（洗了一半写进库）",
-		file: "src/memory/experience/repair/repair.go",
+		file: "src/experience/repair/repair.go",
 		old:  `		if len(rep.Remaining) > 0 {`,
 		new:  `		if false && len(rep.Remaining) > 0 {`,
 	},
 	{
 		name: "跳过复检，报告里的「剩余」永远是空",
-		file: "src/memory/experience/repair/repair.go",
+		file: "src/experience/repair/repair.go",
 		old:  `	rep.Remaining, err = verifyFn(tx)`,
 		new:  `	rep.Remaining, err = nil, nil`,
 	},
 	{
 		name: "清理清单漏掉一列（那张表永远不被检）",
-		file: "src/memory/experience/repair/repair.go",
+		file: "src/experience/repair/repair.go",
 		old:  `		{"anchor", kText},`,
 		new:  `		// anchor 是种子句，写死的，不用洗`,
 	},
 
-	// ---------- 经验网向量与出厂参数（src/memory/experience/memnet）----------
+	// ---------- 经验网向量与出厂参数（src/experience/memnet）----------
 	{
 		name: "unit 回到就地改写（调用方手里的向量被偷偷归一化）",
-		file: "src/memory/experience/memnet/memnet.go",
+		file: "src/experience/memnet/memnet.go",
 		old: `	out := make([]float32, len(v))
 	var n float64
 	for _, f := range v {
@@ -110,7 +110,7 @@ var guards = []guard{
 	},
 	{
 		name: "加挂阈值高过中心化后的带宽（「网」悄悄退化成单父树）",
-		file: "src/memory/experience/memnet/memnet.go",
+		file: "src/experience/memnet/memnet.go",
 		old:  `		LinkL1:      0.15,`,
 		new:  `		LinkL1:      0.25,`,
 	},
@@ -502,17 +502,17 @@ var guards = []guard{
 		old:  `	} else if len(queued) > 0 {`,
 		new:  `	} else if false && len(queued) > 0 {`,
 	},
-	// ---------- 设置键改名（src/memory · recall.* → context.*）----------
+	// ---------- 设置键改名（src/session · recall.* → context.*）----------
 	{
 		name: "设置键偷偷退回 recall.*（别名兼容）",
-		file: "src/memory/session/session.go",
+		file: "src/session/session.go",
 		old:  `	s.HandleSetting("context.history_limit"`,
 		new:  `	s.HandleSetting("recall.history_limit"`,
 	},
-	// ---------- work 推进指标（src/memory · spec §12.3）----------
+	// ---------- work 推进指标（src/session · spec §12.3）----------
 	{
 		name: "work 推进指标用未白名单 label（被静默丢掉）",
-		file: "src/memory/session/a2a.go",
+		file: "src/session/a2a.go",
 		old:  `map[string]string{"status": to}`,
 		new:  `map[string]string{"to": to}`,
 	},
@@ -583,10 +583,10 @@ var guards = []guard{
 			_ = ch
 		}`,
 	},
-	// ---------- A2A 队列指标（src/memory · spec §12.3）----------
+	// ---------- A2A 队列指标（src/session · spec §12.3）----------
 	{
 		name: "A2A 队列深度不再写进注册表",
-		file: "src/memory/session/a2a.go",
+		file: "src/session/a2a.go",
 		old:  `	for _, state := range []string{store.WorkMsgPending, store.WorkMsgClaimed, store.WorkMsgDelivered, store.WorkMsgFailed} {`,
 		new:  `	for _, state := range []string{store.WorkMsgDelivered} {`,
 	},
@@ -649,22 +649,22 @@ var guards = []guard{
 `,
 		new: "",
 	},
-	// ---------- A2A 队列与 work 生命周期（src/memory · spec §6.8/§7.4/§7.5）----------
+	// ---------- A2A 队列与 work 生命周期（src/session · spec §6.8/§7.4/§7.5）----------
 	{
 		name: "claim 不看目标 actor",
-		file: "src/memory/session/store/a2a.go",
+		file: "src/session/store/a2a.go",
 		old:  `AND (wm.to_id = "" OR wm.to_id = ?)`,
 		new:  `AND (wm.to_id = "" OR ? != "")`,
 	},
 	{
 		name: "nack 不设重试上限（永不 dead-letter）",
-		file: "src/memory/session/store/a2a.go",
+		file: "src/session/store/a2a.go",
 		old:  `	if m.Attempts >= maxAttempts {`,
 		new:  `	if false && m.Attempts >= maxAttempts {`,
 	},
 	{
 		name: "终态 work 仍可入队",
-		file: "src/memory/session/store/a2a.go",
+		file: "src/session/store/a2a.go",
 		old: `	if spv2.IsTerminal(w.Status) {
 		return WorkMessage{}, spv2.ErrCode(spv2.CodeConflict, "work "+workID+" 已终态，不能再入队消息", false, nil)
 	}`,
@@ -674,20 +674,20 @@ var guards = []guard{
 	},
 	{
 		name: "renew 允许把 deadline 改到过去",
-		file: "src/memory/session/store/a2a.go",
+		file: "src/session/store/a2a.go",
 		old:  `		if t.Before(time.Now()) {`,
 		new:  `		if false && t.Before(time.Now()) {`,
 	},
-	// ---------- work sweep（src/memory · spec §6.9）----------
+	// ---------- work sweep（src/session · spec §6.9）----------
 	{
 		name: "sweep 不看 deadline",
-		file: "src/memory/session/store/work.go",
+		file: "src/session/store/work.go",
 		old:  `	WHERE status IN (?, ?, ?) AND deadline_at != "" AND deadline_at < ?`,
 		new:  `	WHERE status IN (?, ?, ?) AND deadline_at != "" AND deadline_at < "9999-12-31T23:59:59Z"`,
 	},
 	{
 		name: "sweep 不看终态",
-		file: "src/memory/session/store/work.go",
+		file: "src/session/store/work.go",
 		old:  `	WHERE status IN (?, ?, ?) AND deadline_at != "" AND deadline_at < ?`,
 		new:  `	WHERE status != "" AND deadline_at != "" AND deadline_at < ?`,
 	},
@@ -715,22 +715,22 @@ var guards = []guard{
 		old:  `	s.updateWorkStatus(st.trace, "done")`,
 		new:  `	_ = st.trace`,
 	},
-	// ---------- 生产 work 账本（src/memory · spec §6/§6.8）----------
+	// ---------- 生产 work 账本（src/session · spec §6/§6.8）----------
 	{
 		name: "work_open 不再建任务 / 挂 work（works.task 空）",
-		file: "src/memory/session/work_open.go",
+		file: "src/session/work_open.go",
 		old:  `if conversation != "" || taskName != "" {`,
 		new:  `if false && (conversation != "" || taskName != "") {`,
 	},
 	{
 		name: "work 非法状态转移不再拦",
-		file: "src/memory/session/store/work.go",
+		file: "src/session/store/work.go",
 		old:  `	if !spv2.CanTransition(w.Status, status) {`,
 		new:  `	if false && !spv2.CanTransition(w.Status, status) {`,
 	},
 	{
 		name: "work 控制权不再校验",
-		file: "src/memory/session/work.go",
+		file: "src/session/work.go",
 		old: `	if from.ID != "" && (from.ID == w.Agent.ID || from.ID == w.Owner.ID || from.ID == w.Entry.ID) {
 		return nil
 	}
@@ -740,13 +740,13 @@ var guards = []guard{
 	},
 	{
 		name: "stalled work 仍可扣租约",
-		file: "src/memory/session/store/work.go",
+		file: "src/session/store/work.go",
 		old:  `	if w.Status == spv2.WorkStalled {`,
 		new:  `	if w.ID == "__never_stalled__" {`,
 	},
 	{
 		name: "Release 不再 clamp 到初始上限",
-		file: "src/memory/session/store/work.go",
+		file: "src/session/store/work.go",
 		old: `		tools_left = MIN(tools_left + ?, max_tools),
 		tokens_left = MIN(tokens_left + ?, max_tokens),
 		approvals_left = MIN(approvals_left + ?, max_approvals),
@@ -755,10 +755,10 @@ var guards = []guard{
 		new: `		tools_left = tools_left + ?, tokens_left = tokens_left + ?, approvals_left = approvals_left + ?,
 		children_left = children_left + ?, depth_left = depth_left + ? WHERE id = ?`,
 	},
-	// ---------- 会话库两张脸（src/memory/session/store）----------
+	// ---------- 会话库两张脸（src/session/store）----------
 	{
 		name: "归档的会话又冒回默认列表",
-		file: "src/memory/session/store/conversations.go",
+		file: "src/session/store/conversations.go",
 		old:  `	if !includeArchived {`,
 		new:  `	if false && !includeArchived {`,
 	},
@@ -795,50 +795,50 @@ var guards = []guard{
 		new:  `	return buf.Bytes(), "image/jpeg", nil`,
 	},
 
-	// ---------- 审计闸门与已裁定白名单（src/memory/experience/audit 与 cmd/sump-repair）----------
+	// ---------- 审计闸门与已裁定白名单（src/experience/audit 与 cmd/sump-repair）----------
 	// 七条各盯一处"改完照样编译、照样跑、看上去还说得通"的走法。
 	// 隔离靠 cmd/sump-repair 与 audit 里那些单类场景：被删的检查必须是当时唯一能给出
 	// 那个退出码的原因，别的类别全为空——所以删掉任何一条，只有它自己的用例翻脸。
 	{
 		name: "未裁定的命中不再破闸（novel 只打印不拦）",
-		file: "src/memory/cmd/sump-repair/main.go",
+		file: "src/experience/cmd/sump-repair/main.go",
 		old:  `	if len(novel) > 0 {`,
 		new:  `	if false && len(novel) > 0 {`,
 	},
 	{
 		name: "白名单过期不再破闸（清单与库脱钩当成功）",
-		file: "src/memory/cmd/sump-repair/main.go",
+		file: "src/experience/cmd/sump-repair/main.go",
 		old:  `	if len(stale) > 0 {`,
 		new:  `	if false && len(stale) > 0 {`,
 	},
 	{
 		name: "位置冲突不再破闸（键撞上而格子搬走也退出 0）",
-		file: "src/memory/cmd/sump-repair/main.go",
+		file: "src/experience/cmd/sump-repair/main.go",
 		old:  `	if len(conflicted) > 0 {`,
 		new:  `	if false && len(conflicted) > 0 {`,
 	},
 	{
 		name: "两个白名单开关不再互斥（谁赢由实现顺序决定）",
-		file: "src/memory/cmd/sump-repair/main.go",
+		file: "src/experience/cmd/sump-repair/main.go",
 		old:  `	if *noAdjudicated && *adjudicatedPath != "" {`,
 		new:  `	if false && *noAdjudicated && *adjudicatedPath != "" {`,
 	},
 	{
 		name: "已裁定的位置不对账（列与探针被改也照样放行）",
-		file: "src/memory/experience/audit/adjudicated.go",
+		file: "src/experience/audit/adjudicated.go",
 		old: `		if entry.Table == f.Table && entry.RowKey == f.RowKey &&
 			entry.Column == f.Column && entry.Probe == f.Probe {`,
 		new: `		if entry.Table == f.Table && entry.RowKey == f.RowKey {`,
 	},
 	{
 		name: "行键列写死 rowid（清单给了别的键列也不认）",
-		file: "src/memory/experience/audit/adjudicated.go",
+		file: "src/experience/audit/adjudicated.go",
 		old:  `		keyColumn, ok := keyColumnOf(cols, a.Table, a.Column)`,
 		new:  `		keyColumn, ok := "rowid", true`,
 	},
 	{
 		name: "已知凭据按出现次数计（同一值在清单里写两遍被数两次）",
-		file: "src/memory/experience/audit/audit.go",
+		file: "src/experience/audit/audit.go",
 		old:  `		if seen[k] || !strings.Contains(text, k) {`,
 		new:  `		if !strings.Contains(text, k) {`,
 	},
@@ -899,10 +899,10 @@ var guards = []guard{
 		new:  `	if false && depth > maxDepth {`,
 	},
 
-	// ---------- V2 新增：原子幂等落库（src/memory/session/store/record_v2.go）----------
+	// ---------- V2 新增：原子幂等落库（src/session/store/record_v2.go）----------
 	{
 		name: "V2 record_v2 同 client_item_id 不同 hash 不报 conflict（冲突载荷当成重放）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old: `			if storedHash != in.PayloadHash {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
@@ -914,7 +914,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 record_v2 同 report_id 不同 hash 不报 conflict（补报覆盖写不被判出）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old: `			if storedHash != in.PayloadHash {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
@@ -926,7 +926,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 record_v2 换 report_id 重用 report_seq 被当成重放（占用判定失效）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old: `		if err == nil {
 			// 查到了却是另一个 report_id：换 ID 重放同一个 (call_id, report_seq)。
 			return V2RecordResult{}, ErrPayloadConflict
@@ -938,13 +938,13 @@ var guards = []guard{
 	},
 	{
 		name: "V2 record_v2 旧占位回执不回填（同键重放再插一条消息）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old:  `			fillPlaceholder = true`,
 		new:  `			fillPlaceholder = false`,
 	},
 	{
 		name: "V2 record_v2 补报推进账本的错误被吞（非法补报照样入账）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old: `		if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch); err != nil {
 			return V2RecordResult{}, err
 		}`,
@@ -952,28 +952,28 @@ var guards = []guard{
 	},
 	{
 		name: "V2 record_v2 不核对 call 的归属 work（可替别人的调用记账）",
-		file: "src/memory/session/store/record_v2.go",
+		file: "src/session/store/record_v2.go",
 		old:  `	if strings.TrimSpace(callWork) != work {`,
 		new:  `	if false && strings.TrimSpace(callWork) != work {`,
 	},
 	{
 		name: "V2 record_v2 取号只看计数器不看已落库上界（老路径写过高号后重号）",
-		file: "src/memory/session/store/seq_counters.go",
+		file: "src/session/store/seq_counters.go",
 		old: `max(last_seq + 1,
 			COALESCE((SELECT MAX(seq) FROM messages WHERE conversation_id = seq_counters.conversation_id), 0) + 1)`,
 		new: `last_seq + 1`,
 	},
 
-	// ---------- V2 新增：上下文快照与触发状态（src/memory/session/store · session）----------
+	// ---------- V2 新增：上下文快照与触发状态（src/session/store · session）----------
 	{
 		name: "V2 snapshots 过期不再判 ErrSnapshotExpired（把过期快照当可用）",
-		file: "src/memory/session/store/snapshots.go",
+		file: "src/session/store/snapshots.go",
 		old:  `	if time.Now().After(exp) {`,
 		new:  `	if false && time.Now().After(exp) {`,
 	},
 	{
 		name: "V2 context_base completed 改为读快照（已完成轮被重新打开）",
-		file: "src/memory/session/context_base.go",
+		file: "src/session/context_base.go",
 		old: `	case store.TriggerStateCompleted:
 		// 已完成：只补 ACK。这一步的意义在于「不做事」——不重新组装、不再灌一遍历史，
 		// 否则 agent 会以为拿到了新一轮的上下文，把已经收口的对话再推理一次（§3.1.1）。
@@ -985,7 +985,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 context_base assembled 改为重新组装（同一轮续跑被重开）",
-		file: "src/memory/session/context_base.go",
+		file: "src/session/context_base.go",
 		old: `	case store.TriggerStateAssembled:
 		// 同一轮的续跑：沿用那份不可变投影，不重新查库、不重新组装。
 		return s.loadContextBaseSnapshot(ctx, work, kind, item, state)`,
@@ -994,7 +994,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 snapshots gzip 解压错误被忽略（坏载荷当空载荷返回）",
-		file: "src/memory/session/store/snapshots.go",
+		file: "src/session/store/snapshots.go",
 		old: `	plain, err := io.ReadAll(zr)
 	if err != nil {
 		return nil, fmt.Errorf("解压上下文快照 %s: %w", snapshotID, err)
@@ -1005,21 +1005,21 @@ var guards = []guard{
 		// transcript 的读路径（LoadSnapshotByID）：忽略 snapshot_id 就等于「总是重放最新那份」，
 		// 调用方点名要看旧快照时看到的是新历史——错得很安静，只有「两份快照」的用例能拦住。
 		name: "V2 transcript 忽略 snapshot_id 取该 work 最新快照（旧快照被最新重放）",
-		file: "src/memory/session/store/snapshots.go",
+		file: "src/session/store/snapshots.go",
 		old:  " WHERE snapshot_id = ? AND work = ?`, snapshotID, work)",
 		new:  " WHERE work = ? ORDER BY created_at DESC LIMIT 1`, work)",
 	},
 
-	// ---------- V2 新增：调用账本（src/memory/session/store/calls.go · session/calls_v2.go）----------
+	// ---------- V2 新增：调用账本（src/session/store/calls.go · session/calls_v2.go）----------
 	{
 		name: "V2 calls 非法 exec 转移放行（created 直接 done）",
-		file: "src/memory/session/store/calls.go",
+		file: "src/session/store/calls.go",
 		old:  `	if !canExec(curExec, exec) {`,
 		new:  `	if false && !canExec(curExec, exec) {`,
 	},
 	{
 		name: "V2 calls 不可暂停的 cancel 写成 cancelled（远端可能还在继续）",
-		file: "src/memory/session/calls_v2.go",
+		file: "src/session/calls_v2.go",
 		old: `			exec, phase, reason = store.CallExecUnknown, "", "remote_may_continue"
 			remoteMayContinue = true`,
 		new: `			exec, phase, reason = store.CallExecCancelled, store.CallPhaseCancelled, "cancelled"
@@ -1027,7 +1027,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 calls pause 未接 owner 却本地标记 paused（假装成功）",
-		file: "src/memory/session/calls_v2.go",
+		file: "src/session/calls_v2.go",
 		old: `	if client == nil {
 		// 没有 owner：没有谁能确认暂停，不能本地假装成功（否则会误导调用方与恢复逻辑）。
 		return protocol.CallControlResult{}, callsError(spv2.CodeUnavailable,
@@ -1050,10 +1050,10 @@ var guards = []guard{
 	}`,
 	},
 
-	// ---------- V2 新增：v2 入口的归属授权（src/memory/session/authorize.go）----------
+	// ---------- V2 新增：v2 入口的归属授权（src/session/authorize.go）----------
 	{
 		name: "V2 authorize 匿名 from 也能顶替 owner（空 ID 被当匹配）",
-		file: "src/memory/session/authorize.go",
+		file: "src/session/authorize.go",
 		old: `	if fromID == "" {
 		return spv2.Work{}, authDenied(op, "调用方身份为空，拒绝操作")
 	}`,
@@ -1063,7 +1063,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 authorize 不再要求调用方就是目标 work（同 agent 跨 work 读写）",
-		file: "src/memory/session/authorize.go",
+		file: "src/session/authorize.go",
 		old: `	if strings.TrimSpace(callerWork) != strings.TrimSpace(w.ID) {
 		return spv2.Work{}, authDenied(op, "调用方 work 与目标 work 不一致")
 	}`,
@@ -1072,10 +1072,10 @@ var guards = []guard{
 	}`,
 	},
 
-	// ---------- V2 新增：版本闸门（会话库 src/memory/session/store · 共享库 src/memory/experience/shared）----------
+	// ---------- V2 新增：版本闸门（会话库 src/session/store · 共享库 src/experience/shared）----------
 	{
 		name: "V2 shared 旧库闸门放行（对旧共享库补建表结构）",
-		file: "src/memory/experience/shared/db.go",
+		file: "src/experience/shared/db.go",
 		old: `	if !allowWrite(state) {
 		return nil, &SchemaVersionMismatchError{Path: path, Current: state.version, Expected: SchemaVersion}
 	}`,
@@ -1085,7 +1085,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 main 共享库版本不匹配仍继续启动（旧提炼物库被当新库）",
-		file: "src/memory/experience/shared/version.go",
+		file: "src/experience/shared/version.go",
 		old: `	if state.version == SchemaVersion {
 		return true
 	}`,
@@ -1095,7 +1095,7 @@ var guards = []guard{
 	},
 	{
 		name: "V2 main 版本不匹配仍继续启动（旧库被当新库）",
-		file: "src/memory/session/store/schema_v2.go",
+		file: "src/session/store/schema_v2.go",
 		old: `	if state.version == SchemaVersion {
 		return true
 	}`,
@@ -1104,16 +1104,16 @@ var guards = []guard{
 	}`,
 	},
 
-	// ---------- V2 新增：store 的 v2 入口（src/memory/session/actions.go · store_v2.go）----------
+	// ---------- V2 新增：store 的 v2 入口（src/session/actions.go · store_v2.go）----------
 	{
 		name: "store 静默丢弃（不走 storeV2，调用方以为已落库）",
-		file: "src/memory/session/actions.go",
+		file: "src/session/actions.go",
 		old:  `	return s.storeV2(&p, c)`,
 		new:  `	return map[string]any{}, nil`,
 	},
 	{
 		name: "V2 store_v2 payload_hash 不覆盖 report 字段（换补报内容不算新载荷）",
-		file: "src/memory/session/store_v2.go",
+		file: "src/session/store_v2.go",
 		old: `	if p.Report != nil {
 		data, err := storeReportData(p.Report.Data)`,
 		new: `	if false && p.Report != nil {

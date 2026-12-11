@@ -52,7 +52,7 @@ func startE2ECaller(t *testing.T, centerURL, name string) *e2eCaller {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	c.srv = serveStub(t, srv)
-	registerService(t, centerURL, name, c.URL(), "端到端调用方替身")
+	registerServiceWithDesc(t, centerURL, name, c.URL(), "端到端调用方替身")
 	return c
 }
 
@@ -129,7 +129,7 @@ func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	p.srv = serveStub(t, srv)
-	registerService(t, centerURL, name, p.URL(), "端到端口户替身")
+	registerServiceWithDesc(t, centerURL, name, p.URL(), "端到端口户替身")
 	return p
 }
 

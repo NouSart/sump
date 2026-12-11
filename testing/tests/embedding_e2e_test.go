@@ -80,7 +80,7 @@ func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// embedding 地址先给 experience：进程后上线，但地址固定；可验懒补齐。
-	memURL := startMemoryStack(t, centerURL, map[string]string{"embedding": spv2URL(embPort)})
+	memURL := startMemoryStack(t, centerURL)
 
 	obs, _ := registerObserver(t, centerURL)
 	waitRosterHas(t, obs, "memory", 60*time.Second)

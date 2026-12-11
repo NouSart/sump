@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
-	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -28,11 +26,11 @@ var nativeActions = []string{
 
 func TestMemoryNativeSPv2(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	memURL := startMemory(t, sc.URL(), 12)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, srv.WsURL())
+	c, err := spv2.Dial(ctx, memURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +81,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	}
 
 	// 会话 / 记录
-	var opened sessionpayloads.ConversationResult
+	var opened conversationResultMiniLocal
 	must("conversation_open", protocol.ConversationOpenPayload{ID: "native1", Title: "原生", Entry: "web"}, &opened)
 	if opened.Conversation.ID != "native1" {
 		t.Fatalf("conversation_open = %+v", opened)
@@ -97,67 +95,67 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		ConversationID: "native1", Work: "w-native", TaskID: openedWork.TaskID,
 		ClientItemID: "reasoner:native-1", Boss: "web", Role: "user", Content: "你好",
 	}, &firstStore)
-	var hist sessionpayloads.HistoryResult
-	must("history", sessionpayloads.HistoryPayload{ConversationID: "native1"}, &hist)
+	var hist historyResultMiniFull
+	must("history", historyPayloadMini{ConversationID: "native1"}, &hist)
 	if len(hist.Messages) != 1 || hist.Messages[0].Content != "你好" {
 		t.Fatalf("history = %+v", hist)
 	}
-	var list sessionpayloads.ConversationListResult
-	must("conversation_list", sessionpayloads.ConversationListPayload{}, &list)
+	var list conversationListResultMiniFull
+	must("conversation_list", conversationListPayloadMiniFull{}, &list)
 	if len(list.Conversations) == 0 || list.Conversations[0].ID != "native1" {
 		t.Fatalf("conversation_list = %+v", list)
 	}
-	var renamed sessionpayloads.ConversationResult
-	must("conversation_rename", sessionpayloads.ConversationRenamePayload{ID: "native1", Title: "改过"}, &renamed)
+	var renamed conversationResultMiniLocal
+	must("conversation_rename", conversationRenamePayloadMini{ID: "native1", Title: "改过"}, &renamed)
 	if renamed.Conversation.Title != "改过" {
 		t.Fatalf("conversation_rename = %+v", renamed)
 	}
-	var archived sessionpayloads.ConversationResult
-	must("conversation_archive", sessionpayloads.ConversationArchivePayload{ID: "native1", Archived: true}, &archived)
+	var archived conversationResultMiniLocal
+	must("conversation_archive", conversationArchivePayloadMini{ID: "native1", Archived: true}, &archived)
 	if archived.Conversation.Status != "archived" {
 		t.Fatalf("conversation_archive = %+v", archived)
 	}
 
 	// 任务
-	var current sessionpayloads.TaskResult
-	must("task_current", sessionpayloads.TaskCurrentPayload{ConversationID: "native1"}, &current)
+	var current taskResultMini
+	must("task_current", taskCurrentPayloadMini{ConversationID: "native1"}, &current)
 	if current.Task == nil {
 		t.Fatal("store 之后应有当前任务")
 	}
 	taskID := current.Task.ID
-	var tasks sessionpayloads.TaskListResult
-	must("task_list", sessionpayloads.TaskListPayload{ConversationID: "native1"}, &tasks)
+	var tasks taskListResultMini
+	must("task_list", taskListPayloadMini{ConversationID: "native1"}, &tasks)
 	if len(tasks.Tasks) != 1 || tasks.Tasks[0].ID != taskID {
 		t.Fatalf("task_list = %+v", tasks)
 	}
-	var renamedTask sessionpayloads.TaskResult
+	var renamedTask taskResultMini
 	must("task_rename", protocol.TaskRenamePayload{TaskID: taskID, Name: "原生任务"}, &renamedTask)
 	if renamedTask.Task == nil || renamedTask.Task.Name != "原生任务" {
 		t.Fatalf("task_rename = %+v", renamedTask)
 	}
-	var finished sessionpayloads.TaskResult
+	var finished taskResultMini
 	must("task_finish", protocol.TaskFinishPayload{TaskID: taskID}, &finished)
 	if finished.Task == nil || finished.Task.Status != "done" {
 		t.Fatalf("task_finish = %+v", finished)
 	}
-	var openedTask sessionpayloads.TaskResult
-	must("task_open", sessionpayloads.TaskOpenPayload{ConversationID: "native2", Name: "恢复我"}, &openedTask)
+	var openedTask taskResultMini
+	must("task_open", taskOpenPayloadMini{ConversationID: "native2", Name: "恢复我"}, &openedTask)
 	if openedTask.Task == nil {
 		t.Fatal("task_open 应返回任务")
 	}
-	var resumed sessionpayloads.TaskResumeResult
-	must("task_resume", sessionpayloads.TaskResumePayload{TaskID: openedTask.Task.ID}, &resumed)
+	var resumed taskResumeResultMini
+	must("task_resume", taskResumePayloadMini{TaskID: openedTask.Task.ID}, &resumed)
 	if resumed.Task.ID != openedTask.Task.ID || len(resumed.Messages) != 0 {
 		t.Fatalf("task_resume = %+v", resumed)
 	}
 
 	// 长期记忆 / 共享库 / 经验网（无 embedding 服务：note / lineheads 走错误路径）
-	var remembered experiencepayloads.RememberResult
-	must("remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "原生记忆", Priority: 1}, &remembered)
+	var remembered rememberResultMini
+	must("remember", rememberPayloadMini{Kind: "身份", Content: "原生记忆", Priority: 1}, &remembered)
 	if remembered.ID <= 0 || !remembered.Created {
 		t.Fatalf("remember = %+v", remembered)
 	}
-	must("forget", experiencepayloads.ForgetPayload{ID: remembered.ID}, nil)
+	must("forget", forgetPayloadMini{ID: remembered.ID}, nil)
 	var published struct {
 		Published bool `msgpack:"published"`
 	}
@@ -168,8 +166,8 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	if !published.Published {
 		t.Fatalf("publish_session = %+v", published)
 	}
-	must("shared_sessions", experiencepayloads.SharedSessionsPayload{Exclude: "native2"}, nil)
-	must("shared_forget", experiencepayloads.SharedForgetPayload{SessionID: "native1"}, nil)
+	must("shared_sessions", sharedSessionsPayloadMini{Exclude: "native2"}, nil)
+	must("shared_forget", sharedForgetPayloadMini{SessionID: "native1"}, nil)
 	must("prune", nil, nil)
 
 	if _, err := call("note", protocol.NotePayload{Content: "一条经验"}); err == nil {
@@ -177,10 +175,10 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	} else if e := new(spv2.Error); !errors.As(err, &e) || e.Code != spv2.CodeInvalidArgument {
 		t.Fatalf("note 错误码不符: %v", err)
 	}
-	if _, err := call("dig", experiencepayloads.DigPayload{}); err == nil {
+	if _, err := call("dig", digPayloadMini{}); err == nil {
 		t.Fatal("dig 缺少 entry_id/node_id 时应报错")
 	}
-	if _, err := call("lineheads", experiencepayloads.LineHeadsPayload{Query: "原生"}); err == nil {
+	if _, err := call("lineheads", lineHeadsPayloadMiniFull{Query: "原生"}); err == nil {
 		t.Fatal("lineheads 在缺少 embedding 服务时应报错")
 	}
 
@@ -205,13 +203,13 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		t.Fatalf("context 回执不符: %+v", got)
 	}
 
-	// 调用账本 / 常驻目录（R-023 P3）：门面转发到 session；先登记一条 work。
-	if _, err := srv.st.EnsureWork(ctx, spv2.Work{
-		ID: "w-native-call", Root: "w-native-call", Class: spv2.ClassRequest,
-		Owner: spv2.HumanRef("alice"), Agent: spv2.ServiceRef("reasoner"),
-		Entry: spv2.ServiceRef("web"), Status: spv2.WorkRunning,
-	}); err != nil {
-		t.Fatalf("登记 work 失败: %v", err)
+	// 调用账本 / 常驻目录（R-023 P3）：门面转发到 session；先登记一条 work（改经 work_open 网络调用）。
+	var callWork protocol.WorkOpenResult
+	mustOn("w-native-call", "work_open", protocol.WorkOpenPayload{
+		Work: "w-native-call", ConversationID: "native-call", TaskName: "调用账本", Boss: "stub-boss",
+	}, &callWork)
+	if callWork.TaskID == "" {
+		t.Fatalf("work_open 应返回 task_id，实际: %+v", callWork)
 	}
 	var openedCall protocol.CallOpenResult
 	mustOn("w-native-call", "call_open", protocol.CallOpenPayload{
@@ -238,26 +236,79 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		residents.Items[0].Kind != "call" || residents.Items[0].OwnerService != "shell" {
 		t.Fatalf("resident_list = %+v", residents)
 	}
-	// 未注入 owner 客户端：pause 必须 unavailable（错误路径，且不改状态）。
+	// 未受理（exec=created）的调用不能暂停。session 的 owner 客户端在生产入口总会注入
+	// （src/session/cmd/session/main.go），pause 因此进入状态机而不是「未注入 owner」分支：
+	// created 只是本地意图、还没派发，没有可暂停的对象 → conflict。
 	if _, err := callOn("w-native-call", "call_control", protocol.CallControlPayload{
 		ID: openedCall.CallID, ControlID: "ctl-native-pause", Op: "pause",
 	}); err == nil {
-		t.Fatal("未接 owner 的 pause 应报错")
-	} else if e := new(spv2.Error); !errors.As(err, &e) || e.Code != spv2.CodeUnavailable {
+		t.Fatal("未受理的调用不能暂停，应报错")
+	} else if e := new(spv2.Error); !errors.As(err, &e) || e.Code != spv2.CodeConflict {
 		t.Fatalf("pause 错误码不符: %v", err)
+	}
+	// 拒绝路径零副作用：两维仍是 created / waiting。
+	var afterPause protocol.CallStatusResult
+	mustOn("w-native-call", "call_status", protocol.CallStatusPayload{IDs: []string{openedCall.CallID}}, &afterPause)
+	if len(afterPause.Items) != 1 || afterPause.Items[0].Exec != "created" || afterPause.Items[0].Observe != "waiting" {
+		t.Fatalf("pause 被拒后调用状态不得变化: %+v", afterPause.Items)
 	}
 	var cancelled protocol.CallControlResult
 	mustOn("w-native-call", "call_control", protocol.CallControlPayload{
 		ID: openedCall.CallID, ControlID: "ctl-native-cancel", Op: "cancel",
 	}, &cancelled)
-	if cancelled.Observe != "closed" || cancelled.Exec != "cancelled" {
+	// 已注入 owner 的 session 不能本地断言远端已停：可暂停但没有受理句柄时，
+	// 取消只能保证本地不再等（closed），执行维诚实留 unknown 并标 remote_may_continue。
+	if cancelled.Observe != "closed" || cancelled.Exec != "unknown" || cancelled.Reason != "cancel_unconfirmed" {
 		t.Fatalf("call_control cancel = %+v", cancelled)
 	}
-	// 不带 work 时回退帧头 work（w-native 是 context 阶段登记过的 work → 空目录而不是错误）。
+	// 仍可达的 unavailable：owner 已受理、但受理句柄（remote_item_id）尚未回填时，
+	// pause 没有可问的对象，只能诚实失败。受理回执走生产同一条 store 补报路径；
+	// 这里故意不带 remote_item_id，只把调用推进到 running。
+	var acceptedCall protocol.CallOpenResult
+	mustOn("w-native-call", "call_open", protocol.CallOpenPayload{
+		Work: "w-native-call", Service: "shell", Action: "run",
+		Mode: "resident", Pausable: true,
+	}, &acceptedCall)
+	mustOn("w-native-call", "store", protocol.StorePayload{
+		ConversationID: "native-call", Work: "w-native-call", TaskID: callWork.TaskID,
+		ClientItemID: "report:shell:accept-native-pause", Role: "tool_result", Kind: "tool_result",
+		Content: "owner 已受理（未回填受理句柄）",
+		Report: &protocol.StoreReport{
+			SourceService: "shell", ReportID: "accept-native-pause", ReportSeq: 1,
+			CallID: acceptedCall.CallID, Phase: "accepted",
+		},
+	}, nil)
+	if _, err := callOn("w-native-call", "call_control", protocol.CallControlPayload{
+		ID: acceptedCall.CallID, ControlID: "ctl-native-pause-unbound", Op: "pause", TTLMS: 2000,
+	}); err == nil {
+		t.Fatal("没有 owner 受理句柄的 pause 应报错")
+	} else if e := new(spv2.Error); !errors.As(err, &e) || e.Code != spv2.CodeUnavailable {
+		t.Fatalf("pause 错误码不符: %v", err)
+	}
+	// 同样零副作用：受理后的两维保持 running / waiting。
+	var afterUnavailable protocol.CallStatusResult
+	mustOn("w-native-call", "call_status", protocol.CallStatusPayload{IDs: []string{acceptedCall.CallID}}, &afterUnavailable)
+	if len(afterUnavailable.Items) != 1 || afterUnavailable.Items[0].Exec != "running" || afterUnavailable.Items[0].Observe != "waiting" {
+		t.Fatalf("pause 失败后调用状态不得变化: %+v", afterUnavailable.Items)
+	}
+	// 不带 work 时回退帧头 work；常驻目录按 work 的 owner 查（部署默认人），不按 work 过滤，
+	// 所以这里看到的是本 owner 名下的全部常驻调用（上面开过的两条）。
 	var fallback protocol.ResidentListResult
 	must("resident_list", map[string]string{}, &fallback)
-	if len(fallback.Items) != 0 {
-		t.Fatalf("w-native 名下不应有常驻调用: %+v", fallback.Items)
+	if len(fallback.Items) != 2 {
+		t.Fatalf("owner 名下应有 2 条常驻调用: %+v", fallback.Items)
+	}
+	gotIDs := map[string]bool{}
+	for _, item := range fallback.Items {
+		if item.Kind != "call" || item.OwnerService != "shell" {
+			t.Fatalf("常驻目录项不符: %+v", item)
+		}
+		gotIDs[item.ID] = true
+	}
+	for _, id := range []string{openedCall.CallID, acceptedCall.CallID} {
+		if !gotIDs[id] {
+			t.Fatalf("常驻目录缺 %s: %+v", id, fallback.Items)
+		}
 	}
 	// 显式给一个不存在的 work → not_found（不是空列表）。
 	if _, err := call("resident_list", map[string]string{"work": "w-missing"}); err == nil {

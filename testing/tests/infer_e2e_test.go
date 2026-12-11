@@ -230,7 +230,7 @@ func TestInferChainE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// memory 先启动（reasoner 需要从名册解析到它）。
-	memoryURL := startMemoryStack(t, centerURL, nil)
+	memoryURL := startMemoryStack(t, centerURL)
 
 	// boss 先进名册，再启动 reasoner。
 	bossClient := boss.register(t, centerURL)

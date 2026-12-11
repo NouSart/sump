@@ -124,7 +124,9 @@ func run(args []string) int {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fail(err)
 	}
-	binNames := append([]string{"settings-center", "memory", "reasoner"}, preset.Services...)
+	// session / experience 是独立二进制（各自注册到设置中心）；memory 是过渡期门面，
+	// 起栈时要传静态 -peers，所以三个都得编出来。库文件仍是 memory.db / experience.db。
+	binNames := append([]string{"settings-center", "session", "experience", "memory", "reasoner"}, preset.Services...)
 	bins, err := runner.BuildBinariesCached(root, binDir, binNames, *rebuild)
 	if err != nil {
 		return fail(err)

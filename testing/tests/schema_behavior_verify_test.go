@@ -48,7 +48,7 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	_ = startMemoryStack(t, centerURL, nil)
+	_ = startMemoryStack(t, centerURL)
 
 	// 构建并启动各工具服务
 	services := map[string]struct {
@@ -305,7 +305,7 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	_ = startMemoryStack(t, centerURL, nil)
+	_ = startMemoryStack(t, centerURL)
 
 	// 启动可启动的工具服务
 	type svcInfo struct {

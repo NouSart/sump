@@ -9,6 +9,10 @@ package tests
 // 与 af6cfc8 的旧版的差异只有路径：库实现从 src/memory/{store,server,assemble}
 // 搬到 src/memory/session/{store,assemble} 与 session 根；版本闸门在 session/store，
 // 共享库闸门在 experience/shared。断言本身没有放宽。
+//
+// 2026-12 拆分后路径又挪了一站：session 与 experience 各自成为独立模块，
+// 库实现分别在 src/session/** 与 src/experience/**（src/memory 只剩门面）。
+// 本文件因此只改路径与扫描面，断言未放宽。
 
 import (
 	"go/ast"
@@ -139,7 +143,8 @@ func callSites(t *testing.T, root string, files []string, funcName string) []sou
 
 // ---------- 词汇 lint（概念漂移） ----------
 
-// TestLintV2Vocabulary 扫描 memory 全部 Go 源码与协议载荷，禁止出现词汇表之外的状态字符串。
+// TestLintV2Vocabulary 扫描 memory 域全部 Go 源码（src/memory + src/session + src/experience）
+// 与协议载荷，禁止出现词汇表之外的状态字符串。
 //
 // 规则（R-011 §2.4）：只禁「字符串字面量恰好等于禁用状态词」；注释里的解释性提及允许
 // （比如说明「为什么不叫 X」），因为注释不参与线上取值。禁用词用拼接构造，避免 lint 代码
@@ -147,6 +152,10 @@ func callSites(t *testing.T, root string, files []string, funcName string) []sou
 func TestLintV2Vocabulary(t *testing.T) {
 	root := repoRootForDocs(t)
 	files := goFiles(t, filepath.Join(root, "src", "memory"))
+	// 2026-12 拆分后，域实现分住 src/session 与 src/experience；词汇 lint 的扫描面跟着扩到三个模块，
+	// 少扫一个等于给新家的代码开天窗（下面的文件数下限就是防这个）。
+	files = append(files, goFiles(t, filepath.Join(root, "src", "session"))...)
+	files = append(files, goFiles(t, filepath.Join(root, "src", "experience"))...)
 	// 协议载荷是线上词汇的另一半：状态词一旦在这里出现，全链路都会跟着漂。
 	payloads := filepath.Join(root, "src", "protocol", "payloads_v2.go")
 	if _, err := os.Stat(payloads); err != nil {
@@ -197,8 +206,8 @@ func TestLintV2Vocabulary(t *testing.T) {
 //  3. calls 表的 INSERT 只允许一处（状态落点的唯一入口）。
 func TestLintV2SingleImplementation(t *testing.T) {
 	root := repoRootForDocs(t)
-	storeDir := filepath.Join(root, "src", "memory", "session", "store")
-	serverDir := filepath.Join(root, "src", "memory", "session")
+	storeDir := filepath.Join(root, "src", "session", "store")
+	serverDir := filepath.Join(root, "src", "session")
 	storeFiles := nonTestGoFiles(t, storeDir)
 	// session 根包只取直接子文件：session/store 是独立包，按「server 不得自己造 call_id」
 	// 去要求它会把唯一的 CreateCall 落库点也判成违规（旧布局 server 没有子包，这里必须收窄）。
@@ -272,27 +281,30 @@ func TestLintV2SingleImplementation(t *testing.T) {
 // 目的不是维护一份清单，而是让「未做项」无处躲：没实现的东西要么进 S-001 §14 / TODO.md，
 // 要么现在就把标记删掉，不能以 TODO 的形式留在新增代码里冒充已完成（R-011 §1 特征 3、16）。
 var v2ImplementationFiles = []string{
-	"src/memory/session/assemble/assemble.go",
-	"src/memory/session/assemble/render.go",
-	"src/memory/session/assemble/tools.go",
-	"src/memory/session/assemble/types.go",
-	"src/memory/session/authorize.go",
-	"src/memory/session/calls_v2.go",
-	"src/memory/session/context_base.go",
-	"src/memory/session/work_open.go",
-	"src/memory/session/transcript.go", // S-001 §3.2：按快照重放文本（只读）
-	"src/memory/session/store_v2.go",
-	"src/memory/session/owner_client.go", // owner 握手/对账的可注入契约（与 calls_v2 同批）
-	"src/memory/session/store/calls.go",
-	"src/memory/session/store/record_v2.go", // v2 唯一的原子落库入口（取代原 receipts.go 两阶段写）
-	"src/memory/session/store/schema_v2.go",
-	"src/memory/session/store/seq_counters.go",
-	"src/memory/session/store/snapshots.go",
-	"src/memory/experience/shared/version.go", // 共享库 user_version 闸门（D6 的另一半）
+	"src/session/assemble/assemble.go",
+	"src/session/assemble/render.go",
+	"src/session/assemble/tools.go",
+	"src/session/assemble/types.go",
+	"src/session/authorize.go",
+	"src/session/calls_v2.go",
+	"src/session/context_base.go",
+	"src/session/work_open.go",
+	"src/session/transcript.go", // S-001 §3.2：按快照重放文本（只读）
+	"src/session/store_v2.go",
+	"src/session/owner_client.go", // owner 握手/对账的可注入契约（与 calls_v2 同批）
+	"src/session/store/calls.go",
+	"src/session/store/record_v2.go", // v2 唯一的原子落库入口（取代原 receipts.go 两阶段写）
+	"src/session/store/schema_v2.go",
+	"src/session/store/seq_counters.go",
+	"src/session/store/snapshots.go",
+	"src/experience/shared/version.go", // 共享库 user_version 闸门（D6 的另一半）
 	"src/protocol/jcs/jcs.go",
 	"src/protocol/jcs/parse.go",
 	"src/protocol/payloads_v2.go",
 }
+
+// v2ScanRoots 是「V2 实现文件清单」与动态兜底 *_v2.go 的扫描根：拆分后域实现分住三个模块。
+var v2ScanRoots = []string{"memory", "session", "experience"}
 
 // wishfulMarker 只认「注释标记」形态：TODO( / TODO: / TODO： / TODO 空白 / FIXME 同理 / not implemented。
 // 特意不匹配 “TODO.md”——那是在引用文档，不是留下未做标记。
@@ -308,10 +320,12 @@ func TestLintV2NoWishfulStubs(t *testing.T) {
 	files := append([]string(nil), v2ImplementationFiles...)
 
 	// 动态兜底：以后新增的 *_v2.go 自动纳入，避免清单过期漏扫。
-	for _, path := range goFiles(t, filepath.Join(root, "src", "memory")) {
-		base := filepath.Base(path)
-		if strings.Contains(base, "_v2") && !strings.HasSuffix(base, "_test.go") {
-			files = append(files, relToRoot(root, path))
+	for _, mod := range v2ScanRoots {
+		for _, path := range goFiles(t, filepath.Join(root, "src", mod)) {
+			base := filepath.Base(path)
+			if strings.Contains(base, "_v2") && !strings.HasSuffix(base, "_test.go") {
+				files = append(files, relToRoot(root, path))
+			}
 		}
 	}
 	sort.Strings(files)

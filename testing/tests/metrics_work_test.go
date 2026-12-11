@@ -14,11 +14,11 @@ import (
 
 func TestWorkTransitionMetricsOnRealCalls(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startMemory(t, sc.URL(), 12)
+	memURL := startMemory(t, sc.URL(), 12)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws := srv.WsURL()
+	ws := memURL
 	workID := "w-state-metric"
 	c, err := spv2.Dial(ctx, ws)
 	if err != nil {
@@ -37,7 +37,7 @@ func TestWorkTransitionMetricsOnRealCalls(t *testing.T) {
 		t.Fatalf("work_update done 失败: %v", err)
 	}
 	seen := map[string]bool{}
-	metrics := metricsOf(t, srv)
+	metrics := metricsOf(t, memURL)
 	for _, m := range metrics {
 		if m.Name == "sump_work_transitions_total" {
 			seen[m.Labels["status"]] = true
