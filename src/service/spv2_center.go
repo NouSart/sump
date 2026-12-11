@@ -11,14 +11,6 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-const (
-	// rosterPullMinGap 是「窗口外未命中」触发的名册拉取的最小间隔（全局，与目标无关）：
-	// 一次上下文组装会连发多次找不到可选依赖的调用，不节流会把设置中心打爆。
-	rosterPullMinGap = time.Second
-	// rosterPullTimeout 是单次主动拉名册的上限。
-	rosterPullTimeout = 5 * time.Second
-)
-
 // connectAndRegister 建立一条中心连接、注册并启动心跳。
 func (s *Service) connectAndRegister(ctx context.Context) error {
 	target := spv2Addr(s.cfg.Center)
@@ -230,53 +222,4 @@ func (s *Service) onNativeCenterEvent(f spv2.Frame) {
 	default:
 		s.logger.Printf("未知事件: %s", f.Method)
 	}
-}
-
-// requestRosterRefresh 在「名册窗口外」未命中后，异步向设置中心拉一次最新名册（R-027 自愈）：
-// 对端确实刚注册、只是 roster 广播还没到或丢了时，下一次调用就能解析到。
-// 限速：全局至多每秒一次（rosterPullMinGap）——高频未命中不能把设置中心打爆。
-// 拉取失败只记日志，不影响本次调用已经返回的错误；未连接中心时没有可拉取的对象，直接跳过
-// （重连后的注册回执会带回全量名册）。
-func (s *Service) requestRosterRefresh() {
-	now := time.Now()
-	s.mu.Lock()
-	if !s.rosterPullAt.IsZero() && now.Sub(s.rosterPullAt) < rosterPullMinGap {
-		s.mu.Unlock()
-		return
-	}
-	s.rosterPullAt = now
-	n := s.centerNative
-	life := s.lifeCtx
-	closed := s.closed
-	s.mu.Unlock()
-	if closed || n == nil {
-		return
-	}
-	go func() {
-		ctx := context.Background()
-		if life != nil {
-			ctx = life
-		}
-		ctx, cancel := context.WithTimeout(ctx, rosterPullTimeout)
-		defer cancel()
-		frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "roster", nil)
-		if err != nil {
-			s.logger.Printf("拉取名册失败: %v", err)
-			return
-		}
-		resp, err := n.Call(ctx, frame)
-		if err != nil {
-			if ctx.Err() != nil || s.isClosed() {
-				return // 关闭/超时导致的失败不刷日志（调用方已拿到自己的错误）
-			}
-			s.logger.Printf("拉取名册失败: %v", err)
-			return
-		}
-		var roster protocol.RosterPayload
-		if err := protocol.DecodeRaw(resp.Body, &roster); err != nil {
-			s.logger.Printf("拉取名册解析失败: %v", err)
-			return
-		}
-		s.applyRosterPull(roster)
-	}()
 }

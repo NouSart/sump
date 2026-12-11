@@ -107,7 +107,6 @@ func TestVerifyHandshakeFailureRetries(t *testing.T) {
 
 	caller := newPoolCaller(t, Config{
 		PoolDialAttempts:   2,
-		RosterWaitTimeout:  500 * time.Millisecond,
 		PoolAcquireTimeout: 500 * time.Millisecond,
 	})
 	// 先路由到不可达地址。
@@ -527,12 +526,14 @@ func TestVerifyIdleTimeoutClosesConnection(t *testing.T) {
 }
 
 // =============================================================================
-// 需求 6：名册等待 — Resolve 非阻塞、Call 有界等待
+// 目标解析：名册里查不到就立即报错（骨架不做隐式等待，由上层决定降级还是重试）
 // =============================================================================
 
-// TestVerifyResolveAlwaysNonBlocking：Resolve 永不等名册窗口。
-func TestVerifyResolveAlwaysNonBlocking(t *testing.T) {
-	caller := newPoolCaller(t, Config{RosterWaitTimeout: 3 * time.Second})
+// TestVerifyUnknownTargetFailsImmediately：Resolve 与 Call 对不存在的目标都立即返回
+// 「未知目标服务」，不会为等名册白拖调用方。
+func TestVerifyUnknownTargetFailsImmediately(t *testing.T) {
+	caller := newPoolCaller(t, Config{})
+
 	start := time.Now()
 	if _, _, err := caller.Resolve("never-exists"); err == nil {
 		t.Fatal("不存在的目标 Resolve 应返回错误")
@@ -540,36 +541,14 @@ func TestVerifyResolveAlwaysNonBlocking(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Fatalf("Resolve 等了 %v，它不应该等待名册", elapsed)
 	}
-}
 
-// TestVerifyCallRosterWaitWithinWindow：名册窗口内出现目标 → Call 成功。
-func TestVerifyCallRosterWaitWithinWindow(t *testing.T) {
-	peerURL, _ := startPoolPeer(t, "peer-rw", nil)
-	caller := newPoolCaller(t, Config{RosterWaitTimeout: 2 * time.Second})
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		time.Sleep(200 * time.Millisecond)
-		callerRoster(caller, "peer-rw", peerURL)
-	}()
-
-	raw, err := caller.Call(context.Background(), "peer-rw", "echo", "hi", "w-rw")
-	if err != nil {
-		t.Fatalf("名册窗口内调用失败: %v", err)
+	start = time.Now()
+	_, err := caller.Call(context.Background(), "never-exists", "echo", "hi", "w-unknown")
+	if err == nil || !strings.Contains(err.Error(), "未知目标服务: never-exists") {
+		t.Fatalf("错误 = %v, want 未知目标服务: never-exists", err)
 	}
-	var out string
-	if err := protocol.DecodeRaw(raw, &out); err != nil || out != "echo:hi" {
-		t.Fatalf("回复 = %q, err %v", out, err)
-	}
-}
-
-// TestVerifyCallRosterWaitTimeout：始终不出现 → 回 Resolve 相同的错误。
-func TestVerifyCallRosterWaitTimeout(t *testing.T) {
-	caller := newPoolCaller(t, Config{RosterWaitTimeout: 250 * time.Millisecond})
-	_, err := caller.Call(context.Background(), "ghost-verify", "echo", "hi", "w-ghost")
-	if err == nil || !strings.Contains(err.Error(), "未知目标服务: ghost-verify") {
-		t.Fatalf("错误 = %v, want 未知目标服务: ghost-verify", err)
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("Call 等了 %v，查不到目标应立即报错（骨架不做隐式等待）", elapsed)
 	}
 }
 

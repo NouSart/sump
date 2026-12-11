@@ -35,9 +35,6 @@ const (
 	defaultPoolMaxTotal           = 64
 	defaultPoolAcquireTimeout     = 2 * time.Second
 	defaultPoolDialAttempts       = 2
-	// defaultRosterWaitTimeout 是「名册刚变化」窗口的长度（R-027）：只有在这个窗口内
-	// 未命中才做有界等待，窗口外立即报错（见 resolveWithinWindow）。
-	defaultRosterWaitTimeout = 1500 * time.Millisecond
 )
 
 // 连接池指标（低基数：不带地址/服务名标签）。
@@ -64,8 +61,8 @@ type poolOptions struct {
 	dialAttempts       int
 }
 
-// poolDefaults 补齐出站连接池与名册等待的默认值（Config 里零值取默认，正数生效）。
-func poolDefaults(cfg Config) (poolOptions, time.Duration) {
+// poolDefaults 补齐出站连接池的默认值（Config 里零值取默认，正数生效）。
+func poolDefaults(cfg Config) poolOptions {
 	opts := poolOptions{
 		maxPerTarget:       cfg.PoolMaxPerTarget,
 		maxInflightPerConn: cfg.PoolMaxInflightPerConn,
@@ -75,7 +72,6 @@ func poolDefaults(cfg Config) (poolOptions, time.Duration) {
 		acquireTimeout:     cfg.PoolAcquireTimeout,
 		dialAttempts:       cfg.PoolDialAttempts,
 	}
-	rosterWait := cfg.RosterWaitTimeout
 	if opts.maxPerTarget <= 0 {
 		opts.maxPerTarget = defaultPoolMaxPerTarget
 	}
@@ -97,10 +93,7 @@ func poolDefaults(cfg Config) (poolOptions, time.Duration) {
 	if opts.dialAttempts <= 0 {
 		opts.dialAttempts = defaultPoolDialAttempts
 	}
-	if rosterWait <= 0 {
-		rosterWait = defaultRosterWaitTimeout
-	}
-	return opts, rosterWait
+	return opts
 }
 
 // connPool 是按目标地址分组的出站连接池。
