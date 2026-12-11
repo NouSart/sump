@@ -74,6 +74,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		Title:       "设置中心",
 		Addr:        "ws://" + ln.Addr().String() + "/spv2",
 		Description: "服务注册 · 全局信息 · 设置与调度",
+		Methods:     selfMethods(), // 与 hello 卡同一份声明，不维护第二份
 		Provides: []protocol.Provide{
 			{Action: "ping", Output: "pong（连通性测试）"},
 			{Action: "roster", Output: "最新全量服务清单（DNS 式拉取）"},
