@@ -120,6 +120,7 @@ class Service:
             self_url=f"ws://{self.addr}/spv2",
             description=self.cfg.description,
             provides=self.cfg.provides,
+            methods=self.native.card["methods"],  # 与 hello 卡同一份声明
             settings=[],  # 零设置项：只声明真正消费的
             heartbeat_ms=self.cfg.heartbeat_ms,
             log=self.log,

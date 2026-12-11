@@ -44,12 +44,16 @@ class CenterLink:
         settings: list[dict],
         heartbeat_ms: int,
         log: logging.Logger,
+        methods: list[dict] | None = None,
     ) -> None:
         self.name = name
         self.center_url = center_url
         self.self_url = self_url
         self.description = description
         self.provides = provides
+        # methods 是完整 method 声明（含 input/output JSON Schema）；
+        # 由 NativeEndpoint._build_card() 生成，注册与 hello 卡共用同一份。
+        self.methods = methods or []
         self.settings = settings
         self.heartbeat_ms = heartbeat_ms
         self.log = log
@@ -123,7 +127,7 @@ class CenterLink:
 
     def register_payload(self) -> dict:
         """注册名片（RegisterPayload）：原生 register call 的 body。"""
-        return {
+        payload = {
             "name": self.name,
             "addr": self.self_url,
             "title": "向量",
@@ -132,6 +136,10 @@ class CenterLink:
             "settings": self.settings,
             "heartbeat_ms": self.heartbeat_ms,
         }
+        # 与 Go 侧 omitempty 一致：没有 methods 时键不出现，老载荷形状不变。
+        if self.methods:
+            payload["methods"] = self.methods
+        return payload
 
     def register_frame(self) -> spv2.Frame:
         """原生注册帧：body 即注册名片（对齐 Go 侧 connectAndRegisterSPv2）。"""

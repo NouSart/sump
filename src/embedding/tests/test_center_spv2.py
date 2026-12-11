@@ -264,6 +264,11 @@ def test_native_register_heartbeat_and_roster() -> None:
             assert body["title"] == "向量"
             assert body["settings"] == []
             assert body["provides"][0]["action"] == "embed"
+            # 注册名片带完整 methods（与 hello 卡同源）：embed 有真实 input/output Schema
+            methods = {m["name"]: m for m in body["methods"]}
+            assert "hello" in methods
+            assert methods["embed"]["input"]["properties"]["texts"]["type"] == "array"
+            assert methods["embed"]["output"]["properties"]["vectors"]["type"] == "array"
 
             # register 回复带回名册
             assert "settings-center" in svc.link.roster
