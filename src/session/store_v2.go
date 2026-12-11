@@ -24,9 +24,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/protocol/jcs"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 

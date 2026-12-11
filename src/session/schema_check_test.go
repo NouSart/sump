@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/session/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
+	"github.com/NouSart/sump/session/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 

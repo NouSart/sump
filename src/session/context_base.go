@@ -26,9 +26,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/assemble"
 	"github.com/NouSart/sump/session/store"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 

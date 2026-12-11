@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/session/store"
 )
 
 // Config 是 session 服务的启动配置。

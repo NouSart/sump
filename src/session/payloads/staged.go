@@ -1,4 +1,4 @@
-﻿// 跨服务线载荷：整理池候选项（内部 method：session → experience）。
+// 跨服务线载荷：整理池候选项（内部 method：session → experience）。
 // 原文只在 session 库与 experience 的整理提示词里出现，不落共享库。
 package payloads
 

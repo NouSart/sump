@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/payloads"
 	"github.com/NouSart/sump/session/store"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 

@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 

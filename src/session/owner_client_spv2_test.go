@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 

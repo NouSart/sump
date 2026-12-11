@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/experience/payloads"
-	"github.com/NouSart/sump/experience/shared"
 	mempayloads "github.com/NouSart/sump/experience/payloads"
+	"github.com/NouSart/sump/experience/shared"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )

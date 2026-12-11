@@ -6,8 +6,8 @@ package session
 import (
 	"context"
 
-	mempayloads "github.com/NouSart/sump/session/payloads"
 	"github.com/NouSart/sump/protocol"
+	mempayloads "github.com/NouSart/sump/session/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 

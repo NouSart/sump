@@ -22,8 +22,8 @@ import (
 	"github.com/NouSart/sump/experience/longterm"
 	"github.com/NouSart/sump/experience/memnet"
 	"github.com/NouSart/sump/experience/payloads"
-	"github.com/NouSart/sump/experience/shared"
 	mempayloads "github.com/NouSart/sump/experience/payloads"
+	"github.com/NouSart/sump/experience/shared"
 	"github.com/NouSart/sump/protocol"
 )
 
