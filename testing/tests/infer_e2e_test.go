@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -212,14 +213,17 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 func TestInferChainE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
+	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 
 	fakeLLM := startFakeDeepSeek(t, true)
 	boss := startE2EBoss(t)
 
 	scPort := freePort(t)
 	alPort := freePort(t)
+	timerPort := freePort(t)
 	centerURL := spv2URL(scPort)
 	reasonerURL := spv2URL(alPort)
+	timerURL := spv2URL(timerPort)
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
@@ -230,6 +234,15 @@ func TestInferChainE2E(t *testing.T) {
 	// boss 先进名册，再启动 reasoner。
 	bossClient := boss.register(t, centerURL)
 	t.Cleanup(func() { _ = bossClient.Close() })
+
+	// timer 也先进名册：本用例要用**真实服务的 hello 卡**核对它自己的 Schema
+	// 是否原样传到了模型（工具参数不再是空对象）。
+	startProc(t, timerBin,
+		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
+		"-center", centerURL,
+		"-portal", "", // 本用例不验快照推送
+	)
+	waitWSReady(t, timerURL, 60*time.Second)
 
 	startProc(t, alBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
@@ -245,6 +258,19 @@ func TestInferChainE2E(t *testing.T) {
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "memory", 10*time.Second)
+	waitRosterHas(t, obs, "timer", 10*time.Second)
+
+	// 同一测试里从 timer 的 hello 卡读它自己声明的 Schema——这是比对基准，不是另抄一份。
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	timerCard, err := dialSPV2(t, timerURL).Hello(probeCtx, spv2.ServiceRef("e2e-tools-probe"), spv2.ServiceRef("timer"))
+	probeCancel()
+	if err != nil {
+		t.Fatalf("timer hello 取卡失败: %v", err)
+	}
+	timerSleep, ok := timerCard.Method("sleep")
+	if !ok {
+		t.Fatalf("timer 卡里没有 sleep: %+v", timerCard.Methods)
+	}
 
 	// 预置会话历史（上一轮的对话）——验证 context 基座会把它带进 LLM 请求。
 	// 历史属于链路的 work（e2e-work-lease）：先 work_open 登记，再按 work 落库。
@@ -360,6 +386,33 @@ func TestInferChainE2E(t *testing.T) {
 		}
 	}
 
+	// 工具参数 = 服务自己声明的 Schema：拿 timer 的真实 hello 卡（同一测试里刚读的）逐字段核对。
+	// 迁移前这里只有 {"type":"object"}，模型只能靠猜。
+	timerTool := findTool(t, tools1, "timer__sleep")
+	params, _ := timerTool["parameters"].(map[string]any)
+	gotProps, _ := params["properties"].(map[string]any)
+	wantProps, _ := timerSleep.Input["properties"].(map[string]any)
+	if len(gotProps) != len(wantProps) {
+		t.Fatalf("timer__sleep.parameters.properties 有 %d 个字段，hello 卡声明了 %d 个", len(gotProps), len(wantProps))
+	}
+	for name, raw := range wantProps {
+		want, _ := raw.(map[string]any)
+		got, ok := gotProps[name].(map[string]any)
+		if !ok {
+			t.Fatalf("timer__sleep.parameters 缺字段 %q（hello 卡里有）", name)
+		}
+		if got["type"] != want["type"] {
+			t.Fatalf("timer__sleep.parameters.%s.type = %v, hello 卡声明 %v", name, got["type"], want["type"])
+		}
+	}
+	// 整份 Schema（不只是顶层字段）经 JSON 往返后深度相等：required / nullable / description 都不许丢。
+	if got, want := jsonValue(t, params), jsonValue(t, timerSleep.Input); !reflect.DeepEqual(got, want) {
+		t.Fatalf("timer__sleep.parameters 与 hello 卡的 sleep.input 不一致:\n got = %#v\nwant = %#v", got, want)
+	}
+	toolsRaw, _ := json.Marshal(tools1)
+	paramRaw, _ := json.Marshal(params)
+	t.Logf("E2E tools 数组：%d 条，序列化 %d 字节；timer__sleep.parameters 序列化 %d 字节", len(tools1), len(toolsRaw), len(paramRaw))
+
 	// 第一轮请求：预置会话历史已由 context 基座带进模型链（不再折叠进【记忆】块）。
 	msgs1, _ := reqs[0]["messages"].([]any)
 	foundHistory := false
@@ -454,4 +507,32 @@ func TestInferChainE2E(t *testing.T) {
 	if !foundRelevant {
 		t.Fatalf("第二轮请求应含长期记忆召回（相关记忆节）: %+v", msgs4)
 	}
+}
+
+// findTool 在假 LLM 收到的 tools 数组里按名取工具定义（不存在即失败）。
+func findTool(t *testing.T, tools []any, name string) map[string]any {
+	t.Helper()
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		fn, _ := tool["function"].(map[string]any)
+		if fn["name"] == name {
+			return fn
+		}
+	}
+	t.Fatalf("tools 数组里没有 %s: %+v", name, tools)
+	return nil
+}
+
+// jsonValue 把值过一遍 JSON，用于「同一份 Schema」的语义比较（忽略 Go 类型差异）。
+func jsonValue(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("JSON 编码失败: %v", err)
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("JSON 解码失败: %v", err)
+	}
+	return out
 }
