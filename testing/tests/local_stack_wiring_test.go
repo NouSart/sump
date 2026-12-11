@@ -10,7 +10,7 @@ package tests
 //   - 两条都不带 -peers、也不带 -role（旧设计的这两个开关都已废弃）。
 //     留着 -peers 说明有人还在照旧设计接线；两条都不注册中心则会出现第二组设置真相。
 //
-// 门面那行（memory.exe）是临时保留项，断言按脚本现状写，见下面用例末尾的注释。
+// （门面 memory.exe 已整模块删除，脚本里那条启动行与对应断言一并删除。）
 //
 // 为什么盯脚本文本：接线就写在这里，没有别的可执行载体；断言的是"这一行带了什么"，
 // 不改脚本行为，也不启动任何进程。
@@ -60,24 +60,6 @@ func TestRunLocalSessionOwnerPeers(t *testing.T) {
 		}
 		if strings.Contains(line, "'-peers'") {
 			t.Fatalf("%s 不应带 -peers（静态对端是旧设计的接线，现在按名册解析）：%s", exe, strings.TrimSpace(line))
-		}
-	}
-
-	// 门面（memory.exe）是临时保留项：脚本现状仍是起它，并让它用 -peers 指向两个新服务。
-	//
-	// 【门面将在清理阶段删除】删掉那行启动时，把这一整段断言一起删——
-	// 不要改成"找不到门面也算通过"（那样的守卫会静默空转），也不要把 -peers 断言平移到
-	// session / experience 上（它们已不接静态对端）。
-	facade := startLine(t, script, "memory.exe")
-	if !strings.Contains(facade, "'-center'") {
-		t.Fatalf("门面那行按脚本现状应带 -center：%s", strings.TrimSpace(facade))
-	}
-	if !strings.Contains(facade, "'-peers'") {
-		t.Fatalf("门面那行按脚本现状应带 -peers（指向 session / experience）：%s", strings.TrimSpace(facade))
-	}
-	for _, peer := range []string{"session=ws://", "experience=ws://"} {
-		if !strings.Contains(facade, peer) {
-			t.Fatalf("门面的静态对端缺 %s：%s", peer, strings.TrimSpace(facade))
 		}
 	}
 }

@@ -59,11 +59,11 @@ func TestReloadStopOrder(t *testing.T) {
 	chain := []string{
 		"cmd.exe", "powershell.exe", "shell.exe", "reasoner.exe", "node.exe", "python.exe",
 		"timer.exe", "sump-approval.exe", "qq.exe", "sump-files.exe", "sump-images.exe",
-		"memory.exe", "settings-center.exe",
+		"settings-center.exe",
 	}
 	body := "$names = @('" + strings.Join(chain, "','") + "','whatever.exe'); " +
 		"$names | ForEach-Object { \"$_=\" + (Get-StopRank $_) }; " +
-		"\"UPPER=\" + (Get-StopRank 'MEMORY.EXE')"
+		"\"UPPER=\" + (Get-StopRank 'SUMP-APPROVAL.EXE')"
 	out := psSnippet(t, "reload-sump.ps1", body)
 
 	rank := map[string]int{}
@@ -97,8 +97,8 @@ func TestReloadStopOrder(t *testing.T) {
 		t.Fatalf("未知进程应排最后：whatever=%d settings-center=%d", rank["whatever.exe"], rank["settings-center.exe"])
 	}
 	// Windows 进程名大小写混杂，判定不能因此变。
-	if upper != rank["memory.exe"] {
-		t.Fatalf("Get-StopRank 应忽略大小写：MEMORY.EXE=%d memory.exe=%d", upper, rank["memory.exe"])
+	if upper != rank["sump-approval.exe"] {
+		t.Fatalf("Get-StopRank 应忽略大小写：SUMP-APPROVAL.EXE=%d sump-approval.exe=%d", upper, rank["sump-approval.exe"])
 	}
 }
 

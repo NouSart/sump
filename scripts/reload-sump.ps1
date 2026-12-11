@@ -62,7 +62,7 @@ $binDir    = Join-Path $env:TEMP 'sump-v2-bin'
 $logDir    = Join-Path $root 'logs'
 $script:LogFile = $null
 
-$serviceExes     = @('settings-center.exe','session.exe','experience.exe','memory.exe','sump-images.exe','sump-files.exe','qq.exe','shell.exe','sump-approval.exe','batch.exe','sump-mcp.exe','timer.exe','reasoner.exe')
+$serviceExes     = @('settings-center.exe','session.exe','experience.exe','sump-images.exe','sump-files.exe','qq.exe','shell.exe','sump-approval.exe','batch.exe','sump-mcp.exe','timer.exe','reasoner.exe')
 $childExes       = $serviceExes + @('node.exe','python.exe','pythonw.exe')
 $launcherPattern = 'run-local\.ps1|serve\.ps1|start-sump\.cmd'
 
@@ -102,9 +102,7 @@ function Get-StopRank([string]$name) {
         'qq.exe'              { return 8 }
         'sump-files.exe'      { return 9 }
         'sump-images.exe'     { return 10 }
-        # 门面 -> experience / session -> settings-center：先停调用方，最后停被依赖方与基础设施。
-        # memory.exe 是临时保留的门面（清理阶段删除），它调 session / experience，所以排在最前。
-        'memory.exe'          { return 11 }
+        # experience / session -> settings-center：先停调用方，最后停被依赖方与基础设施。
         'experience.exe'      { return 12 }
         'session.exe'         { return 13 }
         'settings-center.exe' { return 14 }
