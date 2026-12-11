@@ -40,7 +40,7 @@ type methodCallTest struct {
 }
 
 func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
-	// 起服务栈：settings-center + memory + shell + timer + (files 部分) + reasoner
+	// 起服务栈：settings-center + session/experience + shell + timer + (files 部分) + reasoner
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	scPort := freePort(t)
 	centerURL := spv2URL(scPort)
@@ -48,7 +48,7 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	_ = startMemoryStack(t, centerURL)
+	_, _ = startSessionStack(t, centerURL)
 
 	// 构建并启动各工具服务
 	services := map[string]struct {
@@ -99,7 +99,8 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 
 	// 等名册齐全
 	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "memory", 30*time.Second)
+	waitRosterHas(t, obs, "session", 30*time.Second)
+	waitRosterHas(t, obs, "experience", 30*time.Second)
 	for name := range services {
 		waitRosterHas(t, obs, name, 30*time.Second)
 	}
@@ -305,7 +306,7 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	_ = startMemoryStack(t, centerURL)
+	_, _ = startSessionStack(t, centerURL)
 
 	// 启动可启动的工具服务
 	type svcInfo struct {
@@ -340,7 +341,8 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 	}
 
 	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "memory", 30*time.Second)
+	waitRosterHas(t, obs, "session", 30*time.Second)
+	waitRosterHas(t, obs, "experience", 30*time.Second)
 	for _, name := range started {
 		waitRosterHas(t, obs, name, 30*time.Second)
 	}

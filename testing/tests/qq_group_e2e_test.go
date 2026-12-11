@@ -1,7 +1,7 @@
 package tests
 
 // 群聊 e2e：真进程全链——stub NapCat 发群消息 → qq（标来源：群名 / 人数 / 谁说的 / 是否@我）
-// → reasoner（假 LLM 判 done 并交付）→ memory（落库带标签与结构化 meta）→ deliver 回发**群**。
+// → reasoner（假 LLM 判 done 并交付）→ session（落库带标签与结构化 meta）→ deliver 回发**群**。
 //
 // 为什么单独一条：私聊那条链（qq_e2e / file_e2e）证明不了"多人入口"的关键事实——
 // 标签写没写对、扩散面（人数）有没有、答复发回的是群还是私聊。这些错一个，模型就会在群里
@@ -125,7 +125,7 @@ func TestQQGroupE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStack(t, centerURL)
+	sessURL, _ := startSessionStack(t, centerURL)
 	startProc(t, alBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
@@ -144,7 +144,7 @@ func TestQQGroupE2E(t *testing.T) {
 	waitWSReady(t, qqURL, 60*time.Second)
 
 	obs := dialSPV2(t, centerURL)
-	for _, name := range []string{"memory", "reasoner", "qq"} {
+	for _, name := range []string{"session", "experience", "reasoner", "qq"} {
 		waitRosterHas(t, obs, name, 60*time.Second)
 	}
 
@@ -166,7 +166,7 @@ func TestQQGroupE2E(t *testing.T) {
 	}
 
 	// 2) 记忆里存的是同一句话：正文带来源标注（群名 / 人数 / 谁 / 非主人 / 已@我）。
-	hist := jumpToServiceAs(t, memURL, "qq", "memory", "history", map[string]any{
+	hist := jumpToServiceAs(t, sessURL, "qq", "session", "history", map[string]any{
 		"conversation_id": "qq:group:67890",
 		"all_tasks":       true,
 		"limit":           50,
@@ -214,7 +214,7 @@ func TestQQGroupE2E(t *testing.T) {
 	var name string
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		tasks := jumpToServiceAs(t, memURL, "qq", "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
+		tasks := jumpToServiceAs(t, sessURL, "qq", "session", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
 		rawTasks, _ := tasks["tasks"].([]any)
 		if len(rawTasks) == 0 {
 			t.Fatal("群会话没有任务")

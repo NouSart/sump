@@ -1,6 +1,6 @@
 package tests
 
-// M7 e2e：真进程全链——stub NapCat 发文件 → qq → files（真入库）→ reasoner → memory
+// M7 e2e：真进程全链——stub NapCat 发文件 → qq → files（真入库）→ reasoner → session/experience
 // → 假 LLM（从占位文本提取 id、调 files__read 自取文本）→ deliver 回发 QQ。
 // 验证点：占位带 id / read 结果注入模型 / 链终点回发。
 
@@ -154,7 +154,7 @@ func TestQQFileE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	_ = startMemoryStack(t, centerURL)
+	_, _ = startSessionStack(t, centerURL)
 
 	startProc(t, filBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", filPort),
@@ -188,7 +188,7 @@ func TestQQFileE2E(t *testing.T) {
 
 	// 等名册齐全。
 	obs := dialSPV2(t, centerURL)
-	for _, name := range []string{"memory", "files", "reasoner", "qq"} {
+	for _, name := range []string{"session", "experience", "files", "reasoner", "qq"} {
 		waitRosterHas(t, obs, name, 60*time.Second)
 	}
 

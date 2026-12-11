@@ -24,7 +24,7 @@ func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	_ = startMemoryStack(t, centerURL)
+	_, _ = startSessionStack(t, centerURL)
 	bossClient := boss.register(t, centerURL)
 	t.Cleanup(func() { _ = bossClient.Close() })
 	startProc(t, alBin,
@@ -39,7 +39,8 @@ func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
 
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 10*time.Second)
+	waitRosterHas(t, obs, "session", 10*time.Second)
+	waitRosterHas(t, obs, "experience", 10*time.Second)
 
 	rc := dialSPV2(t, reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

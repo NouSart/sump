@@ -1,6 +1,6 @@
 package tests
 
-// M4 e2e：真进程全链——stub NapCat → qq → images → center → reasoner → memory → 假 DeepSeek → 回发 QQ。
+// M4 e2e：真进程全链——stub NapCat → qq → images → center → reasoner → session/experience → 假 DeepSeek → 回发 QQ。
 // 场景：主人私聊发图 + 文本 → 最终回复经 send_msg 发回；图片经 images 存取、reasoner 取图内联给模型。
 
 import (
@@ -196,7 +196,7 @@ func TestQQFullChainE2E(t *testing.T) {
 
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	_ = startMemoryStack(t, centerURL)
+	_, _ = startSessionStack(t, centerURL)
 
 	startProc(t, imgBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", imgPort),
@@ -229,7 +229,7 @@ func TestQQFullChainE2E(t *testing.T) {
 
 	// 等名册齐全。
 	obs := dialSPV2(t, centerURL)
-	for _, name := range []string{"memory", "images", "reasoner", "qq"} {
+	for _, name := range []string{"session", "experience", "images", "reasoner", "qq"} {
 		waitRosterHas(t, obs, name, 60*time.Second)
 	}
 

@@ -1,6 +1,6 @@
 package tests
 
-// 门户投递端到端（真进程 + 真 WS + 真 SSE）：settings-center + memory + reasoner + frontend（Node）。
+// 门户投递端到端（真进程 + 真 WS + 真 SSE）：settings-center + session/experience + reasoner + frontend（Node）。
 //
 // 浏览器 POST /api/message → 门户调 message 给 reasoner（SPv2 没有 boss 字段：
 // 发起方 from 就是结果归属方）→ 记忆往返（recall → resume）→ 假 LLM → 收尾 deliver
@@ -138,8 +138,8 @@ func TestPortalChainE2E(t *testing.T) {
 		"-settings", filepath.Join(t.TempDir(), "settings.json"))
 	waitWSReady(t, centerURL, 60*time.Second)
 
-	// memory 先起：reasoner 的记忆往返要能从名册解析到它。
-	_ = startMemoryStack(t, centerURL)
+	// session / experience 先起：reasoner 的记忆往返要能从名册解析到它们。
+	_, _ = startSessionStack(t, centerURL)
 
 	startProc(t, alBin,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
@@ -158,7 +158,8 @@ func TestPortalChainE2E(t *testing.T) {
 
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 10*time.Second)
+	waitRosterHas(t, obs, "session", 10*time.Second)
+	waitRosterHas(t, obs, "experience", 10*time.Second)
 	waitRosterHas(t, obs, "frontend", 60*time.Second)
 
 	// 先订阅 SSE 再发消息（deliver 只推给当时的订阅者，不补发）。
