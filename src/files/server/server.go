@@ -89,20 +89,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 否则一个合法大小的文件会在协议层被 1MiB 默认读限直接断开。
 		MaxMessageBytes: cfg.MaxBytes/3*4 + 1<<20,
 		Description:     "文件服务：保存文件（URL/base64），按需取回（fetch）或读取文本内容（read：文本类/.xlsx/.docx/.pptx/.pdf）",
-		Provides: []protocol.Provide{
-			{Action: "save", Tool: true, Input: "{url} 或 {data(base64), filename, mime}", Output: "{id, filename, mime, size}"},
-			{Action: "fetch", Input: "{id}", Output: "{id, filename, mime, data(base64), size}"},
-			{Action: "read", Input: "{id, offset?, limit?}", Output: "{id, filename, text, truncated, total, next, warnings}（文本类 / .xlsx 转 TSV / .docx/.pptx/.pdf 提取正文；next 非 0 时带 offset 续读）", Tool: true},
-			{Action: "write", Input: "{id, sheet, edits:[{cell, value}]}", Output: "{id, sheet, updated}（就地修改 .xlsx；先 read 看清坐标再改）", Tool: true},
-			{Action: "edit_word", Input: "{id, operations:[{op, old, new}]}", Output: "{id, replaced}（就地修改 .docx 正文；v0 仅 op='replace'）", Tool: true},
-			{Action: "edit_ppt", Input: "{id, operations:[{op, old, new}]}", Output: "{id, replaced}（就地修改 .pptx 幻灯片文本；v0 仅 op='replace'）", Tool: true},
-			{Action: "edit_pdf", Input: "{id, operations:[{op, pages?, degrees?, properties?}]}", Output: "{id, applied}（就地修改 .pdf；v0 支持 set_info/rotate/delete_pages/keep_pages）", Tool: true},
-			{Action: "outline", Input: "{id, depth?}", Output: "{id, doc_kind, digest, exact_digest, nodes:[{id, type, text, level, truncated, exact_anchor, children}], node_count, chars, tables, parts, warnings}（先看结构再决定读哪段；digest 规范化空白，exact_digest 不折叠）", Tool: true},
-			{Action: "read_range", Input: "{id, node?, offset?, limit?}", Output: "{id, doc_kind, digest, exact_digest, node, text, total, next}（按节点分页读；next 非 0 表示还有下一块）", Tool: true},
-			{Action: "find", Input: "{id, text, node?, regex?, limit?}", Output: "{id, digest, exact_digest, matches:[{node, run, start, end, context, exact_anchor}]}（只找位置不改文档；同段多处各占一条）", Tool: true},
-			{Action: "patch", Input: "{id, anchor?, exact_anchor?, operations:[{op, node, range?, text?, anchor?, exact_anchor?}]}", Output: "{id, applied, digest, exact_digest, diff, warnings}（按节点地址就地改 .docx；range 编辑用 exact_anchor；整批原子）", Tool: true},
-			{Action: "verify", Input: "{id, digest?, contains?, not_contains?}", Output: "{id, ok, digest, failures}（改完自查：指纹与片段核对）", Tool: true},
-		},
+		// 名片不在这里声明：provides 由已注册 method 派生（见 native.go）。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
