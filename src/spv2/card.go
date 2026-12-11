@@ -10,18 +10,21 @@ const (
 
 // Method 是服务卡里的一个方法。
 type Method struct {
-	Name             string         `msgpack:"name" json:"name"`
-	Shape            string         `msgpack:"shape" json:"shape"`
-	Version          int            `msgpack:"version" json:"version"`
-	Tool             bool           `msgpack:"tool" json:"tool"`
-	Idempotent       bool           `msgpack:"idempotent" json:"idempotent"`
-	IdempotencyTTLMS int64          `msgpack:"idempotency_ttl_ms,omitempty" json:"idempotency_ttl_ms,omitempty"`
-	Streaming        bool           `msgpack:"streaming" json:"streaming"`
-	LongRunning      bool           `msgpack:"long_running" json:"long_running"`
-	TimeoutMS        int64          `msgpack:"timeout_ms,omitempty" json:"timeout_ms,omitempty"`
-	Description      string         `msgpack:"description,omitempty" json:"description,omitempty"`
-	Input            map[string]any `msgpack:"input,omitempty" json:"input,omitempty"`
-	Output           map[string]any `msgpack:"output,omitempty" json:"output,omitempty"`
+	Name             string `msgpack:"name" json:"name"`
+	Shape            string `msgpack:"shape" json:"shape"`
+	Version          int    `msgpack:"version" json:"version"`
+	Tool             bool   `msgpack:"tool" json:"tool"`
+	Idempotent       bool   `msgpack:"idempotent" json:"idempotent"`
+	IdempotencyTTLMS int64  `msgpack:"idempotency_ttl_ms,omitempty" json:"idempotency_ttl_ms,omitempty"`
+	Streaming        bool   `msgpack:"streaming" json:"streaming"`
+	LongRunning      bool   `msgpack:"long_running" json:"long_running"`
+	// Batchable 显式声明该 method 可被 batch 服务批量调用（默认 false），
+	// 与 protocol.Provide.Batchable 同一语义。
+	Batchable   bool           `msgpack:"batchable" json:"batchable"`
+	TimeoutMS   int64          `msgpack:"timeout_ms,omitempty" json:"timeout_ms,omitempty"`
+	Description string         `msgpack:"description,omitempty" json:"description,omitempty"`
+	Input       map[string]any `msgpack:"input,omitempty" json:"input,omitempty"`
+	Output      map[string]any `msgpack:"output,omitempty" json:"output,omitempty"`
 }
 
 // ToolName 返回 LLM 工具名。
