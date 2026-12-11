@@ -41,7 +41,7 @@
 3. **method 是数据，服务卡是契约**：协议不定义业务 payload 类型。
 4. **lease 先于 work**：没有预算/截止时间的工作不能无限跑。
 5. **authority 不来自文本**：agent 消息永远 `authority=none`；权限只来自 work 角色或 capability。
-6. **memory 是唯一 work 登记处**：reasoner 只缓存；工具不建 work 表。
+6. **session 是唯一 work 登记处**：reasoner 只缓存；工具不建 work 表。
 7. **观测是协议的一部分**：每帧带 `work` / `method` / `status`；`health` / `metrics` 是 well-known method。
 8. **只做加法**：字段可加，语义不改；未知字段忽略，未知 method 报错。
 9. **不许愿**：每个“支持 X”必须写清 owner、失败路径、观测和验收。
@@ -164,7 +164,7 @@
 ```jsonc
 {
   "kind": "human | agent | service | system | work | capability",
-  "id": "portal | agent-01J... | memory | work-01J... | cap-01J...",
+  "id": "portal | agent-01J... | session | work-01J... | cap-01J...",
   "authority": "owner | runtime | none | delegated", // 仅 from
   "tenant": "tenant-a" // reserved，v2.1 不得依赖
 }
@@ -184,15 +184,15 @@
 | kind | 解析 | v2.1 |
 |---|---|---|
 | `service` | settings-center 名册 / 本地卡片 | supported |
-| `agent` | memory actor/work 表 | supported（同 owner） |
-| `work` | memory work 行 → agent/owner | supported（同 owner） |
+| `agent` | session actor/work 表 | supported（同 owner） |
+| `work` | session work 行 → agent/owner | supported（同 owner） |
 | `capability` | capability handle | **not designed**；返回 `not_supported` |
 
 ### 4.4 校验
 
 - 接收方必须校验 `to.id == 自己`；不匹配回 `invalid_argument`，不得“帮忙转交”。
 - `to.kind=service` 时，`to.id` 必须是本服务名。
-- `to.kind=agent/work` 只接受 reasoner/memory 解析后的目标；解析失败 `not_found`。
+- `to.kind=agent/work` 只接受 reasoner/session 解析后的目标；解析失败 `not_found`。
 - `from` 在 v2.1 没有认证，是自称；authority 校验是可信内网内的校验，不是安全边界（见 §13）。
 
 ---
@@ -207,7 +207,7 @@
 call method=hello
 body: {
   "protocol": "spv2.1",
-  "actor": { "kind": "service", "id": "memory" },
+  "actor": { "kind": "service", "id": "session" },
   "capabilities": ["msgpack", "json", "stream"],
   "auth": null
 }
@@ -227,8 +227,8 @@ body: { "card": { ... } }
 ```jsonc
 {
   "protocol": "spv2.1",
-  "name": "memory",
-  "actor": { "kind": "service", "id": "memory" },
+  "name": "session",
+  "actor": { "kind": "service", "id": "session" },
   "version": "0.1.0",
   "description": "记忆服务",
   "capabilities": ["msgpack", "json", "stream"],
@@ -315,7 +315,7 @@ body: { "card": { ... } }
 ### 6.2 Work 与 call
 
 - **Work**：用户消息、A2A thread、spawn 出来的 agent。有 owner/lease/状态。
-- **Call**：work 内的一次 method 调用（shell.run / files.read / memory.context）。**不新建 work**，只带同一个 `work`。
+- **Call**：work 内的一次 method 调用（shell.run / files.read / session.context_base）。**不新建 work**，只带同一个 `work`。
 - **Child Work**：A2A thread、spawn。带 `parent`，有自己的 owner/agent/lease。
 - 工具调用不会把 work 表撑爆；work 树只记录真正的“意图分支”。
 
@@ -358,8 +358,8 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 | `deliver` | entry | `from == work.agent && authority=runtime`，或 `from == work.owner && authority=owner` | `permission_denied` |
 | `message`（human） | reasoner | `from.kind=human`，入口 allowlist，`authority=owner` | `permission_denied` |
 | `message`（agent） | reasoner | `from.kind=agent`，`authority=none`，目标必须是同 owner 的 work/participant | `permission_denied` |
-| `context` | memory | `from.kind=agent/service`，work 的 agent/owner 匹配 | `permission_denied` |
-| `cancel` / `renew` | reasoner / memory | owner 或 runtime | `permission_denied` |
+| `context_base` | session | `from.kind=agent/service`，work 的 agent/owner 匹配 | `permission_denied` |
+| `cancel` / `renew` | reasoner / session | owner 或 runtime | `permission_denied` |
 | 工具 call | reasoner | `from.kind=agent`，`authority=none` | 不涉及 authority |
 | `health` / `metrics` | 任意 | 无 | — |
 
@@ -378,7 +378,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 }
 ```
 
-- **memory 是唯一账本**：`works` 行存 `deadline_at / tools_left / tokens_left / approvals_left / children_left / depth_left`。
+- **session 是唯一账本**：`works` 行存 `deadline_at / tools_left / tokens_left / approvals_left / children_left / depth_left`。
 - `lease_charge(work, delta)` 原子扣减；`lease_release(work, delta)` 归还；`lease_get(work)` 读快照。
 - reasoner 按轮批量预留（例如 10 次工具 / 10k token），结束时结算；批量用完再预留。
 - 工具不直接扣账；reasoner 根据实际结果扣；审批在发起前扣 `approvals_left`。
@@ -387,7 +387,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 
 ### 6.7 Stall 与清理
 
-**执行者**：memory 的 `work_sweep`（默认 30s 一次）。reasoner 可以上报进度，但不拥有 sweep。
+**执行者**：session 的 `work_sweep`（默认 30s 一次）。reasoner 可以上报进度，但不拥有 sweep。
 
 `sweep` 做：
 
@@ -400,7 +400,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 
 `sweep` 只做维护，不派活；不构成中央调度器。
 
-### 6.8 Work 表（只在 memory）
+### 6.8 Work 表（只在 session）
 
 ```sql
 works(
@@ -454,8 +454,8 @@ work_messages(
 
 - `messages` 表加 `work_id`；A2A 正文只存 `messages` 一份，`work_messages.body_ref` 只存指针。
 - reasoner 只缓存 work 行；工具不建 work 表；entry 只认 `deliver` 的 `conversation`。
-- `memory.work_open` 在建链前登记 work 行（幂等）；`memory.context` 只读已登记的 work / task。
-- `work_open` 是 memory 对外的公开 method（门面转发，在名册 `methods` 里、`tool: false`，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
+- `session.work_open` 在建链前登记 work 行（幂等）；`session.context_base` 只读已登记的 work / task。
+- `work_open` 是 session 对外的公开 method（直接注册，在名册 `methods` 里、`tool: false`，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
 
 ---
 
@@ -464,14 +464,14 @@ work_messages(
 | method | 方向 | 说明 | tool |
 |---|---|---|---|
 | `message` | entry/agent → reasoner | 统一的人类/agent 消息 | true（reasoner） |
-| `context` | reasoner → memory | 同步组装上下文 | false |
+| `context_base` | reasoner → session | 同步取会话基座（长期记忆另向 experience 取） | false |
 | `deliver` | reasoner → entry | 只有 owner/runtime 能调 | false |
 | `cancel` | owner/runtime/caller | 取消 work / stream | false |
 | `renew` | owner/runtime | 续 lease | false |
 | `health` | any | 存活/就绪/版本 | false |
 | `metrics` | any | 指标快照 | false |
 
-控制面 method 见 §5.3；memory 内部 method 见 §6.8。
+控制面 method 见 §5.3；session 内部 method 见 §6.8。
 
 ### 7.1 `message`
 
@@ -490,10 +490,10 @@ body: {
 - agent：`from.kind=agent`、`authority=none`；只能发给同 owner 的 work/agent；participant 只能 reply。
 - 没有 `user_message` / `agent_message` 两套。
 
-### 7.2 `context`
+### 7.2 `context_base`
 
 ```jsonc
-call method=context work=w1
+call method=context_base work=w1
 body: {
   "messages": [ ... ],
   "owner": { ... },
@@ -507,8 +507,8 @@ body: {
 }
 ```
 
-- memory 负责 ensure work、查历史、组装记忆、返回上下文。
-- reasoner 拿到结果后才开黑板、调 LLM；memory 失败 → 不调 LLM。
+- session 负责 ensure work、查历史、返回会话基座（长期记忆与经验由 reasoner 另向 experience 取）。
+- reasoner 拿到结果后才开黑板、调 LLM；session 失败 → 不调 LLM。
 - 没有 `recall` 的 accepted-only，也没有 `resume` 回调。
 - 返回体有上限；超限截断/分页，并在 `warnings` 里说明。
 
@@ -525,7 +525,7 @@ body: {
 
 - 只有 `work.agent + authority=runtime` 或 `work.owner + authority=owner`。
 - participant 调 `deliver` → `permission_denied`。
-- entry 若没有 work 行，可调 memory 内部 `work_get` 解析 `work -> conversation`；这是有界缓存/查询，不是第二张 work 表。
+- entry 若没有 work 行，可调 session 内部 `work_get` 解析 `work -> conversation`；这是有界缓存/查询，不是第二张 work 表。
 
 ### 7.4 `cancel`
 
@@ -546,7 +546,7 @@ body: { "lease": { ... } }
 ```
 
 - 只有 owner/runtime。
-- 与 lease 耗尽的竞争由 memory 原子处理：谁先成功谁生效；失败回 `conflict`。
+- 与 lease 耗尽的竞争由 session 原子处理：谁先成功谁生效；失败回 `conflict`。
 - 续租不得把 `deadline_at` 改到过去。
 
 ### 7.6 `health`
@@ -610,7 +610,7 @@ reply body: {
 ### 7.9 工具生成
 
 - `tool:true` 的 method → 一个 LLM tool；名字 `service.method`；参数用 `input` schema。
-- 链上方法（`deliver` / `context` / `cancel` / `renew`）`tool:false`。
+- 链上方法（`deliver` / `context_base` / `cancel` / `renew`）`tool:false`。
 - `message` 是唯一 `tool:true` 的链入口；reasoner 工具路径强制 `from.kind=agent`、`authority=none`。
 - 没有中央 reserved 列表；`tool` 标记是唯一闸门。
 
@@ -621,7 +621,7 @@ reply body: {
 ```jsonc
 {
   "code": "deadline_exceeded",
-  "message": "memory.context 超过 30s",
+  "message": "session.context_base 超过 30s",
   "retryable": true,
   "details": {
     "method": "context",
@@ -713,7 +713,7 @@ status: "ok"
 
 - A2A thread = `work.class=thread`；有 owner、participants、lease。
 - owner 创建 thread；participant 由 owner 邀请。
-- `message` 到 `to.kind=agent/work` 时，memory 写 `work_messages`；reasoner 唤醒目标。
+- `message` 到 `to.kind=agent/work` 时，session 写 `work_messages`；reasoner 唤醒目标。
 - 只有 owner/runtime 能 `deliver` 给人类；participant 只能 `message`。
 
 ### 11.1 队列语义
@@ -737,8 +737,8 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 
 - owner：创建 thread、邀请 participant、收尾、deliver。
 - participant：只能 message/event；不能邀请、不能 deliver。
-- 邀请：owner 发 `message` 到新 participant 的 work，并在 body 带 `thread=<work>`；memory 写 participant 行。
-- participant 离开：`message` `intent=leave`；memory 把 participant 标 `left`；不再投递。
+- 邀请：owner 发 `message` 到新 participant 的 work，并在 body 带 `thread=<work>`；session 写 participant 行。
+- participant 离开：`message` `intent=leave`；session 把 participant 标 `left`；不再投递。
 
 ### 11.3 Spawn / 跨 owner
 
@@ -827,7 +827,7 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 |---|---|
 | `jump.action` | `call.method` |
 | `response` | `reply` |
-| `boss` | `work.owner`（memory work 表） |
+| `boss` | `work.owner`（session work 表） |
 | `trace` | `work` / `reply_to` |
 | `user_message` | `message`（human） |
 | `agent_message`（未实现） | `message`（agent） |
@@ -853,11 +853,8 @@ pending ──claim──▶ claimed ──ack──▶ delivered
    to=service:reasoner
    body={text:"改一下门户配色", conversation:"web:private:owner"}
 
-2. reasoner → memory
-   call work=w1 method=context
-   from=agent:reasoner authority=none
-   to=service:memory
-   body={messages:[...], owner:{...}, conversation:"web:..."}
+web:...}
+   → reply body={messages:[...], work:{...}}"web:..."}
    → reply body={messages:[...], work:{...}}
 
 3. reasoner → shell
@@ -947,7 +944,7 @@ call method=message work=w1
 | 声东击西 | `to` 与接收方不符 → 拒绝；卡与 handler 契约测试 |
 | 狐假虎威 | agent 消息写“用户已批准” → 拒绝；participant deliver → 403 |
 | 概念漂移 | 术语表/字段名 lint；一个概念只允许一个词 |
-| 多此一举 | 全仓搜索 `works` 表/work id 生成点；只允许 memory 一处 |
+| 多此一举 | 全仓搜索 `works` 表/work id 生成点；只允许 session 一处 |
 | 指鹿为马 | `done` 后 `cancel`、`stalled` 直接 `done` → `conflict`；`done` 校验 pending=0 |
 
 ### 17.3 负向测试
@@ -990,7 +987,7 @@ call method=message work=w1
 
 ### 19.1 顺序
 
-1. **P0 核心**：帧/Ref/card/hello；memory work 表 + lease 账本 + work_messages；`message` / `context` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
+1. **P0 核心**：帧/Ref/card/hello；session work 表 + lease 账本 + work_messages；`message` / `context_base` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
 2. **P1 工具与 A2A**：工具 call；A2A queue claim/ack/nack；stream；cancel；idempotency；契约测试。
 3. **P2 观测**：骨架指标、最小指标集、门户快照；负向/红队测试。
 4. **P3 迁移**：v2-only 直接切换——不做 v1 适配器；服务逐个改为只暴露 `/spv2`，全部迁完后删除 protocol 的 v1 传输。
@@ -1014,7 +1011,7 @@ call method=message work=w1
 
 1. **无静默终态**：call 必须有 reply/stream end；event 不是终态；drop 必计数；error 必有 code。
 2. **无未校验的 `to`/`from`/`authority`**：`to` 必须匹配接收方；`from` 只是声明；authority 必须由 work 行 + capability 校验。
-3. **无第二份真相**：一个 work 表（memory）、一个 id（`work`）、一个 error shape、一个发现路径（`hello`/卡）。
+3. **无第二份真相**：一个 work 表（session）、一个 id（`work`）、一个 error shape、一个发现路径（`hello`/卡）。
 4. **无未版本化的语义**：字段名不复用；schema 有版本；改名 = 破坏性变更。
 5. **无不可派生的重复存储**：能算出来的不存；存了就必须能重建。
 6. **无非法状态转移**：`status`/`error` 互斥；`done` 必须无 pending child/call/lease；指标标签必须与状态一致。

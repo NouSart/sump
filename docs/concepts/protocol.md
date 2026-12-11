@@ -28,7 +28,7 @@
 离线判定（中心侧）：2 × 声明心跳未见 → 摘除名册并广播；心跳晚到可从墓碑复归
 ```
 
-- 服务名：小写字母开头的短名（`memory` / `images` / `qq` / `reasoner`）。
+- 服务名：小写字母开头的短名（`session` / `experience` / `images` / `qq` / `reasoner`）。
 - 地址：`ws://host:port/spv2`。**所有服务只暴露 `/spv2`**；不存在 v1 `/ws` 业务端点。
 - 重复注册必须幂等（同名重注册 = 更新名片）。
 
@@ -94,9 +94,9 @@
 
 ### 5.1 保留 method（链机制，语义不可改）
 
-`message`（唯一入口：human / 入口 service / agent）/ `context`（reasoner 同步取上下文与任务）/
+`message`（唯一入口：human / 入口 service / agent）/ `context_base`（reasoner 同步取会话基座：消息 + 任务）/
 `deliver`（终点直达结果归属方）/
-`store`（记忆写）/ `save` `fetch`（图片 / 文件链）/ `report_result`（异步受理的补报）。
+`store`（会话记录写）/ `save` `fetch`（图片 / 文件链）/ `report_result`（异步受理的补报）。
 
 这些是**协议级词汇**：即便某个服务提供了同名 method，也**不作为 LLM 工具**暴露。
 另有**骨架保留 method** `configure`（设置下发专用，由 `src/service/` 骨架统一承接；它在名册的 `methods[]` 里，但 `tool: false`，不作 LLM 工具）。
@@ -126,13 +126,13 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 
 ### 5.4 v2 context 与调用账本（现行）
 
-`context` 是现行入口（schema `context/2`，S-001 §3.1），四态：pending / assembled / completed / expired。请求只带 `work` + `trigger`；响应含 `messages` / `task` / `work` / `snapshot_id` / `expires_at` / `degraded` / `warnings` / `assembled_at` / `trigger_state` / `completed`。
+`context_base` 是现行入口（schema `context/2`，S-001 §3.1），四态：pending / assembled / completed / expired。请求只带 `work` + `trigger`；响应含 `messages` / `task` / `work` / `snapshot_id` / `expires_at` / `degraded` / `warnings` / `assembled_at` / `trigger_state` / `completed`。
 
-- **快照只冻结基座**（messages / task / work）；experience 由门面在 assembled 快照之上**每次现注入**（R-026-D1=(a)）。`completed` 只补 ACK：不读快照、不注入 experience（R-026-D2）。
+- **快照只冻结基座**（messages / task / work）；experience 的注入由 reasoner 在 assembled 快照之上**每次现取现拼**（R-026-D1=(a)）。`completed` 只补 ACK：不读快照、不注入 experience（R-026-D2）。
 - `work_open` 在建链前登记 work 与它所属的任务（幂等；`works.task` 的唯一写入口）；`trigger_complete` 在模型输出与后续动作安全落库后收口本轮；`transcript` 只读地按 `snapshot_id` 重放文本（S-001 §3.2）；`call_open` / `call_control` / `call_status` / `resident_list` 是调用账本与常驻目录。
 - 这些 method **都不作为 LLM 工具**暴露；协议字段均为加法。
-- **owner 侧控制面**（R-029）：`owner_status {ids}` / `owner_control {id, op, ttl_ms?}` 是执行服务对 memory `call_status` / `call_control` 的对端。`id` 是 owner 自己的受理句柄（memory 侧对应 `calls.remote_item_id`，不是 memory 的 `call_id`）。`states` 只含 owner 认识的句柄；`recovery_complete=false`（启动早期、持久受理记录未恢复完）时「不认识」不能判 orphaned。`exec` 成功值为 `paused` / `running` / `cancelled`，空串 = 已确认但未带状态维，其它值 = 未确认（`reason` 说明为什么）；不支持的操作回 `not_supported`、不认识的 id 回 `not_found`，都不假装成功。未接控制面的服务不注册这两个 method（direct call 得 `not_found`）。
-- 旧的按会话现拼 `context`（`{conversation, messages, ...}`）与无幂等键的 `store` 分叉已在 P2c 删除；回滚 = revert 切换提交并保留旧库（不清库）。
+- **owner 侧控制面**（R-029）：`owner_status {ids}` / `owner_control {id, op, ttl_ms?}` 是执行服务对 session `call_status` / `call_control` 的对端。`id` 是 owner 自己的受理句柄（session 侧对应 `calls.remote_item_id`，不是 session 的 `call_id`）。`states` 只含 owner 认识的句柄；`recovery_complete=false`（启动早期、持久受理记录未恢复完）时「不认识」不能判 orphaned。`exec` 成功值为 `paused` / `running` / `cancelled`，空串 = 已确认但未带状态维，其它值 = 未确认（`reason` 说明为什么）；不支持的操作回 `not_supported`、不认识的 id 回 `not_found`，都不假装成功。未接控制面的服务不注册这两个 method（direct call 得 `not_found`）。
+- 旧的按会话现拼的上下文方法（`{conversation, messages, ...}`）与无幂等键的 `store` 分叉已在 P2c 删除；回滚 = revert 切换提交并保留旧库（不清库）。
 - `transcript` 的默认口径（`snapshot_id` 必填、`budget.max_chars` 按字符计、文本按消息顺序 `role: content`、`omitted` 只数整条丢弃）登记在 [transcript.go](../../src/session/transcript.go) 文件头与 `transcript_test.go`；S-001 §3.2 未定义 budget 与文本格式。
 - 未闭环项（grants、图片索引、owner 恢复流程等）见 [TODO.md](../../TODO.md)「v2 契约层未闭环」。
 
@@ -169,7 +169,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 - **结果归属（`from`）**：SPv2.1 没有 `boss` 字段，**结果归属方就是帧头的 `from`**。每跳的 `from` 由发送方自定、**不可丢失**；任务发起者必须收到最终结果。入口服务必须把 `from` 设成**自己**（qq 与门户都如此）：少了它或认错，回答照样生成，但**回不来**——reasoner 只按 `from` 交付，认错就是静默丢弃。交付失败只记日志并按「送达后不重试」停住（v2 没有独立于结果归属方的第二入口）。
 - **`work`（链路 id）**：同一条用户请求全链共享，用于调试 / 审计；现有实现把 `work` 当 v1 的 `trace` 用，逐跳原样传递。
 - **deliver**：链终点判定结束后**直达结果归属方**（不沿链逆向回传）。发起任务的接入服务（如 qq）必须实现 `deliver`。
-- **同步取上下文**：入口 `message` 到达后，reasoner 同步调 memory `context`；**拿到组装好的 messages/task 才开黑板、调 LLM API**，失败直接回错误。任务内的各轮由黑板延续——不再每轮重复取上下文。
+- **同步取上下文**：入口 `message` 到达后，reasoner 同步调 session 的 `context_base` 取会话基座，并向 experience 取注入块（`inject`），在 reasoner 侧拼装；**拿到拼装好的 messages/task 才开黑板、调 LLM API**，session 失败直接回错误，experience 缺席按软降级标注。任务内的各轮由黑板延续——不再每轮重复取上下文。
 - **工具结果入账**：结果到达 → 注入黑板 → 按通知模式唤醒下一轮（`each` 逐条 / `batch` 攒批）。**工具参数的数字一律按整数归一**（LLM 的 JSON 数字是 float64，直接进 msgpack 会让服务侧的整数字段解码失败）。
 - **发出即完**：一步 = 收到 → 处理 → 发出下一跳 → 结束；没有长挂起的链（`wait` 是唯一的阻塞点）。
 - **用户附注（`notes`）**：入口服务把「用户在界面上直接做的操作」以 `notes` 块随下一跳投递——与用户说的话在数据层分开，reasoner 渲染成前缀块。交给 `batch` 的 `user_hold` 的 `Notes` **不再重复**放进消息的 `notes`；被停手时未开始的项已作废、**不会自动重跑**，附注必须写明这一点，否则模型会以为任务还完整。规则见 [batch/README.md](../../src/batch/README.md)。
@@ -203,8 +203,8 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | --- | --- | --- |
 | 帧类型（`type`） | 裸名词，四选一 | `call` `reply` `event` `stream` |
 | 控制面 method | 小写下划线 | `register` `heartbeat` `roster` `settings` `ping` `report` `list_settings` `set_setting` `reset_setting` `report_setting` `configure` `hello` `health` `metrics` |
-| 业务 method（`call.method`） | 小写下划线、动词_名词；保留 method 见 §5.1 | `embed` `run` `report_result` `approval_request` `approval_pending` `approval_decide` `approval_list` `capabilities`；timer：`sleep` `cancel` `list`；memory：`remember` `forget` `consolidate` `note` `dig` `lineheads` `prune` `publish_session` `shared_sessions` `shared_forget` `conversation_open` `conversation_archive`；files：`save` `fetch` `read` `write` `edit_word` `edit_ppt` `edit_pdf` `outline` `read_range` `find` `patch` `verify` |
-| v2 method（现行） | 小写下划线；语义见 §5.4 | `context` `work_open` `trigger_complete` `transcript` `call_open` `call_control` `call_status` `resident_list` |
+| 业务 method（`call.method`） | 小写下划线、动词_名词；保留 method 见 §5.1 | `embed` `run` `report_result` `approval_request` `approval_pending` `approval_decide` `approval_list` `capabilities`；timer：`sleep` `cancel` `list`；session：`conversation_open` `conversation_archive`；experience：`remember` `forget` `consolidate` `note` `dig` `lineheads` `prune` `publish_session` `shared_sessions` `shared_forget`；files：`save` `fetch` `read` `write` `edit_word` `edit_ppt` `edit_pdf` `outline` `read_range` `find` `patch` `verify` |
+| v2 method（现行） | 小写下划线；语义见 §5.4 | `context_base` `work_open` `trigger_complete` `transcript` `call_open` `call_control` `call_status` `resident_list` |
 | owner 控制面 method | 小写下划线；执行服务侧对 `call_status` / `call_control` 的对端（S-001 §3.4 / §3.5）；不作工具（`tool: false`） | `owner_status` `owner_control` |
 | 退役 method（词汇保留） | 名字保留；不得用同一名字表示其他语义；历史语义与替代机制在此登记 | `step`（原自跳继续；实现已于 8c403ad 删除；无替代 method，轮次由 reasoner `boardKick` 推进） |
 | 载荷字段 | snake_case；可选即省略（omitempty）；跨服务新字段先在本表落一行 | `key` `value` `default` `overridden` `cause` `service` `results` `ok` `error` `heartbeat_ms`；设置项三类标记：`secret` `readonly` `set`；服务自报：`actual` `reported`；用户消息：`images` `files` `notes`（附注不是用户说的话）；上下文消息：`image_ids` `file_ids`；batch：`on_error`（`continue` 默认 / `stop`）`kind`（`once` / `resident`）`wake`；文件链：`filename` `files` `file_ids` `truncated` `sheet` `cell` `edits` `updated` `operations` `op` `old` `new` `replaced` `pages` `degrees` `properties` `applied`（`patch` 也用它）；文档链：`doc_kind` `digest` `depth` `node` `nodes` `node_count` `chars` `tables` `parts` `warnings` `offset` `limit` `total` `next` `regex` `matches` `run` `start` `end` `context` `range` `anchor` `exact_anchor` `exact_digest` `diff` `before` `after` `contains` `not_contains` `failures`；节点字段：`type` `level` `children`；embedding：`texts` `query` `vectors` `dim` `model`；异步受理与补报：`item_id` `phase` `text` `data` `final`；shell：`command` `work_dir` `exit_code` `stdout` `stderr` `stdout_bytes` `stderr_bytes` `timed_out` `truncated` `duration_ms`；timer：`ms` `note` `fire_at` `seq` `timers` `caller` `status`；共享经验库（跨会话只放提炼物）：`session_id` `task_id` `title` `goal` `outcome` `capabilities` `private` `sessions` `archived` `exclude` |
@@ -214,7 +214,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | 域判别字段（将来） | 新增第二个执行域时定义独立字段；当前协议尚未发送，不复用 `dialect` | 建议 `kind`，取值如 `exec` / `fs` / `http`；其他域各自声明执行字段组，裁决包、摘要绑定、有效期、fail-closed 共用 |
 | 审批枚举 | 取值由 approval 服务定义，见 [approval.md](approval.md) | `decision`：`allow` / `deny` / `review`；`reason_code`：`RULE_ALLOW` `POLICY_DENY` `DYNAMIC_BEHAVIOR` `NO_MATCHING_RULE` `PARSE_ERROR` `UNSUPPORTED_DIALECT` `CONTEXT_UNKNOWN` `RUNTIME_MISMATCH` `LIMIT_EXCEEDED`，第二层用户裁决：`USER_APPROVED` `USER_DENIED` |
 | 服务名 | 小写短名 | `settings-center` `reasoner` `memory` `session` `experience` `images` `files` `qq` `shell` `timer` `batch` `mcp` `frontend` `embedding` `approval` |
-| 设置键 | `<域>.<名>` 小写 + 下划线；由服务自己声明 | `tool.notify_mode` `tool.concurrency` `tool.timeout_ms` `concurrency` `max_concurrency` `max_inflight` `max_items` `item_timeout_ms` `preview_bytes` `job_ttl_ms` `resume_on_start`（batch 现状是裸键；按本行规则改名属于破坏性变更，见 TODO.md 的命名统一） `context.history_limit` `context.core_limit` `context.core_max_chars` `context.rel_limit` `context.rel_max_chars` `context.embedding` `share.on` `share.sessions_limit` `share.digest_chars` `shared_db` `max_mb` `read_max_chars` `owner` `group.mode` `sweep_ms` `heartbeat_fallback_ms` `exec.shell` `exec.root` `exec.timeout_ms` `exec.max_output_kb` `exec.max_running` `approval.service` `approval.timeout_ms` `policy.json` `max_ms` `max_pending` `portal` `llm.base` `llm.model` `llm.key` `memory` `images` `files` `auto_approve` `reflect.on` `name` `addr` `center` `settings` `napcat.url` `napcat.token` `reasoner` `http.token` `db` `dir` `web` |
+| 设置键 | `<域>.<名>` 小写 + 下划线；由服务自己声明 | `tool.notify_mode` `tool.concurrency` `tool.timeout_ms` `concurrency` `max_concurrency` `max_inflight` `max_items` `item_timeout_ms` `preview_bytes` `job_ttl_ms` `resume_on_start`（batch 现状是裸键；按本行规则改名属于破坏性变更，见 TODO.md 的命名统一） `context.history_limit` `context.core_limit` `context.core_max_chars` `context.rel_limit` `context.rel_max_chars` `context.embedding` `share.on` `share.sessions_limit` `share.digest_chars` `shared_db` `max_mb` `read_max_chars` `owner` `group.mode` `sweep_ms` `heartbeat_fallback_ms` `exec.shell` `exec.root` `exec.timeout_ms` `exec.max_output_kb` `exec.max_running` `approval.service` `approval.timeout_ms` `policy.json` `max_ms` `max_pending` `portal` `llm.base` `llm.model` `llm.key` `session` `experience` `images` `files` `auto_approve` `reflect.on` `name` `addr` `center` `settings` `napcat.url` `napcat.token` `reasoner` `http.token` `db` `dir` `web` |
 | 名片字段（`methods[]`） | 小写下划线；跨语言一致；method 是名片里唯一的能力清单 | `name` `shape` `version` `tool` `idempotent` `idempotency_ttl_ms` `streaming` `long_running` `batchable` `timeout_ms` `description` `input` `output` |
 
 审批设置键补充：`policy.json`（approval 声明的规则快照配置）。`approval_result` 没有注册为动作；审批结果作为 `approval_request` 的响应返回，并由 shell 的 `report_result` 承载后续反馈。

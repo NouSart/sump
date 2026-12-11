@@ -1,6 +1,6 @@
 # 智能体怎么跑
 
-> **读者**：要改 reasoner / memory / 记忆与任务语义的人 ｜ **读完能做**：知道一次对话在服务网上怎么流动、状态落在哪里 ｜ **状态**：有效（均已实现，含跨会话共享经验库）｜ **最后校验**：2026-11-25
+> **读者**：要改 reasoner / session / experience / 记忆与任务语义的人 ｜ **读完能做**：知道一次对话在服务网上怎么流动、状态落在哪里 ｜ **状态**：有效（均已实现，含跨会话共享经验库）｜ **最后校验**：2026-11-25
 
 协议层的约定见 [protocol.md](protocol.md)。本文只讲**运行时语义**：工具异步、会话记录、任务、经验网、复盘。
 
@@ -17,7 +17,7 @@
 
 ## 2. 会话记录：对话 + 过程轨迹
 
-记忆服务（memory）保管的不只是「用户说了什么 / 智能体答了什么」：
+会话服务（session）保管的不只是「用户说了什么 / 智能体答了什么」：
 
 | `kind` | 内容 | 谁写 |
 | --- | --- | --- |
@@ -27,20 +27,20 @@
 | `tool_result` | 工具输出（异步工具取**终态补报**的文本，不是「已排队」回执） | reasoner（结果入账时） |
 
 - **只有 `user` / `assistant` 是对话消息**（`session/assemble` 的历史渲染只认这两类；`reasoning` 排除——思考回灌纯浪费）：工具记录不进历史，走**配对块**——一条 `assistant` 带 `tool_calls`，紧跟一条 `role=tool`；有结果就用结果文本（超限截断），在跑给「仍在运行」占位，结果未知给占位并记 `warnings`，配不上对的孤立结果直接丢弃并记 `warnings`。轨迹是**给人看**的，不是原样回灌给模型。
-- **`seq` 由记忆侧分配**（`seq_counters` 在事务内取号，调用方传来的序号不参与）：同一会话内单调、跨重启仍递增（计数器落库，缺行时按已有最大 `seq` 播种）；门户也用它去重。**不能超过 2^53**——它要经 JSON 到浏览器，超过就会被 JS 的 number 抹平，相邻记录可能撞成同一个数（老库里的微秒时间戳仍在安全区）。
+- **`seq` 由会话服务分配**（`seq_counters` 在事务内取号，调用方传来的序号不参与）：同一会话内单调、跨重启仍递增（计数器落库，缺行时按已有最大 `seq` 播种）；门户也用它去重。**不能超过 2^53**——它要经 JSON 到浏览器，超过就会被 JS 的 number 抹平，相邻记录可能撞成同一个数（老库里的微秒时间戳仍在安全区）。
 - 单条上限 8000 字符，超出标 `meta.truncated = true` + `full_chars`（终端输出上限是 256KB，原样存会撑爆库和界面）。
 - 对话消息仍幂等去重（连续完全相同 = 重复交付）；**事件类记录不去重**——连跑两条一样的命令是两件事。
 - 老库平滑升级：`kind` / `meta` / `seq` 三列按需 `ALTER TABLE`，老数据 `kind` 按 `role` 推断、`seq` 用主键回填。
 
-| 动作（jump 到 `memory`） | 输入 | 输出 |
+| 动作（jump 到 `session`） | 输入 | 输出 |
 | --- | --- | --- |
 | `store` | `{work, conversation_id, role, content, client_item_id?, kind?, meta?, seq?, task_id?, boss?}` | `{item_id, seq, deduped}`（单事务落库；失败回错误码） |
 | `history` | `{conversation_id, limit?, after_seq?}` | `{conversation_id, messages:[{id, seq, role, kind, content, meta, at}]}` |
 
-- **`store` 是 v2 原子路径**：`work` 必填（记录归属执行单元，不能用 `task_id` 冒充）；`client_item_id` 是幂等键（reasoner 与 qq 每条记录都带），同键同载荷的重放回同一条 `{item_id, seq, deduped: true}`，同键不同载荷回 `conflict`；`task_id` 可省略，落库时由 work→task 推导；载荷里的 `seq` 不参与取号（由记忆侧分配，见上文）。ACK 只在事务提交后返回，写失败回错误码（调用方据此中止本轮）——没有「尽力落库、失败只记日志」。
+- **`store` 是 v2 原子路径**：`work` 必填（记录归属执行单元，不能用 `task_id` 冒充）；`client_item_id` 是幂等键（reasoner 与 qq 每条记录都带），同键同载荷的重放回同一条 `{item_id, seq, deduped: true}`，同键不同载荷回 `conflict`；`task_id` 可省略，落库时由 work→task 推导；载荷里的 `seq` 不参与取号（由会话服务分配，见上文）。ACK 只在事务提交后返回，写失败回错误码（调用方据此中止本轮）——没有「尽力落库、失败只记日志」。
 - `after_seq` 是**增量拉取**：只回序号更大的记录（门户重连 / 回填不必每次全量重来）。
-- `task_name` 现在只在 `work_open` 上（建链前登记 work 时给一次，见 §3）：正文可能带来源标注（见 [protocol.md §7](protocol.md)），从第一行推会推出一串标签；`context` 请求已没有这个字段。
-- **实况推送**：reasoner 在落库的同时，若入口方（帧头 `from`）在名册 `methods` 里声明了 `progress`，就推一条 `{conversation_id, seq, kind, content, meta, at}`——界面进行中就能看见思考与命令，不必等最终答复。**没声明的不推**（QQ 之类），否则对方只会回 unknown action。记忆是真相，`progress` 只是「别等最后才看见」：丢一条不影响历史。
+- `task_name` 现在只在 `work_open` 上（建链前登记 work 时给一次，见 §3）：正文可能带来源标注（见 [protocol.md §7](protocol.md)），从第一行推会推出一串标签；`context_base` 请求已没有这个字段。
+- **实况推送**：reasoner 在落库的同时，若入口方（帧头 `from`）在名册 `methods` 里声明了 `progress`，就推一条 `{conversation_id, seq, kind, content, meta, at}`——界面进行中就能看见思考与命令，不必等最终答复。**没声明的不推**（QQ 之类），否则对方只会回 unknown action。会话记录是真相，`progress` 只是「别等最后才看见」：丢一条不影响历史。
 
 ### 2.1 来源标注：谁在说话、多少人听得见
 
@@ -60,7 +60,7 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 
 任务是**一段有名字、有始有终的工作**，会话记录挂在任务下；历史列表的标题就是任务名。
 
-| 动作（jump 到 `memory`） | 输入 | 输出 |
+| 动作（jump 到 `session`） | 输入 | 输出 |
 | --- | --- | --- |
 | `task_current` | `{conversation_id}` | `{task?}`（最近活跃的 active 任务；没有就是空） |
 | `task_open` | `{conversation_id, name}` | `{task}` |
@@ -69,13 +69,13 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 | `task_resume` | `{task_id}` | `{task, messages[]}`（把未完结任务顶成当前，记录一并带走） |
 | `task_list` | `{conversation_id, limit?}` | `{tasks[]}`（最近活跃在前） |
 
-- **没有任务必须创建**：建链前先 `work_open`（`{work, conversation_id?, task_name?, boss?}`）——登记 work 并解析当前任务（`EnsureTask` 在这里）：没有 active 任务就以这次用户消息命名建一个，`task_id` 随同步 reply 带回 reasoner；拿不到任务，这一轮不该开工。`context` 只读已登记的 work 与它关联的任务：work 没挂任务就显式 `not_found`，不静默新建。
+- **没有任务必须创建**：建链前先 `work_open`（`{work, conversation_id?, task_name?, boss?}`）——登记 work 并解析当前任务（`EnsureTask` 在这里）：没有 active 任务就以这次用户消息命名建一个，`task_id` 随同步 reply 带回 reasoner；拿不到任务，这一轮不该开工。`context_base` 只读已登记的 work 与它关联的任务：work 没挂任务就显式 `not_found`，不静默新建。
 - **一个会话最多一个 active 任务**：靠 SQLite 部分唯一索引 `CREATE UNIQUE INDEX ... ON tasks(conversation_id) WHERE status='active'` 保证；并发下建不上的那一方回头读现有的那个（任务不会分叉）。
-- **完成判定权在 reasoner**：内置工具 `task_status{status: done|continue, title?, note?, silent?}`，收尾门禁要求交付前必须调用一次（没判就催一轮，最多两次；两次都不判按 continue 记账）。`done` → `task_finish`（顺带用 `title` 把任务名改准）；`continue` → `task_rename`（任务保持进行中）。**落库时机是收尾那一刻，不是判定那一刻**：判定之后这一轮可能被拒收尾（还有工具在跑），或者紧接着又派发了新工具（判定当场作废）——提前把任务标成 done，下半程的工作就会挂在一个"已完成"的任务里，而记忆服务不会把 done 的任务重新打开。
+- **完成判定权在 reasoner**：内置工具 `task_status{status: done|continue, title?, note?, silent?}`，收尾门禁要求交付前必须调用一次（没判就催一轮，最多两次；两次都不判按 continue 记账）。`done` → `task_finish`（顺带用 `title` 把任务名改准）；`continue` → `task_rename`（任务保持进行中）。**落库时机是收尾那一刻，不是判定那一刻**：判定之后这一轮可能被拒收尾（还有工具在跑），或者紧接着又派发了新工具（判定当场作废）——提前把任务标成 done，下半程的工作就会挂在一个"已完成"的任务里，而会话服务不会把 done 的任务重新打开。
 - **静默收尾（`silent: true`）**：这一轮**不发出去**（群里判断不该插话、或没什么可说）。文字仍以 `kind=reasoning`（前缀「（静默：这一轮没有对任何人发出去）」）留在记录里——门户能看见它想过什么，人才能判断静默得对不对。静默不粘性：每次判定重设，派发新工具时与「已判定」一起作废。它只影响「说不说」，不影响任务是否完结。
 - **完结 = 不再续**：已完结任务不接受继续（`task_resume` 明确拒绝）。但它的记录还在会话里：门户按**任务分节**连续展示整段会话，侧栏是「会话 → 任务」的目录，点任务只是跳到那一段（不切换视图、不过滤）。**未完结 = 可恢复**：记录都还在（`task_id` 一列），点开就回到那一段继续。
 - **记录归属**：`store` 带 `work`（`task_id` 可省略，由 work→task 推导）；work 归属哪个任务由 `work_open` 的 `LinkWorkTask` 决定，已挂到别的任务时回 `conflict`——不再有「最近任务」兜底。**连续两条 role+content 完全相同的对话消息只留一条**（旧路径语义保留，回执指向保留那条）：同一个人把同一句话原样再发一遍会被吞掉；事件类记录（思考 / 工具）不去重。
-- **LLM 上下文按 work 组装**：`context` 取本 work 的历史组装基座（`RecentMessagesByWork`），快照只冻结基座（messages / task / work），experience 由门面每次现注入——细则见 [protocol.md §5.4](protocol.md)。
+- **LLM 上下文按 work 组装**：`context_base` 取本 work 的历史组装基座（`RecentMessagesByWork`），快照只冻结基座（messages / task / work）；experience 的注入由 reasoner 每次现取现拼——细则见 [protocol.md §5.4](protocol.md)。
 - **老数据**：迁移时每个会话补一个已完结的「历史记录」任务，旧消息全部挂上去（不丢历史）。
 - 任务现在**只存事实**（名字 / 状态 / 归属），不解释语义。要独立成服务时，把 `tasks` 表与这六个动作整体搬走即可。
 
@@ -83,7 +83,7 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 
 任务是「会话里的一段工作」，**会话**是比它更外一层的东西：能起名字、能分入口、能归档。没有这张表，历史记录页只能靠 `GROUP BY conversation_id` 现凑——起不了名，多会话也无从谈起。
 
-| 动作（jump 到 `memory`） | 输入 | 输出 |
+| 动作（jump 到 `session`） | 输入 | 输出 |
 | --- | --- | --- |
 | `conversation_list` | `{limit?, include_archived?}` | `{conversations:[{id, title, entry, status, created_at, updated_at}]}` |
 | `conversation_open` | `{id, title?, entry?}`（幂等建行；只在空时填） | `{conversation}` |
@@ -98,11 +98,11 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 
 ## 4. 经验网：把做过的事变成能「抓线头」的经验
 
-会话记录是**流水**（按时间、给人看）；经验网是**联想**（按语义、给模型用）。两者永不混用：历史记录页只读流水的表，经验网只给 `context` 与 `dig`。
+会话记录是**流水**（按时间、给人看）；经验网是**联想**（按语义、给模型用）。两者永不混用：历史记录页只读流水的表，经验网只给上下文注入（`inject`）与 `dig`。
 
 实现是一个**独立 Go 包** `src/experience/memnet`：零依赖本仓库其他包、只吃一个 `*sql.DB`，表与阈值都是它自己的——将来整块搬走即成独立仓库 / 独立服务。细则见 [experience/memnet/README.md](../../src/experience/memnet/README.md)。
 
-| 动作（jump 到 `memory`） | 输入 | 输出 |
+| 动作（jump 到 `experience`） | 输入 | 输出 |
 | --- | --- | --- |
 | `note` | `{content, conversation_id?, task_id?, durability?}` | `{id, node_ids, duplicate, skipped}` |
 | `dig`（`tool: true`） | `{entry_id?, node_id?, limit?}` | `{notes[], total}` |
@@ -112,7 +112,7 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 - **一条经验 = 一句话**（总结 / 用了什么技术 / 踩了什么坑，各是一条），带 `task_id` 指回当时的完整存档。
 - **树只有一层**：偏好 / 事实 / 做法 / 坑 / 取舍五个大类，把种子句的向量当定义，**永不随成员重算**（否则五个大类会彼此趋同）。第二层不落库——持久化二级枝会被「成员均值」带跑（质心融化，实测可见）。
 - **网在归属上**：一条经验可同时挂多个大类（`mem_links`，带粗细），`MaxLinks` 控制上限。
-- **线头是派生的**：`context` 里先全库按相关度捞，再把候选**现算**成簇，每簇一行 `[N 条 · 分数] 代表句（id=…，来自 task-…）`。糊了下次换 query 重新聚，不会永久长歪。
+- **线头是派生的**：注入（`inject`）时先全库按相关度捞，再把候选**现算**成簇，每簇一行 `[N 条 · 分数] 代表句（id=…，来自 task-…）`。糊了下次换 query 重新聚，不会永久长歪。
 - **比较前必减语料均值**：短句向量各向异性，原始余弦的同义 / 无关几乎重叠（间隔 +0.068），中心化后 +0.216——这是阈值能用的前提。均值是派生缓存，不进库。
 - **遗忘曲线只作用在条目上**：`S = S₀ × growth^(hits-1)`、`R = exp(-Δt/S)`，排序用 `cos × R`。复现靠「又被观察到」，**不靠被召回**（否则形成回音室）。`core` 不衰减，`transient` 不进网。
 - **剪枝是软的**：`R` 跌破线只标 `pruned`（不删行、不删向量、留着强度），重新遇到能复活。
@@ -162,7 +162,7 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 
 ### 6.1 会话目录：别的会话在干「什么」
 
-| 动作（jump 到 `memory`） | 输入 | 输出 |
+| 动作（jump 到 `experience`） | 输入 | 输出 |
 | --- | --- | --- |
 | `publish_session` | `{conversation_id, task_id, title?, goal?, outcome?, capabilities?, private?}` | `{published, private}`（复盘调用；**不暴露给模型**） |
 | `shared_sessions` | `{limit?, exclude?, query?}` | `{sessions:[{entry, title, tasks:[{title, goal, outcome, capabilities, created_at}]}]}` |
@@ -174,9 +174,9 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 - **每个会话最多留 3 条任务摘要**：目录是"现在在干什么"，不是归档。
 - **脱敏是第二道**：提示词明确禁止写路径 / 命令 / 账号；真正兜底的是落库写入边界——正文掩码 + 标识列收口（fail-closed），四条写入路与一次性迁移都过它，细节以 `redact` 包为准，不在此重述。
 
-### 6.2 读：仍然由记忆服务组装
+### 6.2 读：reasoner 侧拼装（session 基座 + experience 注入）
 
-`context` 组装的记忆块多了最后一节：
+experience 注入的记忆块多了最后一节：
 
 ```
 （其他会话）
@@ -191,4 +191,4 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 
 ### 6.3 门户侧（不在本 PR）
 
-门户是"一个用户 + 多个会话"，它的界面（会话树 / 新建 / 改名 / 归档 / 其它入口的只读浏览）需要门户那一侧的实现，随门户分支落地；协议侧的 conversation_open / conversation_archive 与"读宽写窄"的边界已经在 memory 里备好。
+门户是"一个用户 + 多个会话"，它的界面（会话树 / 新建 / 改名 / 归档 / 其它入口的只读浏览）需要门户那一侧的实现，随门户分支落地；协议侧的 conversation_open / conversation_archive 与"读宽写窄"的边界已经在 session 里备好。

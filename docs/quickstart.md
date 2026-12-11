@@ -39,7 +39,9 @@ $env:DEEPSEEK_API_KEY='sk-...'
 |---|---|---|
 | settings-center | 127.0.0.1:9000 | `-CenterAddr` |
 | reasoner | 127.0.0.1:9101 | `-ReasonerAddr` |
-| memory | 127.0.0.1:9201 | `-MemoryAddr` |
+| memory（临时门面） | 127.0.0.1:9201 | `-MemoryAddr` |
+| session | 127.0.0.1:9311 | 脚本内固定 |
+| experience | 127.0.0.1:9312 | 脚本内固定 |
 | qq | 127.0.0.1:9301 | `-QQAddr` |
 | images | 127.0.0.1:9401 | `-ImageAddr` |
 | frontend（门户） | 127.0.0.1:9501 | `-FrontendAddr` |

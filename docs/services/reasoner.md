@@ -2,8 +2,8 @@
 
 > **读者**：改单步推理、工具派发、任务判定的人 ｜ **读完能做**：知道一轮推理从哪进、结果从哪出、状态落在哪 ｜ **状态**：有效 ｜ **最后校验**：2026-11-01
 
-**单步推理器**：没有常驻循环，一次只决定「下一步做什么」。用户消息进来后先把上下文托管给 memory，
-收到入口 `message` 先同步向 memory 取 `context`（消息 + 任务），拿到才开黑板调模型；工具调用即时回执、结果注入黑板再唤醒下一轮。
+**单步推理器**：没有常驻循环，一次只决定「下一步做什么」。用户消息进来后先把上下文托管给 session，
+收到入口 `message` 先同步向 session 取会话基座（`context_base`）、向 experience 取经验注入（`inject`）并本地拼装，拿到才开黑板调模型；工具调用即时回执、结果注入黑板再唤醒下一轮。
 
 ## 职责
 
@@ -41,7 +41,7 @@
 | `tool.concurrency` | 10 | 单会话并发工具上限（-1 = 不限） |
 | `tool.timeout_ms` | 60000 | 单次工具超时 |
 | `reflect.on` / `share.on` | `true` | 交付后复盘写经验；把摘要发布到跨会话目录 |
-| `memory` / `images` | 服务名 | 记忆与取图目标 |
+| `session` / `experience` / `images` | 服务名 | 会话与经验目标、取图目标 |
 | `name` / `addr` / `center` | 启动参数 | 只读项 |
 
 ## 数据
@@ -49,13 +49,14 @@
 **进程内**（不落盘，任务结束即释放）：黑板 `board[cid] = taskState`（消息链、在途工具、`gen`/`seen` 水位、
 判定状态）；工具并发信号量、停手状态、入口记录。
 
-持久状态全在 memory（会话记录 / 任务 / 经验网）。**重启即丢在跑的轮次**是设计要求：链上没有长挂起的进程。
+持久状态全在 session（会话记录 / 任务 / work 账本）与 experience（长期记忆 / 经验网）。**重启即丢在跑的轮次**是设计要求：链上没有长挂起的进程。
 
 ## 依赖
 
 | 目标 | 动作 | 什么时候 |
 | --- | --- | --- |
-| `memory` | `context` / `store` / `task_finish` / `task_rename` / `note` / `publish_session` | 入口同步取上下文、记录轨迹、判定落库、复盘 |
+| `session` | `work_open` / `context_base` / `store` / `task_finish` / `task_rename` / `call_*` | 入口取会话基座、记录轨迹、判定落库、调用账本 |
+| `experience` | `inject` / `note` / `publish_session` | 取长期记忆注入块、复盘写经验网 |
 | `images` | `fetch_full` | 最近一条带图消息内联给模型 |
 | 结果归属方（帧头 `from`） | `deliver` | 收尾 |
 | 名册里的任意服务 | 该服务 `tool: true` 的动作 | 模型决定调用时 |

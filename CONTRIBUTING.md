@@ -55,7 +55,7 @@ CI（GitHub Actions）会跑各模块测试、根 e2e、前端与 embedding；Wi
 ## 风格
 
 - Go 代码以 `gofmt` 为准；注释与文档用中文；错误信息指明对象、可读。
-- 命名：动作小写 + 下划线（`list_settings`）；服务名用小写短名（`memory`）。
+- 命名：动作小写 + 下划线（`list_settings`）；服务名用小写短名（`session`）。
 - 不顺手重构：改动范围收敛在目标内；发现无关问题提 issue，别顺路改。
 
 ## 许可证与贡献授权

@@ -30,7 +30,7 @@
 | --- | --- | --- | --- |
 | [quickstart.md](quickstart.md) | 想跑起来的人 | 有效 | 2026-10-30 |
 | [concepts/architecture.md](concepts/architecture.md) | 想理解设计的人 | 有效 | 2026-11-06 |
-| [concepts/agent-loop.md](concepts/agent-loop.md) | 改 reasoner / memory 的人 | 有效 | 2026-11-06 |
+| [concepts/agent-loop.md](concepts/agent-loop.md) | 改 reasoner / session / experience 的人 | 有效 | 2026-11-06 |
 | [concepts/protocol.md](concepts/protocol.md) | 写服务 / 改协议的人 | 有效（SPv2.1，`v: "spv2.1"`） | 2026-11-06 |
 | [concepts/spv2.md](concepts/spv2.md) | 要评审 / 实现 SPv2.1 的人 | 草案 v0.1 | 2026-11-06 |
 | [concepts/memory-target.md](concepts/memory-target.md) | 要评审 / 实施 memory 拆分的人 | **已实施（三进程 + 三包）** | 2026-11-19 |

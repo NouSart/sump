@@ -34,12 +34,12 @@
 | `napcat.url` | `ws://127.0.0.1:3000` | NapCat 正向 WS 地址（热改即重连） |
 | `napcat.token` | 空 | 访问令牌（**秘密项**：值只在本服务手里，中心不回显） |
 | `group.mode` | `judge` | 群聊策略：观察 / 仅@ / 判断 |
-| `reasoner` / `images` / `files` / `memory` | 各自服务名 | 消息交给谁推理、附件存哪、只记录时写进哪 |
+| `reasoner` / `images` / `files` / `session` | 各自服务名 | 消息交给谁推理、附件存哪、只记录时写进哪个会话服务 |
 | `name` / `addr` / `center` | 启动参数 | 只读项 |
 
 ## 数据
 
-- **不落盘**：会话记录在 memory，图片在 images，文件在 files。
+- **不落盘**：会话记录在 session，图片在 images，文件在 files。
 - 秘密文件（`-secret`，默认 `data/qq-secret.json`）只存 `napcat.token`。
 - 进程内缓存：群资料（群名 / 人数）10 分钟、取不到时短缓存 1 分钟；已起过名的会话（每进程一次）。
 
@@ -51,7 +51,7 @@
 | `images` | `save` | 消息里带图 |
 | `files` | `save` | 消息里带文件 |
 | `reasoner` | `message` | 该推理的消息（等受理回执） |
-| `memory` | `store` / `conversation_open` | 被策略拦下的消息（只记录）、给会话起名 |
+| `session` | `work_open` / `store` / `conversation_open` / `work_get` | 被策略拦下的消息（只记录）、给会话起名、交付归属校验 |
 
 ## 怎么测
 

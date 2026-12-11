@@ -38,8 +38,9 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 | 服务 | 语言 | 一句话职责 |
 | --- | --- | --- |
 | settings-center | Go | 维护「服务名 → 名片」注册表；注册返回名册、新注册广播名册；保管设置并提供存取动作 |
-| reasoner | Go | 单步推理器：收到入口 `message` 先同步向 memory 取 `context`（组装好的消息 + 任务），拿到才开黑板调 LLM；工具异步派发（即时回执 → 结果注入 → 唤醒），收尾门禁保护，结果 deliver 直达结果归属方（帧头 `from`） |
-| memory | Go | 会话消息的唯一保管者；`context` 取最近历史 + 长期记忆组装为记忆块并同步返回调用方；remember 写入 / forget 软删；任务与经验网也在这里 |
+| reasoner | Go | 单步推理器：收到入口 `message` 先同步向 session 取会话基座（`context_base`）、向 experience 取经验注入（`inject`），在本地拼装成上下文，拿到才开黑板调 LLM；工具异步派发（即时回执 → 结果注入 → 唤醒），收尾门禁保护，结果 deliver 直达结果归属方（帧头 `from`） |
+| session | Go | 会话消息的唯一保管者：`store` / `history` / `conversation_*` / `task_*` / `context_base`（最近历史 + 任务基座）与 work / 调用账本；会话库私有，读接口按会话 `entry` 归属鉴权 |
+| experience | Go | 共享经验服务：长期记忆（`remember` / `forget`，语义召回 + bigram 兜底）、经验网（`note` / `dig` / `lineheads` / `prune`）、会话目录（`publish_session` / `shared_sessions`）与注入（`inject`）；不持有会话库 |
 | images | Go | save（URL/base64 落盘）返回 id；fetch（id → base64） |
 | files | Go | save / fetch / read（文本截断、xlsx 转 TSV、docx/pptx 提取正文）/ write（单元格级编辑）/ edit_word / edit_ppt |
 | shell | Go | 受理即回执的命令执行（无队列，只有防爆熔断；超时终止 + 输出截断）；审批接缝（未接入 = 一律未通过）；结果由 `report_result` 补报 |
@@ -47,13 +48,13 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 | timer | Go | 计时器：受理「N 毫秒后唤醒我」（即时回执）→ 到点把 `report_result` 发回调用方；按调用方（帧头 `from`）分组推倒计时 |
 | batch | Go | 批处理：一次声明 N 项工作 + 并发度 + 唤醒时机；暂停可恢复、停止是终态；目标动作须显式声明 `Batchable` |
 | mcp | Go | 双向协议翻译：显式映射导出获准的原生能力、导入外部 MCP 工具；只登记自身，不自动传播下属能力 |
-| qq | Go | 把私聊（仅主人）与群聊消息打成 `message`（**带来源标注**：谁说的 / 群还是私聊 / 多少人可见 / 是否主人 / 是否被 @）发给 reasoner；群聊策略 `group.mode`（观察 / 仅@ / 判断）；不该开推理的消息自己写进记忆；实现 deliver 回发（私聊与群聊） |
+| qq | Go | 把私聊（仅主人）与群聊消息打成 `message`（**带来源标注**：谁说的 / 群还是私聊 / 多少人可见 / 是否主人 / 是否被 @）发给 reasoner；群聊策略 `group.mode`（观察 / 仅@ / 判断）；不该开推理的消息自己写进会话记录（session）；实现 deliver 回发（私聊与群聊） |
 | frontend | TS | 用户交互门户（与 qq 同类）＋ 设置面板：提供 `deliver`（推给浏览器）、`report_result`（终端命令的结果）；自己跳 `message`（转给 reasoner）、`files.save` / `images.save`（用户上传的附件）、`shell.run`（终端命令，仍走审批）；浏览器 HTTP JSON + SSE；单用户 + Host/Origin 栅栏 |
 | embedding | Python | 文本 → 向量（onnxruntime + tokenizers，CLS pooling + L2 归一）；动作 `embed`；fake 后端供测试与 CI |
 
 三个 Go **库**（不是服务）：`src/protocol/`（跨服务业务载荷 DTO 与 codec）、`src/service/`（服务骨架：注册 / 心跳 / 名册 / 重连 / 告别 / 设置接收 / 原生 method 注册）、`src/spv2/`（SPv2.1 帧、卡片、校验与 WS client/server 参考实现）。`testing/tests/` 是跨服务真进程端到端，不属于任何服务。
 
-memory 的拆分目标（`memory` 门面 + `session` / `experience` 服务 + `context` 模块）见 [memory-target.md](memory-target.md)；三进程与三包边界已落地，剩余项见文档 §13。
+memory 拆分后的现状：`session` 与 `experience` 是各自独立模块与进程、直接向设置中心注册；`memory` 只剩临时门面，**将在清理阶段删除**。拆分目标与边界见 [memory-target.md](memory-target.md)。
 
 端口一览见 [../quickstart.md](../quickstart.md)。
 
@@ -61,8 +62,9 @@ memory 的拆分目标（`memory` 门面 + `session` / `experience` 服务 + `co
 
 ```text
 门户/QQ ──message(call, from=自己)──▶ reasoner
-reasoner ──context──▶ memory            （同步取上下文：消息 + 任务）
-memory ──reply(messages/task)──▶ reasoner （拿到才开黑板、调模型；失败直接回错误）
+reasoner ──context_base──▶ session      （同步取会话基座：消息 + 任务）
+reasoner ──inject──▶ experience         （取长期记忆注入块；缺席即降级，不阻断）
+reasoner ──本地拼装──▶ 黑板            （基座 + 注入拼成上下文才开黑板、调模型；session 失败直接回错误）
 reasoner ──call──▶ 工具服务（shell / files / images / timer / batch / …）
 工具服务 ──report_result──▶ 调用方       （长耗时的都走异步补报）
 reasoner ──deliver──▶ from（结果归属方） （终点直达，不沿链逆向回传）
@@ -71,7 +73,7 @@ reasoner ──deliver──▶ from（结果归属方） （终点直达，不�
 三条容易记错的点：
 
 - **结果归属不可丢**：SPv2 没有 `boss` 字段，结果归属就是帧头 `from`；入口服务必须把 `from` 设成自己，否则回答照样生成但**回不来**（reasoner 只按 `from` 交付）。
-- **记忆是真相**：`progress` 只是「别等最后才看见」，丢一条不影响历史。
+- **会话记录是真相**：`progress` 只是「别等最后才看见」，丢一条不影响历史。
 - **发出即完**：一步 = 收到 → 处理 → 发出下一跳 → 结束；`wait` 是唯一的阻塞点。
 
 运行时语义（工具异步、会话记录、任务、经验网、复盘）见 [agent-loop.md](agent-loop.md)。
@@ -87,23 +89,26 @@ flowchart LR
 
 ### 4.1 上下文获取：同步启动
 
-LLM 服务不自己持有记忆——**每次新任务启动前，都要先向记忆服务要上下文**：
+LLM 服务不自己持有记忆——**每次新任务启动前，都要先向 session / experience 要上下文并本地拼装**：
 
-- 收到入口 `message` 时先同步调 memory `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息，最后 `context` 按 work + 触发源取基座——**等到组装好的 messages/task 才开黑板**；任一步失败直接回错误，不调 LLM。
-- 记忆服务只按 `work_open` 已登记的 work 读基座、组装记忆——**注入什么记忆、上下文最终长什么样，全由记忆服务决定**（reasoner 只负责把组装结果交给 LLM API）。
-- 任务内的后续轮次由黑板延续，不再重复取 context；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
+- 收到入口 `message` 时先同步调 session `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context_base` 不再建任务）；再 `store` 落这条用户消息，最后按 work + 触发源取基座（`context_base`），并取 experience 的注入块——**等到拼装好的 messages/task 才开黑板**；session 失败直接回错误、不调 LLM，experience 缺席按软降级处理。
+- session 只按 `work_open` 已登记的 work 读基座；长期记忆与经验由 experience 单独注入——**两者的结果在 reasoner 侧拼装**（reasoner 负责把拼装结果交给 LLM API）。
+- 任务内的后续轮次由黑板延续，不再重复取上下文；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
 - 结果归属：SPv2 没有 `boss` 字段，归属方就是帧头 `from`——入口服务把 `from` 设成自己，交付时 reasoner 沿它 deliver。
 
 ```mermaid
 sequenceDiagram
     participant B as 结果归属方（帧头 from）
     participant L as LLM 服务
-    participant M as 记忆服务
+    participant M as 会话服务（session）
+    participant X as 经验服务（experience）
     B->>L: message（from=归属方）
     L->>M: work_open（work + 会话 + 任务名）
-    L->>M: context（work + 触发源）
-    Note over M: 读已登记的 work/task 历史 / 组装记忆
+    L->>M: context_base（work + 触发源）
+    L->>X: inject（work + 触发源）
+    Note over M: 读已登记的 work/task 历史
     M->>L: reply(messages + task)
+    X->>L: reply(注入块)（缺席 = 降级，不阻断）
     Note over L: 拿到上下文后开黑板、调 LLM API
     L-->>B: （工具异步派发 / 自调推进；结束 deliver 直达）
 ```
@@ -135,7 +140,7 @@ sequenceDiagram
 
 ### 5.1 会话私有 vs 用户共享
 
-记忆服务持有**两个库文件**，这条分界不是目录习惯，是隐私边界：
+session 与 experience 各自持有**一个库文件**，这条分界不是目录习惯，是隐私边界：
 
 | 库 | 谁看得见 | 内容 |
 | --- | --- | --- |
@@ -150,8 +155,8 @@ sequenceDiagram
 
 | 服务 | 落点 | 内容 |
 | --- | --- | --- |
-| memory | `data/memory.db` | 会话库：`conversations`、`messages`、`tasks` |
-| memory | `data/experience.db` | 共享库：`memories`、经验网三表、`shared_sessions`、`shared_tasks` |
+| session | `data/memory.db` | 会话库：`conversations`、`messages`、`tasks`、`works` / `calls` |
+| experience | `data/experience.db` | 共享库：`memories`、经验网三表、`shared_sessions`、`shared_tasks` |
 | images | `data/images.db` + `data/images/` | 元数据 + 图片文件 |
 | files | `data/files.db` + `data/files/` | 元数据（含 `filename`）+ 文件 |
 | settings-center | `data/settings.json` | 设置覆盖值（预设值由各服务声明，不落盘） |
