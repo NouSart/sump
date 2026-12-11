@@ -48,10 +48,6 @@ var inputExempt = map[string]map[string]string{
 	"mcp": {
 		"native.go:registerNativeMethods": "按 import 配置动态生成的 method，无静态 Schema 字面量",
 	},
-	// 门面把内部服务名册里的 method 原样转挂：声明来自 session/experience 的已注册 method。
-	"memory": {
-		"facade.go:registerMethods": "门面原样转挂内部服务名册里的 method，声明不在门面源码里",
-	},
 	// 骨架把各服务已注册的 native method 转挂到 /spv2 服务端：声明由各服务的 HandleNative 负责，
 	// 本规则在那些调用点检查。
 	"service": {

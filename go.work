@@ -7,7 +7,6 @@ use (
 	./src/files
 	./src/images
 	./src/mcp
-	./src/memory
 	./src/protocol
 	./src/spv2
 	./src/qq

@@ -244,7 +244,6 @@ func collectDocs(t *testing.T, root string) []string {
 	for _, name := range serviceDirs(t, root) {
 		add(filepath.Join(root, "src", name, "README.md"))
 	}
-	add(filepath.Join(root, "src", "memory", "memnet", "README.md"))
 	sort.Strings(docs)
 	return docs
 }

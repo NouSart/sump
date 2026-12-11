@@ -11,7 +11,7 @@ package tests
 // 共享库闸门在 experience/shared。断言本身没有放宽。
 //
 // 2026-12 拆分后路径又挪了一站：session 与 experience 各自成为独立模块，
-// 库实现分别在 src/session/** 与 src/experience/**（src/memory 只剩门面）。
+// 库实现分别在 src/session/** 与 src/experience/**（src/memory 门面已整模块删除）。
 // 本文件因此只改路径与扫描面，断言未放宽。
 
 import (
@@ -143,7 +143,7 @@ func callSites(t *testing.T, root string, files []string, funcName string) []sou
 
 // ---------- 词汇 lint（概念漂移） ----------
 
-// TestLintV2Vocabulary 扫描 memory 域全部 Go 源码（src/memory + src/session + src/experience）
+// TestLintV2Vocabulary 扫描记忆域全部 Go 源码（src/session + src/experience）
 // 与协议载荷，禁止出现词汇表之外的状态字符串。
 //
 // 规则（R-011 §2.4）：只禁「字符串字面量恰好等于禁用状态词」；注释里的解释性提及允许
@@ -151,10 +151,9 @@ func callSites(t *testing.T, root string, files []string, funcName string) []sou
 // 自己成为命中项。
 func TestLintV2Vocabulary(t *testing.T) {
 	root := repoRootForDocs(t)
-	files := goFiles(t, filepath.Join(root, "src", "memory"))
-	// 2026-12 拆分后，域实现分住 src/session 与 src/experience；词汇 lint 的扫描面跟着扩到三个模块，
+	// 2026-12 拆分后，域实现分住 src/session 与 src/experience；词汇 lint 的扫描面就是这两个模块，
 	// 少扫一个等于给新家的代码开天窗（下面的文件数下限就是防这个）。
-	files = append(files, goFiles(t, filepath.Join(root, "src", "session"))...)
+	files := goFiles(t, filepath.Join(root, "src", "session"))
 	files = append(files, goFiles(t, filepath.Join(root, "src", "experience"))...)
 	// 协议载荷是线上词汇的另一半：状态词一旦在这里出现，全链路都会跟着漂。
 	payloads := filepath.Join(root, "src", "protocol", "payloads_v2.go")
@@ -303,8 +302,8 @@ var v2ImplementationFiles = []string{
 	"src/protocol/payloads_v2.go",
 }
 
-// v2ScanRoots 是「V2 实现文件清单」与动态兜底 *_v2.go 的扫描根：拆分后域实现分住三个模块。
-var v2ScanRoots = []string{"memory", "session", "experience"}
+// v2ScanRoots 是「V2 实现文件清单」与动态兜底 *_v2.go 的扫描根：拆分后域实现分住两个模块。
+var v2ScanRoots = []string{"session", "experience"}
 
 // wishfulMarker 只认「注释标记」形态：TODO( / TODO: / TODO： / TODO 空白 / FIXME 同理 / not implemented。
 // 特意不匹配 “TODO.md”——那是在引用文档，不是留下未做标记。
@@ -366,9 +365,10 @@ func TestLintV2NoWishfulStubs(t *testing.T) {
 
 // ---------- 依赖 lint（不得新增第三方依赖） ----------
 
-// frozenMemoryRequires 是 V2 分支起点时 memory 模块的 require 基线（提交 5d92fa9 的 go.mod），
-// 仅在没有 git 可用的环境里作为兜底——正常情况下以 git show HEAD:src/memory/go.mod 为准。
-var frozenMemoryRequires = []string{
+// frozenV2Requires 是 V2 分支起点时记忆域模块的 require 基线（提交 5d92fa9 的
+// src/memory/go.mod；那个模块已整模块删除，基线仍按它锚在 V2 起点），
+// 仅在没有 git 可用的环境里作为兜底——正常情况下以 git show 5d92fa9:src/memory/go.mod 为准。
+var frozenV2Requires = []string{
 	"github.com/NouSart/sump/protocol",
 	"github.com/NouSart/sump/service",
 	"github.com/NouSart/sump/spv2",
@@ -440,52 +440,59 @@ func gitShowFile(root, spec string) (string, error) {
 }
 
 // TestLintV2NoNewDependencies 证明这次 V2 没有偷偷加第三方依赖（DoD 6）。
-// 以 git HEAD 的 memory/go.mod 为基线；没有 git 时退回内置基线并在日志里说明，避免用例空转。
+// 被测对象是记忆域现在的两个模块（session / experience）；基线固定锚在 V2 起点
+// （5d92fa9 的 src/memory/go.mod，模块已删但该提交仍在历史里），
+// 没有 git 时退回内置基线并在日志里说明，避免用例空转。
 func TestLintV2NoNewDependencies(t *testing.T) {
 	root := repoRootForDocs(t)
-	currentPath := filepath.Join(root, "src", "memory", "go.mod")
-	currentData, err := os.ReadFile(currentPath)
-	if err != nil {
-		t.Fatalf("读 %s 失败: %v", relToRoot(root, currentPath), err)
-	}
-	current := parseGoModRequires(string(currentData))
-	if len(current) == 0 {
-		t.Fatal("当前 go.mod 解析不出任何 require，lint 无法校验")
-	}
+	modules := []string{"session", "experience"}
 
-	baselineText, gitErr := gitShowFile(root, "HEAD:src/memory/go.mod")
+	// 基线只取一次：git 里的 V2 起点 go.mod。
+	baselineText, gitErr := gitShowFile(root, "5d92fa9:src/memory/go.mod")
 	baseline := parseGoModRequires(baselineText)
-	baselineSource := "git HEAD:src/memory/go.mod"
+	baselineSource := "git 5d92fa9:src/memory/go.mod"
 	if gitErr != nil || len(baseline) == 0 {
-		baseline = frozenMemoryRequires
+		baseline = frozenV2Requires
 		baselineSource = "内置基线（提交 5d92fa9）"
-		t.Logf("无法从 git 取 HEAD 基线（%v），退回内置基线校验", gitErr)
+		t.Logf("无法从 git 取 V2 起点基线（%v），退回内置基线校验", gitErr)
 	}
-
 	known := map[string]bool{}
 	for _, mod := range baseline {
 		known[mod] = true
 	}
-	var added []string
-	for _, mod := range current {
-		if !known[mod] {
-			added = append(added, mod)
-		}
-	}
-	if len(added) > 0 {
-		t.Errorf("memory 模块新增了 require（R-011 §1 特征 20 / DoD 6：不得新增第三方依赖）：%v；"+
-			"如确需新增，先改验收标准与 S-001，并在此登记原因", added)
-	}
 
-	// 反向核对（不判失败，只提示）：基线里的依赖被删说明可能动了不该动的地方。
-	existing := map[string]bool{}
-	for _, mod := range current {
-		existing[mod] = true
-	}
-	for _, mod := range baseline {
-		if !existing[mod] {
-			t.Logf("提示：基线 require %q 已不在当前 go.mod 中（新增依赖之外的变化请复核）", mod)
+	for _, module := range modules {
+		currentPath := filepath.Join(root, "src", module, "go.mod")
+		currentData, err := os.ReadFile(currentPath)
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", relToRoot(root, currentPath), err)
 		}
+		current := parseGoModRequires(string(currentData))
+		if len(current) == 0 {
+			t.Fatalf("%s 的 go.mod 解析不出任何 require，lint 无法校验", module)
+		}
+
+		var added []string
+		for _, mod := range current {
+			if !known[mod] {
+				added = append(added, mod)
+			}
+		}
+		if len(added) > 0 {
+			t.Errorf("%s 模块新增了 require（R-011 §1 特征 20 / DoD 6：不得新增第三方依赖）：%v；"+
+				"如确需新增，先改验收标准与 S-001，并在此登记原因", module, added)
+		}
+
+		// 反向核对（不判失败，只提示）：基线里的依赖被删说明可能动了不该动的地方。
+		existing := map[string]bool{}
+		for _, mod := range current {
+			existing[mod] = true
+		}
+		for _, mod := range baseline {
+			if !existing[mod] {
+				t.Logf("提示：%s 的基线 require %q 已不在当前 go.mod 中（新增依赖之外的变化请复核）", module, mod)
+			}
+		}
+		t.Logf("依赖 lint 通过：%s 当前 %d 个 require，基线 %d 个（%s）", module, len(current), len(baseline), baselineSource)
 	}
-	t.Logf("依赖 lint 通过：当前 %d 个 require，基线 %d 个（%s）", len(current), len(baseline), baselineSource)
 }

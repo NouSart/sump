@@ -109,8 +109,8 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 
 ```text
 src/          要跑、要发布的东西
-  ├─ 13 个服务（approval / batch / experience / files / images / mcp /
-  │              memory / qq / reasoner / session / settings-center / shell / timer）
+  ├─ 12 个服务（approval / batch / experience / files / images / mcp /
+  │              qq / reasoner / session / settings-center / shell / timer）
   ├─ protocol/  service/        两个 Go 库（不是服务）
   └─ frontend/  embedding/      门户（TS）与向量服务（Python）
 testing/      只用来验证，不进发布物
@@ -122,7 +122,7 @@ automation/   打包与发版（package.ps1：一条命令出 win-x64 zip）
 scripts/      起停与体检脚本（run-local / reload-sump / serve / check-frontend）
 docs/         文档
 third_party/  第三方代码（附 LICENSE 与来源说明）
-go.work       把 src/ 与 testing/ 下的 19 个模块串成一个工作区
+go.work       把 src/ 与 testing/ 下的 18 个模块串成一个工作区
 ```
 
 `data/` 与 `logs/` 是运行期产物，不入库。
