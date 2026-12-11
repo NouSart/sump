@@ -78,7 +78,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 否则一张合法大小的图会在协议层被 1MiB 默认读限直接断开。
 		MaxMessageBytes: cfg.MaxBytes/3*4 + 1<<20,
 		Description:     "图片服务：保存图片（URL/base64），按需转 base64 发回调用方",
-		// 名片不在这里声明：provides 由下面已注册的 method 派生（见 registerNativeMethods）。
+		// 名片不在这里声明：名册条目里的 methods 就是下面注册的这份声明。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
@@ -95,8 +95,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("超过这个大小的图片会被拒绝"),
 		service.As("number"),
 		service.Unit("MB"))
-	// 名片：method 声明是唯一来源——名册 provides 由骨架据这里派生（Action = Name；
-	// Tool / LongRunning / Batchable 取同名标志；Input / Output 的散文取 Schema 顶层 description）。
+	// 名片：method 声明是唯一来源——名册条目里的 methods 就是下面这份（Tool / LongRunning /
+	// Batchable 直接读同名标志；给模型看的说明取 Schema 顶层 description）。
 	// 三个动作都同步回包（LongRunning=false）；批量调用没有契约也没有测试（Batchable=false）。
 	s.HandleNative(spv2.Method{
 		Name: "save", Tool: true, LongRunning: false, Batchable: false,
@@ -350,8 +350,8 @@ func objectSchema(properties map[string]any, required ...string) map[string]any 
 }
 
 // describedObjectSchema 是带顶层 description 的对象 Schema。
-// 名册 provides 的 input/output 散文取自这里（protocol.ProvidesFromMethods），
-// 所以"这个动作接受什么/回什么"只写一次：写进 Schema，不再另写名片。
+// 给模型看的「这个动作接受什么/回什么」取自这里（Schema 顶层 description，读法见
+// protocol.SchemaDescription），所以只写一次：写进 Schema，不再另写名片。
 func describedObjectSchema(desc string, properties map[string]any, required ...string) map[string]any {
 	m := objectSchema(properties, required...)
 	if desc != "" {
