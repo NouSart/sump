@@ -140,7 +140,7 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// 记忆服务带经验网；embedding 后上线，顺带覆盖"种子向量懒补齐"。
-	memoryURL := startMemoryStack(t, centerURL)
+	sessURL, expURL := startSessionStack(t, centerURL)
 
 	bossClient := boss.register(t, centerURL)
 	t.Cleanup(func() { _ = bossClient.Close() })
@@ -157,7 +157,8 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 
 	obs, _ := registerObserver(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	waitRosterHas(t, obs, "session", 60*time.Second)
+	waitRosterHas(t, obs, "experience", 60*time.Second)
 
 	startEmbeddingProc(t, centerURL, embPort)
 	waitWSReady(t, spv2URL(embPort), 60*time.Second)
@@ -183,12 +184,12 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	// 交付完成之后复盘才开始，所以这里必须轮询（不能立刻断言）。
 	// 顺手验一件只有真链路能验的事：会话的「入口」是从 boss 灌进 conversations.entry 的
 	// （记录是 reasoner 代写的，env.From 永远是 reasoner，不是真正进门的那个人）。
-	conversationEntryEventually(t, memoryURL, "e2e-reflect", "e2e-boss", 10*time.Second)
+	conversationEntryEventually(t, sessURL, "e2e-reflect", "e2e-boss", 10*time.Second)
 
 	deadline := time.Now().Add(30 * time.Second)
 	var lastHeads lineHeadsResultMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memoryURL, "lineheads", lineHeadsPayloadMini{Query: reflectNote, Limit: 8})
+		rp := experienceCall(t, expURL, "lineheads", lineHeadsPayloadMini{Query: reflectNote, Limit: 8})
 		if rp.OK {
 			if err := protocol.DecodeRaw(rp.Data, &lastHeads); err != nil {
 				t.Fatal(err)
@@ -221,14 +222,14 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 // conversationEntryEventually 轮询会话清单，直到该会话的入口变成 want。
 // "从哪扇门进来"只有真链路能验：记录是 reasoner 代写的，env.From 永远是 reasoner。
 // 入口隔离后 conversation_list 只列本入口的会话：以入口本人（want）的身份轮询。
-func conversationEntryEventually(t *testing.T, memURL, id, want string, timeout time.Duration) {
+func conversationEntryEventually(t *testing.T, sessURL, id, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last []conversationMini
 	for time.Now().Before(deadline) {
-		c := dialSPV2(t, memURL)
+		c := dialSPV2(t, sessURL)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rp := callJumpFrom(t, c, want, "memory", "conversation_list", conversationListPayloadMini{}, ctx)
+		rp := callJumpFrom(t, c, want, "session", "conversation_list", conversationListPayloadMini{}, ctx)
 		cancel()
 		_ = c.Close()
 		if rp.OK {

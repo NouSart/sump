@@ -28,9 +28,10 @@ func TestSharedExperienceE2E(t *testing.T) {
 	sharedDB := filepath.Join(dir, "experience.db")
 	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL, _, _ := startMemoryStackAt(t, centerURL, privDB, sharedDB)
+	sessURL, expURL := startSessionStackAt(t, centerURL, privDB, sharedDB)
 	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	waitRosterHas(t, obs, "session", 60*time.Second)
+	waitRosterHas(t, obs, "experience", 60*time.Second)
 
 	const (
 		ownerCid = "qq:private:42"
@@ -39,11 +40,11 @@ func TestSharedExperienceE2E(t *testing.T) {
 	)
 	// 1) A 会话留一条原文（只该待在自己的会话库里）。走完整 context 链路落库，
 	// 这样原文属于 A 的 work，后续 A 自己 recall 时基座里还能看到。
-	if _, err := recallOnce(t, memURL, secret, ownerCid); err != nil {
+	if _, err := recallOnce(t, sessURL, expURL, secret, ownerCid); err != nil {
 		t.Fatalf("预置 A 会话原文失败: %v", err)
 	}
 	// 2) A 发布摘要（复盘在真实链路里做的同一件事）。
-	rp := memoryCall(t, memURL, "publish_session", protocol.PublishSessionPayload{
+	rp := experienceCall(t, expURL, "publish_session", protocol.PublishSessionPayload{
 		ConversationID: ownerCid,
 		TaskID:         "task-e2e-shared",
 		Title:          "排查 embedding",
@@ -56,7 +57,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 3) B 会话 recall：看到摘要，看不到原文。
-	block := recallEventually(t, memURL, "继续改门户", otherCid, func(b string) bool {
+	block := recallEventually(t, sessURL, expURL, "继续改门户", otherCid, func(b string) bool {
 		return strings.Contains(b, "（其他会话）")
 	})
 	if !strings.Contains(block, "QQ「排查 embedding」") {
@@ -89,12 +90,12 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 5) 删掉共享物：B 立刻看不到（而不是等下次复盘）。
-	rp = memoryCall(t, memURL, "shared_forget", map[string]any{"session_id": ownerCid})
+	rp = experienceCall(t, expURL, "shared_forget", map[string]any{"session_id": ownerCid})
 	if !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
 	var after sharedSessionsResultMini
-	rp = memoryCall(t, memURL, "shared_sessions", map[string]any{"exclude": otherCid})
+	rp = experienceCall(t, expURL, "shared_sessions", map[string]any{"exclude": otherCid})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}
@@ -107,7 +108,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 
 	// 6) 原文并没有丢：A 自己 recall 时基座历史里还在（只是别的会话读不到）。
 	// 这条与上面一起构成"私有 / 共享"的完整对照——不然"看不到原文"可能只是因为它根本没存下来。
-	own, err := contextOnce(t, memURL, "继续", ownerCid)
+	own, err := contextOnce(t, sessURL, expURL, "继续", ownerCid)
 	if err != nil {
 		t.Fatalf("A 自己的 context 失败: %v", err)
 	}

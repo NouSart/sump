@@ -1,13 +1,13 @@
 package tests
 
-// R-030 端到端：真 settings-center + memory 三进程 + timer + reasoner + 假 boss/假 LLM。
+// R-030 端到端：真 settings-center + session/experience + timer + reasoner + 假 boss/假 LLM。
 // 验证一条完整链：模型调 timer.sleep → reasoner 派发前 call_open → owner 受理回执经
 // reasoner relay 成 accepted 补报（回填 calls.remote_item_id）→ timer 到点补报 relay 成
 // done（推进账本）。断言直接读会话库：calls 行有 owner 句柄且已关闭，report_receipts
 // 有 accepted + done 两条。
 //
-// 为什么直接读库：memory 没有「按 work 列出 calls」的读接口（call_status 只按 call_id 读，
-// 而 call_id 是 memory 在 call_open 时分配的，测试进程看不到）。这里只读终态账本，
+// 为什么直接读库：session 没有「按 work 列出 calls」的读接口（call_status 只按 call_id 读，
+// 而 call_id 是 session 在 call_open 时分配的，测试进程看不到）。这里只读终态账本，
 // 不参与写入。
 
 import (
@@ -141,7 +141,7 @@ func TestCallLedgerE2E(t *testing.T) {
 
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	memURL, _, _ := startMemoryStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	sessURL, _ := startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 
 	boss := startE2EBoss(t)
 	bossClient := boss.register(t, centerURL)
@@ -162,7 +162,8 @@ func TestCallLedgerE2E(t *testing.T) {
 
 	obs := dialSPV2(t, centerURL)
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 10*time.Second)
+	waitRosterHas(t, obs, "session", 10*time.Second)
+	waitRosterHas(t, obs, "experience", 10*time.Second)
 	waitRosterHas(t, obs, "timer", 10*time.Second)
 
 	const work = "e2e-call-ledger"
@@ -234,10 +235,10 @@ func TestCallLedgerE2E(t *testing.T) {
 		}
 	}
 
-	// memory 门面对外仍可用（会话进程没被测试的只读连接打扰）。
-	memClient := dialSPV2(t, memURL)
-	if rp := callJumpFrom(t, memClient, "e2e-boss", "memory", "history",
+	// session 对外仍可用（会话进程没被测试的只读连接打扰）。
+	sessClient := dialSPV2(t, sessURL)
+	if rp := callJumpFrom(t, sessClient, "e2e-boss", "session", "history",
 		map[string]any{"conversation_id": "e2e-call-ledger-conv", "limit": 5}, ctx); !rp.OK {
-		t.Fatalf("账本写入后 memory.history 失败: %s", rp.Error)
+		t.Fatalf("账本写入后 session.history 失败: %s", rp.Error)
 	}
 }

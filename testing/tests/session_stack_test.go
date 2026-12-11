@@ -123,6 +123,16 @@ func callContextComposed(t *testing.T, sessionURL, experienceURL, from, work str
 	return composeExperience(ctx, experienceURL, from, work, out)
 }
 
+// mustComposeExperience 是 composeExperience 的测试断言版：拼装失败即 Fatal。
+func mustComposeExperience(t *testing.T, experienceURL, from, work string, resp *protocol.ContextResponse) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := composeExperience(ctx, experienceURL, from, work, resp); err != nil {
+		t.Fatalf("experience 注入失败: %v", err)
+	}
+}
+
 // injectResultMini 是 experience.inject 回执的最小本地投影
 // （照抄 src/experience/payloads/payloads.go 的 InjectResult 线形状）。
 type injectResultMini struct {

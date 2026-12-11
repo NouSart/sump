@@ -173,21 +173,34 @@ func (c *stubCaller) URL() string {
 	return "ws" + strings.TrimPrefix(c.http.URL, "http") + "/spv2"
 }
 
-// call 向 memory 门面发一次原生调用并等回执（短连接）。
+// call 向 memory 门面发一次原生调用并等回执（短连接）。留给门面用例；
+// 直连 session / experience 的用例走 callTo / callToAsWork。
 func (c *stubCaller) call(t *testing.T, memoryURL, action string, input any) callResult {
 	t.Helper()
-	return c.callAsWork(t, memoryURL, "trace-test", action, input)
+	return c.callToAsWork(t, memoryURL, "memory", "trace-test", action, input)
 }
 
-// callAsWork 同 call，但指定帧头 work。
+// callAsWork 同 call，但指定帧头 work（门面用例专用）。
 func (c *stubCaller) callAsWork(t *testing.T, memoryURL, work, action string, input any) callResult {
 	t.Helper()
-	conn, err := spv2.Dial(context.Background(), memoryURL)
+	return c.callToAsWork(t, memoryURL, "memory", work, action, input)
+}
+
+// callTo 直连版 call：to 指定目标服务本名（session / experience）。
+func (c *stubCaller) callTo(t *testing.T, url, to, action string, input any) callResult {
+	t.Helper()
+	return c.callToAsWork(t, url, to, "trace-test", action, input)
+}
+
+// callToAsWork 指定目标服务与帧头 work 的原生调用。
+func (c *stubCaller) callToAsWork(t *testing.T, url, to, work, action string, input any) callResult {
+	t.Helper()
+	conn, err := spv2.Dial(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	call, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef("memory"), action, input)
+	call, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +213,16 @@ func (c *stubCaller) callAsWork(t *testing.T, memoryURL, work, action string, in
 	return callResult{OK: true, Data: resp.Body}
 }
 
-// openWork 登记 work / 任务（生产链路的 work_open）。
+// openWork 登记 work / 任务（门面用例专用；直连走 openWorkOn）。
 func (c *stubCaller) openWork(t *testing.T, memoryURL, work, cid, taskName string) protocol.WorkOpenResult {
 	t.Helper()
-	rp := c.callAsWork(t, memoryURL, work, "work_open", protocol.WorkOpenPayload{
+	return c.openWorkOn(t, memoryURL, "memory", work, cid, taskName)
+}
+
+// openWorkOn 直连版 openWork：to 指定目标服务本名。
+func (c *stubCaller) openWorkOn(t *testing.T, url, to, work, cid, taskName string) protocol.WorkOpenResult {
+	t.Helper()
+	rp := c.callToAsWork(t, url, to, work, "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: cid, TaskName: taskName, Boss: "stub-boss",
 	})
 	if !rp.OK {
@@ -216,10 +235,16 @@ func (c *stubCaller) openWork(t *testing.T, memoryURL, work, cid, taskName strin
 	return out
 }
 
-// storeV2 同步落一条记录并返回回执。
+// storeV2 同步落一条记录并返回回执（门面用例专用；直连走 storeV2On）。
 func (c *stubCaller) storeV2(t *testing.T, memoryURL, work, cid, taskID, role, content, key string) protocol.StoreResult {
 	t.Helper()
-	rp := c.callAsWork(t, memoryURL, work, "store", protocol.StorePayload{
+	return c.storeV2On(t, memoryURL, "memory", work, cid, taskID, role, content, key)
+}
+
+// storeV2On 直连版 storeV2：to 指定目标服务本名。
+func (c *stubCaller) storeV2On(t *testing.T, url, to, work, cid, taskID, role, content, key string) protocol.StoreResult {
+	t.Helper()
+	rp := c.callToAsWork(t, url, to, work, "store", protocol.StorePayload{
 		ConversationID: cid, Work: work, TaskID: taskID, Boss: "stub-boss",
 		Role: role, Content: content, ClientItemID: key,
 	})
@@ -233,10 +258,17 @@ func (c *stubCaller) storeV2(t *testing.T, memoryURL, work, cid, taskID, role, c
 	return out
 }
 
-// contextFor 发一次 context/2。
+// contextFor 发一次 context/2（门面用例专用；直连走 contextForOn）。
 func (c *stubCaller) contextFor(t *testing.T, memoryURL, work string, trigger protocol.Trigger) protocol.ContextResponse {
 	t.Helper()
-	rp := c.callAsWork(t, memoryURL, work, "context", protocol.ContextRequest{Work: work, Trigger: trigger})
+	return c.contextForOn(t, memoryURL, "memory", work, trigger)
+}
+
+// contextForOn 直连版 contextFor：to 指定目标服务本名。
+// 直连 session 时只回基座；记忆块由调用方用 composeExperience 拼装。
+func (c *stubCaller) contextForOn(t *testing.T, url, to, work string, trigger protocol.Trigger) protocol.ContextResponse {
+	t.Helper()
+	rp := c.callToAsWork(t, url, to, work, "context", protocol.ContextRequest{Work: work, Trigger: trigger})
 	if !rp.OK {
 		t.Fatalf("context 失败: %s", rp.Error)
 	}

@@ -1,8 +1,8 @@
 package tests
 
-// M8 总测试：跨语言真进程——settings-center + memory（Go）+ embedding（Python，fake 后端）。
+// M8 总测试：跨语言真进程——settings-center + session/experience（Go）+ embedding（Python，fake 后端）。
 //
-// 场景：memory 先起（名册无 embedding）→ Python embedding 后上线（热注册）→ remember 三条
+// 场景：session/experience 先起（名册无 embedding）→ Python embedding 后上线（热注册）→ remember 三条
 // → 首次 recall 经 Python 服务懒补齐向量并语义排序 → resume 回观察者。
 //
 // 判别设计：查询 "apple" 时——
@@ -80,14 +80,15 @@ func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// embedding 地址先给 experience：进程后上线，但地址固定；可验懒补齐。
-	memURL := startMemoryStack(t, centerURL)
+	sessURL, expURL := startSessionStack(t, centerURL)
 
 	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	waitRosterHas(t, obs, "session", 60*time.Second)
+	waitRosterHas(t, obs, "experience", 60*time.Second)
 
 	// 写入三条（embedding 尚未上线 → 向量留空）。
 	for _, content := range []string{"apple pie", "apples are red", "天气好"} {
-		rp := memoryCall(t, memURL, "remember", map[string]any{"kind": "偏好", "content": content})
+		rp := experienceCall(t, expURL, "remember", map[string]any{"kind": "偏好", "content": content})
 		if !rp.OK {
 			t.Fatalf("remember %q 失败: %s", content, rp.Error)
 		}
@@ -98,7 +99,7 @@ func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
 	waitWSReady(t, spv2URL(embPort), 60*time.Second)
 	waitRosterHas(t, obs, "embedding", 60*time.Second)
 
-	block := recallStable(t, memURL, "apple", "e2e-semantic-1")
+	block := recallStable(t, sessURL, expURL, "apple", "e2e-semantic-1")
 	if !strings.Contains(block, "apple pie") {
 		t.Fatalf("语义召回应命中「apple pie」: %q", block)
 	}
@@ -110,23 +111,24 @@ func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
 	}
 }
 
-// memoryCall 直连 memory 发一次原生调用并等回执（短连接）。
-func memoryCall(t *testing.T, memURL, action string, input any) callResult {
+// experienceCall 直连 experience 发一次原生调用并等回执（短连接）。
+// 经验类方法（remember / note / dig / lineheads / prune / publish_session / shared_*）都在 experience。
+func experienceCall(t *testing.T, expURL, action string, input any) callResult {
 	t.Helper()
-	c := dialSPV2(t, memURL)
+	c := dialSPV2(t, expURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return callJumpFrom(t, c, "e2e", "memory", action, input, ctx)
+	return callJumpFrom(t, c, "e2e", "experience", action, input, ctx)
 }
 
 // recallStable 发起 context 并返回记忆块；名册广播存在毫秒级异步窗口——
 // 若结果仍含 bigram 兜底特征（"apples are red"）则短暂重试，直到语义路径稳定或超时。
-func recallStable(t *testing.T, memURL, query, conv string) string {
+func recallStable(t *testing.T, sessURL, expURL, query, conv string) string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	var lastBlock, lastErr string
 	for time.Now().Before(deadline) {
-		block, err := recallOnce(t, memURL, query, conv)
+		block, err := recallOnce(t, sessURL, expURL, query, conv)
 		if err != nil {
 			lastErr = err.Error()
 			time.Sleep(200 * time.Millisecond)
@@ -142,10 +144,10 @@ func recallStable(t *testing.T, memURL, query, conv string) string {
 	return ""
 }
 
-// recallOnce 以 probe 的身份发起一次 context，同步取回组装后的消息并提取记忆块。
-func recallOnce(t *testing.T, memURL, query, conv string) (string, error) {
+// recallOnce 以 probe 的身份发起一次 context，同步取回拼装后的消息并提取记忆块。
+func recallOnce(t *testing.T, sessURL, expURL, query, conv string) (string, error) {
 	t.Helper()
-	out, err := contextOnce(t, memURL, query, conv)
+	out, err := contextOnce(t, sessURL, expURL, query, conv)
 	if err != nil {
 		return "", err
 	}
@@ -157,16 +159,17 @@ func recallOnce(t *testing.T, memURL, query, conv string) (string, error) {
 	return "", nil
 }
 
-// contextOnce 跑一轮完整的 context/2（work_open → store → context），返回整份回执。
+// contextOnce 跑一轮完整的 context/2（work_open → store → session.context 基座 →
+// experience.inject 拼装），返回整份回执。
 // 供既要记忆块又要基座消息的 e2e 用例共用（例如断言原文仍在自己的历史里）。
-func contextOnce(t *testing.T, memURL, query, conv string) (protocol.ContextResponse, error) {
+func contextOnce(t *testing.T, sessURL, expURL, query, conv string) (protocol.ContextResponse, error) {
 	t.Helper()
-	c := dialSPV2(t, memURL)
+	c := dialSPV2(t, sessURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	work := "w-embed-" + conv
 	var opened protocol.WorkOpenResult
-	openRP := callWorkFrom(t, c, work, "probe", "memory", "work_open", protocol.WorkOpenPayload{
+	openRP := callWorkFrom(t, c, work, "probe", "session", "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: conv, TaskName: "语义召回", Boss: "probe",
 	}, ctx)
 	if !openRP.OK {
@@ -175,7 +178,7 @@ func contextOnce(t *testing.T, memURL, query, conv string) (protocol.ContextResp
 	if err := protocol.DecodeRaw(openRP.Data, &opened); err != nil {
 		return protocol.ContextResponse{}, fmt.Errorf("work_open 回执无法解码: %w", err)
 	}
-	storeRP := callWorkFrom(t, c, work, "probe", "memory", "store", protocol.StorePayload{
+	storeRP := callWorkFrom(t, c, work, "probe", "session", "store", protocol.StorePayload{
 		ConversationID: conv, Work: work, TaskID: opened.TaskID,
 		ClientItemID: "probe:" + spv2.NewID(), Boss: "probe",
 		Role: "user", Content: query,
@@ -187,7 +190,7 @@ func contextOnce(t *testing.T, memURL, query, conv string) (protocol.ContextResp
 	if err := protocol.DecodeRaw(storeRP.Data, &stored); err != nil {
 		return protocol.ContextResponse{}, fmt.Errorf("store 回执无法解码: %w", err)
 	}
-	rp := callWorkFrom(t, c, work, "probe", "memory", "context", protocol.ContextRequest{
+	rp := callWorkFrom(t, c, work, "probe", "session", "context", protocol.ContextRequest{
 		Work: work, Trigger: protocol.Trigger{Kind: "user", Item: stored.ItemID},
 	}, ctx)
 	if !rp.OK {
@@ -196,6 +199,9 @@ func contextOnce(t *testing.T, memURL, query, conv string) (protocol.ContextResp
 	var out protocol.ContextResponse
 	if err := protocol.DecodeRaw(rp.Data, &out); err != nil {
 		return protocol.ContextResponse{}, fmt.Errorf("context 回执无法解码: %w", err)
+	}
+	if err := composeExperience(ctx, expURL, "probe", work, &out); err != nil {
+		return protocol.ContextResponse{}, fmt.Errorf("experience 注入失败: %w", err)
 	}
 	return out, nil
 }

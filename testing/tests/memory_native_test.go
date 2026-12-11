@@ -1,7 +1,8 @@
 package tests
 
-// memory 的 SPv2.1 原生入口：直接打 /spv2，确认全部动作只走原生 method。
-// 同时钉住 method 的 Tool 暴露面（与名片 methods 一致）与 Input/Output schema。
+// memory 域（session / experience）的 SPv2.1 原生入口：直接打各自的 /spv2，
+// 确认全部动作只走原生 method。同时钉住 method 的 Tool 暴露面（与名片 methods 一致）
+// 与 Input/Output schema。账本类方法在 session 名片上，经验类方法在 experience 名片上。
 
 import (
 	"context"
@@ -13,7 +14,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// nativeActions 是 server 注册的全部原生动作（顺序无关）。
+// nativeActions 是 memory 域注册的全部原生动作（顺序无关；按归属拆到两张名片核对）。
 var nativeActions = []string{
 	"context", "work_open", "trigger_complete", "transcript",
 	"store", "history", "conversation_list", "conversation_rename",
@@ -24,27 +25,47 @@ var nativeActions = []string{
 	"call_open", "call_control", "call_status", "resident_list",
 }
 
+// experienceNativeActions 是经验类动作（数据权威在 experience）；其余都在 session。
+var experienceNativeActions = map[string]bool{
+	"note": true, "dig": true, "lineheads": true, "prune": true,
+	"remember": true, "forget": true, "consolidate": true,
+	"publish_session": true, "shared_sessions": true, "shared_forget": true,
+}
+
 func TestMemoryNativeSPv2(t *testing.T) {
 	sc := startStubCenter(t)
-	memURL := startMemory(t, sc.URL(), 12)
+	sessURL, expURL := startSessionStack(t, sc.URL())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, memURL)
+	c, err := spv2.Dial(ctx, sessURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	ce, err := spv2.Dial(ctx, expURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ce.Close()
 
-	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("memory"))
+	sessCard, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("session"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expCard, err := ce.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("experience"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantTools := map[string]bool{"dig": true, "remember": true, "shared_sessions": true}
 	for _, name := range nativeActions {
+		card := sessCard
+		if experienceNativeActions[name] {
+			card = expCard
+		}
 		m, ok := card.Method(name)
 		if !ok {
-			t.Fatalf("SPv2 卡片缺少原生 method %q", name)
+			t.Fatalf("%s 的 SPv2 卡片缺少原生 method %q", card.Name, name)
 		}
 		if m.Tool != wantTools[name] {
 			t.Fatalf("method %s 的 Tool=%v，应与迁移前清单一致（期望 %v）", name, m.Tool, wantTools[name])
@@ -55,11 +76,15 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	}
 
 	callOn := func(work, name string, body any) (spv2.Frame, error) {
-		f, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef("memory"), name, body)
+		to, client := "session", c
+		if experienceNativeActions[name] {
+			to, client = "experience", ce
+		}
+		f, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef(to), name, body)
 		if err != nil {
 			t.Fatalf("%s: 构造 call 失败: %v", name, err)
 		}
-		return c.Call(ctx, f)
+		return client.Call(ctx, f)
 	}
 	call := func(name string, body any) (spv2.Frame, error) {
 		return callOn("w-native", name, body)
@@ -184,7 +209,8 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		t.Fatal("lineheads 在缺少 embedding 服务时应报错")
 	}
 
-	// context：原生入口同步返回组装后的消息与 work/task（不再有 resume 回调）。
+	// context：session 原生入口同步返回基座消息与 work/task（不再有 resume 回调；
+	// 记忆块由调用方拼装，本用例只验基座）。
 	var ctxWork protocol.WorkOpenResult
 	mustOn("w-native-ctx", "work_open", protocol.WorkOpenPayload{
 		Work: "w-native-ctx", ConversationID: "native3", TaskName: "原生上下文", Boss: "stub-boss",
@@ -205,7 +231,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		t.Fatalf("context 回执不符: %+v", got)
 	}
 
-	// 调用账本 / 常驻目录（R-023 P3）：门面转发到 session；先登记一条 work（改经 work_open 网络调用）。
+	// 调用账本 / 常驻目录（R-023 P3）：直连 session；先登记一条 work（经 work_open 网络调用）。
 	var callWork protocol.WorkOpenResult
 	mustOn("w-native-call", "work_open", protocol.WorkOpenPayload{
 		Work: "w-native-call", ConversationID: "native-call", TaskName: "调用账本", Boss: "stub-boss",
