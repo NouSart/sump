@@ -57,7 +57,7 @@ func startStubCenter(t *testing.T) *stubCenter {
 	t.Cleanup(sc.http.Close)
 	sc.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "roster"}},
+		Methods: []spv2.Method{{Name: "list_settings"}, {Name: "roster"}},
 	}
 	return sc
 }
@@ -142,14 +142,9 @@ func startTarget(t *testing.T, sc *stubCenter) *target {
 	tg := &target{calls: map[string]int{}}
 	tg.Service = service.New(service.Config{
 		Name: "worker", Listen: "127.0.0.1:0", Center: sc.URL(), Logger: log.New(testWriter{t}, "", 0),
-		Provides: []protocol.Provide{
-			{Action: "ok", Tool: true, Batchable: true, Input: "{n}", Output: "{n, doubled}"},
-			{Action: "fail", Tool: true, Batchable: true, Input: "{n}", Output: "总是报错"},
-			{Action: "slow", Tool: true, Batchable: true, Input: "{ms}", Output: "睡完返回"},
-			{Action: "plain", Tool: true}, // 没声明 Batchable
-		},
 	})
-	tg.HandleNative(spv2.Method{Name: "ok"}, func(_ context.Context, call *spv2.Call) error {
+	// 动作的可批量标志声明在 method 上（名册以 methods 为准）。
+	tg.HandleNative(spv2.Method{Name: "ok", Tool: true, Batchable: true}, func(_ context.Context, call *spv2.Call) error {
 		var p struct {
 			N int `msgpack:"n"`
 		}
@@ -157,11 +152,11 @@ func startTarget(t *testing.T, sc *stubCenter) *target {
 		tg.bump("ok")
 		return call.Reply(map[string]any{"n": p.N, "doubled": p.N * 2})
 	})
-	tg.HandleNative(spv2.Method{Name: "fail"}, func(_ context.Context, call *spv2.Call) error {
+	tg.HandleNative(spv2.Method{Name: "fail", Tool: true, Batchable: true}, func(_ context.Context, call *spv2.Call) error {
 		tg.bump("fail")
 		return call.ReplyError(spv2.CodeInvalidArgument, "目标说这个不行", false, nil)
 	})
-	tg.HandleNative(spv2.Method{Name: "slow"}, func(ctx context.Context, call *spv2.Call) error {
+	tg.HandleNative(spv2.Method{Name: "slow", Tool: true, Batchable: true}, func(ctx context.Context, call *spv2.Call) error {
 		var p struct {
 			MS int `msgpack:"ms"`
 		}
@@ -174,7 +169,7 @@ func startTarget(t *testing.T, sc *stubCenter) *target {
 		}
 		return call.Reply(map[string]any{"slept": p.MS})
 	})
-	tg.HandleNative(spv2.Method{Name: "plain"}, func(_ context.Context, call *spv2.Call) error {
+	tg.HandleNative(spv2.Method{Name: "plain", Tool: true}, func(_ context.Context, call *spv2.Call) error {
 		return call.Reply(map[string]any{"ok": true})
 	})
 	if err := tg.Start(context.Background()); err != nil {

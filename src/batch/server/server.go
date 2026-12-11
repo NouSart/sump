@@ -125,8 +125,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "批处理：一次声明 N 项工作 + 并发度 + 唤醒时机；受理即回执，跑完推一条汇总",
-		// provides 不手写：由 registerNativeMethods 注册的 method 派生（名册迁移后
-		// method 是唯一声明，见 native.go 的 Input/Output 顶层 description）。
+		// 名片声明不手写：registerNativeMethods 注册的 method 就是名册的声明面
+		//（见 native.go 的 Input/Output 顶层 description）。
 		Logger: logger,
 	})
 	s.declareSettings()

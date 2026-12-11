@@ -231,7 +231,8 @@ func countKeys(items []protocol.BatchItem) int {
 	return n
 }
 
-// resolveTarget 查名册里的目标服务与动作。
+// resolveTarget 查名册里的目标服务与动作：名册条目以 methods 为唯一声明面，
+// 可批量标志从该动作对应的 method 上读。
 //
 // 分两种"不行"：服务根本没注册（BATCH_TARGET_UNKNOWN），还是动作没声明可批量
 // （BATCH_NOT_BATCHABLE）——报错要能让人知道该改哪儿。
@@ -240,9 +241,9 @@ func (s *Server) resolveTarget(service, action string) (found, batchable bool) {
 		if c.Name != service {
 			continue
 		}
-		for _, p := range c.Provides {
-			if p.Action == action {
-				return true, p.Batchable
+		for _, m := range c.Methods {
+			if m.Name == action {
+				return true, m.Batchable
 			}
 		}
 		return true, false

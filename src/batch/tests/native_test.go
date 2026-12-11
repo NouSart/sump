@@ -10,7 +10,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// TestNativeSPV2MethodsRegistered：batch 服务卡必须把 Provides 的五个动作都声明成
+// TestNativeSPV2MethodsRegistered：batch 服务卡必须把五个业务动作都声明成
 // 原生 method（带 input/output schema），而不是让骨架用通用桥接 method 顶替。
 func TestNativeSPV2MethodsRegistered(t *testing.T) {
 	f := startFixture(t, nil)

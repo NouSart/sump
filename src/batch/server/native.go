@@ -1,7 +1,7 @@
 package server
 
 // batch 的原生 SPv2.1 method：名片里的每个动作都注册成一个 method，
-// 名册的 provides 由这些 method 派生（单一声明）。
+// 名册以 methods 为唯一声明面。
 // 业务实现在共享函数（run/status/result/list/control）；
 // 这里只从 Frame 取调用元数据、调用共享函数并回 reply。
 
@@ -19,7 +19,7 @@ func (s *Server) registerNativeMethods() {
 		Description: "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
 		Input: map[string]any{
 			"type": "object",
-			// 迁移前手写 provides 的 Input 散文原样搬进来（名册 provides 由此派生）。
+			// 迁移前声明里的 Input 散文原样搬进来（名册 methods 的 Input 顶层 description）。
 			"description": "{service, action, items:[{input, key?, tag?}], concurrency?, on_error?, timeout_ms?, kind?, wake?}——" +
 				"对目标服务的某个动作批量执行；key 标记关键项，wake.mode=key 时关键项全部结束会提前叫你",
 			"properties": map[string]any{

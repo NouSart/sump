@@ -54,7 +54,7 @@ func TestBatchMethodSchemasMatchPayloads(t *testing.T) {
 				t.Fatalf("%s.output 与实际回执不符: %v", tc.name, err)
 			}
 			if protocol.SchemaDescription(m.Input) == "" || protocol.SchemaDescription(m.Output) == "" {
-				t.Fatalf("%s 的 Input/Output 应保留迁移前 provides 的散文（Schema 顶层 description）: input=%q output=%q",
+				t.Fatalf("%s 的 Input/Output 应保留声明散文（Schema 顶层 description）: input=%q output=%q",
 					tc.name, protocol.SchemaDescription(m.Input), protocol.SchemaDescription(m.Output))
 			}
 		})
