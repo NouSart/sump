@@ -1,9 +1,13 @@
 package server
 
 // 原生 SPv2.1 method。这里只做三件事：
-//   - 声明 method（名字 / Tool / Input / Output JSON Schema，工具标志与 Provides 对齐）；
+//   - 声明 method（名字 / Tool / LongRunning / Batchable / Input / Output JSON Schema）；
 //   - 直接解 call.Frame.Body，调共享实现；
 //   - 用 call.Reply / call.ReplyError 回应。
+//
+// 这张 method 表是**唯一**声明：注册名片的 provides 由骨架按它派生
+// （action = 名字，tool / long_running / batchable = 同名标志，input/output 散文 =
+// Schema 顶层 description）。所以这里没有第二份手写名片可漂移；改动作语义只改这里。
 //
 // 信封里曾经的元信息改从帧头取：from = Frame.From.ID、trace = Frame.Work、
 // boss = Frame.From.ID（SPv2 没有 boss 字段，from 就是结果的归属方）。
@@ -32,27 +36,44 @@ func replyNativeError(call *spv2.Call, err error) error {
 	return call.ReplyError(code, err.Error(), false, nil)
 }
 
-// registerNativeMethods 注册 9 个原生 method。
-// Tool 一律为 false：reasoner 的动作是服务间链路的控制面，Provides 里没有 tool:true，
-// 模型可见的工具来自名册里的其它服务。9 个动作也都不是长耗时受理（没有 Async）。
+// registerNativeMethods 注册 7 个原生 method。
+//
+// 标志一律显式写出来（不靠零值）：它们就是名册 provides 上的 tool / long_running /
+// batchable，读名片的人只该看到一处答案。
+//   - Tool：只有 message 按 spec §7.9 是模型工具；其余是服务间链路的控制面/调试面。
+//   - LongRunning：reasoner 的动作都当场回应（受理即开轮），没有「受理后再补报」的动作；
+//     补报是入站方向的 report_result，不属于本服务的对外承诺。
+//   - Batchable：reasoner 的动作没有一件可以攒批重放（重放一次 message = 重开一轮），
+//     所以也全是 false。
 func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
 		Name:        "echo",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "回显：原样返回收到的输入（测试 / 调试用）",
-		Input:       map[string]any{"type": "object", "description": "任意值，原样返回"},
+		Input: map[string]any{
+			"type":        "object",
+			"description": "任意",
+		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "原样返回（测试用）",
 			"properties": map[string]any{
-				"who":  map[string]any{"type": "string"},
+				"who":  map[string]any{"type": "string", "description": "服务名（恒为 reasoner）"},
 				"echo": map[string]any{"description": "原样返回的输入"},
 			},
 		},
 	}, s.nativeEcho)
 	s.HandleNative(spv2.Method{
 		Name:        "debug_call",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "调试：替调用方向目标服务发起一次跳转（to=self 或服务名）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{to, action, input}",
 			"properties": map[string]any{
 				"to":     map[string]any{"type": "string"},
 				"action": map[string]any{"type": "string"},
@@ -60,13 +81,20 @@ func (s *Server) registerNativeMethods() {
 			},
 			"required": []any{"to", "action"},
 		},
-		Output: map[string]any{"type": "object", "description": "目标服务的响应数据"},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "目标服务的响应数据（调试用）",
+		},
 	}, s.nativeDebugJump)
 	s.HandleNative(spv2.Method{
 		Name:        "think",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "单步推理：一次补全，不带工具、不开任务、不进黑板",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "单步推理 {prompt, system?, model?, max_tokens?}",
 			"properties": map[string]any{
 				"system":     map[string]any{"type": "string"},
 				"prompt":     map[string]any{"type": "string"},
@@ -76,7 +104,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"prompt"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{text}（一次补全：不带工具、不开任务、不进黑板；所有非任务型模型调用的统一出口）",
 			"properties": map[string]any{
 				"text": map[string]any{"type": "string"},
 			},
@@ -85,80 +114,118 @@ func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
 		Name:        "message",
 		Tool:        true,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "统一消息入口（human=authority owner / agent=authority none；agent 只能回复进行中的任务）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "统一消息 {text, sender?, intent?, reply_to?, conversation?}（human=authority owner / agent=authority none）",
 			"properties": map[string]any{
-				"text":         map[string]any{"type": "string"},
-				"sender":       map[string]any{"type": "object"},
+				"text": map[string]any{"type": "string"},
+				"sender": map[string]any{
+					"type":        "object",
+					"description": "这句话是谁说的（入口服务填的接入侧事实；门户不填 = 单用户私聊）",
+					"properties": map[string]any{
+						"channel":    map[string]any{"type": "string", "description": "private / group"},
+						"id":         map[string]any{"type": "string", "description": "发送者 id（入口服务自己的 id，如 QQ 号）"},
+						"name":       map[string]any{"type": "string", "description": "昵称或群名片（取不到就空）"},
+						"group_id":   map[string]any{"type": "string"},
+						"group_name": map[string]any{"type": "string", "description": "群名（取不到就空）"},
+						"group_size": map[string]any{"type": "integer", "description": "扩散面：多少人看得见（0 = 未知）"},
+						"owner":      map[string]any{"type": "boolean", "description": "发送者是不是主人本人"},
+						"mentioned":  map[string]any{"type": "boolean", "description": "有没有点到智能体（私聊恒为真）"},
+					},
+				},
 				"intent":       map[string]any{"type": "string"},
 				"reply_to":     map[string]any{"type": "string"},
-				"conversation": map[string]any{"type": "string"},
+				"conversation": map[string]any{"type": "string", "description": "会话标识；空 = default"},
+				"work":         map[string]any{"type": "string", "description": "A2A 目标 work（agent 发给另一个 work 时用；空 = 当前会话任务）"},
+				"stream":       map[string]any{"type": "boolean", "description": "为真时本轮进展与终态以 stream 帧回到同一条 call"},
+				"images":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "随消息投递的图片 id"},
+				"files":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "随消息投递的文件 id"},
+				"notes":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "入口服务附带的停手/操作附注"},
 			},
 			"required": []any{"text"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "受理回执（最终结果由 deliver 另行送达）",
 			"properties": map[string]any{
-				"status": map[string]any{"type": "string"},
+				"status": map[string]any{"type": "string", "description": "恒为 accepted（未受理一律回错误）"},
+				"queued": map[string]any{"type": "boolean", "description": "A2A 消息已入队时为 true"},
 			},
 		},
 	}, s.nativeMessage)
 	s.HandleNative(spv2.Method{
 		Name:        "report_result",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "补报：异步动作的后续结果，按来源 / trace / item_id 关联",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "补报载荷 {item_id, phase, text?, data?, final?}（异步动作受理之后的进展与终态）",
 			"properties": map[string]any{
-				"item_id": map[string]any{"type": "string"},
-				"phase":   map[string]any{"type": "string"},
+				"item_id": map[string]any{"type": "string", "description": "受理回执里给出的句柄"},
+				"phase":   map[string]any{"type": "string", "description": "进展阶段（服务自定，如 done / failed）"},
 				"text":    map[string]any{"type": "string"},
 				"data":    map[string]any{"description": "服务自定的结构化补充"},
-				"final":   map[string]any{"type": "boolean"},
+				"final":   map[string]any{"type": "boolean", "description": "这是该次受理的最后一条"},
 			},
 			"required": []any{"item_id", "phase"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "回执 {status, delivery}：没对上任何在途受理时 status=ignored",
 			"properties": map[string]any{
 				"status":   map[string]any{"type": "string", "description": "accepted / buffered / ignored / duplicate"},
-				"delivery": map[string]any{"type": "string"},
+				"delivery": map[string]any{"type": "string", "description": "已交付时补报被送去了哪里（如 injected）"},
 			},
 		},
 	}, s.nativeReportResult)
 	s.HandleNative(spv2.Method{
 		Name:        "user_hold",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "用户停手：入口服务把界面上的暂停 / 停止告诉推理侧",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "停手 {conversation_id, hold?, paused_items?, notes?}（入口服务的控制面，不是模型工具）",
 			"properties": map[string]any{
 				"conversation_id": map[string]any{"type": "string"},
 				"hold":            map[string]any{"type": "string", "enum": []any{"none", "secondary", "primary"}},
-				"paused_items":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"notes":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"paused_items":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "被暂停/停止的异步句柄"},
+				"notes":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "随之投递的附注"},
 			},
 			"required": []any{"conversation_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "回执 {status, level}：level 是生效后的停手级别",
 			"properties": map[string]any{
-				"status": map[string]any{"type": "string"},
-				"level":  map[string]any{"type": "string"},
+				"status": map[string]any{"type": "string", "description": "恒为 accepted"},
+				"level":  map[string]any{"type": "string", "description": "none / secondary / primary"},
 			},
 		},
 	}, s.nativeUserHold)
 	s.HandleNative(spv2.Method{
 		Name:        "retry",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
 		Description: "重试：门户对上一轮失败、任务还开着的会话再跑一轮",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{conversation_id}（门户专用：对上一轮失败、任务还开着的会话再跑一轮）",
 			"properties": map[string]any{
 				"conversation_id": map[string]any{"type": "string"},
 			},
 			"required": []any{"conversation_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{retried, conversation_id}",
 			"properties": map[string]any{
 				"retried":         map[string]any{"type": "boolean"},
 				"conversation_id": map[string]any{"type": "string"},

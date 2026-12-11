@@ -137,13 +137,10 @@ func New(cfg Config, logger *log.Logger) *Server {
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		SecretFile:        cfg.SecretFile,
 		Description:       "LLM 单步推理：任务先同步向记忆服务要 context，拿到组装后的上下文才开黑板并调 LLM API",
-		Provides: []protocol.Provide{
-			{Action: "message", Tool: true, Input: "统一消息 {text, sender?, intent?, reply_to?, conversation?}（human=authority owner / agent=authority none）", Output: "受理回执（最终结果由 deliver 另行送达）"},
-			{Action: "think", Input: "单步推理 {prompt, system?, model?, max_tokens?}", Output: "{text}（一次补全：不带工具、不开任务、不进黑板；所有非任务型模型调用的统一出口）"},
-			{Action: "echo", Input: "任意", Output: "原样返回（测试用）"},
-			{Action: "debug_call", Input: "{to, action, input}", Output: "目标服务的响应数据（调试用）"},
-			{Action: "retry", Input: "{conversation_id}（门户专用：对上一轮失败、任务还开着的会话再跑一轮）", Output: "{retried, conversation_id}"},
-		},
+		// 名片（provides）不在这里手写：骨架由已注册的 native method 派生
+		// （protocol.ProvidesFromMethods，见 src/service/spv2_center.go）。
+		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
+		// 都取自 src/reasoner/server/native.go 的 spv2.Method。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定，见 main.go 的 flag）。
@@ -423,13 +420,19 @@ func (s *Server) echo(body []byte) (any, error) {
 	return map[string]any{"who": s.cfg.Name, "echo": v}, nil
 }
 
+// DebugCallPayload 是 debug_call 的载荷：替调用方向目标服务发起一次跳转。
+//
+// 它对外是 method 的 input Schema（native.go 里同一份声明），所以解码结构体必须能被
+// schema 一致性测试直接引用——不要退回匿名结构体。
+type DebugCallPayload struct {
+	To     string             `msgpack:"to"`
+	Action string             `msgpack:"action"`
+	Input  msgpack.RawMessage `msgpack:"input"`
+}
+
 // debugCall 代调用一次目标服务；trace 原样传给目标（原生取 Frame.Work）。
 func (s *Server) debugCall(ctx context.Context, trace string, body []byte) (any, error) {
-	var req struct {
-		To     string             `msgpack:"to"`
-		Action string             `msgpack:"action"`
-		Input  msgpack.RawMessage `msgpack:"input"`
-	}
+	var req DebugCallPayload
 	if err := protocol.DecodeRaw(body, &req); err != nil {
 		return nil, err
 	}

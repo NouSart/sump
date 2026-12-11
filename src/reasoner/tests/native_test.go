@@ -62,7 +62,7 @@ func TestReasonerNativeMethods(t *testing.T) {
 		if len(m.Input) == 0 || len(m.Output) == 0 {
 			t.Fatalf("method %q 缺 Input/Output JSON Schema: %+v", name, m)
 		}
-		// 工具标志与 Provides 对齐：只有 message 按 spec §7.9 是 tool:true，其余都不是。
+		// Tool 标志只有 method 这一处声明（名册 provides 由它派生）：只有 message 按 spec §7.9 是 tool:true，其余都不是。
 		if name == "message" {
 			if !m.Tool {
 				t.Fatal("message 应按 spec §7.9 标记为模型工具")
