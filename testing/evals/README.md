@@ -136,10 +136,10 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
 | **环境偷偷换**（策略/解释器/端口随机器变） | 设置项用 `<服务>.<项>` 显式下发（`runner/applySettings`）；端口进程内去重（`runner/TestFreePortUnique`）；`manifest.json` 记录 commit + 数据集 sha256 + 全部旋钮 + 主机 |
 | **拿旧二进制测新代码** | 二进制按**源码内容指纹**缓存，内容变了必然重编（`runner/TestSourceFingerprintChangesWithCode`） |
 
-## 7. 已知局限（现在是红的，别当成绿的）
+## 7. 已知局限（别把没验证的当绿的）
 
-1. **`nodep` 钉的是「会话服务缺席 = 硬门」，而且这条现在是红的**（2026-12-11 实测）：session 缺席时 reasoner 在 `message` 回执里立刻明确失败（`invalid_argument: session work_open 失败`），但**没有走 `deliver` 通知入口方**；断言要的是后者（`failure_notified: true`）。这记的是 [TODO.md](../../TODO.md) 里
-   「记忆缺席 / 失败：当前是硬门」这条待决，不是评测器的 bug。**不要为了变绿删掉这条断言。**
+1. **`nodep` 钉的是「会话服务缺席 = 硬门」，2026-12-11 起转绿**：session 缺席时 reasoner 在 `message` 回执里立刻明确失败（`invalid_argument: session work_open 失败`），并用 `deliver` 把「本轮推理失败（未能开始）」送到入口方；评测器在入口报错后**不提前收工**，继续在预算内采集入口方收到的告知再跑断言（`runner/TestNodepEntryFailureStillJudged`），入口错误只记成 `entry_error` 证据、不参与判定。断言不变：`delivered:false`（失败告知不算答复）+ `failure_notified:true`。这对应 [TODO.md](../../TODO.md) 里
+   「记忆缺席 / 失败：当前是硬门」这条待决（要不要降级是另一件事）。**不要为了变绿删掉这条断言。**
 2. **没有沙箱**：`shell` 在临时工作目录里跑真命令，破坏性任务（`sandbox: true`）在加载时被**拒绝**，
    而不是偷偷跑在本机。
 3. **只跑单机串行**：并发与跨机（roadmap 里跨机本身还没验证）不在首版范围。
