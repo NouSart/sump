@@ -87,10 +87,17 @@ func qqGroupEvent(groupID, uid int64, text string, mentionSelf bool) map[string]
 // jumpToService 以「测试客户端」身份调一个服务的动作（走真 WS，不绕过协议）。
 func jumpToService(t *testing.T, addr, to, action string, input any) map[string]any {
 	t.Helper()
+	return jumpToServiceAs(t, addr, "e2e", to, action, input)
+}
+
+// jumpToServiceAs 指定 from 身份：session 读接口按会话 entry 归属隔离，
+// 读 qq 的会话要用会话所属入口（qq）的身份。
+func jumpToServiceAs(t *testing.T, addr, from, to, action string, input any) map[string]any {
+	t.Helper()
 	c := dialSPV2(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rp := callJumpFrom(t, c, "e2e", to, action, input, ctx)
+	rp := callJumpFrom(t, c, from, to, action, input, ctx)
 	if !rp.OK {
 		t.Fatalf("%s.%s 失败: %s", to, action, rp.Error)
 	}
@@ -159,7 +166,7 @@ func TestQQGroupE2E(t *testing.T) {
 	}
 
 	// 2) 记忆里存的是同一句话：正文带来源标注（群名 / 人数 / 谁 / 非主人 / 已@我）。
-	hist := jumpToService(t, memURL, "memory", "history", map[string]any{
+	hist := jumpToServiceAs(t, memURL, "qq", "memory", "history", map[string]any{
 		"conversation_id": "qq:group:67890",
 		"all_tasks":       true,
 		"limit":           50,
@@ -207,7 +214,7 @@ func TestQQGroupE2E(t *testing.T) {
 	var name string
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		tasks := jumpToService(t, memURL, "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
+		tasks := jumpToServiceAs(t, memURL, "qq", "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
 		rawTasks, _ := tasks["tasks"].([]any)
 		if len(rawTasks) == 0 {
 			t.Fatal("群会话没有任务")

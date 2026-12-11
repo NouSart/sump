@@ -80,10 +80,10 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		return mustOn("w-native", name, body, dst)
 	}
 
-	// 会话 / 记录
+	// 会话 / 记录。入口归属校验后 entry 取调用方（reasoner）：普通调用方不得替别的入口建会话。
 	var opened conversationResultMiniLocal
-	must("conversation_open", protocol.ConversationOpenPayload{ID: "native1", Title: "原生", Entry: "web"}, &opened)
-	if opened.Conversation.ID != "native1" {
+	must("conversation_open", protocol.ConversationOpenPayload{ID: "native1", Title: "原生", Entry: "reasoner"}, &opened)
+	if opened.Conversation.ID != "native1" || opened.Conversation.Entry != "reasoner" {
 		t.Fatalf("conversation_open = %+v", opened)
 	}
 	var openedWork protocol.WorkOpenResult
@@ -138,13 +138,15 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	if finished.Task == nil || finished.Task.Status != "done" {
 		t.Fatalf("task_finish = %+v", finished)
 	}
+	// native2 不属于 w-native 绑定的会话：开任务 / 恢复走门户 trace（未登记 work），
+	// 按 entry 归属放行；带 w-native 的帧头会被 work 绑定校验拒绝（红队用例钉住）。
 	var openedTask taskResultMini
-	must("task_open", taskOpenPayloadMini{ConversationID: "native2", Name: "恢复我"}, &openedTask)
+	mustOn("w-native-portal", "task_open", taskOpenPayloadMini{ConversationID: "native2", Name: "恢复我"}, &openedTask)
 	if openedTask.Task == nil {
 		t.Fatal("task_open 应返回任务")
 	}
 	var resumed taskResumeResultMini
-	must("task_resume", taskResumePayloadMini{TaskID: openedTask.Task.ID}, &resumed)
+	mustOn("w-native-portal", "task_resume", taskResumePayloadMini{TaskID: openedTask.Task.ID}, &resumed)
 	if resumed.Task.ID != openedTask.Task.ID || len(resumed.Messages) != 0 {
 		t.Fatalf("task_resume = %+v", resumed)
 	}

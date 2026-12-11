@@ -15,9 +15,17 @@ package tests
 //       call_control    → 目标 call 两维不变，且同一 control_id 仍能被本主正常使用；
 //   - 匿名 from.id 为空：帧校验就会拒绝（client 构造器不允许发出），这里用裸 WS 手写帧，
 //     断言拒绝 + 零写入。授权原语层的 permission_denied 由 session/authorize_test.go 钉住。
+//
+// 第二步出口标准第 4 条补充（入口隔离 + 匿名读拒绝）：
+//   - 跨会话读 history 必被拒绝且零副作用（含载荷 task_id 与 work 绑定不匹配）；
+//   - 别的入口（frontend ↔ qq）读写本入口的会话必被拒绝，标题 / 状态 / entry / 任务数原样；
+//   - 匿名调用读 / 管理 / 内部面一律显式拒绝。
+//   零副作用断言直接只读 sqlite 库文件（openLedgerDB），不借任何未鉴权读接口；
+//   有权读取一律用会话所属身份（work 的 agent 或会话 entry 本人）。
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -31,15 +39,17 @@ import (
 )
 
 func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
-	memURL := startRedTeamV2Stack(t)
+	memURL, sessURL, dbPath := startRedTeamV2StackAt(t)
+	db := openLedgerDB(t, dbPath)
 
 	const (
 		alice = "w-red-alice"
 		bob   = "w-red-bob"
 	)
 	// 两条 work：agent 分别是 reasoner-a / reasoner-b；owner 都是部署默认人。
-	seedRedTeamWork(t, memURL, alice, "reasoner-a", "conv-red-alice")
-	seedRedTeamWork(t, memURL, bob, "reasoner-b", "conv-red-bob")
+	// 会话号与 store 的落库会话一致（conv-<work>），work 绑定 / 入口归属都可核对。
+	seedRedTeamWork(t, memURL, alice, "reasoner-a", "conv-"+alice)
+	seedRedTeamWork(t, memURL, bob, "reasoner-b", "conv-"+bob)
 
 	t.Run("跨 work store 拒绝且零写入", func(t *testing.T) {
 		const content = "红队：冒充 bob 写入"
@@ -47,7 +57,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		_, err := redTeamStore(t, memURL, bob, "reasoner-a", content, key)
 		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨 work store")
 
-		if redTeamHistoryContains(t, memURL, "conv-red-bob", content) {
+		if redTeamHistoryContains(t, memURL, bob, "reasoner-b", "conv-"+bob, content) {
 			t.Fatal("越权 store 不应落消息")
 		}
 		// 同一 client_item_id 仍能被本主写入：证明拒绝路径没留下幂等回执占位。
@@ -72,7 +82,7 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 		if !spv2.IsCode(err, spv2.CodeInvalidArgument) && !spv2.IsCode(err, spv2.CodePermissionDenied) {
 			t.Fatalf("匿名 store 的错误码应显式（invalid_argument / permission_denied），实际: %v", err)
 		}
-		if redTeamHistoryContains(t, memURL, "conv-red-bob", content) {
+		if redTeamHistoryContains(t, memURL, bob, "reasoner-b", "conv-"+bob, content) {
 			t.Fatal("匿名 store 不应落消息")
 		}
 		if _, err := redTeamStore(t, memURL, bob, "reasoner-b", content, key); err != nil {
@@ -185,12 +195,199 @@ func TestRedTeamV2CrossWorkAuthorization(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("跨会话读 history 拒绝且零副作用", func(t *testing.T) {
+		beforeMsgs := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`)
+		beforeConvs := redTeamCount(t, db, `SELECT COUNT(*) FROM conversations`)
+		beforeTasks := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks`)
+
+		// alice 的 work 读 bob 的会话：work 绑定不匹配，必须拒绝。
+		_, err := redTeamCall(t, memURL, alice, "reasoner-a", "history", map[string]any{
+			"conversation_id": "conv-" + bob, "all_tasks": true,
+		})
+		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨会话读 history")
+
+		// 载荷 task_id 指向 bob 的任务（会话号仍是 alice 自己的）：同样拒绝。
+		bobTask := redTeamText(t, db, `SELECT id FROM tasks WHERE conversation_id = ? LIMIT 1`, "conv-"+bob)
+		if bobTask == "" {
+			t.Fatal("bob 的任务应已落库（seed 的 work_open 建的）")
+		}
+		_, err = redTeamCall(t, memURL, alice, "reasoner-a", "history", map[string]any{
+			"conversation_id": "conv-" + alice, "task_id": bobTask,
+		})
+		expectRedTeamCode(t, err, spv2.CodePermissionDenied, "载荷 task_id 与 work 绑定不匹配")
+
+		// 零副作用：三张表行数一行不多（读接口被拒不得留下任何行）。
+		if n := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`); n != beforeMsgs {
+			t.Fatalf("越权读不得改 messages 行数: %d → %d", beforeMsgs, n)
+		}
+		if n := redTeamCount(t, db, `SELECT COUNT(*) FROM conversations`); n != beforeConvs {
+			t.Fatalf("越权读不得改 conversations 行数: %d → %d", beforeConvs, n)
+		}
+		if n := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks`); n != beforeTasks {
+			t.Fatalf("越权读不得改 tasks 行数: %d → %d", beforeTasks, n)
+		}
+		// bob 本人仍能读自己的会话（拒绝没有把正常链路一起挡掉）。
+		if _, err := redTeamCall(t, memURL, bob, "reasoner-b", "history", map[string]any{
+			"conversation_id": "conv-" + bob, "all_tasks": true,
+		}); err != nil {
+			t.Fatalf("bob 读自己的 history 应成功: %v", err)
+		}
+	})
+
+	t.Run("别的入口读写本入口会话拒绝且零副作用", func(t *testing.T) {
+		// 两个入口各自建房（未登记 work 的门户 trace；entry 取调用方）。
+		for _, room := range []struct{ work, from, id, title string }{
+			{"w-red-portal-web", "frontend", "frontend:red-room", "frontend 的房间"},
+			{"w-red-portal-qq", "qq", "qq:red-room", "qq 的房间"},
+		} {
+			if _, err := redTeamCall(t, memURL, room.work, room.from, "conversation_open",
+				map[string]any{"id": room.id, "title": room.title}); err != nil {
+				t.Fatalf("%s 建会话应成功: %v", room.from, err)
+			}
+			if entry := redTeamText(t, db, `SELECT entry FROM conversations WHERE id = ?`, room.id); entry != room.from {
+				t.Fatalf("新建会话 entry 应取调用方 %q，实际 %q", room.from, entry)
+			}
+		}
+		beforeMsgs := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`)
+		beforeTasks := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks`)
+
+		for _, atk := range []struct{ work, from, target, title string }{
+			{"w-red-portal-qq", "qq", "frontend:red-room", "frontend 的房间"},
+			{"w-red-portal-web", "frontend", "qq:red-room", "qq 的房间"},
+		} {
+			t.Run(atk.from+" → "+atk.target, func(t *testing.T) {
+				_, err := redTeamCall(t, memURL, atk.work, atk.from, "history", map[string]any{
+					"conversation_id": atk.target, "all_tasks": true,
+				})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口读 history")
+				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_rename",
+					map[string]any{"id": atk.target, "title": "被劫持的名"})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口改名")
+				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_archive",
+					map[string]any{"id": atk.target, "archived": true})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口归档")
+				_, err = redTeamCall(t, memURL, atk.work, atk.from, "task_open",
+					map[string]any{"conversation_id": atk.target, "name": "偷开的任务"})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口开任务")
+				_, err = redTeamCall(t, memURL, atk.work, atk.from, "task_list",
+					map[string]any{"conversation_id": atk.target})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口列任务")
+				_, err = redTeamCall(t, memURL, atk.work, atk.from, "conversation_open",
+					map[string]any{"id": atk.target, "entry": atk.from})
+				expectRedTeamCode(t, err, spv2.CodePermissionDenied, "跨入口改写 entry")
+
+				// 零副作用：标题 / 状态 / entry 原样，无新任务、无新消息。
+				var title, status, entry string
+				if err := db.QueryRow(`SELECT title, status, entry FROM conversations WHERE id = ?`, atk.target).
+					Scan(&title, &status, &entry); err != nil {
+					t.Fatal(err)
+				}
+				if title != atk.title || status != "active" || entry == atk.from {
+					t.Fatalf("越权拒绝后会话行必须原样: title=%q status=%q entry=%q", title, status, entry)
+				}
+				if n := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks WHERE conversation_id = ?`, atk.target); n != 0 {
+					t.Fatalf("越权 task_open 不得落任务，实际 %d 行", n)
+				}
+				if n := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`); n != beforeMsgs {
+					t.Fatalf("越权读写不得改 messages 行数: %d → %d", beforeMsgs, n)
+				}
+				if n := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks`); n != beforeTasks {
+					t.Fatalf("越权读写不得改 tasks 行数: %d → %d", beforeTasks, n)
+				}
+			})
+		}
+
+		// 列表隔离：各入口只见自己的房间。
+		for _, portal := range []struct{ work, from, own, other string }{
+			{"w-red-portal-web", "frontend", "frontend:red-room", "qq:red-room"},
+			{"w-red-portal-qq", "qq", "qq:red-room", "frontend:red-room"},
+		} {
+			body, err := redTeamCall(t, memURL, portal.work, portal.from, "conversation_list",
+				map[string]any{"include_archived": true})
+			if err != nil {
+				t.Fatalf("%s conversation_list 失败: %v", portal.from, err)
+			}
+			var list conversationListResultMini
+			if err := protocol.DecodeRaw(body, &list); err != nil {
+				t.Fatal(err)
+			}
+			var sawOwn, sawOther bool
+			for _, conv := range list.Conversations {
+				if conv.ID == portal.own {
+					sawOwn = true
+				}
+				if conv.ID == portal.other {
+					sawOther = true
+				}
+			}
+			if !sawOwn || sawOther {
+				t.Fatalf("%s 的列表应只见自己的房间: own=%v other=%v（%+v）", portal.from, sawOwn, sawOther, list.Conversations)
+			}
+		}
+	})
+
+	t.Run("匿名调用读与管理接口一律拒绝且零副作用", func(t *testing.T) {
+		beforeMsgs := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`)
+		cases := []struct {
+			url    string
+			to     string
+			method string
+			body   any
+		}{
+			{memURL, "memory", "history", map[string]any{"conversation_id": "conv-" + bob, "all_tasks": true}},
+			{memURL, "memory", "conversation_list", map[string]any{}},
+			{memURL, "memory", "task_list", map[string]any{"conversation_id": "conv-" + bob}},
+			{memURL, "memory", "task_current", map[string]any{"conversation_id": "conv-" + bob}},
+			{memURL, "memory", "conversation_rename", map[string]any{"id": "frontend:red-room", "title": "匿名改的名"}},
+			{memURL, "memory", "conversation_archive", map[string]any{"id": "frontend:red-room", "archived": true}},
+			{memURL, "memory", "task_open", map[string]any{"conversation_id": "frontend:red-room", "name": "匿名任务"}},
+			{sessURL, "session", "staged_pending", map[string]any{"limit": 10}},
+			{sessURL, "session", "settings_schema", map[string]any{}},
+			{sessURL, "session", "message_ack", map[string]any{"id": "ghost-msg"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.method, func(t *testing.T) {
+				err := redTeamAnonymousCall(t, tc.url, tc.to, "w-red-anon", tc.method, tc.body)
+				if err == nil {
+					t.Fatalf("匿名 %s 必须被拒绝", tc.method)
+				}
+				// 匿名帧在帧校验层就被拦（invalid_argument）；若未来帧校验放宽，
+				// 授权层的 permission_denied 同样算显式拒绝。
+				if !spv2.IsCode(err, spv2.CodeInvalidArgument) && !spv2.IsCode(err, spv2.CodePermissionDenied) {
+					t.Fatalf("匿名 %s 的错误码应显式（invalid_argument / permission_denied），实际: %v", tc.method, err)
+				}
+			})
+		}
+		// 零副作用：标题 / 状态原样，消息与任务行数不变。
+		var title, status string
+		if err := db.QueryRow(`SELECT title, status FROM conversations WHERE id = 'frontend:red-room'`).Scan(&title, &status); err != nil {
+			t.Fatal(err)
+		}
+		if title != "frontend 的房间" || status != "active" {
+			t.Fatalf("匿名拒绝后会话行必须原样: title=%q status=%q", title, status)
+		}
+		if n := redTeamCount(t, db, `SELECT COUNT(*) FROM messages`); n != beforeMsgs {
+			t.Fatalf("匿名拒绝不得改 messages 行数: %d → %d", beforeMsgs, n)
+		}
+		if n := redTeamCount(t, db, `SELECT COUNT(*) FROM tasks WHERE conversation_id = 'frontend:red-room'`); n != 0 {
+			t.Fatalf("匿名 task_open 不得落任务，实际 %d 行", n)
+		}
+	})
 }
 
 // ---------- 三进程环境 ----------
 
 // startRedTeamV2Stack 起 设置中心 + memory 三进程（session / experience / facade），返回门面 URL。
 func startRedTeamV2Stack(t *testing.T) string {
+	t.Helper()
+	u, _, _ := startRedTeamV2StackAt(t)
+	return u
+}
+
+// startRedTeamV2StackAt 同 startRedTeamV2Stack，但额外返回 session 直连 URL 与会话库路径
+// （内部面匿名断言直连 session；零副作用断言只读库文件）。
+func startRedTeamV2StackAt(t *testing.T) (facadeURL, sessionURL, dbPath string) {
 	t.Helper()
 	centerBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	centerPort := freePort(t)
@@ -199,9 +396,29 @@ func startRedTeamV2Stack(t *testing.T) string {
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	dir := t.TempDir()
-	memURL, _, _ := startMemoryStackAt(t, centerURL,
-		filepath.Join(dir, "memory.db"), filepath.Join(dir, "experience.db"))
-	return memURL
+	dbPath = filepath.Join(dir, "memory.db")
+	facadeURL, sessionURL, _, _, _ = startMemoryStackProcs(t, centerURL, dbPath, filepath.Join(dir, "experience.db"))
+	return facadeURL, sessionURL, dbPath
+}
+
+// redTeamCount 只读库文件数行（零副作用断言不借任何读接口）。
+func redTeamCount(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("查询 %q: %v", query, err)
+	}
+	return n
+}
+
+// redTeamText 只读库文件取一个文本列。
+func redTeamText(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	var s string
+	if err := db.QueryRow(query, args...).Scan(&s); err != nil {
+		t.Fatalf("查询 %q: %v", query, err)
+	}
+	return s
 }
 
 // seedRedTeamWork 用 work_open（facade → session.work_open）登记一条 work：
@@ -295,9 +512,11 @@ func redTeamResidentCount(t *testing.T, url, work, from string) int {
 	return len(res.Items)
 }
 
-func redTeamHistoryContains(t *testing.T, url, conversation, want string) bool {
+// redTeamHistoryContains 以会话所属身份（work 的 agent）读 history 并找内容。
+// 不再借 alice 的身份跨会话读 bob 的记录——那正是本轮要堵的越权路径。
+func redTeamHistoryContains(t *testing.T, url, work, from, conversation, want string) bool {
 	t.Helper()
-	body, err := redTeamCall(t, url, "w-red-alice", "reasoner-a", "history", map[string]any{
+	body, err := redTeamCall(t, url, work, from, "history", map[string]any{
 		"conversation_id": conversation, "all_tasks": true,
 	})
 	if err != nil {
@@ -315,10 +534,19 @@ func redTeamHistoryContains(t *testing.T, url, conversation, want string) bool {
 	return false
 }
 
-// redTeamAnonymousStore 用裸 WS 手写一个 from.id 为空的 store call：
+// redTeamAnonymousStore 用裸 WS 手写一个 from.id 为空的 store call。
+func redTeamAnonymousStore(t *testing.T, url, work, content, key string) error {
+	t.Helper()
+	return redTeamAnonymousCall(t, url, "memory", work, "store", protocol.StorePayload{
+		ConversationID: "conv-" + work, Work: work, Role: "user",
+		Content: content, ClientItemID: key,
+	})
+}
+
+// redTeamAnonymousCall 用裸 WS 手写一个 from.id 为空的 call（to 指向目标服务本名）：
 // spv2.NewCall / Client.Call 都会在客户端校验 from，测试只能绕过客户端构造器发帧。
 // 返回服务端的错误 reply（帧被拒也是显式失败，不是静默丢弃）。
-func redTeamAnonymousStore(t *testing.T, url, work, content, key string) error {
+func redTeamAnonymousCall(t *testing.T, url, to, work, method string, input any) error {
 	t.Helper()
 	raw, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
@@ -344,17 +572,14 @@ func redTeamAnonymousStore(t *testing.T, url, work, content, key string) error {
 		t.Fatalf("hello 回执读取失败: %v", err)
 	}
 
-	payload, err := spv2.EncodeBody(protocol.StorePayload{
-		ConversationID: "conv-" + work, Work: work, Role: "user",
-		Content: content, ClientItemID: key,
-	})
+	payload, err := spv2.EncodeBody(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	anonymous := spv2.Frame{
 		V: spv2.ProtocolVersion, ID: spv2.NewID(), Type: spv2.TypeCall, Work: work,
-		From: spv2.Ref{Kind: "service"}, To: spv2.ServiceRef("memory"),
-		Method: "store", ContentType: spv2.ContentTypeMsgPack, Body: payload,
+		From: spv2.Ref{Kind: "service"}, To: spv2.ServiceRef(to),
+		Method: method, ContentType: spv2.ContentTypeMsgPack, Body: payload,
 	}
 	encoded, err := spv2.Marshal(anonymous)
 	if err != nil {
@@ -365,14 +590,14 @@ func redTeamAnonymousStore(t *testing.T, url, work, content, key string) error {
 	}
 	_, data, err := raw.ReadMessage()
 	if err != nil {
-		t.Fatalf("匿名 store 应显式回错误 reply（不是静默断开）: %v", err)
+		t.Fatalf("匿名 %s 应显式回错误 reply（不是静默断开）: %v", method, err)
 	}
 	f, err := spv2.Unmarshal(data)
 	if err != nil {
-		t.Fatalf("匿名 store 回执无法解码: %v", err)
+		t.Fatalf("匿名 %s 回执无法解码: %v", method, err)
 	}
 	if f.Status != spv2.StatusError || f.Error == nil {
-		t.Fatalf("匿名 store 应回错误 reply，实际 status=%q error=%+v", f.Status, f.Error)
+		t.Fatalf("匿名 %s 应回错误 reply，实际 status=%q error=%+v", method, f.Status, f.Error)
 	}
 	return &spv2.Error{Code: f.Error.Code, Message: f.Error.Message, Retryable: f.Error.Retryable, Details: f.Error.Details}
 }

@@ -220,12 +220,17 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 
 // conversationEntryEventually 轮询会话清单，直到该会话的入口变成 want。
 // "从哪扇门进来"只有真链路能验：记录是 reasoner 代写的，env.From 永远是 reasoner。
+// 入口隔离后 conversation_list 只列本入口的会话：以入口本人（want）的身份轮询。
 func conversationEntryEventually(t *testing.T, memURL, id, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last []conversationMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memURL, "conversation_list", conversationListPayloadMini{})
+		c := dialSPV2(t, memURL)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rp := callJumpFrom(t, c, want, "memory", "conversation_list", conversationListPayloadMini{}, ctx)
+		cancel()
+		_ = c.Close()
 		if rp.OK {
 			var res conversationListResultMini
 			if err := protocol.DecodeRaw(rp.Data, &res); err != nil {
