@@ -7,8 +7,10 @@
 
 ## 职责
 
-- 把名册 `provides` 里 `tool: true` 的动作映射成 LLM 工具（唯一暴露判据）。本服务的 `provides`
-  由已注册 method 派生（`src/reasoner/server/native.go` 是唯一声明），不手写。
+- 把名册 `methods` 里 `tool: true` 的 method 映射成 LLM 工具（唯一暴露判据）；工具的
+  `Parameters` 就是该 method 声明的 `input` JSON Schema（深拷贝，空 Schema 回退通用对象并计数）。
+  没有 `methods` 的旧对端回退读 `provides`。本服务的提供动作由已注册 method 派生
+  （`src/reasoner/server/native.go` 是唯一声明），不手写。
 - 收尾门禁：交付前必须 `task_status` 判定；还有工具在跑 / 快照过期 → 拒绝收尾。
 - 判定在**收尾那一刻**落库（`done` → `task_finish`，否则 `task_rename`）——提前落库会让下半程的工作
   挂在一个「已完成」的任务里。
