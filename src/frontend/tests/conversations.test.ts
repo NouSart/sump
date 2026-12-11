@@ -96,7 +96,7 @@ test('GET /api/conversations：列出所有入口的会话，别的入口的标�
     assert.equal(method, 'conversation_list');
     return {
       conversations: [
-        { id: 'web:private:owner-abc', title: '门户新会话', entry: 'web', status: 'active', updated_at: '2026-11-01T10:00:00Z' },
+        { id: 'web:private:owner-abc', title: '门户新会话', entry: 'frontend', status: 'active', updated_at: '2026-11-01T10:00:00Z' },
         { id: 'qq:private:42', title: 'QQ 私聊', entry: 'qq', status: 'active', updated_at: '2026-11-01T09:00:00Z' },
       ],
     };
@@ -141,7 +141,8 @@ test('POST /api/conversations：新建会话用门户的 id，标题截到 60 �
   assert.equal(res.status, 200);
   const body = (await res.json()) as { conversation: { id: string; title: string; entry: string } };
   assert.equal(isPortalConversationId(body.conversation.id), true);
-  assert.equal(body.conversation.entry, 'web');
+  // 会话的 entry 是门户注册的服务名（会话读接口按它做入口隔离），不是字体面老名字 'web'。
+  assert.equal(body.conversation.entry, 'frontend');
   assert.equal([...body.conversation.title].length, 60);
 });
 

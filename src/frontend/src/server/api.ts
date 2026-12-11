@@ -572,6 +572,13 @@ export function createRequestHandler(
   // 名字住在会话服务（会话是它的一行），门户只翻译。列表**列所有入口的会话**：
   // 门户 / QQ 私聊 / QQ 群都在这台机器上发生，用户在门户里就该看得见；
   // 但只有门户自己的会话能在这里新建 / 改名 / 归档 / 发消息（见 conversationFrom）。
+  //
+  // 会话的 `entry` 必须是**门户注册到名册的那个服务名**：会话读接口按
+  // 「会话 entry == 调用方帧头 from.id」做入口隔离（见 session/authorize.go），
+  // 写死别的名字就等于替别人的门开会话——门户自己反而读不到。
+  // 名字缺失（手工构造配置）时回落到默认服务名。
+  const portalEntry = cfg.name.trim() === '' ? 'frontend' : cfg.name.trim();
+
   const listConversations = async (res: ServerResponse, includeArchived: boolean): Promise<void> => {
     let data: { conversations?: unknown } | undefined;
     try {
@@ -596,7 +603,7 @@ export function createRequestHandler(
       conversations.push({
         id: DEFAULT_CONVERSATION_ID,
         title: '',
-        entry: 'web',
+        entry: portalEntry,
         status: 'active',
         created_at: '',
         updated_at: '',
@@ -612,13 +619,13 @@ export function createRequestHandler(
     const id = newPortalConversationId();
     let data: { conversation?: unknown } | undefined;
     try {
-      data = (await center.callService(cfg.session, 'conversation_open', { id, title, entry: 'web' })) as {
+      data = (await center.callService(cfg.session, 'conversation_open', { id, title, entry: portalEntry })) as {
         conversation?: unknown;
       };
     } catch (err) {
       throw mapCenterError(err);
     }
-    sendJSON(res, 200, { conversation: data?.conversation ?? { id, title, entry: 'web', status: 'active' } });
+    sendJSON(res, 200, { conversation: data?.conversation ?? { id, title, entry: portalEntry, status: 'active' } });
   };
 
   const renameConversation = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
