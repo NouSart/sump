@@ -488,7 +488,7 @@ body: {
 
 - human：`from.kind=human`、`authority=owner`；reasoner 走人类路径。
 - agent：`from.kind=agent`、`authority=none`；只能发给同 owner 的 work/agent；participant 只能 reply。
-- 没有 `user_message` / `agent_message` 两套。
+- 入口只有一套 `message`，没有 human / agent 两套 method。
 
 ### 7.2 `context`
 
@@ -507,9 +507,9 @@ body: {
 }
 ```
 
-- session 负责 ensure work、查历史、返回会话基座（长期记忆与经验由 reasoner 另向 experience 取）。
+- session 负责查历史、返回会话基座（work 由 `work_open` 先登记；长期记忆与经验由 reasoner 另向 experience 取）。
 - reasoner 拿到结果后才开黑板、调 LLM；session 失败 → 不调 LLM。
-- 没有 `recall` 的 accepted-only，也没有 `resume` 回调。
+- 没有「先受理、再回调」的两步链：`context` 一次同步返回基座。
 - 返回体有上限；超限截断/分页，并在 `warnings` 里说明。
 
 ### 7.3 `deliver`
@@ -829,9 +829,9 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 | `response` | `reply` |
 | `boss` | `work.owner`（session work 表） |
 | `trace` | `work` / `reply_to` |
-| `user_message` | `message`（human） |
-| `agent_message`（未实现） | `message`（agent） |
-| `recall` / `resume` | `context`（同步） |
+| v1 的人类入口 method | `message`（human） |
+| v1 的 agent 入口 method（未实现） | `message`（agent） |
+| v1 的召回 / 续跑两步链 | `context`（同步） |
 | `report_result` | `event` / `reply` |
 | `deliver` | `deliver` |
 | `async:true` | `long_running:true` + `event` |

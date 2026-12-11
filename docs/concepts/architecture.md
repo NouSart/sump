@@ -1,6 +1,6 @@
 # 架构：为什么是「服务的互联网」
 
-> **读者**：想理解这套设计为什么长成这样、而不是一个大单体的人 ｜ **读完能做**：判断一个改动是否在架构方向上、找到该改哪个服务 ｜ **最后校验**：2026-11-01
+> **读者**：想理解这套设计为什么长成这样、而不是一个大单体的人 ｜ **读完能做**：判断一个改动是否在架构方向上、找到该改哪个服务 ｜ **最后校验**：2026-12-11
 
 ## 1. 一句话
 
@@ -54,7 +54,7 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 
 三个 Go **库**（不是服务）：`src/protocol/`（跨服务业务载荷 DTO 与 codec）、`src/service/`（服务骨架：注册 / 心跳 / 名册 / 重连 / 告别 / 设置接收 / 原生 method 注册）、`src/spv2/`（SPv2.1 帧、卡片、校验与 WS client/server 参考实现）。`testing/tests/` 是跨服务真进程端到端，不属于任何服务。
 
-memory 拆分后的现状：`session` 与 `experience` 是各自独立模块与进程、直接向设置中心注册；`memory` 只剩临时门面，**将在清理阶段删除**。拆分目标与边界见 [memory-target.md](memory-target.md)。
+现行记忆域：`session` 与 `experience` 是各自独立模块与进程、直接向设置中心注册；`context` 由 session 提供，reasoner 取会话基座与 experience 注入块后**在本地拼装**（experience 缺席 / 出错 / 超时按软降级跳过）。职责与边界见 [memory-target.md](memory-target.md)。
 
 端口一览见 [../quickstart.md](../quickstart.md)。
 

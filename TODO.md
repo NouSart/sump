@@ -44,8 +44,9 @@
 - [ ] **连接池按地址分键、不按调用方身份分键** — 出站池以目标地址为键，一条连接可被不同 `from` 的帧共用（今天对端不校验 `hello.actor`）；等连接身份认证落地（执行记录里的 WP-4.2）后必须改为按身份分键，否则身份与连接不绑定
 - [ ] **链级失败** — 幂等键机制本身已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控）；但生产 method 尚无声明 `idempotent:true`，链级重试策略与失败上报结果归属方（降级回复）未定
 - [ ] **客户端侧的丢弃留痕** — 服务端四类入站丢弃已计数 + 落日志（`src/spv2/server.go` 的 `countDropped`）；`Client.readLoop` 遇到解不开的帧仍然直接关连接，调用方只拿到 `ErrConnClosed`，看不出"哪一帧被吃了"。补它要先给 Client 加日志落点（API 加法），未做
-- [ ] **memory 域剩余** — 三进程（facade / session / experience）与三包边界已落地，import 规则测试与门面 metrics 聚合已补；剩余：`conversation_get` 补发布标题、`inject.viewer` 读取侧可见性过滤、拆成三个独立 go.mod。方案与实施记录见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md) §13。
-- [ ] **记忆缺席 / 失败** — 入口是硬门但不再静默：session 缺席 / 记账失败 / 取不到上下文基座时，入口立刻向调用方回明确错误，并把原因 deliver 给结果归属方（`src/reasoner/server/infer.go` 三处 + `notifyEntryFailure`），**不做自动重试**；降级（离线记账 / 有界重试 / 冷却）策略仍未定
+- [x] ~~**memory 域剩余**~~ — 已完成（2026-12-11）：memory 门面与 `src/memory` 整模块删除；session / experience 拆成独立 Go 模块与进程（各一条 `go.work` 登记、各自向设置中心注册），`-role` / `-peers` / `Standalone` 等过渡字段删除；`context` 由 session 提供，reasoner 取基座 + experience 注入后本地拼装并软降级。现状见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md)。
+- [ ] **记忆域遗留** — `inject.viewer` 仍是占位（读取侧可见性过滤未做，口径未定）；`consolidate` 不跨域读会话标题，`publish_session` 的标题由 reasoner 带上。不提前声明行为。
+- [ ] **记忆缺席 / 失败** — 入口是硬门但不再静默：session 缺席 / 记账失败 / 取不到上下文基座时，入口立刻向调用方回明确错误，并把原因 deliver 给结果归属方（`src/reasoner/server/infer.go` 三处 + `notifyEntryFailure`），**不做自动重试**；experience 缺席 / 出错 / 超时已按软降级处理（跳过并标注「长期记忆本次不可用」）。session 侧的降级（离线记账 / 有界重试 / 冷却）策略仍未定。
 - [ ] **长期记忆** — 自动提炼与巩固线（sleep）、去重 / 冲突
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
 - [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。
@@ -68,7 +69,7 @@
 
 ## v2 契约层未闭环（#116 移植后）
 
-- [x] ~~**`context` 的 shared 目录未接**~~ — 实际已接：experience 的 inject 第四节 `Others` 由 `otherSessionLines` 读共享会话目录并渲染（`experience/inject.go:59`、`share.go:21-37`），facade 注入 context；原条目陈旧（R-033-D1）。
+- [x] ~~**`context` 的 shared 目录未接**~~ — 实际已接：experience 的 inject 第四节 `Others` 由 `otherSessionLines` 读共享会话目录并渲染（`experience/inject.go:59`、`share.go:21-37`），reasoner 拼装上下文时注入；原条目陈旧（R-033-D1）。
 - [ ] **`work_context_grants` 死表** — 只建表、无读写路径；已决定（R-031-D2=(a)）：等 spawn 同批做——S-001 §4.6 的 `context_grants[]` 是唯一写入口，spawn 未实现前不建死方法。
 - [ ] **周期 call 对账 · 剩余** — 主体已落地（session 每 30s 只读对账：每 owner 100 条、owner 离线指数退避封顶 60s、`recovery_complete=false` 不判 orphaned、`created` 过期转 `unknown` + `reason=dispatch_unconfirmed`；指标 scanned / updated / owner_offline）。剩下：S-001 §3.5 的「优先 `exec=unknown` 与 ACK 丢失」没有排序（当前按 `created_at`）；`calls.remote_item_id` 没有生产回填入口，线上暂时没有可对账的受理句柄（见下条）。
 - [ ] **owner「从未受理 → 安全关闭」· 暂缓（R-033-D3）** — 前置：owner 侧要能区分「从未受理 / 超出保留窗口已忘」（持久受理墓碑或显式 forgotten）；否则要么误关仍在远端跑的调用、要么对账永远收敛不了。现状保守：`recovery_complete=false` 不判 orphaned；完整后缺失只标 `unknown/orphaned`，不写 `cancelled`、不写 `remote_may_continue=false`。

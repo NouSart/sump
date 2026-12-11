@@ -1,6 +1,6 @@
 # 快速开始
 
-> **读者**：想在本机把 SUMP 跑起来的人 ｜ **读完能做**：起全栈、打开门户、跑通测试 ｜ **最后校验**：2026-10-30
+> **读者**：想在本机把 SUMP 跑起来的人 ｜ **读完能做**：起全栈、打开门户、跑通测试 ｜ **最后校验**：2026-12-11
 
 ## 0. 先看要求
 
@@ -23,6 +23,7 @@ cd sump
 - 首次运行会自动装前端依赖、建 Python venv，需要几分钟；之后是秒级
 - 门户：<http://127.0.0.1:9501/>
 - `Ctrl+C` 停止（脚本会清理全部子进程）
+- 整栈 12 个 Go 服务进程（门户与 embedding 另计），启动顺序：settings-center → session / experience / embedding → images / files / qq → approval / batch / shell / timer / mcp → reasoner → frontend
 - 数据落在 `data/`（`memory.db` 会话库 / `experience.db` 共享经验库 / `images.db` / `files.db` / `settings.json` / `images/` / `files/` / `models/`），不入库
 - 首次升级会从旧 `memory.db` 里把长期记忆与经验网搬到 `experience.db`：**先复制一份 `memory.db.bak-<时间>`**，旧表只改名 `legacy_*`、不删字节
 
@@ -39,7 +40,6 @@ $env:DEEPSEEK_API_KEY='sk-...'
 |---|---|---|
 | settings-center | 127.0.0.1:9000 | `-CenterAddr` |
 | reasoner | 127.0.0.1:9101 | `-ReasonerAddr` |
-| memory（临时门面） | 127.0.0.1:9201 | `-MemoryAddr` |
 | session | 127.0.0.1:9311 | 脚本内固定 |
 | experience | 127.0.0.1:9312 | 脚本内固定 |
 | qq | 127.0.0.1:9301 | `-QQAddr` |

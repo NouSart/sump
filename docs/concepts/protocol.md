@@ -1,6 +1,6 @@
 # 协议契约
 
-> **读者**：要改协议、或写一个跨服务参与链的服务的人 ｜ **读完能做**：判断一个改动是否合规、按契约收发帧 ｜ **状态**：有效（SPv2.1，`v: "spv2.1"`）｜ **最后校验**：2026-11-06
+> **读者**：要改协议、或写一个跨服务参与链的服务的人 ｜ **读完能做**：判断一个改动是否合规、按契约收发帧 ｜ **状态**：有效（SPv2.1，`v: "spv2.1"`）｜ **最后校验**：2026-12-11
 
 这份文件只写**不可违反的约定**。线格式的完整定义（字段、校验、错误码、卡片）以 [spv2.md](spv2.md) 为准；本文不复述 spec，只写各服务必须遵守的契约。为什么这样设计见 [architecture.md](architecture.md)；动手写服务见 [../guides/add-a-service.md](../guides/add-a-service.md)。
 
@@ -126,7 +126,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 
 ### 5.4 v2 context 与调用账本（现行）
 
-`context`（拆掉 memory 门面前叫 `context_base`；本次改名把方法还回 §5.1 的保留名）是现行入口（schema `context/2`，S-001 §3.1），四态：pending / assembled / completed / expired。请求只带 `work` + `trigger`；响应含 `messages` / `task` / `work` / `snapshot_id` / `expires_at` / `degraded` / `warnings` / `assembled_at` / `trigger_state` / `completed`。
+`context` 是 session 提供的现行入口（schema `context/2`，S-001 §3.1）；名字在记忆域拆分时从 `context_base` 还回 §5.1 的保留名。四态：pending / assembled / completed / expired。请求只带 `work` + `trigger`；响应含 `messages` / `task` / `work` / `snapshot_id` / `expires_at` / `degraded` / `warnings` / `assembled_at` / `trigger_state` / `completed`。
 
 - **快照只冻结基座**（messages / task / work）；experience 的注入由 reasoner 在 assembled 快照之上**每次现取现拼**（R-026-D1=(a)）。`completed` 只补 ACK：不读快照、不注入 experience（R-026-D2）。
 - `work_open` 在建链前登记 work 与它所属的任务（幂等；`works.task` 的唯一写入口）；`trigger_complete` 在模型输出与后续动作安全落库后收口本轮；`transcript` 只读地按 `snapshot_id` 重放文本（S-001 §3.2）；`call_open` / `call_control` / `call_status` / `resident_list` 是调用账本与常驻目录。
