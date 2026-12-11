@@ -256,7 +256,7 @@ describe('App', () => {
     const { calls, setRoster } = await boot();
     await screen.findByRole('heading', { name: 'images' });
 
-    const r2 = rosterOf(['images', 'qq', 'memory'], 2);
+    const r2 = rosterOf(['images', 'qq', 'session'], 2);
     setRoster(r2); // 服务端侧名册已推进（重拉 overview 应见到新名册）
     await emitSSE('roster', r2);
     await screen.findByText('服务 · 4');
@@ -282,7 +282,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置' })); // 服务计数在设置页（门户视图没有它）
 
     // SSE 先到：rev 2，三个服务（此时 overview 还没回来，门户自身还没补进列表）。
-    await emitSSE('roster', rosterOf(['images', 'qq', 'memory'], 2));
+    await emitSSE('roster', rosterOf(['images', 'qq', 'session'], 2));
     await screen.findByText('服务 · 3');
 
     // 旧响应此时才回来（rev 1，两个服务）——必须被丢弃；门户自身补进列表后变为 4。
@@ -293,7 +293,7 @@ describe('App', () => {
     assert.ok(await screen.findByText('服务 · 4'), '更旧 revision 的名册不得覆盖新名册');
 
     // 守卫水位未倒退：再次收到 rev 2（与当前相同）→ 不触发多余重拉。
-    await emitSSE('roster', rosterOf(['images', 'qq', 'memory'], 2));
+    await emitSSE('roster', rosterOf(['images', 'qq', 'session'], 2));
     assert.equal(countCalls(calls, '/api/overview'), 2, '相同 revision 不应触发重拉');
   });
 

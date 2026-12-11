@@ -13,11 +13,11 @@
 
 它做五件事：
 
-1. 用 `go build -trimpath` 编 11 个服务到 `bin\`（二进制名沿用 `run-local.ps1` 的约定）
+1. 用 `go build -trimpath` 编 12 个服务到 `bin\`（二进制名沿用 `run-local.ps1` 的约定）
 2. `npm run build` 构建门户，收集 `dist\` 与两个 `package.json`
 3. 收集 embedding 源码（**不含** `.venv`、`.pytest_cache` 与模型文件）
 4. 写 `VERSION`、`MANIFEST.txt`、`SHA256SUMS.txt`
-5. 核对产物：11 个可执行文件都在且体积正常、前端两个入口存在、`pyproject.toml` 存在——少一个就抛错退出
+5. 核对产物：12 个可执行文件都在且体积正常、前端两个入口存在、`pyproject.toml` 存在——少一个就抛错退出
 
 产物落在 `dist\`（已 gitignore）。版本号默认从 `README.md` 的 `**vX.Y.Z**` 行取，可用 `-Version` 覆盖。
 

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  打包 SUMP：编译 10 个服务，收集前端构建产物与 embedding 源码，产出可传输的 zip。
+  打包 SUMP：编译 12 个服务，收集前端构建产物与 embedding 源码，产出可传输的 zip。
 
 .DESCRIPTION
   只做「构建与收集」，不改变运行前提：目标机仍需要 Node / Python（见 automation/README.md）。
@@ -38,6 +38,8 @@ $binDir = Join-Path $stage 'bin'
 # 二进制名不能改：images / files / mcp / approval 用 sump- 前缀，是为躲杀软对通用名的误报。
 $services = [ordered]@{
     'settings-center' = 'settings-center.exe'
+    'session'         = 'session.exe'
+    'experience'      = 'experience.exe'
     'images'          = 'sump-images.exe'
     'files'           = 'sump-files.exe'
     'qq'              = 'qq.exe'

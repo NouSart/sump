@@ -48,7 +48,7 @@ function renderPanel(over: Partial<ComponentProps<typeof SettingsPanel>> = {}) {
     <SettingsPanel
       service={svc}
       settings={[defaultRow, overriddenRow]}
-      peers={['images', 'memory', 'reasoner']}
+      peers={['images', 'session', 'reasoner']}
       connected={true}
       statusOf={() => undefined}
       onSave={async () => {}}
@@ -217,10 +217,10 @@ describe('SettingsPanel', () => {
     const select = screen.getByLabelText('reasoner') as HTMLSelectElement;
     assert.deepEqual(
       [...select.options].map((o) => o.value),
-      ['memory', 'reasoner'],
+      ['session', 'reasoner'],
     );
-    fireEvent.change(select, { target: { value: 'memory' } });
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith('images', 'reasoner', 'memory'));
+    fireEvent.change(select, { target: { value: 'session' } });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('images', 'reasoner', 'session'));
   });
 
   it('可空服务项：一个开关 + 选择；关掉提交空串，打开回落默认值', async () => {
@@ -242,7 +242,7 @@ describe('SettingsPanel', () => {
       <SettingsPanel
         service={svc}
         settings={[{ ...optRow, value: '' }]}
-        peers={['images', 'memory', 'reasoner']}
+        peers={['images', 'session', 'reasoner']}
         connected={true}
         statusOf={() => undefined}
         onSave={onSave}
