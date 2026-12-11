@@ -33,3 +33,20 @@ type RetryResult struct {
 	Retried        bool   `msgpack:"retried"`
 	ConversationID string `msgpack:"conversation_id"`
 }
+
+// InjectPayload 是 reasoner → experience 的内部请求：只带查询与来源，不带会话原文。
+// 字段与 experience/payloads 的同名结构一致（不 import 别的服务的包，只经 SPv2 通信）；
+// viewer 是结果归属方，origin 是会话号，query 是基座里最后一条 user 消息。
+type InjectPayload struct {
+	Viewer string `msgpack:"viewer,omitempty" json:"viewer,omitempty"`
+	Origin string `msgpack:"origin,omitempty" json:"origin,omitempty"`
+	Query  string `msgpack:"query,omitempty" json:"query,omitempty"`
+}
+
+// InjectResult 是 experience 负责的四节记忆（不含最近对话）。
+type InjectResult struct {
+	Core       []string `msgpack:"core,omitempty" json:"core,omitempty"`
+	Relevant   []string `msgpack:"relevant,omitempty" json:"relevant,omitempty"`
+	Experience []string `msgpack:"experience,omitempty" json:"experience,omitempty"`
+	Others     []string `msgpack:"others,omitempty" json:"others,omitempty"`
+}

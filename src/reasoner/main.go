@@ -27,6 +27,7 @@ func main() {
 	secretFile := flag.String("secret-file", "", "秘密文件路径（空 = data/<服务名>-secret.json；\"-\" = 不落盘）")
 	toolConc := flag.Int("tool-concurrency", 10, "单会话工具并发上限（-1 = 不限制）")
 	toolTimeout := flag.Duration("tool-timeout", 60*time.Second, "单个工具调用的执行超时")
+	expTimeout := flag.Duration("experience-timeout", 2*time.Second, "取长期记忆（experience.inject）的超时：到点只跳过这次记忆，本轮照常推理（设置中心 experience.timeout_ms 可热改）")
 	toolNotify := flag.String("tool-notify", "each", "工具结果通知模式：each=逐条唤醒 / batch=攒批唤醒（设置中心 tool.notify_mode 覆盖此项）")
 	share := flag.Bool("share", true, "把任务摘要发布到共享经验库（share.on）")
 	reflect := flag.Bool("reflect", true, "交付后复盘写经验（设置中心 reflect.on 可热改）")
@@ -38,7 +39,7 @@ func main() {
 	}
 
 	// LLM 客户端由 server.New 按启动值构建（Key 非空才建，空 = nil 轮次停住）；llm.* 可在设置中心热改。
-	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Session: *sessionSvc, Experience: *expSvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile}, logger)
+	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Session: *sessionSvc, Experience: *expSvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, ExperienceTimeout: *expTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)
 	}

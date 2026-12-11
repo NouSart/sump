@@ -38,6 +38,7 @@ type Config struct {
 	LLMKey            string        // LLM API Key 的启动值（-llm-key / 环境变量；空 = 未配置）
 	ToolConcurrency   int           // 单会话工具并发上限（默认 10；负值 = 不限制；同一服务可并发重复）
 	ToolTimeout       time.Duration // 单个工具调用的执行超时（默认 60s）
+	ExperienceTimeout time.Duration // 单次 experience 注入的超时（默认 2s；长期记忆是软依赖，超时只降级）
 	NotifyMode        string        // 工具结果通知模式："each"（逐条唤醒，默认）/ "batch"（攒批唤醒）；设置中心 tool.notify_mode 覆盖此项
 	Reflect           bool          // 交付后是否复盘写经验（零值关闭；main.go 打开。测试默认不打开：复盘会多花一次模型调用）
 	Share             bool          // 复盘时是否把任务摘要发布到共享经验库（零值关闭；main.go 默认打开）
@@ -80,6 +81,7 @@ type Server struct {
 	notify  string        // 工具结果通知模式（each / batch）
 	conc    int           // 单会话工具并发上限（-1 = 不限制）
 	timeout time.Duration // 单个工具调用的执行超时
+	expTime time.Duration // 单次 experience 注入的超时（长期记忆是软依赖）
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
 	share   bool          // 复盘摘要是否进共享经验库（share.on）
 
@@ -110,6 +112,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = 60 * time.Second
 	}
+	if cfg.ExperienceTimeout <= 0 {
+		cfg.ExperienceTimeout = 2 * time.Second
+	}
 	if cfg.NotifyMode == "" {
 		cfg.NotifyMode = "each"
 	}
@@ -125,6 +130,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		notify:       cfg.NotifyMode,
 		conc:         cfg.ToolConcurrency,
 		timeout:      cfg.ToolTimeout,
+		expTime:      cfg.ExperienceTimeout,
 		reflect:      cfg.Reflect,
 		share:        cfg.Share,
 
@@ -178,6 +184,18 @@ func New(cfg Config, logger *log.Logger) *Server {
 		return nil
 	}, service.Label("单次工具调用超时"),
 		service.Hint("到点还没回来就算这次失败"),
+		service.As("number"),
+		service.Unit("ms"))
+	// experience.timeout_ms：长期记忆是软依赖，超时就跳过这次的记忆（本轮照常推理）。
+	s.HandleSetting("experience.timeout_ms", strconv.FormatInt(cfg.ExperienceTimeout.Milliseconds(), 10), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return fmt.Errorf("需要 ≥1 的整数（毫秒），收到 %q", v)
+		}
+		s.setExperienceTimeout(time.Duration(n) * time.Millisecond)
+		return nil
+	}, service.Label("取长期记忆的超时"),
+		service.Hint("到点还没回来就跳过这次的记忆，本轮照常推理"),
 		service.As("number"),
 		service.Unit("ms"))
 	s.HandleSetting("reflect.on", strconv.FormatBool(cfg.Reflect), func(v string) error {
@@ -283,6 +301,23 @@ func (s *Server) toolTimeout() time.Duration {
 func (s *Server) setToolTimeout(d time.Duration) {
 	s.setMu.Lock()
 	s.timeout = d
+	s.setMu.Unlock()
+}
+
+// experienceTimeout 返回单次 experience 注入的超时（当前生效值）。
+func (s *Server) experienceTimeout() time.Duration {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.expTime <= 0 {
+		return 2 * time.Second
+	}
+	return s.expTime
+}
+
+// setExperienceTimeout 更新单次 experience 注入的超时（设置下发 / 拉取调用）。
+func (s *Server) setExperienceTimeout(d time.Duration) {
+	s.setMu.Lock()
+	s.expTime = d
 	s.setMu.Unlock()
 }
 

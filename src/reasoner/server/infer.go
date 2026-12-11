@@ -462,7 +462,9 @@ type fetchedContext struct {
 
 // fetchContext 同步向 session 要上下文基座（context_base，R-026 P2c）：请求只带 work + trigger；
 // 调用方 systemPrompt 不再随请求传，拿到基座后在这里 prepend。
-// 拿不到就失败，绝不在没有记忆的状态下继续调 LLM。work / task 已由 work_open 登记。
+// 拿不到基座就失败，绝不在没有上下文的状态下继续调 LLM。work / task 已由 work_open 登记。
+// 基座之上由本服务自己拼 experience 四节记忆（见 context_assemble.go）：experience 是软依赖，
+// 缺席 / 出错 / 超时都只降级；completed 的基座只补 ACK，不再取记忆。
 func (s *Server) fetchContext(ctx context.Context, boss, trace, conversationID string, trigger protocol.Trigger) (fetchedContext, error) {
 	data, err := s.Call(ctx, s.sessionName(), "context_base", protocol.ContextRequest{
 		Work:    trace,
@@ -478,6 +480,15 @@ func (s *Server) fetchContext(ctx context.Context, boss, trace, conversationID s
 	}
 	if len(res.Messages) == 0 {
 		return fetchedContext{}, errors.New("context 回执为空（session 必须返回组装后的 messages）")
+	}
+	// completed：本轮已经收口（基座只补 ACK）——记忆不再取，experience 不参与这一轮。
+	if !res.Completed {
+		origin := strings.TrimSpace(res.Task.ConversationID)
+		if origin == "" {
+			origin = "default"
+		}
+		// viewer = 结果归属方（帧头 from）；origin = 会话；query = 基座最后一条 user 消息。
+		res.Messages = s.assembleMemory(ctx, res.Messages, boss, origin, trace)
 	}
 	msgs := make([]llm.Message, 0, len(res.Messages)+1)
 	msgs = append(msgs, llm.Message{Role: "system", Content: systemPrompt})

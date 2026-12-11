@@ -2,7 +2,8 @@ package tests
 
 // stubMemory 是记忆侧替身（完全启动链）：同一份状态按两个服务名注册——
 // session（账本：work_open / context_base / store / lease / A2A…）与
-// experience（note / publish_session）。context_base → 注入固定记忆块；
+// experience（inject / note / publish_session）。context_base → 只回基座（不拼记忆块）；
+// experience.inject → 回四节固定记忆，记忆块由 reasoner 自己拼进基座；
 // store → 记录（供断言）。全部走原生 /spv2。
 
 import (
@@ -10,8 +11,10 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -51,6 +54,10 @@ type stubMemory struct {
 	// R-030 调用账本：call_open 收到的载荷与 call_open 失败注入。
 	callOpens   []protocol.CallOpenPayload
 	callOpenErr string
+	// experience.inject 替身：收到的请求、故意拖长的时延（测超时降级）、失败注入。
+	injects     []payloads.InjectPayload
+	injectDelay time.Duration
+	injectErr   string
 }
 
 // CallOpens 返回收到的 call_open 请求快照（按到达顺序）。
@@ -65,6 +72,27 @@ func (m *stubMemory) setCallOpenError(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.callOpenErr = msg
+}
+
+// Injects 返回收到的 experience.inject 请求快照（按到达顺序）。
+func (m *stubMemory) Injects() []payloads.InjectPayload {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]payloads.InjectPayload(nil), m.injects...)
+}
+
+// setInjectDelay 让 experience.inject 的回执拖后（测 reasoner 的 experience 超时降级）。
+func (m *stubMemory) setInjectDelay(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.injectDelay = d
+}
+
+// setInjectError 让 experience.inject 一律失败（空串 = 恢复正常）。
+func (m *stubMemory) setInjectError(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.injectErr = msg
 }
 
 // LeaseCharges 返回按到达顺序的租约扣减快照。
@@ -127,6 +155,7 @@ func stubSessionMethods() []spv2.Method {
 // stubExperienceMethods 是 experience 替身暴露的经验类 method。
 func stubExperienceMethods() []spv2.Method {
 	return []spv2.Method{
+		{Name: "inject", Shape: spv2.ShapeCall},
 		{Name: "note", Shape: spv2.ShapeCall},
 		{Name: "publish_session", Shape: spv2.ShapeCall},
 	}
@@ -169,6 +198,21 @@ func startStubMemoryNamed(t *testing.T, center *stubCenter, name string) *stubMe
 		Methods: e.srv.Card().Methods,
 	})
 	m.srv, m.url, m.name = e.srv, e.URL(), name
+	return m
+}
+
+// startStubMemorySessionOnly 只注册 session（不注册 experience）：体验「名册里没有经验服务」
+// 时 reasoner 的软降级（跳过记忆、本轮照常推理）。
+func startStubMemorySessionOnly(t *testing.T, center *stubCenter) *stubMemory {
+	t.Helper()
+	m := newStubMemoryState()
+	es := newStubEndpoint(t, "session", stubSessionMethods()...)
+	wireStubMemory(es, m)
+	registerStub(t, center, protocol.RegisterPayload{
+		Name: "session", Addr: es.URL(), Description: "session 测试替身",
+		Methods: es.srv.Card().Methods,
+	})
+	m.srv, m.url, m.name = es.srv, es.URL(), "session"
 	return m
 }
 
@@ -259,7 +303,8 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if task != nil && task.ID != "" {
 			resp.Task = *task
 		}
-		// 与真实 session 一样：任务提示 system + 历史；测试替身只还原最近一条 user 与记忆块。
+		// 与真实 session 一样：只回基座（任务提示 system + 历史），不拼记忆块——
+		// 记忆块由 reasoner 本地拼装（它随后调 experience.inject 拿四节）。
 		if len(override) > 0 {
 			resp.Messages = override
 			return call.Reply(resp)
@@ -274,13 +319,32 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if user != nil {
 			resp.Messages = append(resp.Messages, protocol.LLMMessage{Role: "user", Content: user.Content})
 		}
-		memory := protocol.LLMMessage{Role: "system", Content: "【记忆】\n测试记忆块"}
-		if len(resp.Messages) > 0 && resp.Messages[0].Role == "system" {
-			resp.Messages = append(resp.Messages[:1], append([]protocol.LLMMessage{memory}, resp.Messages[1:]...)...)
-		} else {
-			resp.Messages = append([]protocol.LLMMessage{memory}, resp.Messages...)
-		}
 		return call.Reply(resp)
+	})
+	// inject：experience 负责的四节记忆（固定内容，位置由 reasoner 决定）。
+	// injectDelay / injectErr 用于「超时 / 出错只降级」的行为测试。
+	e.handle("inject", func(_ context.Context, call *spv2.Call) error {
+		var p payloads.InjectPayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.noteWork("inject", call.Frame.Work)
+		m.mu.Lock()
+		m.injects = append(m.injects, p)
+		delay, errMsg := m.injectDelay, m.injectErr
+		m.mu.Unlock()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if errMsg != "" {
+			return call.ReplyError(spv2.CodeInternal, errMsg, true, nil)
+		}
+		return call.Reply(payloads.InjectResult{
+			Core:       []string{"固定核心记忆"},
+			Relevant:   []string{"固定相关记忆"},
+			Experience: []string{"exp-1 固定经验线头"},
+			Others:     []string{"别的会话在拼上下文"},
+		})
 	})
 	e.handle("message_post", func(_ context.Context, call *spv2.Call) error {
 		var req struct {
