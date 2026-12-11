@@ -4,7 +4,7 @@ package session
 // resident_list 都是「先授权再读写」，且拒绝路径零写入。
 //
 // 这里不启动 WS：handler 只把 *spv2.Call 的帧头收成 caller 后转给共享实现，
-// 真正的线上收发由 src/memory/tests 与 testing/tests 的三进程用例覆盖。
+// 真正的线上收发由 testing/tests 的两个真进程用例覆盖。
 
 import (
 	"context"

@@ -1,7 +1,7 @@
 package tests
 
 // 经验服务的集成测试助手：真 WS + 真 SQLite + 设置中心替身。
-// 不 import session / facade / memory，只依赖 experience 及其子包。
+// 不 import session，只依赖 experience 及其子包。
 
 import (
 	"context"

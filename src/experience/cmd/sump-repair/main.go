@@ -17,9 +17,9 @@
 // 注意：-audit 目前要求库里有 scope 的全部表，缺表时 Scan 当场报错（exit 1），
 // 到不了闸门——换一个没有这些表的库不是"跳过"，是失败。
 //
-// 用法（先停掉 memory 服务，避免两个写者抢同一张表；-audit 是只读的，可以不停）：
+// 用法（先停掉 experience 服务，避免两个写者抢同一张表；-audit 是只读的，可以不停）：
 //
-//	cd src/memory
+//	cd src/experience
 //	go run ./cmd/sump-repair -db ../../data/experience.db                     # 预演
 //	go run ./cmd/sump-repair -db ../../data/experience.db -audit -known ../../data/qq-secret.json
 //	                                                                           # 独立复检（带白名单对账）

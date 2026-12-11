@@ -193,12 +193,12 @@ func testRedTeamSingleton(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%q 出现 %d 次（只允许 memory 域一处）: %v", needle, n, paths[needle])
 		}
-		// 红线是"生产服务里只有一处"。三进程分裂后 works / work_messages 的数据归属
-		// 从门面 memory 移到了 session（store 在 src/session/store），所以判定范围从
-		// src/memory 扩到 memory 域（memory / session / experience）；"只有一处"不变。
-		if p := filepath.ToSlash(paths[needle][0]); !strings.Contains(p, "/src/memory/") &&
-			!strings.Contains(p, "/src/session/") && !strings.Contains(p, "/src/experience/") {
-			t.Fatalf("%q 不在 memory 域（src/memory|src/session|src/experience）: %v", needle, paths[needle][0])
+		// 红线是"生产服务里只有一处"。门面 memory 已整模块删除，works / work_messages 的
+		// 数据归属留在 session（store 在 src/session/store），经验类表在 experience；
+		// 因此判定范围是记忆域现存的两个模块；"只有一处"不变。
+		if p := filepath.ToSlash(paths[needle][0]); !strings.Contains(p, "/src/session/") &&
+			!strings.Contains(p, "/src/experience/") {
+			t.Fatalf("%q 不在记忆域（src/session|src/experience）: %v", needle, paths[needle][0])
 		}
 	}
 }
