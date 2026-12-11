@@ -2,7 +2,7 @@ package server
 
 // timer 服务的核心：受理「N 毫秒后唤醒我」，到点把一条补报跳回调用方。
 //
-// 边界（与 shell 同一套「受理即回执」协议，见 protocol.Provide.LongRunning）：
+// 边界（与 shell 同一套「受理即回执」协议，见 method 的 long_running 标志）：
 //   - 受理回执立即返回（带 item 句柄），到点前**不占调用方的任何等待位**：调用方的收尾
 //     不被一条计时扣住，期内的其它工具照常派发、照常回来（这就是「不阻塞」的落点）；
 //   - 到点由本服务发 report_result 补报回调用方：调用方任务还在跑就注入并唤醒，已收尾
@@ -117,9 +117,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if s.maxDuration > maxCeiling {
 		s.maxDuration = maxCeiling
 	}
-	// provides 不在这里手写：骨架按已注册 method 派生（Action = method 名；Tool/LongRunning/
-	// Batchable 取 method 标志；Input/Output 取 Schema 顶层 description）。迁移前的散文已搬进
-	// 对应 Schema，见 tests/derived_provides_test.go 的迁移前清单。
+	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
+	// 对应 Schema，见 tests/methods_contract_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
 		Title:             "定时",
@@ -155,8 +155,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("最多同时有多少个等唤醒的定时，满了新请求会被拒绝"),
 		service.As("number"),
 		service.Unit("count"))
-	// 三条 method 是唯一声明：名册的 provides 由骨架从这里派生（Tool/LongRunning/Batchable
-	// 取标志，Input/Output 取 Schema 顶层 description）。sleep 是「受理即回执」的长任务；
+	// 三条 method 是唯一声明：名册条目的 methods 就取这里（Tool/LongRunning/Batchable
+	// 取标志，Input/Output 就是方法自己的 Schema）。sleep 是「受理即回执」的长任务；
 	// cancel 是同步回执；list 只给门户，不作为 LLM 工具暴露。
 	s.HandleNative(spv2.Method{
 		Name: "sleep", Tool: true, LongRunning: true,
