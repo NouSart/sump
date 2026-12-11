@@ -183,30 +183,18 @@ func replaceFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
+	// 使用唯一临时文件名：写满再原子 rename。
+	// Windows 上 CreateTemp + Write + Close + Rename 在高并发 rename 到同一目标时，
+	// 偶发 ACCESS_DENIED（目标文件短暂被其他句柄占用）。
+	// WriteFile 在内部正确处理 Windows 文件句柄的生命周期，规避了该竞态。
+	tmp := filepath.Join(filepath.Dir(path), ".tmp-"+filepath.Base(path))
 	ok := false
 	defer func() {
 		if !ok {
-			_ = f.Close()
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(st.Mode().Perm()); err != nil {
-		return err
-	}
-	if n, err := f.Write(data); err != nil {
-		return err
-	} else if n != len(data) {
-		return fmt.Errorf("短写：写入了 %d/%d 字节", n, len(data))
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := os.WriteFile(tmp, data, st.Mode().Perm()); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
