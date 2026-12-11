@@ -1,5 +1,5 @@
 // experience 服务独立进程入口。
-// 向设置中心注册，同伴地址一律取自名册；不再使用 Standalone 模式。
+// 向设置中心注册，同伴地址一律取自名册。
 package main
 
 import (

@@ -21,17 +21,15 @@ import (
 
 // Config 是 experience 服务的启动配置。
 type Config struct {
-	Name              string            // 服务名（默认 experience）
-	Listen            string            // 监听地址 host:port
-	Center            string            // 设置中心 WS 地址（Standalone=false 时生效）
-	Standalone        bool              // 独立模式：只启动 /spv2，不连设置中心、不注册名册
-	Peers             map[string]string // 静态内部对端（服务名 → ws://.../spv2）
-	Shared            *shared.Store     // 共享经验库（长期记忆 / 经验网 / 会话目录）
-	Embedding         string            // embedding 服务名（默认 embedding；不可用时静默回落 bigram）
-	Reasoner          string            // reasoner 服务名（默认 reasoner；记忆整理调用 think）
-	SharedPath        string            // 共享库路径（只读项展示用）
-	HeartbeatInterval time.Duration     // 心跳间隔（默认 15s）
-	Logger            *log.Logger       // 日志（New 的 logger 为空时用它；再空则 log.Default）
+	Name              string        // 服务名（默认 experience）
+	Listen            string        // 监听地址 host:port
+	Center            string        // 设置中心 WS 地址（同伴一律取自名册）
+	Shared            *shared.Store // 共享经验库（长期记忆 / 经验网 / 会话目录）
+	Embedding         string        // embedding 服务名（默认 embedding；不可用时静默回落 bigram）
+	Reasoner          string        // reasoner 服务名（默认 reasoner；记忆整理调用 think）
+	SharedPath        string        // 共享库路径（只读项展示用）
+	HeartbeatInterval time.Duration // 心跳间隔（默认 15s）
+	Logger            *log.Logger   // 日志（New 的 logger 为空时用它；再空则 log.Default）
 }
 
 // 本域默认值。
@@ -87,7 +85,7 @@ type Server struct {
 }
 
 // New 创建实例并注册动作（对外 / 内部 method 都进名片，只有对外 method 可能作为模型工具）。
-// 本服务不启动 session 的 work sweep；Standalone=true 时骨架只启动 /spv2。
+// 本服务不启动 session 的 work sweep。
 func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.Name == "" {
 		cfg.Name = defaultName
@@ -120,9 +118,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Title:             "经验",
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
-		Standalone:        cfg.Standalone,
-		Peers:             cfg.Peers,
-		SettingFilter:     experienceSetting,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		Description:       "共享经验服务：长期记忆（remember/forget；语义召回 + bigram 兜底）与经验网（note/dig/lineheads/prune）、会话目录（publish_session/shared_sessions）；不持有会话库",
 		Logger:            logger,
@@ -221,18 +216,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
 	return s
-}
-
-// experienceSetting 是本域负责的设置键：注入预算、语义召回、共享目录与共享库路径。
-func experienceSetting(key string) bool {
-	switch key {
-	case "context.core_limit", "context.core_max_chars",
-		"context.rel_limit", "context.rel_max_chars", "context.embedding",
-		"share.sessions_limit", "share.digest_chars", "shared_db":
-		return true
-	default:
-		return false
-	}
 }
 
 // parseNonNeg 解析非负整数（设置项校验）。

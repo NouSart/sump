@@ -45,7 +45,7 @@ type stagingCounts struct {
 	Failed  int
 }
 
-func startFakeSessionPeer(t *testing.T) *fakeSessionPeer {
+func startFakeSessionPeer(t *testing.T, centerURL string) *fakeSessionPeer {
 	t.Helper()
 	f := &fakeSessionPeer{}
 	srv, err := spv2.NewServer(spv2.Card{
@@ -68,6 +68,7 @@ func startFakeSessionPeer(t *testing.T) *fakeSessionPeer {
 	srv.Handle("staged_retry", f.handleStagedRetry)
 	f.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(f.http.Close)
+	registerService(t, centerURL, "session", f.URL())
 	return f
 }
 
@@ -331,15 +332,15 @@ func consolidateUntilReady(t *testing.T, experienceURL string) (experiencepayloa
 func TestConsolidateArchivesStagedCandidates(t *testing.T) {
 	sc := startStubCenter(t)
 	srv := startExperience(t, sc.URL(), 12)
-	sess := startFakeSessionPeer(t)
+	sess := startFakeSessionPeer(t, sc.URL())
 	stub := startConsolidateReasoner(t, sc.URL())
-	srv.addPeer("session", sess.URL())
-	srv.addPeer("reasoner", stub.URL())
+	waitRosterName(t, srv, "session")
+	waitRosterName(t, srv, "reasoner")
 	if _, addr, err := srv.Resolve("session"); err != nil || addr != sess.URL() {
-		t.Fatalf("session peer 注入失败: addr=%q err=%v want=%q", addr, err, sess.URL())
+		t.Fatalf("session 名册解析失败: addr=%q err=%v want=%q", addr, err, sess.URL())
 	}
 	if _, addr, err := srv.Resolve("reasoner"); err != nil || addr != stub.URL() {
-		t.Fatalf("reasoner peer 注入失败: addr=%q err=%v want=%q", addr, err, stub.URL())
+		t.Fatalf("reasoner 名册解析失败: addr=%q err=%v want=%q", addr, err, stub.URL())
 	}
 
 	// remember 的 salience 参数要校验；合法值只升不降。

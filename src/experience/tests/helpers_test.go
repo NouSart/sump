@@ -269,12 +269,9 @@ func (s *testStack) Roster() []protocol.ServiceCard {
 func (s *testStack) SettingValue(key string) string {
 	return s.Server.SettingValue(key)
 }
-func (s *testStack) addPeer(name, addr string) {
-	s.Server.SetPeer(name, addr)
-}
 
-// startExperience 起一个接入设置中心的经验服务（名册/设置下发走真实注册路径）。
-// 独立模式看不到 embedding 名册，测试的语义召回与设置声明都靠中心帮发。
+// startExperience 起一个接入设置中心替身的经验服务（名册/设置下发走真实注册路径）。
+// 假对端也注册到同一个替身，双方按名册互相发现。
 func startExperience(t *testing.T, centerURL string, _ int, opts ...func(*stackConfig)) *testStack {
 	t.Helper()
 	sh, err := shared.Open(filepath.Join(t.TempDir(), "experience.db"), time.Now())

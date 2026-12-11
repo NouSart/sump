@@ -170,8 +170,15 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 // TestOwnerMethodsAbsentWithoutHook：没接控制面（SetOwnerControl 未被调用）时两个 method
 // 不注册，direct call 得 not_found。mcp 的接线是唯一注册点，删掉它必须在这里退化成不存在。
 func TestOwnerMethodsAbsentWithoutHook(t *testing.T) {
+	// 骨架只走「注册到设置中心」这一条路：用最小替身接住 register（名册空即可）。
+	center := newNativePeer(t, "settings-center", []string{"register", "list_settings"}, func(call *spv2.Call) (any, error) {
+		if call.Frame.Method == "register" {
+			return protocol.RosterPayload{Revision: 1}, nil
+		}
+		return protocol.SettingsResult{}, nil
+	})
 	peer := service.New(service.Config{
-		Name: "plainmcp", Listen: "127.0.0.1:0", Standalone: true, SecretFile: "-",
+		Name: "plainmcp", Listen: "127.0.0.1:0", Center: center.URL(), SecretFile: "-",
 		Logger: log.New(io.Discard, "", 0),
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

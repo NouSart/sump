@@ -19,7 +19,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// startTestService 起一个独立模式的骨架服务（假对端）。
+// startTestService 起一个接入设置中心替身的骨架服务（假对端）。
 func startTestService(t *testing.T, svc *service.Service) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -39,11 +39,11 @@ type fakeSession struct {
 	svc     *service.Service
 }
 
-func startFakeSession(t *testing.T, items []mempayloads.StagedItem) *fakeSession {
+func startFakeSession(t *testing.T, centerURL string, items []mempayloads.StagedItem) *fakeSession {
 	t.Helper()
 	fs := &fakeSession{items: items, marks: map[int64]string{}, retries: map[int64]string{}}
 	fs.svc = service.New(service.Config{
-		Name: "session", Listen: "127.0.0.1:0", Standalone: true,
+		Name: "session", Listen: "127.0.0.1:0", Center: centerURL,
 		Logger: log.New(io.Discard, "", 0),
 	})
 	fs.svc.HandleNative(spv2.Method{Name: "staged_pending"}, func(_ context.Context, call *spv2.Call) error {
@@ -103,11 +103,11 @@ type fakeReasoner struct {
 	svc    *service.Service
 }
 
-func startFakeReasoner(t *testing.T, reply string, fail bool) *fakeReasoner {
+func startFakeReasoner(t *testing.T, centerURL, reply string, fail bool) *fakeReasoner {
 	t.Helper()
 	fr := &fakeReasoner{reply: reply, fail: fail}
 	fr.svc = service.New(service.Config{
-		Name: "reasoner", Listen: "127.0.0.1:0", Standalone: true,
+		Name: "reasoner", Listen: "127.0.0.1:0", Center: centerURL,
 		Logger: log.New(io.Discard, "", 0),
 	})
 	fr.svc.HandleNative(spv2.Method{Name: "think"}, func(_ context.Context, call *spv2.Call) error {
@@ -137,15 +137,16 @@ func (f *fakeReasoner) lastPrompt() string {
 // TestConsolidateViaFakeSessionPeer 钉住跨服务成功路径：
 // 候选从 session 取（mempayloads.StagedItem）→ reasoner 分类 → 写共享长期记忆 → session 标记 done。
 func TestConsolidateViaFakeSessionPeer(t *testing.T) {
-	fs := startFakeSession(t, []mempayloads.StagedItem{{
+	sc := startStubCenter(t)
+	fs := startFakeSession(t, sc.URL(), []mempayloads.StagedItem{{
 		ID: 7, ConversationID: "c-1", Role: "user", Content: "用户住在杭州", Status: "pending",
 	}})
-	fr := startFakeReasoner(t,
+	fr := startFakeReasoner(t, sc.URL(),
 		`[{"id":7,"keep":true,"kind":"身份","content":"用户住在杭州","salience":0.8,"priority":1,"durability":"durable","reason":"稳定事实"}]`,
 		false)
-	srv, sh := startExperience(t, Config{Peers: map[string]string{
-		"session": fs.svc.WsURL(), "reasoner": fr.svc.WsURL(),
-	}})
+	srv, sh := startExperience(t, Config{Center: sc.URL()})
+	waitRosterName(t, srv, "session")
+	waitRosterName(t, srv, "reasoner")
 
 	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{})
 	if err != nil {
@@ -179,13 +180,14 @@ func TestConsolidateViaFakeSessionPeer(t *testing.T) {
 // TestConsolidateFailureKeepsPoolAndWritesNothing 钉住失败语义：
 // reasoner 失败时候选回到 session 的整理池（retry），不写共享长期记忆。
 func TestConsolidateFailureKeepsPoolAndWritesNothing(t *testing.T) {
-	fs := startFakeSession(t, []mempayloads.StagedItem{{
+	sc := startStubCenter(t)
+	fs := startFakeSession(t, sc.URL(), []mempayloads.StagedItem{{
 		ID: 9, ConversationID: "c-2", Role: "user", Content: "一条不该被归档的观察", Status: "pending",
 	}})
-	fr := startFakeReasoner(t, "", true)
-	srv, sh := startExperience(t, Config{Peers: map[string]string{
-		"session": fs.svc.WsURL(), "reasoner": fr.svc.WsURL(),
-	}})
+	startFakeReasoner(t, sc.URL(), "", true)
+	srv, sh := startExperience(t, Config{Center: sc.URL()})
+	waitRosterName(t, srv, "session")
+	waitRosterName(t, srv, "reasoner")
 
 	if _, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{}); err == nil {
 		t.Fatal("reasoner 失败时 consolidate 应报错")

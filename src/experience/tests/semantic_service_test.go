@@ -128,14 +128,13 @@ func (e *stubEmbedding) handleEmbed(_ context.Context, call *spv2.Call) error {
 
 // ---------- 辅助 ----------
 
-// waitRosterName 等待 memory 的名册里出现某服务（注册广播是异步的）。
+// waitRosterName 等待 experience 的名册里出现某服务（注册广播是异步的）。
 func waitRosterName(t *testing.T, srv *testStack, name string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, c := range srv.Roster() {
 			if c.Name == name {
-				srv.addPeer(name, c.Addr)
 				return
 			}
 		}
