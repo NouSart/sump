@@ -134,8 +134,9 @@ func (s *Server) clientItemID(boss, kind string) string {
 	return spv2.NewID()
 }
 
-// bossWantsProgress 判断入口方要不要实况：**只认它自己在 provides 里声明过的 progress**。
+// bossWantsProgress 判断入口方要不要实况：**只认它自己声明过的 progress**。
 // 没声明（比如 QQ）就不推——否则对方只会回一个 unknown action，白报一次失败。
+// methods 是唯一声明；未迁移的旧对端回退读 provides（行为与迁移前一致）。
 func (s *Server) bossWantsProgress(boss string) bool {
 	if boss == "" || boss == "self" {
 		return false
@@ -144,12 +145,26 @@ func (s *Server) bossWantsProgress(boss string) bool {
 		if card.Name != boss {
 			continue
 		}
-		for _, p := range card.Provides {
-			if p.Action == "progress" {
+		return cardDeclaresProgress(card)
+	}
+	return false
+}
+
+// cardDeclaresProgress 判断一张卡是否声明了 progress 动作：有 methods 只读 methods，
+// 没有才回退 provides（与工具暴露同一套迁移口径）。
+func cardDeclaresProgress(card protocol.ServiceCard) bool {
+	if len(card.Methods) > 0 {
+		for _, m := range card.Methods {
+			if m.Name == "progress" {
 				return true
 			}
 		}
 		return false
+	}
+	for _, p := range card.Provides {
+		if p.Action == "progress" {
+			return true
+		}
 	}
 	return false
 }

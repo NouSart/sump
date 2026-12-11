@@ -18,6 +18,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/spv2"
 )
 
 // systemPrompt 是单步推理器的系统提示（M5 异步工具版）。
@@ -89,7 +90,11 @@ var taskStatusTool = llm.Tool{
 // taskJudgeReminder 是"还没判定"时注入的提醒（最多催两次）。
 const taskJudgeReminder = "【系统】你还没有调用 task_status 判定这个任务是否完成。请先调用 task_status（status=done 或 continue，title 填任务标题），再输出最终答复。"
 
-// 工具暴露只有**一个**判据：服务自己在 provides 里声明 `tool: true`。
+// 工具暴露的两道闸（protocol.md §5.3）：
+//  1. 服务自己显式声明 tool:true（名册迁移后 `methods[].tool` 是唯一来源，provides 只作过渡回退）；
+//  2. 链机制保留 method 与调试 / 测试 method 即便被误标成工具也不暴露。
+//
+// 判据只有这一份：广告面（rosterTools）与执行面（toolAdvertised）都走 toolExposed。
 //
 // 这里曾经有一张 `structuralActions` 黑名单，按**裸动作名**否决（save / fetch / echo …）。
 // 它有三个问题：① 与「协议是唯一共享物、扩展不改别人」冲突——第三方动作一度叫 save 就被
@@ -97,24 +102,49 @@ const taskJudgeReminder = "【系统】你还没有调用 task_status 判定这�
 // 「结果太大不适合进上下文」这种真正该由**提供方**说明的信息。
 // 现在把那件事交给提供方：结果会不会撑爆上下文，由动作自己用参数/输出说明（例如
 // images.fetch 默认返回缩略图、按矩形取局部原图），reasoner 不再认识任何具体动作名。
+// 唯一的例外是协议级保留 / 调试动作（见 reservedToolAction），那不是第三方能力。
+func toolExposed(action string, declared bool) bool {
+	if !declared {
+		return false
+	}
+	return !reservedToolAction(action)
+}
+
+// reservedToolAction 是「即便声明也不给模型看」的动作名：链机制保留 method（protocol.md §5.1）
+// 与调试 / 测试 method。
+//
+// **不含** message / save / fetch：
+//   - message 是 spec §7.9 唯一 tool:true 的链入口（agent 之间用它说话）；
+//   - save / fetch 是 files / images 自己的业务动作，迁移前就显式 tool:true。
+//
+// 按裸动作名封杀它们正是旧黑名单被删除的原因（扩展不该改别人）。文档口径不一致
+// （protocol.md §5.1 把 message 也列为保留）已登记在执行记录里，不在本包顺手改行为。
+func reservedToolAction(action string) bool {
+	switch action {
+	case "context", "deliver", "store", "report_result", // 链机制保留 method
+		"configure", "hello", "health", "metrics", // 骨架控制面
+		"echo", "debug_call", "debug_jump": // 调试 / 测试 method
+		return true
+	}
+	return false
+}
 
 // rosterTools 把名册里各服务**显式声明 tool:true** 的动作映射为 LLM 工具。
+// 工具的 Parameters 就是服务自己声明的 input JSON Schema（深拷贝）。
 func (s *Server) rosterTools() []llm.Tool {
 	var out []llm.Tool
 	for _, card := range s.Roster() {
-		for _, p := range card.Provides {
-			if !p.Tool {
-				continue
+		tools, missing := s.toolsForCard(card)
+		// 缺 Schema 不是「没有参数」：如实记日志与计数，再回退通用对象（不静默）。
+		for _, name := range missing {
+			if s.logger != nil {
+				s.logger.Printf("工具 %s 没有可用的 input Schema，回退为通用对象（服务应补 Schema）", name)
 			}
-			out = append(out, llm.Tool{
-				Type: "function",
-				Function: llm.ToolFunction{
-					Name:        card.Name + "__" + p.Action,
-					Description: fmt.Sprintf("服务 %s（%s）的动作 %s：输入 %s；输出 %s", card.Name, card.Description, p.Action, p.Input, p.Output),
-					Parameters:  map[string]any{"type": "object"},
-				},
-			})
+			if m := s.metricsRegistry(); m != nil {
+				m.Counter("sump_tools_without_schema_total", "Tools advertised without input schema", nil, 1)
+			}
 		}
+		out = append(out, tools...)
 	}
 	// 内置工具（不来自名册）：wait——等待本会话全部工具任务完成。
 	out = append(out, llm.Tool{
@@ -128,6 +158,116 @@ func (s *Server) rosterTools() []llm.Tool {
 	// 内置工具：task_status——交付前必须调一次的任务判定。
 	out = append(out, taskStatusTool)
 	return out
+}
+
+// toolsForCard 把一张名册卡映射成 LLM 工具。
+//
+// `methods` 是唯一声明：只有还没迁移的旧对端（card.Methods 为空）才回退读 provides，
+// 行为与迁移前一致。返回值 missing 是「声明为工具但 input Schema 为空、已回退通用对象」
+// 的工具名——调用方统一记日志与指标。
+func (s *Server) toolsForCard(card protocol.ServiceCard) (tools []llm.Tool, missing []string) {
+	if len(card.Methods) > 0 {
+		for _, m := range card.Methods {
+			if !toolExposed(m.Name, m.Tool) {
+				continue
+			}
+			params, ok := toolParameters(m.Input)
+			if !ok {
+				missing = append(missing, card.Name+"__"+m.Name)
+			}
+			tools = append(tools, llm.Tool{
+				Type: "function",
+				Function: llm.ToolFunction{
+					Name:        card.Name + "__" + m.Name,
+					Description: methodToolDescription(card, m),
+					Parameters:  params,
+				},
+			})
+		}
+		return tools, missing
+	}
+	// 过渡期回退：尚未迁移的旧对端只有 provides，参数只能是通用对象（迁移前行为）。
+	for _, p := range card.Provides {
+		if !toolExposed(p.Action, p.Tool) {
+			continue
+		}
+		tools = append(tools, llm.Tool{
+			Type: "function",
+			Function: llm.ToolFunction{
+				Name:        card.Name + "__" + p.Action,
+				Description: fmt.Sprintf("服务 %s（%s）的动作 %s：输入 %s；输出 %s", card.Name, card.Description, p.Action, p.Input, p.Output),
+				Parameters:  map[string]any{"type": "object"},
+			},
+		})
+	}
+	return tools, nil
+}
+
+// toolParameters 返回给模型看的参数 Schema：服务自己声明的 input 的**深拷贝**
+// （不与名册里的 map 共享底层，后续改写名册不会污染工具定义）。
+//
+// 空 Schema 回退 {"type":"object"} 并返回 false（调用方据此计数告警）；顶层缺 type 时补 object。
+func toolParameters(schema map[string]any) (map[string]any, bool) {
+	if len(schema) == 0 {
+		return map[string]any{"type": "object"}, false
+	}
+	params := deepCopySchema(schema)
+	if t, ok := params["type"]; !ok || t == nil {
+		params["type"] = "object"
+	}
+	return params, true
+}
+
+// methodToolDescription 是给模型看的工具说明：method 自己的 Description 在前，
+// 后面保留迁移前就有的「服务 / 动作 / 输入散文 / 输出散文」，信息不比迁移前少。
+func methodToolDescription(card protocol.ServiceCard, m spv2.Method) string {
+	head := m.Description
+	if head == "" {
+		head = fmt.Sprintf("服务 %s 的动作 %s", card.Name, m.Name)
+	}
+	in, out := protocol.SchemaDescription(m.Input), protocol.SchemaDescription(m.Output)
+	if in == "" {
+		in = "（未说明）"
+	}
+	if out == "" {
+		out = "（未说明）"
+	}
+	return fmt.Sprintf("%s\n服务 %s（%s）的动作 %s：输入 %s；输出 %s", head, card.Name, card.Description, m.Name, in, out)
+}
+
+// deepCopySchema 递归复制 Schema：名册里的 map / 切片与工具定义不共享底层。
+func deepCopySchema(schema map[string]any) map[string]any {
+	if schema == nil {
+		return nil
+	}
+	out := make(map[string]any, len(schema))
+	for k, v := range schema {
+		out[k] = deepCopySchemaValue(v)
+	}
+	return out
+}
+
+func deepCopySchemaValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return deepCopySchema(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = deepCopySchemaValue(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	case map[string]string:
+		out := make(map[string]string, len(t))
+		for k, item := range t {
+			out[k] = item
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // parseToolName 解析“服务__动作”。
@@ -169,25 +309,40 @@ func rawToJSONText(raw msgpack.RawMessage) string {
 	return string(b)
 }
 
-// toolAdvertised 判断某服务动作当前是否为“对 LLM 提供”的工具：唯一判据是 provides 里的 tool:true。
-// 与 rosterTools 同一把尺子——执行侧复查，用于拒绝指名调用未提供的动作。
+// toolAdvertised 判断某服务动作当前是否为“对 LLM 提供”的工具。
+// 与 rosterTools 同一把尺子（methods 优先、provides 过渡回退，外加保留 / 调试闸门）——
+// 执行侧复查，用于拒绝指名调用未提供的动作。
 func (s *Server) toolAdvertised(service, action string) bool {
 	p, ok := s.provideOf(service, action)
-	return ok && p.Tool
+	return ok && toolExposed(action, p.Tool)
 }
 
-// provideOf 在名册里取某服务动作的 provides 声明。
+// provideOf 在名册里取某服务动作的声明：优先读 methods，未迁移的旧对端回退 provides。
 func (s *Server) provideOf(service, action string) (protocol.Provide, bool) {
 	for _, card := range s.Roster() {
 		if card.Name != service {
 			continue
 		}
-		for _, p := range card.Provides {
-			if p.Action == action {
-				return p, true
+		return provideOfCard(card, action)
+	}
+	return protocol.Provide{}, false
+}
+
+// provideOfCard 在一张卡里取动作声明：methods 是唯一来源，provides 只在没有 methods 时作回退。
+func provideOfCard(card protocol.ServiceCard, action string) (protocol.Provide, bool) {
+	if len(card.Methods) > 0 {
+		for _, m := range card.Methods {
+			if m.Name == action {
+				// 与名册 provides 同一份派生实现，避免两处标志 / 散文漂移。
+				return protocol.ProvidesFromMethods([]spv2.Method{m})[0], true
 			}
 		}
 		return protocol.Provide{}, false
+	}
+	for _, p := range card.Provides {
+		if p.Action == action {
+			return p, true
+		}
 	}
 	return protocol.Provide{}, false
 }
