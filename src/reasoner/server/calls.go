@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -137,7 +138,7 @@ func (s *Server) relayReport(j *asyncJob, key, item, ownerPhase string, final bo
 		return true, nil
 	}
 	if notifyProgress && s.bossWantsProgress(j.boss) {
-		s.Fire(j.boss, "progress", protocol.ProgressPayload{
+		s.Fire(j.boss, "progress", payloads.ProgressPayload{
 			ConversationID: j.cid, TaskID: j.taskID, Seq: res.Seq, Kind: kindToolResult,
 			Content: content, Meta: string(meta), At: time.Now().Format(time.RFC3339Nano),
 		}, j.trace)

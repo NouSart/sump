@@ -328,3 +328,19 @@ type ResidentListResult struct {
 	Items []ResidentItem `msgpack:"items" json:"items"`
 	Next  string         `msgpack:"next,omitempty" json:"next,omitempty"`
 }
+
+// ---------- A2A 消息（待 WP-3.1 账本契约定稿后随 C 类搬迁） ----------
+
+// A2AMessage 是 memory work_messages 的一行（读取视图，正文来自 messages 表）。
+type A2AMessage struct {
+	ID     string   `msgpack:"id" json:"id"`
+	WorkID string   `msgpack:"work_id,omitempty" json:"work_id,omitempty"`
+	From   ActorRef `msgpack:"from,omitempty" json:"from,omitempty"`
+	Body   string   `msgpack:"body,omitempty" json:"body,omitempty"`
+}
+
+// ActorRef 是线上的 actor 引用（与 spv2.Ref 同形，避免 protocol 依赖 spv2）。
+type ActorRef struct {
+	Kind string `msgpack:"kind,omitempty" json:"kind,omitempty"`
+	ID   string `msgpack:"id,omitempty" json:"id,omitempty"`
+}

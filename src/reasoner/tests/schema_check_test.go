@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/service/schemacheck"
 )
@@ -61,7 +62,7 @@ func TestReasonerSchemaMatchesPayloads(t *testing.T) {
 		{"debug_call", server.DebugCallPayload{}, nil},
 		{"report_result", protocol.AsyncResultPayload{}, nil},
 		{"user_hold", protocol.UserHoldPayload{}, nil},
-		{"retry", protocol.RetryPayload{}, protocol.RetryResult{}},
+		{"retry", payloads.RetryPayload{}, payloads.RetryResult{}},
 		// echo 接收任意值（body 直接解成 any，见 src/reasoner/server/server.go 的 echo）：
 		// 没有结构体可反射，是**显式豁免**——Schema 只留一句「任意」，不为它编造 properties。
 	}

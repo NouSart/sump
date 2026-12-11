@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/memory/session/payloads"
 )
 
 const (
@@ -90,7 +90,7 @@ func touchConversationVia(ctx context.Context, ex execer, id string, now time.Ti
 }
 
 // ListConversations 列出会话（按最近活跃排序）。零会话时返回空切片，不是 nil。
-func (s *Store) ListConversations(limit int, includeArchived bool) ([]protocol.Conversation, error) {
+func (s *Store) ListConversations(limit int, includeArchived bool) ([]payloads.Conversation, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -107,9 +107,9 @@ func (s *Store) ListConversations(limit int, includeArchived bool) ([]protocol.C
 		return nil, err
 	}
 	defer rows.Close()
-	out := []protocol.Conversation{}
+	out := []payloads.Conversation{}
 	for rows.Next() {
-		var c protocol.Conversation
+		var c payloads.Conversation
 		if err := rows.Scan(&c.ID, &c.Title, &c.Entry, &c.Status, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -119,8 +119,8 @@ func (s *Store) ListConversations(limit int, includeArchived bool) ([]protocol.C
 }
 
 // ConversationByID 取一个会话（不存在时报错——调用方给错了 id，别悄悄造一个）。
-func (s *Store) ConversationByID(id string) (protocol.Conversation, error) {
-	var c protocol.Conversation
+func (s *Store) ConversationByID(id string) (payloads.Conversation, error) {
+	var c payloads.Conversation
 	err := s.db.QueryRow(
 		`SELECT id, title, entry, status, created_at, updated_at FROM conversations WHERE id=?`, id,
 	).Scan(&c.ID, &c.Title, &c.Entry, &c.Status, &c.CreatedAt, &c.UpdatedAt)
@@ -131,29 +131,29 @@ func (s *Store) ConversationByID(id string) (protocol.Conversation, error) {
 }
 
 // SetConversationStatus 归档 / 取消归档（只把它移出 / 放回默认列表，不拦写入）。
-func (s *Store) SetConversationStatus(id string, archived bool) (protocol.Conversation, error) {
+func (s *Store) SetConversationStatus(id string, archived bool) (payloads.Conversation, error) {
 	status := ConversationActive
 	if archived {
 		status = ConversationArchived
 	}
 	res, err := s.db.Exec(`UPDATE conversations SET status=? WHERE id=?`, status, id)
 	if err != nil {
-		return protocol.Conversation{}, err
+		return payloads.Conversation{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return protocol.Conversation{}, fmt.Errorf("会话 %q 不存在", id)
+		return payloads.Conversation{}, fmt.Errorf("会话 %q 不存在", id)
 	}
 	return s.ConversationByID(id)
 }
 
 // RenameConversation 改会话名（空串 = 清掉名字）。会话不存在时报错。
-func (s *Store) RenameConversation(id, title string) (protocol.Conversation, error) {
+func (s *Store) RenameConversation(id, title string) (payloads.Conversation, error) {
 	res, err := s.db.Exec(`UPDATE conversations SET title=? WHERE id=?`, title, id)
 	if err != nil {
-		return protocol.Conversation{}, err
+		return payloads.Conversation{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return protocol.Conversation{}, fmt.Errorf("会话 %q 不存在", id)
+		return payloads.Conversation{}, fmt.Errorf("会话 %q 不存在", id)
 	}
 	return s.ConversationByID(id)
 }

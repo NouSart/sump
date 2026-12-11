@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/experience/longterm"
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
 	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
@@ -99,21 +100,21 @@ func callWithWork(t *testing.T, memoryURL, from, work, method string, in, out an
 }
 
 // consolidateUntilReady 处理「reasoner 刚注册、memory 名册未更新」的时序。
-func consolidateUntilReady(t *testing.T, memoryURL string) (protocol.ConsolidateResult, error) {
+func consolidateUntilReady(t *testing.T, memoryURL string) (experiencepayloads.ConsolidateResult, error) {
 	t.Helper()
 	for i := 0; i < 30; i++ {
-		var res protocol.ConsolidateResult
+		var res experiencepayloads.ConsolidateResult
 		err := callMemory(t, memoryURL, "consolidate", struct{}{}, &res)
 		if err == nil {
 			return res, nil
 		}
 		if !strings.Contains(err.Error(), "未知目标服务") {
-			return protocol.ConsolidateResult{}, err
+			return experiencepayloads.ConsolidateResult{}, err
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("consolidate 重试超时：memory 名册中始终未见 reasoner")
-	return protocol.ConsolidateResult{}, nil
+	return experiencepayloads.ConsolidateResult{}, nil
 }
 
 func findEntry(entries []longterm.Entry, content string) (longterm.Entry, bool) {
@@ -176,16 +177,16 @@ func TestConsolidateArchivesStagedCandidates(t *testing.T) {
 	}
 
 	// remember 的 salience 参数要校验；合法值只升不降。
-	var bad protocol.RememberResult
-	if err := callMemory(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "测试记忆", Salience: 1.5}, &bad); err == nil {
+	var bad experiencepayloads.RememberResult
+	if err := callMemory(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "测试记忆", Salience: 1.5}, &bad); err == nil {
 		t.Fatal("salience 越界应报错")
 	}
-	var first protocol.RememberResult
-	if err := callMemory(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "会合并的记忆", Salience: 0.2}, &first); err != nil || !first.Created {
+	var first experiencepayloads.RememberResult
+	if err := callMemory(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "会合并的记忆", Salience: 0.2}, &first); err != nil || !first.Created {
 		t.Fatalf("remember 失败: %+v err=%v", first, err)
 	}
-	var merged protocol.RememberResult
-	if err := callMemory(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "会合并的记忆", Salience: 0.9}, &merged); err != nil || merged.Created {
+	var merged experiencepayloads.RememberResult
+	if err := callMemory(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "会合并的记忆", Salience: 0.9}, &merged); err != nil || merged.Created {
 		t.Fatalf("重复 remember 应幂等合并: %+v err=%v", merged, err)
 	}
 	entries, err := sh.Longterm.ListActive()
@@ -253,7 +254,7 @@ func TestConsolidateArchivesStagedCandidates(t *testing.T) {
 	// 模型输出坏掉：整批不落共享库，候选留在池里重试。
 	stub.setText("这不是 JSON")
 	storeMsg("user", "再记一条")
-	var dummy protocol.ConsolidateResult
+	var dummy experiencepayloads.ConsolidateResult
 	if err := callMemory(t, srv.WsURL(), "consolidate", struct{}{}, &dummy); err == nil {
 		t.Fatal("模型输出坏掉时应报错")
 	}

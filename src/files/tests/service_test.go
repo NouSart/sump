@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/server"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
@@ -181,11 +182,11 @@ func TestSaveFetchReadFlow(t *testing.T) {
 	}
 
 	// fetch → base64 回转一致（含文件名）
-	rp2 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: sr.ID})
+	rp2 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: sr.ID})
 	if !rp2.OK {
 		t.Fatalf("fetch 失败: %s", rp2.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp2.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestSaveFetchReadFlow(t *testing.T) {
 	if rp7 := call(t, srv.WsURL(), "read", protocol.FileReadPayload{ID: "不存在"}); rp7.OK {
 		t.Fatal("不存在的 id（read）应报错")
 	}
-	if rp8 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: "不存在"}); rp8.OK {
+	if rp8 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: "不存在"}); rp8.OK {
 		t.Fatal("不存在的 id（fetch）应报错")
 	}
 

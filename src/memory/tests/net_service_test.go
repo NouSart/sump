@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/memory/experience/memnet"
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -91,13 +92,13 @@ func TestNetActionsServiceLevel(t *testing.T) {
 	}
 
 	// 5) 线头：查询与 A 同向 → A、B 聚成一簇，C 不进。
-	rp = caller.call(t, srv.WsURL(), "lineheads", protocol.LineHeadsPayload{
+	rp = caller.call(t, srv.WsURL(), "lineheads", experiencepayloads.LineHeadsPayload{
 		Query: "进程内计数器做 seq，重启会倒流", Limit: 5,
 	})
 	if !rp.OK {
 		t.Fatalf("lineheads 失败: %s", rp.Error)
 	}
-	var heads protocol.LineHeadsResult
+	var heads experiencepayloads.LineHeadsResult
 	if err := protocol.DecodeRaw(rp.Data, &heads); err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +113,11 @@ func TestNetActionsServiceLevel(t *testing.T) {
 	}
 
 	// 6) 下探：以 A 为中心翻兄弟，B 应在近邻里。
-	rp = caller.call(t, srv.WsURL(), "dig", protocol.DigPayload{EntryID: first.ID, Limit: 5})
+	rp = caller.call(t, srv.WsURL(), "dig", experiencepayloads.DigPayload{EntryID: first.ID, Limit: 5})
 	if !rp.OK {
 		t.Fatalf("dig 失败: %s", rp.Error)
 	}
-	var dig protocol.DigResult
+	var dig experiencepayloads.DigResult
 	if err := protocol.DecodeRaw(rp.Data, &dig); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +139,7 @@ func TestNetActionsServiceLevel(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("prune 失败: %s", rp.Error)
 	}
-	var pr protocol.PruneResult
+	var pr experiencepayloads.PruneResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}

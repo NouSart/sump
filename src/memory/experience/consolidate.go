@@ -21,7 +21,9 @@ import (
 
 	"github.com/NouSart/sump/memory/experience/longterm"
 	"github.com/NouSart/sump/memory/experience/memnet"
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -84,7 +86,7 @@ func (s *Server) consolidate(ctx context.Context, meta callMeta) (any, error) {
 		return nil, fmt.Errorf("consolidate: 读取整理池失败: %w", err)
 	}
 	if len(items) == 0 {
-		return protocol.ConsolidateResult{}, nil
+		return payloads.ConsolidateResult{}, nil
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, consolidateTimeout)
@@ -124,7 +126,7 @@ func (s *Server) consolidate(ctx context.Context, meta callMeta) (any, error) {
 		byID[d.ID] = d
 	}
 
-	res := protocol.ConsolidateResult{Processed: len(items)}
+	res := payloads.ConsolidateResult{Processed: len(items)}
 	for _, it := range items {
 		d, ok := byID[it.ID]
 		if !ok {
@@ -219,7 +221,7 @@ func (s *Server) consolidate(ctx context.Context, meta callMeta) (any, error) {
 
 // consolidationPrompt 把候选与已有长期记忆压成一段有界提示词。原文只在这里离开私有库，
 // 不改变「共享库只收提炼物」的边界。
-func consolidationPrompt(items []protocol.StagedItem, existing []longterm.Entry) string {
+func consolidationPrompt(items []mempayloads.StagedItem, existing []longterm.Entry) string {
 	var b strings.Builder
 	b.WriteString("下面是从多个会话收集的候选原始记录。每条候选必须恰好给出一条决定：\n")
 	b.WriteString(`[{"id":1,"keep":true,"kind":"偏好","content":"脱敏后的一句话","salience":0.6,"priority":0,"durability":"durable","reason":"为什么值得记","conflicts":[{"id":42,"resolution":"keep_new","reason":"旧说法已被更新"}]}]` + "\n")
@@ -356,7 +358,7 @@ func extractJSONArray(text string) ([]byte, error) {
 }
 
 // archiveConsolidated 把已脱敏的提炼物挂到经验网（embedding 失败只影响本节）。
-func (s *Server) archiveConsolidated(ctx context.Context, meta callMeta, it protocol.StagedItem, d consolidationDecision) error {
+func (s *Server) archiveConsolidated(ctx context.Context, meta callMeta, it mempayloads.StagedItem, d consolidationDecision) error {
 	s.ensureNetCentroids(ctx, meta.trace)
 	vecs, model, err := s.embedTexts(ctx, meta.trace, []string{d.Content}, false)
 	if err != nil {
@@ -372,7 +374,7 @@ func (s *Server) archiveConsolidated(ctx context.Context, meta callMeta, it prot
 }
 
 // retryStaged 让失败的候选留在池里；超过上限由 session 侧标 failed。
-func (s *Server) retryStaged(ctx context.Context, items []protocol.StagedItem, cause error) {
+func (s *Server) retryStaged(ctx context.Context, items []mempayloads.StagedItem, cause error) {
 	msg := cause.Error()
 	if r := []rune(msg); len(r) > 300 {
 		msg = string(r[:300]) + "…"

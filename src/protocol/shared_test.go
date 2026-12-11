@@ -1,17 +1,21 @@
-package protocol
-
 // 共享经验库 / 多会话的载荷形状：MessagePack 往返之后字段不丢，
 // 且**发布载荷里没有任何承载原文的字段**（这条边界靠结构保证，不靠调用方自觉）。
+package protocol_test
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/NouSart/sump/protocol"
+
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 )
 
 func TestPublishSessionPayloadRoundTrip(t *testing.T) {
-	in := PublishSessionPayload{
+	in := protocol.PublishSessionPayload{
 		ConversationID: "web:private:owner",
 		TaskID:         "task-1",
 		Title:          "修序号",
@@ -20,12 +24,12 @@ func TestPublishSessionPayloadRoundTrip(t *testing.T) {
 		Capabilities:   []string{"shell", "files"},
 		Private:        true,
 	}
-	raw, err := EncodePayload(in)
+	raw, err := protocol.EncodePayload(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out PublishSessionPayload
-	if err := DecodeRaw(raw, &out); err != nil {
+	var out protocol.PublishSessionPayload
+	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.ConversationID != in.ConversationID || out.TaskID != in.TaskID || out.Title != in.Title ||
@@ -41,12 +45,12 @@ func TestPublishSessionPayloadRoundTrip(t *testing.T) {
 // 发布会话摘要的载荷里不能出现 messages / content 这类原文通道。
 // 名字写死在这里——将来有人想"顺手加个原文"时，这条会先红。
 func TestPublishSessionHasNoRawContent(t *testing.T) {
-	raw, err := EncodePayload(PublishSessionPayload{ConversationID: "c", TaskID: "t", Goal: "x"})
+	raw, err := protocol.EncodePayload(protocol.PublishSessionPayload{ConversationID: "c", TaskID: "t", Goal: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var m map[string]any
-	if err := DecodeRaw(raw, &m); err != nil {
+	if err := protocol.DecodeRaw(raw, &m); err != nil {
 		t.Fatal(err)
 	}
 	for _, banned := range []string{"messages", "content", "stdout", "stderr", "command", "history"} {
@@ -58,12 +62,12 @@ func TestPublishSessionHasNoRawContent(t *testing.T) {
 
 func TestSharedSessionsPayloadDefaults(t *testing.T) {
 	// 全部字段可选：模型经常只给一个 query。
-	raw, err := EncodePayload(SharedSessionsPayload{Query: "embedding"})
+	raw, err := protocol.EncodePayload(experiencepayloads.SharedSessionsPayload{Query: "embedding"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out SharedSessionsPayload
-	if err := DecodeRaw(raw, &out); err != nil {
+	var out experiencepayloads.SharedSessionsPayload
+	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Query != "embedding" || out.Limit != 0 || out.Exclude != "" {
@@ -72,20 +76,20 @@ func TestSharedSessionsPayloadDefaults(t *testing.T) {
 }
 
 func TestSharedSessionsResultRoundTrip(t *testing.T) {
-	in := SharedSessionsResult{Sessions: []SharedSessionView{{
+	in := experiencepayloads.SharedSessionsResult{Sessions: []experiencepayloads.SharedSessionView{{
 		SessionID: "web:x", Entry: "门户", Title: "配色调整",
 		UpdatedAt: "2026-11-01T10:00:00Z",
-		Tasks: []SharedTaskView{{
+		Tasks: []experiencepayloads.SharedTaskView{{
 			Title: "改主题", Goal: "跟随本地时间", Outcome: "没定稿",
 			Capabilities: []string{"shell"}, CreatedAt: "2026-11-01T09:00:00Z",
 		}},
 	}}}
-	raw, err := EncodePayload(in)
+	raw, err := protocol.EncodePayload(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out SharedSessionsResult
-	if err := DecodeRaw(raw, &out); err != nil {
+	var out experiencepayloads.SharedSessionsResult
+	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Sessions) != 1 || out.Sessions[0].Title != "配色调整" {
@@ -97,24 +101,24 @@ func TestSharedSessionsResultRoundTrip(t *testing.T) {
 }
 
 func TestConversationOpenAndArchivePayload(t *testing.T) {
-	raw, err := EncodePayload(ConversationOpenPayload{ID: "web:private:owner-x", Title: "新会话", Entry: "web"})
+	raw, err := protocol.EncodePayload(protocol.ConversationOpenPayload{ID: "web:private:owner-x", Title: "新会话", Entry: "web"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var opened ConversationOpenPayload
-	if err := DecodeRaw(raw, &opened); err != nil {
+	var opened protocol.ConversationOpenPayload
+	if err := protocol.DecodeRaw(raw, &opened); err != nil {
 		t.Fatal(err)
 	}
 	if opened.ID != "web:private:owner-x" || opened.Title != "新会话" || opened.Entry != "web" {
 		t.Fatalf("conversation_open 往返不符: %+v", opened)
 	}
 
-	raw, err = EncodePayload(ConversationArchivePayload{ID: "web:private:owner-x", Archived: true})
+	raw, err = protocol.EncodePayload(sessionpayloads.ConversationArchivePayload{ID: "web:private:owner-x", Archived: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var archived ConversationArchivePayload
-	if err := DecodeRaw(raw, &archived); err != nil {
+	var archived sessionpayloads.ConversationArchivePayload
+	if err := protocol.DecodeRaw(raw, &archived); err != nil {
 		t.Fatal(err)
 	}
 	if !archived.Archived {
@@ -123,19 +127,19 @@ func TestConversationOpenAndArchivePayload(t *testing.T) {
 }
 
 func TestSharedForgetPayloadRoundTrip(t *testing.T) {
-	raw, err := EncodePayload(SharedForgetPayload{TaskID: "task-1"})
+	raw, err := protocol.EncodePayload(experiencepayloads.SharedForgetPayload{TaskID: "task-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out SharedForgetPayload
-	if err := DecodeRaw(raw, &out); err != nil {
+	var out experiencepayloads.SharedForgetPayload
+	if err := protocol.DecodeRaw(raw, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.TaskID != "task-1" || out.SessionID != "" {
 		t.Fatalf("往返不符: %+v", out)
 	}
 	// 空载荷必须能被安全解出来（删除动作的两个 id 都是可选的）。
-	if err := DecodeRaw(nil, &out); err != nil {
+	if err := protocol.DecodeRaw(nil, &out); err != nil {
 		t.Fatalf("空载荷不该报错: %v", err)
 	}
 }

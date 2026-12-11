@@ -5,12 +5,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
 // status 查单个任务的进度（内存优先：内存里有在飞的实时数）。
 func (s *Server) status(body []byte) (any, error) {
-	var p protocol.BatchStatusPayload
+	var p payloads.BatchStatusPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -30,7 +31,7 @@ func (s *Server) status(body []byte) (any, error) {
 	live := s.jobs[id]
 	s.mu.Unlock()
 
-	res := protocol.BatchStatusResult{
+	res := payloads.BatchStatusResult{
 		ItemID: j.ItemID, Service: j.Service, Action: j.Action, Kind: j.Kind, Phase: j.Phase,
 		Total: j.Total, Ok: j.Ok, Failed: j.Failed, Skipped: j.Skipped,
 		KeyTotal: j.KeyTotal, KeyDone: j.KeyDone, Woken: j.Woken,
@@ -45,7 +46,7 @@ func (s *Server) status(body []byte) (any, error) {
 	} else {
 		counts, err := s.store.CountByStatus(id)
 		if err == nil {
-			res.Pending = counts[protocol.BatchItemPending] + counts[protocol.BatchItemRunning]
+			res.Pending = counts[payloads.BatchItemPending] + counts[payloads.BatchItemRunning]
 		}
 	}
 	start := j.StartedAt
@@ -65,14 +66,14 @@ func (s *Server) status(body []byte) (any, error) {
 // 报 cancelled 会让"全局在跑"的统计少算一个正在收尾的任务。真正落终态在 finishJob。
 func (j *runningJob) phaseLocked() string {
 	if j.paused {
-		return protocol.BatchPhasePaused
+		return payloads.BatchPhasePaused
 	}
-	return protocol.BatchPhaseRunning
+	return payloads.BatchPhaseRunning
 }
 
 // result 取明细（分页）。
 func (s *Server) result(body []byte) (any, error) {
-	var p protocol.BatchResultPayload
+	var p payloads.BatchResultPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -101,9 +102,9 @@ func (s *Server) result(body []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := protocol.BatchResultResult{ItemID: id, Offset: offset, Limit: limit, Matched: matched}
+	out := payloads.BatchResultResult{ItemID: id, Offset: offset, Limit: limit, Matched: matched}
 	for _, it := range items {
-		out.Items = append(out.Items, protocol.BatchItemResult{
+		out.Items = append(out.Items, payloads.BatchItemResult{
 			Seq: it.Seq, Tag: it.Tag, Key: it.Key, Status: it.Status,
 			Error: it.Error, Preview: string(it.Preview), Size: it.Size, MS: it.MS,
 		})
@@ -113,7 +114,7 @@ func (s *Server) result(body []byte) (any, error) {
 
 // list 查任务队列（模型与前端共用）。
 func (s *Server) list(body []byte) (any, error) {
-	var p protocol.BatchListPayload
+	var p payloads.BatchListPayload
 	if len(body) > 0 {
 		if err := protocol.DecodeRaw(body, &p); err != nil {
 			return nil, err
@@ -131,9 +132,9 @@ func (s *Server) list(body []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := protocol.BatchListResult{Jobs: make([]protocol.BatchJobView, 0, len(jobs))}
+	out := payloads.BatchListResult{Jobs: make([]payloads.BatchJobView, 0, len(jobs))}
 	for _, j := range jobs {
-		v := protocol.BatchJobView{
+		v := payloads.BatchJobView{
 			ItemID: j.ItemID, Service: j.Service, Action: j.Action, Caller: j.Caller,
 			Kind: j.Kind, Phase: j.Phase, Total: j.Total, Ok: j.Ok, Failed: j.Failed,
 			Skipped: j.Skipped, KeyTotal: j.KeyTotal, KeyDone: j.KeyDone, Summary: j.Summary,
@@ -148,8 +149,8 @@ func (s *Server) list(body []byte) (any, error) {
 			live.mu.Unlock()
 		} else {
 			if counts, err := s.store.CountByStatus(j.ItemID); err == nil {
-				v.Running = counts[protocol.BatchItemRunning]
-				v.Pending = counts[protocol.BatchItemPending]
+				v.Running = counts[payloads.BatchItemRunning]
+				v.Pending = counts[payloads.BatchItemPending]
 			}
 		}
 		start := j.StartedAt

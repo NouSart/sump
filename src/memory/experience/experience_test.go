@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -79,13 +81,13 @@ func TestRememberThenInject(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
 	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", protocol.RememberPayload{
+	body, err := call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
 		Kind: "身份", Content: "用户喜欢简洁的中文回答", Priority: 1,
 	})
 	if err != nil {
 		t.Fatalf("remember（核心）失败: %v", err)
 	}
-	var core protocol.RememberResult
+	var core payloads.RememberResult
 	if err := protocol.DecodeRaw(body, &core); err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +95,13 @@ func TestRememberThenInject(t *testing.T) {
 		t.Fatalf("核心记忆应新建: %+v", core)
 	}
 
-	body, err = call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", protocol.RememberPayload{
+	body, err = call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
 		Kind: "知识", Content: "项目使用 Go 语言开发", Salience: 0.6,
 	})
 	if err != nil {
 		t.Fatalf("remember（相关）失败: %v", err)
 	}
-	var rel protocol.RememberResult
+	var rel payloads.RememberResult
 	if err := protocol.DecodeRaw(body, &rel); err != nil {
 		t.Fatal(err)
 	}
@@ -107,13 +109,13 @@ func TestRememberThenInject(t *testing.T) {
 		t.Fatalf("相关记忆应新建: %+v", rel)
 	}
 
-	body, err = call(t, c, spv2.ServiceRef("memory"), "trace-inject", "inject", protocol.InjectPayload{
+	body, err = call(t, c, spv2.ServiceRef("memory"), "trace-inject", "inject", mempayloads.InjectPayload{
 		Viewer: "memory", Origin: "c-self", Query: "Go 语言",
 	})
 	if err != nil {
 		t.Fatalf("inject 失败: %v", err)
 	}
-	var res protocol.InjectResult
+	var res mempayloads.InjectResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +135,11 @@ func TestSharedSessionsEmpty(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
 	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("memory"), "trace-shared", "shared_sessions", protocol.SharedSessionsPayload{})
+	body, err := call(t, c, spv2.ServiceRef("memory"), "trace-shared", "shared_sessions", payloads.SharedSessionsPayload{})
 	if err != nil {
 		t.Fatalf("shared_sessions 失败: %v", err)
 	}
-	var res protocol.SharedSessionsResult
+	var res payloads.SharedSessionsResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -258,11 +260,11 @@ func TestStandaloneStartsWithEmptyCenter(t *testing.T) {
 	}
 	// 没有名册也要能应答：真实一跳能回，才说明 /spv2 起来了。
 	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-standalone",
-		"shared_sessions", protocol.SharedSessionsPayload{})
+		"shared_sessions", payloads.SharedSessionsPayload{})
 	if err != nil {
 		t.Fatalf("独立模式下应答失败: %v", err)
 	}
-	var res protocol.SharedSessionsResult
+	var res payloads.SharedSessionsResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}

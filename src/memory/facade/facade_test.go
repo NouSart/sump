@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/experience"
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
 	"github.com/NouSart/sump/memory/facade"
 	"github.com/NouSart/sump/memory/session"
@@ -137,7 +138,7 @@ func TestFacadeContextRoutesAndSettings(t *testing.T) {
 
 	opened := openWork(t, f, "reasoner", "w1", "c1", "上下文任务")
 	prev := storeEntry(t, f, "reasoner", "w1", "c1", opened.TaskID, "user", "上一轮", "reasoner:prev")
-	if err := call(t, f.WsURL(), "reasoner", "w1", "remember", protocol.RememberPayload{
+	if err := call(t, f.WsURL(), "reasoner", "w1", "remember", experiencepayloads.RememberPayload{
 		Kind: "偏好", Content: "用户喜欢简洁", Priority: 1,
 	}, nil); err != nil {
 		t.Fatal(err)

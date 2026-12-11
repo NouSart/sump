@@ -74,9 +74,9 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	}
 
 	// dig：顺着线头往下扒，entry_id 取自线头给出的成员 id（模拟模型"抓线头"）。
-	var heads protocol.LineHeadsResult
-	rp := memoryCall(t, memURL, "lineheads", protocol.LineHeadsPayload{
-		Query: "消息顺序 进程内计数器 seq", Limit: 4,
+	var heads lineHeadsResultMini
+	rp := memoryCall(t, memURL, "lineheads", map[string]any{
+		"query": "消息顺序 进程内计数器 seq", "limit": 4,
 	})
 	if !rp.OK {
 		t.Fatalf("lineheads 失败: %s", rp.Error)
@@ -87,8 +87,8 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	if len(heads.Heads) == 0 || len(heads.Heads[0].Members) == 0 {
 		t.Fatalf("lineheads 应给出可下探的成员 id: %+v", heads)
 	}
-	var dig protocol.DigResult
-	rp = memoryCall(t, memURL, "dig", protocol.DigPayload{EntryID: heads.Heads[0].Members[0], Limit: 5})
+	var dig digResultMini
+	rp = memoryCall(t, memURL, "dig", map[string]any{"entry_id": heads.Heads[0].Members[0], "limit": 5})
 	if !rp.OK {
 		t.Fatalf("dig 失败: %s", rp.Error)
 	}
@@ -104,7 +104,7 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("prune 失败: %s", rp.Error)
 	}
-	var pr protocol.PruneResult
+	var pr pruneResultMini
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}

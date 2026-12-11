@@ -16,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -109,7 +110,7 @@ func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content strin
 		return "", fmt.Errorf("store(%s/%s) 回执无法解码: %w", kind, role, err)
 	}
 	if s.bossWantsProgress(boss) {
-		s.Fire(boss, "progress", protocol.ProgressPayload{
+		s.Fire(boss, "progress", payloads.ProgressPayload{
 			ConversationID: cid, TaskID: taskID, Seq: seq, Kind: kind, Content: clamped, Meta: metaJSON,
 			At: time.Now().Format(time.RFC3339Nano),
 		}, trace)

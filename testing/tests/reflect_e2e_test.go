@@ -186,9 +186,9 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	conversationEntryEventually(t, memoryURL, "e2e-reflect", "e2e-boss", 10*time.Second)
 
 	deadline := time.Now().Add(30 * time.Second)
-	var lastHeads protocol.LineHeadsResult
+	var lastHeads lineHeadsResultMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memoryURL, "lineheads", protocol.LineHeadsPayload{Query: reflectNote, Limit: 8})
+		rp := memoryCall(t, memoryURL, "lineheads", lineHeadsPayloadMini{Query: reflectNote, Limit: 8})
 		if rp.OK {
 			if err := protocol.DecodeRaw(rp.Data, &lastHeads); err != nil {
 				t.Fatal(err)
@@ -223,11 +223,11 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 func conversationEntryEventually(t *testing.T, memURL, id, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	var last []protocol.Conversation
+	var last []conversationMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memURL, "conversation_list", protocol.ConversationListPayload{})
+		rp := memoryCall(t, memURL, "conversation_list", conversationListPayloadMini{})
 		if rp.OK {
-			var res protocol.ConversationListResult
+			var res conversationListResultMini
 			if err := protocol.DecodeRaw(rp.Data, &res); err != nil {
 				t.Fatal(err)
 			}

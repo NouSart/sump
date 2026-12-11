@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -23,15 +24,15 @@ func TestA2APostClaimAckHooks(t *testing.T) {
 			postedWork, postedText = work, text
 			return nil
 		},
-		claim: func(_ context.Context, work string) (protocol.A2AClaimResult, error) {
+		claim: func(_ context.Context, work string) (payloads.A2AClaimResult, error) {
 			claimed += 1
 			if claimed == 1 {
-				return protocol.A2AClaimResult{Message: protocol.A2AMessage{
+				return payloads.A2AClaimResult{Message: protocol.A2AMessage{
 					ID: "m1", WorkID: work, Body: "hi",
 					From: protocol.ActorRef{Kind: "agent", ID: "A"},
 				}}, nil
 			}
-			return protocol.A2AClaimResult{}, spv2.ErrCode(spv2.CodeNotFound, "队列空", false, nil)
+			return payloads.A2AClaimResult{}, spv2.ErrCode(spv2.CodeNotFound, "队列空", false, nil)
 		},
 		ack: func(_ context.Context, id string) error {
 			acked = id
@@ -86,11 +87,11 @@ func TestMessageAgentWithTargetWorkQueues(t *testing.T) {
 func TestStartTaskInjectsA2AQueue(t *testing.T) {
 	s := New(Config{Name: "reasoner"}, log.New(io.Discard, "", 0))
 	s.a2a = &a2aHooks{
-		claim: func(_ context.Context, work string) (protocol.A2AClaimResult, error) {
+		claim: func(_ context.Context, work string) (payloads.A2AClaimResult, error) {
 			if work == "w-a2a" {
-				return protocol.A2AClaimResult{Message: protocol.A2AMessage{ID: "m1", Body: "queued-text", From: protocol.ActorRef{Kind: "agent", ID: "A"}}}, nil
+				return payloads.A2AClaimResult{Message: protocol.A2AMessage{ID: "m1", Body: "queued-text", From: protocol.ActorRef{Kind: "agent", ID: "A"}}}, nil
 			}
-			return protocol.A2AClaimResult{}, spv2.ErrCode(spv2.CodeNotFound, "empty", false, nil)
+			return payloads.A2AClaimResult{}, spv2.ErrCode(spv2.CodeNotFound, "empty", false, nil)
 		},
 		ack: func(context.Context, string) error { return nil },
 	}

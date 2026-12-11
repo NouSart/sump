@@ -18,6 +18,17 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// timerStatePayloadMini 是 TimerStatePayload 的最小投影。
+// 不 import timer/payloads（测试不依赖业务服务模块）。
+type timerStatePayloadMini struct {
+	Seq    int64           `msgpack:"seq"`
+	Timers []timerItemMini `msgpack:"timers"`
+}
+type timerItemMini struct {
+	ItemID string `msgpack:"item_id"`
+	MS     int64  `msgpack:"ms"`
+}
+
 // e2eCaller 是调用方替身：像任何服务一样注册进真中心，并收 timer 调回来的补报。
 type e2eCaller struct {
 	srv *httptest.Server
@@ -100,7 +111,7 @@ type e2ePortal struct {
 	srv *httptest.Server
 
 	mu  sync.Mutex
-	got []protocol.TimerStatePayload
+	got []timerStatePayloadMini
 }
 
 func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
@@ -108,7 +119,7 @@ func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
 	p := &e2ePortal{}
 	srv := newStubServer(t, name, "端到端口户替身", spv2.Method{Name: "timer_state", Shape: spv2.ShapeCall})
 	srv.Handle("timer_state", func(_ context.Context, call *spv2.Call) error {
-		var st protocol.TimerStatePayload
+		var st timerStatePayloadMini
 		if err := call.Frame.DecodeBody(&st); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
@@ -125,12 +136,12 @@ func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
 func (p *e2ePortal) URL() string { return wsURL(p.srv) }
 
 // waitTimers 等一条满足条件的快照（快照按 seq 认，不认到达顺序）。
-func (p *e2ePortal) waitTimers(t *testing.T, ok func(protocol.TimerStatePayload) bool, timeout time.Duration, what string) protocol.TimerStatePayload {
+func (p *e2ePortal) waitTimers(t *testing.T, ok func(timerStatePayloadMini) bool, timeout time.Duration, what string) timerStatePayloadMini {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		p.mu.Lock()
-		got := append([]protocol.TimerStatePayload(nil), p.got...)
+		got := append([]timerStatePayloadMini(nil), p.got...)
 		p.mu.Unlock()
 		for _, st := range got {
 			if ok(st) {
@@ -142,7 +153,7 @@ func (p *e2ePortal) waitTimers(t *testing.T, ok func(protocol.TimerStatePayload)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	t.Fatalf("等门户快照超时（%s）；已收到 %d 条", what, len(p.got))
-	return protocol.TimerStatePayload{}
+	return timerStatePayloadMini{}
 }
 
 func TestTimerSleepWakeE2E(t *testing.T) {
@@ -195,7 +206,7 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 	}
 
 	// 断言 a2：timer 把**快照**推给了门户（真进程链路；门户据此画倒计时）。
-	if st := portal.waitTimers(t, func(s protocol.TimerStatePayload) bool { return len(s.Timers) == 1 }, 10*time.Second, "受理后的计时"); st.Timers[0].ItemID != res.ItemID {
+	if st := portal.waitTimers(t, func(s timerStatePayloadMini) bool { return len(s.Timers) == 1 }, 10*time.Second, "受理后的计时"); st.Timers[0].ItemID != res.ItemID {
 		t.Fatalf("门户快照里的计时项不符: %+v", st.Timers)
 	}
 
@@ -208,7 +219,7 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 		t.Fatalf("补报文本为空")
 	}
 	// 到点 → 门户必须收到一条不含它的快照，倒计时才会消失。
-	portal.waitTimers(t, func(s protocol.TimerStatePayload) bool { return len(s.Timers) == 0 }, 10*time.Second, "到点后的空快照")
+	portal.waitTimers(t, func(s timerStatePayloadMini) bool { return len(s.Timers) == 0 }, 10*time.Second, "到点后的空快照")
 
 	// 断言 c：撤销后不再到点，且撤销立刻发一条终态补报（调用方的在途记账靠它释放）。
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)

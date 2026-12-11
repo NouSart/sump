@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -18,27 +19,27 @@ import (
 // 对已结束的任务操作返回 affected=0，不报错（幂等）；只有任务不存在或已过期才报
 // BATCH_JOB_UNKNOWN。
 func (s *Server) control(body []byte) (any, error) {
-	var p protocol.BatchControlPayload
+	var p payloads.BatchControlPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
 	op := strings.ToLower(strings.TrimSpace(p.Op))
 	switch op {
-	case protocol.BatchOpPause, protocol.BatchOpResume, protocol.BatchOpCancel:
+	case payloads.BatchOpPause, payloads.BatchOpResume, payloads.BatchOpCancel:
 	default:
 		return nil, fmt.Errorf("BATCH_OP: op 只能是 pause / resume / cancel，收到 %q", p.Op)
 	}
 	scope := strings.ToLower(strings.TrimSpace(p.Scope))
 	switch scope {
-	case "", protocol.BatchScopeOne, protocol.BatchScopeAll:
+	case "", payloads.BatchScopeOne, payloads.BatchScopeAll:
 	default:
 		return nil, fmt.Errorf("BATCH_OP: scope 只能是 one 或 all，收到 %q", p.Scope)
 	}
 	if scope == "" {
-		scope = protocol.BatchScopeOne
+		scope = payloads.BatchScopeOne
 	}
 
-	if scope == protocol.BatchScopeAll {
+	if scope == payloads.BatchScopeAll {
 		return s.controlAll(op)
 	}
 
@@ -60,8 +61,8 @@ func (s *Server) control(body []byte) (any, error) {
 		affected = 1
 	}
 	// 恢复拿不到槽位时要明说，不能只回 affected=0 让人以为"本来就在跑"。
-	if affected == 0 && op == protocol.BatchOpResume {
-		if j, ok, err := s.store.Job(id); err == nil && ok && j.Phase == protocol.BatchPhasePaused {
+	if affected == 0 && op == payloads.BatchOpResume {
+		if j, ok, err := s.store.Job(id); err == nil && ok && j.Phase == payloads.BatchPhasePaused {
 			return nil, fmt.Errorf("BATCH_BUSY: 全局在飞槽位不足，任务 %s 仍是暂停，稍后再 resume", id)
 		}
 	}
@@ -85,7 +86,7 @@ func (s *Server) controlAll(op string) (any, error) {
 			affected++
 		}
 	}
-	return s.controlResult(op, protocol.BatchScopeAll, affected), nil
+	return s.controlResult(op, payloads.BatchScopeAll, affected), nil
 }
 
 // controlOne 对单个任务执行，返回 (是否改变了状态, 错误)。
@@ -106,9 +107,9 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 		return false, nil
 	}
 	switch stored.Phase {
-	case protocol.BatchPhasePaused:
+	case payloads.BatchPhasePaused:
 		switch op {
-		case protocol.BatchOpResume:
+		case payloads.BatchOpResume:
 			rj, err := s.rebuildJob(stored)
 			if err != nil {
 				s.logger.Printf("恢复任务 %s 失败: %v", id, err)
@@ -129,7 +130,7 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 				return false, nil
 			}
 			return true, nil
-		case protocol.BatchOpCancel:
+		case payloads.BatchOpCancel:
 			if _, err := s.store.SkipPending(id); err != nil {
 				return false, fmt.Errorf("跳过未开始项失败: %w", err)
 			}
@@ -137,14 +138,14 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 			if err != nil {
 				return false, fmt.Errorf("统计项状态失败: %w", err)
 			}
-			if err := s.store.Finish(id, protocol.BatchPhaseCancelled,
-				counts[protocol.BatchItemOK], counts[protocol.BatchItemFailed],
-				counts[protocol.BatchItemSkipped], "已取消（未开始的项作废）", time.Now()); err != nil {
+			if err := s.store.Finish(id, payloads.BatchPhaseCancelled,
+				counts[payloads.BatchItemOK], counts[payloads.BatchItemFailed],
+				counts[payloads.BatchItemSkipped], "已取消（未开始的项作废）", time.Now()); err != nil {
 				return false, fmt.Errorf("取消落库失败: %w", err)
 			}
 			return true, nil
 		}
-	case protocol.BatchPhaseAccepted, protocol.BatchPhaseRunning:
+	case payloads.BatchPhaseAccepted, payloads.BatchPhaseRunning:
 		// 不在内存却仍是 running/accepted：只可能是并发窗口里的瞬间状态，忽略。
 	}
 	return false, nil
@@ -161,21 +162,21 @@ func (s *Server) controlMemory(op string, j *runningJob) (bool, error) {
 		return false, nil
 	}
 	switch op {
-	case protocol.BatchOpPause:
+	case payloads.BatchOpPause:
 		if j.paused {
 			j.mu.Unlock()
 			return false, nil
 		}
 		j.paused = true
 		j.mu.Unlock()
-		if err := s.store.SetPhase(j.id, protocol.BatchPhasePaused); err != nil {
+		if err := s.store.SetPhase(j.id, payloads.BatchPhasePaused); err != nil {
 			return false, fmt.Errorf("暂停状态落库失败: %w", err)
 		}
 		// 槽位不在这里放：在飞的项还占着真实并发。等调度循环把在飞的收完、确认暂停后
 		// 再一次性归还（见 runScheduler 的暂停出口）。
 		s.logger.Printf("任务 %s 已暂停（在飞的项会跑完）", j.id)
 		return true, nil
-	case protocol.BatchOpCancel:
+	case payloads.BatchOpCancel:
 		if j.cancelled {
 			j.mu.Unlock()
 			return false, nil
@@ -189,7 +190,7 @@ func (s *Server) controlMemory(op string, j *runningJob) (bool, error) {
 		}
 		s.logger.Printf("任务 %s 已取消（未开始的项作废，在飞的跑完）", j.id)
 		return true, nil
-	case protocol.BatchOpResume:
+	case payloads.BatchOpResume:
 		if !j.paused {
 			j.mu.Unlock()
 			return false, nil
@@ -210,7 +211,7 @@ func (s *Server) controlMemory(op string, j *runningJob) (bool, error) {
 		j.reserved = need
 		j.paused = false
 		j.mu.Unlock()
-		if err := s.store.SetPhase(j.id, protocol.BatchPhaseRunning); err != nil {
+		if err := s.store.SetPhase(j.id, payloads.BatchPhaseRunning); err != nil {
 			// 内存已经切到 running、槽位也占了：回滚到暂停，别留下「内存跑着、账本停着」。
 			j.mu.Lock()
 			j.paused = true
@@ -232,11 +233,11 @@ func (s *Server) controlMemory(op string, j *runningJob) (bool, error) {
 }
 
 // controlResult 汇总当前 paused / running 计数。
-func (s *Server) controlResult(op, scope string, affected int) protocol.BatchControlResult {
+func (s *Server) controlResult(op, scope string, affected int) payloads.BatchControlResult {
 	counts, err := s.store.Counts()
 	if err != nil {
 		s.logger.Printf("统计任务状态失败: %v", err)
 	}
-	return protocol.BatchControlResult{Op: op, Scope: scope, Affected: affected,
+	return payloads.BatchControlResult{Op: op, Scope: scope, Affected: affected,
 		Paused: counts.Paused, Running: counts.Running}
 }

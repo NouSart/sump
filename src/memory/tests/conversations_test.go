@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/memory/session/store"
-	"github.com/NouSart/sump/protocol"
 )
 
 // TestConversationTable 验证会话表：写入即建行、列表按活跃排序、改名、回填老库。
@@ -289,7 +289,7 @@ func TestConversationBackfillFromTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found protocol.Conversation
+	var found sessionpayloads.Conversation
 	for _, c := range got {
 		if c.ID == "only-tasks" {
 			found = c

@@ -9,12 +9,13 @@ import (
 
 	"github.com/NouSart/sump/memory/experience/compose"
 	"github.com/NouSart/sump/memory/experience/longterm"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
 func (s *Server) nativeInject(ctx context.Context, call *spv2.Call) error {
-	var p protocol.InjectPayload
+	var p mempayloads.InjectPayload
 	if err := protocol.DecodeRaw(call.Frame.Body, &p); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, "inject body 无效: "+err.Error(), false, nil)
 	}
@@ -27,15 +28,15 @@ func (s *Server) nativeInject(ctx context.Context, call *spv2.Call) error {
 
 // injectSections 组装经验四节：核心 / 相关 / 线头 / 其他会话。
 // 只有组装成功才记访问（Touch）；查询为空时不召回相关记忆，与旧行为一致。
-func (s *Server) injectSections(ctx context.Context, trace string, p protocol.InjectPayload) (protocol.InjectResult, error) {
+func (s *Server) injectSections(ctx context.Context, trace string, p mempayloads.InjectPayload) (mempayloads.InjectResult, error) {
 	coreLimit, coreMaxChars, relLimit, relMaxChars := s.limits()
 	recallNow := nowFunc()
-	var out protocol.InjectResult
+	var out mempayloads.InjectResult
 	var touched []int64
 	if s.longterm() != nil {
 		entries, err := s.longterm().ListActive()
 		if err != nil {
-			return protocol.InjectResult{}, fmt.Errorf("查询长期记忆失败: %w", err)
+			return mempayloads.InjectResult{}, fmt.Errorf("查询长期记忆失败: %w", err)
 		}
 		coreEntries := longterm.Core(entries, coreLimit, coreMaxChars)
 		coreIDs := make(map[int64]bool, len(coreEntries))

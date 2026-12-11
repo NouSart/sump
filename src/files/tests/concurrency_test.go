@@ -17,6 +17,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -28,11 +29,11 @@ func callQuiet(addr, action string, input any) (outcome, error) {
 // fetchBytes 取回权威副本的二进制。
 func fetchBytes(t *testing.T, addr, id string) []byte {
 	t.Helper()
-	rp := call(t, addr, "fetch", protocol.FileFetchPayload{ID: id})
+	rp := call(t, addr, "fetch", payloads.FileFetchPayload{ID: id})
 	if !rp.OK {
 		t.Fatalf("fetch 失败: %s", rp.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +74,9 @@ func TestConcurrentXlsxWritesKeepAllCells(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			rp, err := callQuiet(srv.WsURL(), "write", protocol.FileWritePayload{
+			rp, err := callQuiet(srv.WsURL(), "write", payloads.FileWritePayload{
 				ID: id, Sheet: "Sheet1",
-				Edits: []protocol.FileWriteEdit{{Cell: cells[i], Value: wants[i]}},
+				Edits: []payloads.FileWriteEdit{{Cell: cells[i], Value: wants[i]}},
 			})
 			results[i].rp, results[i].err = rp, err
 		}(i)
@@ -90,7 +91,7 @@ func TestConcurrentXlsxWritesKeepAllCells(t *testing.T) {
 		if !res.rp.OK {
 			t.Fatalf("写 %s 被拒: %s", cells[i], res.rp.Error)
 		}
-		var wr protocol.FileWriteResult
+		var wr payloads.FileWriteResult
 		if err := protocol.DecodeRaw(res.rp.Data, &wr); err != nil {
 			t.Fatalf("写 %s 结果解码失败: %v", cells[i], err)
 		}
@@ -139,9 +140,9 @@ func TestConcurrentPatchSameDigestAllowsExactlyOne(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			rp, err := callQuiet(srv.WsURL(), "patch", protocol.DocPatchPayload{
+			rp, err := callQuiet(srv.WsURL(), "patch", payloads.DocPatchPayload{
 				ID: id, Anchor: digest,
-				Operations: []protocol.DocPatchOp{{
+				Operations: []payloads.DocPatchOp{{
 					Op: "replace_text", Node: "body/p1", Text: texts[i],
 				}},
 			})
@@ -178,13 +179,13 @@ func TestConcurrentPatchSameDigestAllowsExactlyOne(t *testing.T) {
 }
 
 // readRangeNode 读取单节点文本。
-func readRangeNode(t *testing.T, addr, id, node string) protocol.DocReadResult {
+func readRangeNode(t *testing.T, addr, id, node string) payloads.DocReadResult {
 	t.Helper()
-	rp := call(t, addr, "read_range", protocol.DocReadPayload{ID: id, Node: node})
+	rp := call(t, addr, "read_range", payloads.DocReadPayload{ID: id, Node: node})
 	if !rp.OK {
 		t.Fatalf("read_range 失败: %s", rp.Error)
 	}
-	var rr protocol.DocReadResult
+	var rr payloads.DocReadResult
 	if err := protocol.DecodeRaw(rp.Data, &rr); err != nil {
 		t.Fatal(err)
 	}

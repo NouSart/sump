@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -20,18 +21,18 @@ func TestPatchExactAnchorEndToEnd(t *testing.T) {
 		t.Fatalf("outline 没返回精确指纹: %+v", ol)
 	}
 
-	rp := call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	rp := call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID: id, ExactAnchor: ol.ExactDigest,
-		Operations: []protocol.DocPatchOp{{
+		Operations: []payloads.DocPatchOp{{
 			Op: "replace_text", Node: "body/p1",
-			Range: &protocol.DocRange{Start: 3, End: 6}, Text: "200",
+			Range: &payloads.DocRange{Start: 3, End: 6}, Text: "200",
 			ExactAnchor: ol.Nodes[0].ExactAnchor,
 		}},
 	})
 	if !rp.OK {
 		t.Fatalf("带精确锚点的 patch 失败: %s", rp.Error)
 	}
-	var pr protocol.DocPatchResult
+	var pr payloads.DocPatchResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +44,9 @@ func TestPatchExactAnchorEndToEnd(t *testing.T) {
 	}
 
 	// 同一份旧精确锚点再用一次：必须整批拒绝，文件不变。
-	rp = call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	rp = call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID: id, ExactAnchor: ol.ExactDigest,
-		Operations: []protocol.DocPatchOp{{
+		Operations: []payloads.DocPatchOp{{
 			Op: "replace_text", Node: "body/p1", Text: "改坏",
 			ExactAnchor: ol.Nodes[0].ExactAnchor,
 		}},

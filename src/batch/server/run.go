@@ -11,6 +11,7 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/store"
 	"github.com/NouSart/sump/protocol"
 )
@@ -103,7 +104,7 @@ func tagOf(q queued) string {
 // caller/trace 是任务的归属与链路（原生 SPv2 来自 call.Frame）；
 // body 是 BatchRunPayload。原生入口只调它，不另写一份校验。
 func (s *Server) run(caller, trace string, body []byte) (any, error) {
-	var p protocol.BatchRunPayload
+	var p payloads.BatchRunPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -142,18 +143,18 @@ func (s *Server) run(caller, trace string, body []byte) (any, error) {
 
 	onError := strings.ToLower(strings.TrimSpace(p.OnError))
 	switch onError {
-	case "", protocol.BatchOnErrorContinue:
-		onError = protocol.BatchOnErrorContinue
-	case protocol.BatchOnErrorStop:
+	case "", payloads.BatchOnErrorContinue:
+		onError = payloads.BatchOnErrorContinue
+	case payloads.BatchOnErrorStop:
 	default:
 		return nil, fmt.Errorf("BATCH_ONERROR: on_error 只能是 continue 或 stop，收到 %q", p.OnError)
 	}
 
 	wakeMode := strings.ToLower(strings.TrimSpace(p.Wake.Mode))
 	switch wakeMode {
-	case "", protocol.BatchWakeAll:
-		wakeMode = protocol.BatchWakeAll
-	case protocol.BatchWakeKey:
+	case "", payloads.BatchWakeAll:
+		wakeMode = payloads.BatchWakeAll
+	case payloads.BatchWakeKey:
 		keyTotal := 0
 		for _, it := range p.Items {
 			if it.Key {
@@ -217,11 +218,11 @@ func (s *Server) run(caller, trace string, body []byte) (any, error) {
 		return nil, fmt.Errorf("BATCH_BUSY: 服务正在关闭")
 	}
 
-	return protocol.BatchRunResult{ItemID: id, Total: len(p.Items), Phase: protocol.BatchPhaseAccepted, Kind: job.kind}, nil
+	return payloads.BatchRunResult{ItemID: id, Total: len(p.Items), Phase: payloads.BatchPhaseAccepted, Kind: job.kind}, nil
 }
 
 // countKeys 数关键项。
-func countKeys(items []protocol.BatchItem) int {
+func countKeys(items []payloads.BatchItem) int {
 	n := 0
 	for _, it := range items {
 		if it.Key {
@@ -393,7 +394,7 @@ func (j *runningJob) claim() (queued, bool) {
 
 // runItem 执行一项：调目标动作，落终态，然后按需唤醒。
 func (s *Server) runItem(j *runningJob, q queued) {
-	if err := s.store.SetItemStatus(j.id, q.seq, protocol.BatchItemRunning); err != nil {
+	if err := s.store.SetItemStatus(j.id, q.seq, payloads.BatchItemRunning); err != nil {
 		s.logger.Printf("任务 %s 第 %d 项置 running 落库失败: %v（重启后可能重跑）", j.id, q.seq, err)
 	}
 
@@ -413,9 +414,9 @@ func (s *Server) runItem(j *runningJob, q queued) {
 		return
 	}
 
-	it := store.Item{Seq: q.seq, Status: protocol.BatchItemOK, MS: ms}
+	it := store.Item{Seq: q.seq, Status: payloads.BatchItemOK, MS: ms}
 	if err != nil {
-		it.Status = protocol.BatchItemFailed
+		it.Status = payloads.BatchItemFailed
 		it.Error = err.Error()
 	} else {
 		it.Size = len(raw)
@@ -434,9 +435,9 @@ func (s *Server) record(j *runningJob, q queued, it store.Item) {
 	j.mu.Lock()
 	j.inflight--
 	switch it.Status {
-	case protocol.BatchItemOK:
+	case payloads.BatchItemOK:
 		j.ok++
-	case protocol.BatchItemFailed:
+	case payloads.BatchItemFailed:
 		j.failed++
 		if _, seen := j.failures[it.Error]; !seen {
 			j.failOrder = append(j.failOrder, it.Error)
@@ -445,22 +446,22 @@ func (s *Server) record(j *runningJob, q queued, it store.Item) {
 			j.failures[it.Error] = append(j.failures[it.Error], tagOf(q))
 		}
 	}
-	if q.key && it.Status != protocol.BatchItemPending && it.Status != protocol.BatchItemRunning {
+	if q.key && it.Status != payloads.BatchItemPending && it.Status != payloads.BatchItemRunning {
 		j.keyDone++
 	}
 	keyDone := j.keyDone
 	remaining := len(j.items) + j.inflight
 
-	keyWake := j.wakeMode == protocol.BatchWakeKey && q.key &&
+	keyWake := j.wakeMode == payloads.BatchWakeKey && q.key &&
 		j.keyDone >= j.keyTotal && j.keyTotal > 0 && !j.woken && remaining > 0
 	if keyWake {
 		j.woken = true
 	}
-	failWake := it.Status == protocol.BatchItemFailed && !j.failedNotified && remaining > 0
+	failWake := it.Status == payloads.BatchItemFailed && !j.failedNotified && remaining > 0
 	if failWake {
 		j.failedNotified = true
 	}
-	stopNow := it.Status == protocol.BatchItemFailed && j.onError == protocol.BatchOnErrorStop && !j.stopped
+	stopNow := it.Status == payloads.BatchItemFailed && j.onError == payloads.BatchOnErrorStop && !j.stopped
 	var pendingDrop []queued
 	if stopNow {
 		j.stopped = true
@@ -500,7 +501,7 @@ func (s *Server) record(j *runningJob, q queued, it store.Item) {
 func (s *Server) pushProgress(j *runningJob, kind, text string, _ time.Time) {
 	payload := protocol.AsyncResultPayload{
 		ItemID: j.id,
-		Phase:  protocol.BatchPhaseProgress,
+		Phase:  payloads.BatchPhaseProgress,
 		Text:   text,
 		Final:  false,
 	}
@@ -519,12 +520,12 @@ func (s *Server) finishJob(j *runningJob) {
 		j.items = nil
 		j.skipped += len(drop)
 	}
-	phase := protocol.BatchPhaseDone
+	phase := payloads.BatchPhaseDone
 	switch {
 	case j.cancelled:
-		phase = protocol.BatchPhaseCancelled
+		phase = payloads.BatchPhaseCancelled
 	case j.failed > 0:
-		phase = protocol.BatchPhaseFailed
+		phase = payloads.BatchPhaseFailed
 	}
 	if j.finished {
 		j.mu.Unlock()

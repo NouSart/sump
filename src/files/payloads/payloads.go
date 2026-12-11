@@ -1,25 +1,9 @@
-package protocol
-
-// payloads_files.go — files 服务单归属的 Payload 类型。下一步迁回 src/files。
+// Package payloads 是 files 服务的线载荷：files 各 method 的入参与结果结构。
+// 契约以名册 methods 上的 Schema 为准——字段只增不改，既有字段的 msgpack 键与语义保持不变。
+// 这些类型只属于 files 服务，别的服务不要 import 本包（跨服务的载荷住在 protocol 包）。
+package payloads
 
 // ---------- 文件链（files 服务） ----------
-
-// FileSavePayload 是 files.save 的 payload：URL 与 base64 二选一；filename 必填
-// （占位展示与文本类判断用——文件与图片的结构差异就在名字）。
-type FileSavePayload struct {
-	URL      string `msgpack:"url,omitempty"`
-	Data     string `msgpack:"data,omitempty"` // base64（不含 data: 前缀）
-	Filename string `msgpack:"filename"`
-	Mime     string `msgpack:"mime,omitempty"` // 可选，缺省时探测
-}
-
-// FileSaveResult 是 files.save 的结果。
-type FileSaveResult struct {
-	ID       string `msgpack:"id"`
-	Filename string `msgpack:"filename"`
-	Mime     string `msgpack:"mime"`
-	Size     int64  `msgpack:"size"`
-}
 
 // FileFetchPayload 是 files.fetch 的 payload。
 type FileFetchPayload struct {
@@ -33,28 +17,6 @@ type FileFetchResult struct {
 	Mime     string `msgpack:"mime"`
 	Data     string `msgpack:"data"` // base64（不含 data: 前缀）
 	Size     int64  `msgpack:"size"`
-}
-
-// FileReadPayload 是 files.read 的 payload：读取文件的文本内容（LLM 工具，凭 id 自取）。
-// offset / limit 可选；省略时从开头读到 read_max_chars，与旧行为一致。
-type FileReadPayload struct {
-	ID     string `msgpack:"id"`
-	Offset int    `msgpack:"offset,omitempty"` // 起始字符（rune）
-	Limit  int    `msgpack:"limit,omitempty"`  // 本次最多返回多少字；0 = read_max_chars
-}
-
-// FileReadResult 是 files.read 的结果：文本类文件的内容（超长按 read.max_chars 截断）；
-// 二进制文件不支持阅读——以错误形式回绝，不返回本结构。
-type FileReadResult struct {
-	ID        string `msgpack:"id"`
-	Filename  string `msgpack:"filename"`
-	Text      string `msgpack:"text"`
-	Truncated bool   `msgpack:"truncated"` // true = 内容被截断，未给全（模型可据此决定后续动作）
-	// Total 是完整可见文本的字符数（rune）；Next 非 0 表示还有下一块，续读时把它当 offset。
-	Total int `msgpack:"total,omitempty"`
-	Next  int `msgpack:"next,omitempty"`
-	// Warnings 是“读到了但结果不完整/需注意”的事（例如某个工作表读取失败）。
-	Warnings []string `msgpack:"warnings,omitempty"`
 }
 
 // FileWriteEdit 是一次单元格写入：A1 风格坐标 + 值（v0 统一字符串）。
@@ -182,6 +144,10 @@ type DocFindResult struct {
 }
 
 // DocRange 是节点文本投影上的字符区间（rune，左闭右开）。
+type DocRange struct {
+	Start int `msgpack:"start"`
+	End   int `msgpack:"end"`
+}
 
 // DocPatchOp 是一次编辑操作。
 type DocPatchOp struct {
@@ -281,9 +247,3 @@ type FilePdfEditResult struct {
 	ID      string `msgpack:"id"`
 	Applied int    `msgpack:"applied"`
 }
-
-// ---------- 设置中心：设置存取 ----------
-
-// SettingView 是一个设置项的当前状态（设置中心对外呈现）。
-// Secret 项的 Value 恒为空串（中心根本没有值可回：秘密由服务自己持有）；
-// ReadOnly 项的 Value 是服务的启动值，不可改。

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/facade/compose"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
@@ -127,7 +128,7 @@ func TestSharedForgetRemoves(t *testing.T) {
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: "qq:private:11", TaskID: "task-x", Goal: "这条马上要被删掉",
 	})
-	if rp := caller.call(t, srv.WsURL(), "shared_forget", protocol.SharedForgetPayload{SessionID: "qq:private:11"}); !rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "shared_forget", experiencepayloads.SharedForgetPayload{SessionID: "qq:private:11"}); !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
 	block := recallMemoryBlock(t, caller, srv.WsURL(), "web:private:owner", "删掉了吗")
@@ -191,11 +192,11 @@ func TestSharedSessionsTool(t *testing.T) {
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: "qq:private:21", TaskID: "task-1", Goal: "做了一件别的事",
 	})
-	rp := caller.call(t, srv.WsURL(), "shared_sessions", protocol.SharedSessionsPayload{Exclude: "web:private:owner"})
+	rp := caller.call(t, srv.WsURL(), "shared_sessions", experiencepayloads.SharedSessionsPayload{Exclude: "web:private:owner"})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}
-	var res protocol.SharedSessionsResult
+	var res experiencepayloads.SharedSessionsResult
 	if err := protocol.DecodeRaw(rp.Data, &res); err != nil {
 		t.Fatal(err)
 	}

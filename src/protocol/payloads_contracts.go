@@ -7,8 +7,10 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// payloads_contracts.go — 跨服务契约类型（被两个及以上模块在生产代码里引用）。
-// 判断规则：被两个以上服务在生产代码里共用的载荷才叫契约。
+// =============================================================================
+// 协议机制契约：控制面（注册/名册/心跳/设置/错误上报）与链机制载荷。
+// 这些是协议不可分割的一部分——任何语言实现都必须理解的载荷形状。
+// =============================================================================
 
 // TaskFinishPayload 完结一个任务（可顺带把名字改准）。
 type TaskFinishPayload struct {
@@ -59,8 +61,6 @@ type MessagePayload struct {
 	Files  []string `msgpack:"files,omitempty" json:"files,omitempty"`
 	Notes  []string `msgpack:"notes,omitempty" json:"notes,omitempty"`
 }
-
-// A2AMessage 是 memory work_messages 的一行（读取视图，正文来自 messages 表）。
 
 // StorePayload 是 store 的 payload：向记忆服务记一条会话记录。
 // Kind 区分记录类型（空 = 按 Role 推断）：user / assistant / reasoning / tool_call / tool_result。
@@ -325,3 +325,180 @@ type PublishSessionPayload struct {
 }
 
 // SharedTaskView 是目录里的一条任务摘要。
+
+// =============================================================================
+// 遗留业务 DTO（待按服务解耦）：仅仅因为调用方与被调方共用 Go 结构体而暂时留在协议包里。
+// 这些 DTO 待各服务的调用方改用本地最小结构体或按 Schema 编解码后，再迁回所属服务。
+// =============================================================================
+
+// ---------- files / images ----------
+//
+// FileSave* / FileRead* 同时被 src/qq（入口把用户发的文件转存并读回占位）与 src/mcp
+// （files__read 工具的入参构造与结果解码）的生产代码引用；ImageSave* 被 src/qq 引用，
+// ImageFetch* 被 src/reasoner（把用户刚发的图内联给 LLM）引用。
+// 按「被两个及以上服务在生产代码里共用」的判据，它们属于跨服务契约，留在协议包。
+
+// FileSavePayload 是 files.save 的 payload：URL 与 base64 二选一；filename 必填。
+type FileSavePayload struct {
+	URL      string `msgpack:"url,omitempty"`
+	Data     string `msgpack:"data,omitempty"` // base64（不含 data: 前缀）
+	Filename string `msgpack:"filename"`
+	Mime     string `msgpack:"mime,omitempty"`
+}
+
+// FileSaveResult 是 files.save 的结果。
+type FileSaveResult struct {
+	ID       string `msgpack:"id"`
+	Filename string `msgpack:"filename"`
+	Mime     string `msgpack:"mime"`
+	Size     int64  `msgpack:"size"`
+}
+
+// FileReadPayload 是 files.read 的 payload。
+type FileReadPayload struct {
+	ID     string `msgpack:"id"`
+	Offset int    `msgpack:"offset,omitempty"`
+	Limit  int    `msgpack:"limit,omitempty"`
+}
+
+// FileReadResult 是 files.read 的结果。
+type FileReadResult struct {
+	ID        string   `msgpack:"id"`
+	Filename  string   `msgpack:"filename"`
+	Text      string   `msgpack:"text"`
+	Truncated bool     `msgpack:"truncated"`
+	Total     int      `msgpack:"total,omitempty"`
+	Next      int      `msgpack:"next,omitempty"`
+	Warnings  []string `msgpack:"warnings,omitempty"`
+}
+
+// ImageSavePayload 是 images.save 的 payload。
+type ImageSavePayload struct {
+	URL  string `msgpack:"url,omitempty"`
+	Data string `msgpack:"data,omitempty"`
+	Mime string `msgpack:"mime,omitempty"`
+}
+
+// ImageSaveResult 是 images.save 的结果。
+type ImageSaveResult struct {
+	ID   string `msgpack:"id"`
+	Mime string `msgpack:"mime"`
+	Size int64  `msgpack:"size"`
+}
+
+// ImageFetchPayload 是 images.fetch 的 payload。
+type ImageFetchPayload struct {
+	ID      string `msgpack:"id"`
+	X1      int    `msgpack:"x1,omitempty"`
+	Y1      int    `msgpack:"y1,omitempty"`
+	X2      int    `msgpack:"x2,omitempty"`
+	Y2      int    `msgpack:"y2,omitempty"`
+	MaxSide int    `msgpack:"max_side,omitempty"`
+}
+
+// ImageFetchResult 是 images.fetch / images.fetch_full 的结果。
+type ImageFetchResult struct {
+	ID             string `msgpack:"id"`
+	Mime           string `msgpack:"mime"`
+	Data           string `msgpack:"data"`
+	Size           int64  `msgpack:"size"`
+	OriginalWidth  int    `msgpack:"original_width,omitempty"`
+	OriginalHeight int    `msgpack:"original_height,omitempty"`
+	Width          int    `msgpack:"width,omitempty"`
+	Height         int    `msgpack:"height,omitempty"`
+	X1             int    `msgpack:"x1,omitempty"`
+	Y1             int    `msgpack:"y1,omitempty"`
+	X2             int    `msgpack:"x2,omitempty"`
+	Y2             int    `msgpack:"y2,omitempty"`
+	Downscaled     bool   `msgpack:"downscaled,omitempty"`
+	DataBytes      int    `msgpack:"data_bytes,omitempty"`
+}
+
+// ---------- shell 受理契约 ----------
+// ShellRunPayload / ShellRunResult 同时被 shell（命令执行）与 approval
+//（approval send 子命令）的生产代码引用，属跨服务契约。
+
+// ShellRunPayload 是 shell.run 的输入。
+type ShellRunPayload struct {
+	Command string `msgpack:"command"`
+	WorkDir string `msgpack:"work_dir,omitempty"`
+}
+
+// ShellRunResult 是 shell.run 的受理回执。
+type ShellRunResult struct {
+	ItemID string `msgpack:"item_id"`
+	Phase  string `msgpack:"phase"`
+}
+
+// ---------- timer 受理契约 ----------
+// TimerSleep* / TimerCancel* 同时被 timer 与 mcp 的生产代码引用，属跨服务契约。
+
+// TimerSleepPayload 是 timer.sleep 的输入。
+type TimerSleepPayload struct {
+	MS   int64  `msgpack:"ms"`
+	Note string `msgpack:"note,omitempty"`
+}
+
+// TimerSleepResult 是 timer.sleep 的受理回执。
+type TimerSleepResult struct {
+	ItemID string `msgpack:"item_id"`
+	Phase  string `msgpack:"phase"`
+	FireAt string `msgpack:"fire_at"`
+}
+
+// TimerCancelPayload 是 timer.cancel 的输入。
+type TimerCancelPayload struct {
+	ItemID string `msgpack:"item_id"`
+}
+
+// TimerCancelResult 是 timer.cancel 的回执。
+type TimerCancelResult struct {
+	ItemID string `msgpack:"item_id"`
+	Status string `msgpack:"status"`
+}
+
+// ---------- memory 跨服务契约 ----------
+// Task 被 reasoner 生产代码直接读取；ConversationOpenPayload 被 qq 生产代码构造，
+// 属跨服务契约。
+
+// Task 是一个任务。
+type Task struct {
+	ID             string `msgpack:"id"`
+	ConversationID string `msgpack:"conversation_id"`
+	Name           string `msgpack:"name"`
+	Status         string `msgpack:"status"`
+	CreatedAt      string `msgpack:"created_at"`
+	UpdatedAt      string `msgpack:"updated_at"`
+}
+
+// ConversationOpenPayload 幂等建会话。
+type ConversationOpenPayload struct {
+	ID    string `msgpack:"id"`
+	Title string `msgpack:"title,omitempty"`
+	Entry string `msgpack:"entry,omitempty"`
+}
+
+// ---------- batch 跨服务契约 ----------
+// UserHoldPayload 只被 reasoner 使用，不是 batch 的线载荷，留在协议包。
+// BatchKind* 被 reasoner 生产代码直接读取（判断"还有没有可执行的异步任务"）。
+
+// UserHoldPayload 是入口服务把"用户停手"告诉推理侧。
+type UserHoldPayload struct {
+	ConversationID string   `msgpack:"conversation_id"`
+	Hold           string   `msgpack:"hold,omitempty"`
+	PausedItems    []string `msgpack:"paused_items,omitempty"`
+	Notes          []string `msgpack:"notes,omitempty"`
+}
+
+// 停手级别的取值。
+const (
+	UserHoldNone      = "none"
+	UserHoldSecondary = "secondary"
+	UserHoldPrimary   = "primary"
+)
+
+// BatchKindOnce / BatchKindResident 是 batch 运行模型的取值。
+const (
+	BatchKindOnce     = "once"
+	BatchKindResident = "resident"
+)

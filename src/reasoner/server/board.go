@@ -31,6 +31,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 )
 
 const (
@@ -582,7 +583,7 @@ func (s *Server) retry(from string, body []byte) (any, error) {
 	if !allowed {
 		return nil, &permissionError{msg: fmt.Sprintf("retry: 只有门户（frontend / qq）可以触发重试，收到来自 %q 的请求", from)}
 	}
-	var p protocol.RetryPayload
+	var p payloads.RetryPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, fmt.Errorf("retry: 载荷无效: %w", err)
 	}
@@ -610,7 +611,7 @@ func (s *Server) retry(from string, body []byte) (any, error) {
 		return nil, errors.New("retry: 没有待重试的失败（上一轮没失败过）")
 	}
 	s.boardKick(st)
-	return protocol.RetryResult{Retried: true, ConversationID: cid}, nil
+	return payloads.RetryResult{Retried: true, ConversationID: cid}, nil
 }
 
 // isPortalFrom 判断请求是否来自用户门户（frontend / qq）。

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -43,22 +44,22 @@ func TestMemoryToolContractAndNegativeInputs(t *testing.T) {
 	}
 
 	// 必填参数缺失：明确 invalid_argument，不能静默写一条空记忆。
-	if rp := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{}); rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{}); rp.OK {
 		t.Fatal("remember 缺 kind/content 应被拒")
 	} else if !strings.Contains(rp.Error, "invalid_argument") {
 		t.Fatalf("remember 参数错误码不符: %s", rp.Error)
 	}
 
 	// 幂等：同 kind+content 重复写入只落一条。
-	first := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "偏好", Content: "红队幂等"})
+	first := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "偏好", Content: "红队幂等"})
 	if !first.OK {
 		t.Fatalf("remember 失败: %s", first.Error)
 	}
-	var r1, r2 protocol.RememberResult
+	var r1, r2 experiencepayloads.RememberResult
 	if err := protocol.DecodeRaw(first.Data, &r1); err != nil {
 		t.Fatal(err)
 	}
-	second := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "偏好", Content: "红队幂等"})
+	second := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "偏好", Content: "红队幂等"})
 	if !second.OK {
 		t.Fatalf("重复 remember 失败: %s", second.Error)
 	}

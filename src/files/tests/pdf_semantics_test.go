@@ -11,7 +11,7 @@ import (
 
 	"github.com/ledongthuc/pdf"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // pdfSemantic 取回并解析 PDF，返回逐页文本与旋转角。
@@ -82,8 +82,8 @@ func TestEditPdfRotateOnlySelectedPage(t *testing.T) {
 		"BT /F1 24 Tf 72 720 Td (Three) Tj ET",
 	))
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{ID: id,
-		Operations: []protocol.PdfEditOperation{{Op: "rotate", Pages: "2", Degrees: 90}}})
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{ID: id,
+		Operations: []payloads.PdfEditOperation{{Op: "rotate", Pages: "2", Degrees: 90}}})
 	if !rp.OK {
 		t.Fatalf("rotate 失败: %s", rp.Error)
 	}
@@ -102,8 +102,8 @@ func TestEditPdfDeletePreservesPageContentAndOrder(t *testing.T) {
 		"BT /F1 24 Tf 72 720 Td (Three) Tj ET",
 	))
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{ID: id,
-		Operations: []protocol.PdfEditOperation{{Op: "delete_pages", Pages: "2"}}})
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{ID: id,
+		Operations: []payloads.PdfEditOperation{{Op: "delete_pages", Pages: "2"}}})
 	if !rp.OK {
 		t.Fatalf("delete_pages 失败: %s", rp.Error)
 	}
@@ -122,8 +122,8 @@ func TestEditPdfKeepPreservesSelectedContent(t *testing.T) {
 		"BT /F1 24 Tf 72 720 Td (Three) Tj ET",
 	))
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{ID: id,
-		Operations: []protocol.PdfEditOperation{{Op: "keep_pages", Pages: "1,3"}}})
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{ID: id,
+		Operations: []payloads.PdfEditOperation{{Op: "keep_pages", Pages: "1,3"}}})
 	if !rp.OK {
 		t.Fatalf("keep_pages 失败: %s", rp.Error)
 	}
@@ -143,8 +143,8 @@ func TestEditPdfCombinedOpsUseCurrentPageNumbers(t *testing.T) {
 		"BT /F1 24 Tf 72 720 Td (Three) Tj ET",
 	))
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{ID: id,
-		Operations: []protocol.PdfEditOperation{
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{ID: id,
+		Operations: []payloads.PdfEditOperation{
 			{Op: "delete_pages", Pages: "2"},
 			{Op: "rotate", Pages: "2", Degrees: 90},
 		}})

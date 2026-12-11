@@ -7,6 +7,7 @@ package tests
 import (
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
 	"github.com/NouSart/sump/spv2"
@@ -59,17 +60,17 @@ func TestFileMethodSchemasMatchPayloads(t *testing.T) {
 		result  any
 	}{
 		{"save", protocol.FileSavePayload{}, protocol.FileSaveResult{}},
-		{"fetch", protocol.FileFetchPayload{}, protocol.FileFetchResult{}},
+		{"fetch", payloads.FileFetchPayload{}, payloads.FileFetchResult{}},
 		{"read", protocol.FileReadPayload{}, protocol.FileReadResult{}},
-		{"write", protocol.FileWritePayload{}, protocol.FileWriteResult{}},
-		{"edit_word", protocol.FileWordEditPayload{}, protocol.FileWordEditResult{}},
-		{"edit_ppt", protocol.FilePptEditPayload{}, protocol.FilePptEditResult{}},
-		{"edit_pdf", protocol.FilePdfEditPayload{}, protocol.FilePdfEditResult{}},
-		{"outline", protocol.DocOutlinePayload{}, protocol.DocOutlineResult{}},
-		{"read_range", protocol.DocReadPayload{}, protocol.DocReadResult{}},
-		{"find", protocol.DocFindPayload{}, protocol.DocFindResult{}},
-		{"patch", protocol.DocPatchPayload{}, protocol.DocPatchResult{}},
-		{"verify", protocol.DocVerifyPayload{}, protocol.DocVerifyResult{}},
+		{"write", payloads.FileWritePayload{}, payloads.FileWriteResult{}},
+		{"edit_word", payloads.FileWordEditPayload{}, payloads.FileWordEditResult{}},
+		{"edit_ppt", payloads.FilePptEditPayload{}, payloads.FilePptEditResult{}},
+		{"edit_pdf", payloads.FilePdfEditPayload{}, payloads.FilePdfEditResult{}},
+		{"outline", payloads.DocOutlinePayload{}, payloads.DocOutlineResult{}},
+		{"read_range", payloads.DocReadPayload{}, payloads.DocReadResult{}},
+		{"find", payloads.DocFindPayload{}, payloads.DocFindResult{}},
+		{"patch", payloads.DocPatchPayload{}, payloads.DocPatchResult{}},
+		{"verify", payloads.DocVerifyPayload{}, payloads.DocVerifyResult{}},
 	}
 	if len(cases) != len(legacyFileDeclarations) {
 		t.Fatalf("用例数 %d 与迁移前公开动作数 %d 不同：新增/删除动作时同步这里的清单", len(cases), len(legacyFileDeclarations))
@@ -99,34 +100,34 @@ func TestFileMethodSchemasCoverNestedPayloads(t *testing.T) {
 	}
 
 	write := fileMethod(t, reg.Methods, "write")
-	check("write.input.edits[]", protocol.FileWriteEdit{}, propertySchema(t, write.Input, "edits"))
+	check("write.input.edits[]", payloads.FileWriteEdit{}, propertySchema(t, write.Input, "edits"))
 
 	for _, name := range []string{"edit_word", "edit_ppt"} {
 		m := fileMethod(t, reg.Methods, name)
 		var op any
 		switch name {
 		case "edit_word":
-			op = protocol.WordEditOperation{}
+			op = payloads.WordEditOperation{}
 		case "edit_ppt":
-			op = protocol.PptEditOperation{}
+			op = payloads.PptEditOperation{}
 		}
 		check(name+".input.operations[]", op, propertySchema(t, m.Input, "operations"))
 	}
 
 	pdf := fileMethod(t, reg.Methods, "edit_pdf")
-	check("edit_pdf.input.operations[]", protocol.PdfEditOperation{}, propertySchema(t, pdf.Input, "operations"))
+	check("edit_pdf.input.operations[]", payloads.PdfEditOperation{}, propertySchema(t, pdf.Input, "operations"))
 
 	outline := fileMethod(t, reg.Methods, "outline")
 	node := propertySchema(t, outline.Output, "nodes")
-	check("outline.output.nodes[]", protocol.DocNode{}, node)
+	check("outline.output.nodes[]", payloads.DocNode{}, node)
 	// children 与父节点同形（递归），同样要展开到字段。
-	check("outline.output.nodes[].children[]", protocol.DocNode{}, propertySchema(t, outline.Output, "nodes", "children"))
+	check("outline.output.nodes[].children[]", payloads.DocNode{}, propertySchema(t, outline.Output, "nodes", "children"))
 
 	find := fileMethod(t, reg.Methods, "find")
-	check("find.output.matches[]", protocol.DocMatch{}, propertySchema(t, find.Output, "matches"))
+	check("find.output.matches[]", payloads.DocMatch{}, propertySchema(t, find.Output, "matches"))
 
 	patch := fileMethod(t, reg.Methods, "patch")
-	check("patch.input.operations[]", protocol.DocPatchOp{}, propertySchema(t, patch.Input, "operations"))
-	check("patch.input.operations[].range", protocol.DocRange{}, propertySchema(t, patch.Input, "operations", "range"))
-	check("patch.output.diff[]", protocol.DocDiff{}, propertySchema(t, patch.Output, "diff"))
+	check("patch.input.operations[]", payloads.DocPatchOp{}, propertySchema(t, patch.Input, "operations"))
+	check("patch.input.operations[].range", payloads.DocRange{}, propertySchema(t, patch.Input, "operations", "range"))
+	check("patch.output.diff[]", payloads.DocDiff{}, propertySchema(t, patch.Output, "diff"))
 }

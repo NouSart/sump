@@ -173,7 +173,7 @@ func TestShellHotPathE2E(t *testing.T) {
 	if !strings.Contains(p.Text, "审批未通过") {
 		t.Fatalf("补报文本未说明未通过: %q", p.Text)
 	}
-	var data protocol.ShellEventData
+	var data shellEventDataMini
 	if err := protocol.DecodeRaw(p.Data, &data); err != nil {
 		t.Fatal(err)
 	}

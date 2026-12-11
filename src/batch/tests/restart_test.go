@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/server"
 	"github.com/NouSart/sump/protocol"
 )
@@ -31,11 +32,11 @@ func TestRestartTurnsRunningIntoPaused(t *testing.T) {
 	reports := make(chan protocol.AsyncResultPayload, 64)
 	probe := startCaller(t, sc, "probe", b1.WsURL(), reports)
 	f := &fixture{batch: b1, target: tg, center: sc, probe: probe, reports: reports}
-	list := make([]protocol.BatchItem, 4)
+	list := make([]payloads.BatchItem, 4)
 	for i := range list {
-		list[i] = protocol.BatchItem{Input: mustRaw(map[string]any{"ms": 3000})}
+		list[i] = payloads.BatchItem{Input: mustRaw(map[string]any{"ms": 3000})}
 	}
-	res := f.mustRun(t, protocol.BatchRunPayload{Service: "worker", Action: "slow", Items: list, Concurrency: 2})
+	res := f.mustRun(t, payloads.BatchRunPayload{Service: "worker", Action: "slow", Items: list, Concurrency: 2})
 	time.Sleep(200 * time.Millisecond) // 让两项真的跑起来
 
 	// 模拟进程死掉：不走 Shutdown，直接丢掉实例（DB 里 phase 仍是 running）。
@@ -52,7 +53,7 @@ func TestRestartTurnsRunningIntoPaused(t *testing.T) {
 	f.probe = probe2
 
 	got := f.status(t, res.ItemID)
-	if got.Phase != protocol.BatchPhasePaused {
+	if got.Phase != payloads.BatchPhasePaused {
 		t.Fatalf("重启后应转 paused，实际 %s", got.Phase)
 	}
 	if got.Failed == 0 {
@@ -60,17 +61,17 @@ func TestRestartTurnsRunningIntoPaused(t *testing.T) {
 	}
 
 	// 恢复：只剩未开始的项会跑。重启中断的那两项已标失败，所以终态是 failed。
-	f.control(t, protocol.BatchControlPayload{Op: protocol.BatchOpResume, ItemID: res.ItemID})
+	f.control(t, payloads.BatchControlPayload{Op: payloads.BatchOpResume, ItemID: res.ItemID})
 	deadline := time.Now().Add(20 * time.Second)
-	var done protocol.BatchStatusResult
+	var done payloads.BatchStatusResult
 	for time.Now().Before(deadline) {
 		done = f.status(t, res.ItemID)
-		if done.Phase == protocol.BatchPhaseFailed || done.Phase == protocol.BatchPhaseDone {
+		if done.Phase == payloads.BatchPhaseFailed || done.Phase == payloads.BatchPhaseDone {
 			break
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	if done.Phase != protocol.BatchPhaseFailed {
+	if done.Phase != payloads.BatchPhaseFailed {
 		t.Fatalf("有中断项时终态应为 failed，实际 %+v", done)
 	}
 	if done.Ok+done.Failed+done.Skipped != 4 {

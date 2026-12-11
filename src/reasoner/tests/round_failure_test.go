@@ -18,6 +18,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -100,13 +101,13 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	var lastErr string
 	retried := false
 	for time.Now().Before(deadline) {
-		rp := callAction(t, c, ctx, "frontend", "retry", protocol.RetryPayload{ConversationID: failure.ConversationID})
+		rp := callAction(t, c, ctx, "frontend", "retry", payloads.RetryPayload{ConversationID: failure.ConversationID})
 		if !rp.OK {
 			lastErr = rp.Error
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		var rr protocol.RetryResult
+		var rr payloads.RetryResult
 		if err := protocol.DecodeRaw(rp.Data, &rr); err != nil {
 			t.Fatal(err)
 		}

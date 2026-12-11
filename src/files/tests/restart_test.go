@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/server"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
@@ -61,9 +62,9 @@ func TestFilesServiceRestartKeepsAuthority(t *testing.T) {
 	srv1, close1 := startFilesPersistent(t, sc.URL(), dbPath, dir)
 
 	xlsxID := saveXlsx(t, srv1.WsURL(), "持久.xlsx", makeXlsx(t))
-	if rp := call(t, srv1.WsURL(), "write", protocol.FileWritePayload{
+	if rp := call(t, srv1.WsURL(), "write", payloads.FileWritePayload{
 		ID: xlsxID, Sheet: "Sheet1",
-		Edits: []protocol.FileWriteEdit{{Cell: "B2", Value: "重启前写入"}},
+		Edits: []payloads.FileWriteEdit{{Cell: "B2", Value: "重启前写入"}},
 	}); !rp.OK {
 		t.Fatalf("重启前编辑失败: %s", rp.Error)
 	}

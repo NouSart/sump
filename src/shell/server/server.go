@@ -31,6 +31,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/shell/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -407,7 +408,7 @@ func (s *Server) process(j *job) {
 			s.Report("shell_internal", "审批或进展处理发生内部异常；item="+j.item)
 			s.markTerminal(j, protocol.OwnerExecFailed)
 			s.report(j, "rejected", fmt.Sprintf("未执行：审批处理发生内部异常\n$ %s", j.command),
-				protocol.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "internal error"})
+				payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "internal error"})
 		}
 	}()
 	svc := s.approvalServiceNow()
@@ -419,25 +420,25 @@ func (s *Server) process(j *job) {
 		// 取消发生在审批阶段：命令没有启动，这是能确认的「已停止」。
 		s.markTerminal(j, protocol.OwnerExecCancelled)
 		s.report(j, "cancelled", fmt.Sprintf("命令已被取消（未执行）\n$ %s", j.command),
-			protocol.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "已取消，未执行"})
+			payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "已取消，未执行"})
 		return
 	}
 	if verr != nil {
 		s.logger.Printf("命令 %s 未通过审批: %v", j.item, verr)
 		s.markTerminal(j, protocol.OwnerExecFailed)
 		s.report(j, "rejected", fmt.Sprintf("未执行：审批未通过——%v\n$ %s", verr, j.command),
-			protocol.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: verr.Error()})
+			payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: verr.Error()})
 		return
 	}
 	s.report(j, "approved", fmt.Sprintf("审批通过，开始执行\n$ %s", j.command),
-		protocol.ShellEventData{Command: j.command, WorkDir: j.workDir})
+		payloads.ShellEventData{Command: j.command, WorkDir: j.workDir})
 	// approved 已经投递过（尝试过），放行终态补报的投递；否则 reportAfterProgress 会等自己。
 	j.finishProgress()
 	// 审批通过后、启动前被取消：不启动命令（取消不该先跑一条再杀）。
 	if j.cancelRequested() {
 		s.markTerminal(j, protocol.OwnerExecCancelled)
 		s.report(j, "cancelled", fmt.Sprintf("命令已被取消（未执行）\n$ %s", j.command),
-			protocol.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "已取消，未执行"})
+			payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "已取消，未执行"})
 		return
 	}
 	// 执行完立刻让出名额：补报可能慢（网络）或暂未被认领，不能让它占着名额。
@@ -465,13 +466,13 @@ type execOutcome struct {
 	phase string // 补报阶段：done / failed / cancelled
 	exec  string // 账本执行维：protocol.OwnerExec*
 	text  string
-	data  protocol.ShellEventData
+	data  payloads.ShellEventData
 }
 
 func (s *Server) executeAndCollect(j *job) execOutcome {
 	if err := j.validateBeforeExecution(); err != nil {
 		return execOutcome{phase: "rejected", exec: protocol.OwnerExecFailed, text: err.Error(),
-			data: protocol.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: err.Error()}}
+			data: payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: err.Error()}}
 	}
 	start := time.Now()
 	limit := s.maxOutputNow() // 每次执行只读一次上限：截断与补报文案共用，杜绝两次读数不一致
@@ -503,7 +504,7 @@ func (s *Server) executeAndCollect(j *job) execOutcome {
 }
 
 // 只门控终态的投递顺序，实际命令无需等待 approved 的网络往返。
-func (s *Server) reportAfterProgress(j *job, phase, text string, data protocol.ShellEventData) {
+func (s *Server) reportAfterProgress(j *job, phase, text string, data payloads.ShellEventData) {
 	if j.progressReady != nil {
 		<-j.progressReady
 	}
@@ -514,7 +515,7 @@ func (s *Server) reportAfterProgress(j *job, phase, text string, data protocol.S
 
 // report 向调用方补报一条进展（受理回执已带走 item 句柄，这里只送后续消息）。
 // approved 不是终态（其后还跟着执行结果），其余阶段都是终态。
-func (s *Server) report(j *job, phase, text string, data protocol.ShellEventData) {
+func (s *Server) report(j *job, phase, text string, data payloads.ShellEventData) {
 	if j.caller == "" {
 		s.logger.Printf("命令 %s 无调用方，补报丢弃（phase=%s）", j.item, phase)
 		return

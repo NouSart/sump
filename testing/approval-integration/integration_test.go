@@ -204,7 +204,7 @@ func TestTerminalApprovalAndFeedback(t *testing.T) {
 					if r.ItemID != ack.ItemID {
 						t.Fatalf("item mismatch: %+v", r)
 					}
-					var data protocol.ShellEventData
+					var data shellEventDataMini
 					if err := protocol.DecodeRaw(r.Data, &data); err != nil {
 						t.Fatal(err)
 					}

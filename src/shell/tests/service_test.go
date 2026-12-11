@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/shell/payloads"
 	"github.com/NouSart/sump/shell/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -324,9 +325,9 @@ func run(t *testing.T, c *spv2.Client, command, workdir string) protocol.ShellRu
 }
 
 // eventData 解出补报里的结构化补充。
-func eventData(t *testing.T, p protocol.AsyncResultPayload) protocol.ShellEventData {
+func eventData(t *testing.T, p protocol.AsyncResultPayload) payloads.ShellEventData {
 	t.Helper()
-	var d protocol.ShellEventData
+	var d payloads.ShellEventData
 	if err := protocol.DecodeRaw(p.Data, &d); err != nil {
 		t.Fatalf("补报 data 解析失败: %v", err)
 	}

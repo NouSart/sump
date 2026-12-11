@@ -9,6 +9,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
+	"github.com/NouSart/sump/timer/payloads"
 	"github.com/NouSart/sump/timer/server"
 )
 
@@ -50,7 +51,7 @@ func TestTimerNativeSPv2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var list protocol.TimerListResult
+	var list payloads.TimerListResult
 	if err := c.CallDecode(ctx, listCall, &list); err != nil {
 		t.Fatal(err)
 	}

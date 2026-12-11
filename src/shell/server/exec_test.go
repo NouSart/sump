@@ -8,12 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/shell/payloads"
 )
 
 func TestRenderDoneTimeoutTerminated(t *testing.T) {
 	j := &job{command: "sleep 999", workDir: "/tmp"}
-	text := renderDone(j, protocol.ShellEventData{TimedOut: true, ExitCode: -1, DurationMS: 1000, Shell: "bash"}, 1024)
+	text := renderDone(j, payloads.ShellEventData{TimedOut: true, ExitCode: -1, DurationMS: 1000, Shell: "bash"}, 1024)
 	if !strings.Contains(text, "命令超时并被终止") {
 		t.Fatalf("终止成功应写“被终止”: %q", text)
 	}
@@ -22,7 +22,7 @@ func TestRenderDoneTimeoutTerminated(t *testing.T) {
 func TestRenderDoneTimeoutKillFailed(t *testing.T) {
 	j := &job{command: "sleep 999", workDir: "/tmp"}
 	reason := "taskkill: 拒绝访问"
-	text := renderDone(j, protocol.ShellEventData{
+	text := renderDone(j, payloads.ShellEventData{
 		TimedOut: true, ExitCode: -1, DurationMS: 1000, Shell: "bash", Error: reason,
 	}, 1024)
 	if strings.Contains(text, "并被终止") {

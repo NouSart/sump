@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -24,11 +25,11 @@ func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 	opened := caller.openWork(t, srv.WsURL(), "w-name", "qq:group:67890", "你好")
 	caller.storeV2(t, srv.WsURL(), "w-name", "qq:group:67890", opened.TaskID, "user", labeled, "reasoner:name-1")
 
-	rp := caller.call(t, srv.WsURL(), "task_list", protocol.TaskListPayload{ConversationID: "qq:group:67890"})
+	rp := caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:group:67890"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}
-	var list protocol.TaskListResult
+	var list sessionpayloads.TaskListResult
 	if err := protocol.DecodeRaw(rp.Data, &list); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestWorkOpenUsesExplicitTaskName(t *testing.T) {
 	// 2) 超长名字压到 24 个字（与 reasoner 的 clampTitle 同口径）。
 	long := strings.Repeat("长", 40)
 	caller.openWork(t, srv.WsURL(), "w-long", "qq:private:1", long)
-	rp = caller.call(t, srv.WsURL(), "task_list", protocol.TaskListPayload{ConversationID: "qq:private:1"})
+	rp = caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "qq:private:1"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}

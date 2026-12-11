@@ -16,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -401,7 +402,7 @@ func TestReportBeforeAcceptanceResponse(t *testing.T) {
 	}}
 	s, boss, mem := startReportEnv(t, sc, fake, func(b *stubBoss, m *stubMemory) {
 		m.setTask(&protocol.Task{ID: "original-task", Name: "早到回报", Status: "active"})
-		b.progress = make(chan protocol.ProgressPayload, 64)
+		b.progress = make(chan payloads.ProgressPayload, 64)
 		sc.mu.Lock()
 		card := sc.cards["stub-boss"]
 		card.Methods = append(card.Methods, spv2.Method{Name: "progress"})

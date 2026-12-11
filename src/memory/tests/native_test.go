@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -81,7 +83,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	}
 
 	// 会话 / 记录
-	var opened protocol.ConversationResult
+	var opened sessionpayloads.ConversationResult
 	must("conversation_open", protocol.ConversationOpenPayload{ID: "native1", Title: "原生", Entry: "web"}, &opened)
 	if opened.Conversation.ID != "native1" {
 		t.Fatalf("conversation_open = %+v", opened)
@@ -95,67 +97,67 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		ConversationID: "native1", Work: "w-native", TaskID: openedWork.TaskID,
 		ClientItemID: "reasoner:native-1", Boss: "web", Role: "user", Content: "你好",
 	}, &firstStore)
-	var hist protocol.HistoryResult
-	must("history", protocol.HistoryPayload{ConversationID: "native1"}, &hist)
+	var hist sessionpayloads.HistoryResult
+	must("history", sessionpayloads.HistoryPayload{ConversationID: "native1"}, &hist)
 	if len(hist.Messages) != 1 || hist.Messages[0].Content != "你好" {
 		t.Fatalf("history = %+v", hist)
 	}
-	var list protocol.ConversationListResult
-	must("conversation_list", protocol.ConversationListPayload{}, &list)
+	var list sessionpayloads.ConversationListResult
+	must("conversation_list", sessionpayloads.ConversationListPayload{}, &list)
 	if len(list.Conversations) == 0 || list.Conversations[0].ID != "native1" {
 		t.Fatalf("conversation_list = %+v", list)
 	}
-	var renamed protocol.ConversationResult
-	must("conversation_rename", protocol.ConversationRenamePayload{ID: "native1", Title: "改过"}, &renamed)
+	var renamed sessionpayloads.ConversationResult
+	must("conversation_rename", sessionpayloads.ConversationRenamePayload{ID: "native1", Title: "改过"}, &renamed)
 	if renamed.Conversation.Title != "改过" {
 		t.Fatalf("conversation_rename = %+v", renamed)
 	}
-	var archived protocol.ConversationResult
-	must("conversation_archive", protocol.ConversationArchivePayload{ID: "native1", Archived: true}, &archived)
+	var archived sessionpayloads.ConversationResult
+	must("conversation_archive", sessionpayloads.ConversationArchivePayload{ID: "native1", Archived: true}, &archived)
 	if archived.Conversation.Status != "archived" {
 		t.Fatalf("conversation_archive = %+v", archived)
 	}
 
 	// 任务
-	var current protocol.TaskResult
-	must("task_current", protocol.TaskCurrentPayload{ConversationID: "native1"}, &current)
+	var current sessionpayloads.TaskResult
+	must("task_current", sessionpayloads.TaskCurrentPayload{ConversationID: "native1"}, &current)
 	if current.Task == nil {
 		t.Fatal("store 之后应有当前任务")
 	}
 	taskID := current.Task.ID
-	var tasks protocol.TaskListResult
-	must("task_list", protocol.TaskListPayload{ConversationID: "native1"}, &tasks)
+	var tasks sessionpayloads.TaskListResult
+	must("task_list", sessionpayloads.TaskListPayload{ConversationID: "native1"}, &tasks)
 	if len(tasks.Tasks) != 1 || tasks.Tasks[0].ID != taskID {
 		t.Fatalf("task_list = %+v", tasks)
 	}
-	var renamedTask protocol.TaskResult
+	var renamedTask sessionpayloads.TaskResult
 	must("task_rename", protocol.TaskRenamePayload{TaskID: taskID, Name: "原生任务"}, &renamedTask)
 	if renamedTask.Task == nil || renamedTask.Task.Name != "原生任务" {
 		t.Fatalf("task_rename = %+v", renamedTask)
 	}
-	var finished protocol.TaskResult
+	var finished sessionpayloads.TaskResult
 	must("task_finish", protocol.TaskFinishPayload{TaskID: taskID}, &finished)
 	if finished.Task == nil || finished.Task.Status != "done" {
 		t.Fatalf("task_finish = %+v", finished)
 	}
-	var openedTask protocol.TaskResult
-	must("task_open", protocol.TaskOpenPayload{ConversationID: "native2", Name: "恢复我"}, &openedTask)
+	var openedTask sessionpayloads.TaskResult
+	must("task_open", sessionpayloads.TaskOpenPayload{ConversationID: "native2", Name: "恢复我"}, &openedTask)
 	if openedTask.Task == nil {
 		t.Fatal("task_open 应返回任务")
 	}
-	var resumed protocol.TaskResumeResult
-	must("task_resume", protocol.TaskResumePayload{TaskID: openedTask.Task.ID}, &resumed)
+	var resumed sessionpayloads.TaskResumeResult
+	must("task_resume", sessionpayloads.TaskResumePayload{TaskID: openedTask.Task.ID}, &resumed)
 	if resumed.Task.ID != openedTask.Task.ID || len(resumed.Messages) != 0 {
 		t.Fatalf("task_resume = %+v", resumed)
 	}
 
 	// 长期记忆 / 共享库 / 经验网（无 embedding 服务：note / lineheads 走错误路径）
-	var remembered protocol.RememberResult
-	must("remember", protocol.RememberPayload{Kind: "身份", Content: "原生记忆", Priority: 1}, &remembered)
+	var remembered experiencepayloads.RememberResult
+	must("remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "原生记忆", Priority: 1}, &remembered)
 	if remembered.ID <= 0 || !remembered.Created {
 		t.Fatalf("remember = %+v", remembered)
 	}
-	must("forget", protocol.ForgetPayload{ID: remembered.ID}, nil)
+	must("forget", experiencepayloads.ForgetPayload{ID: remembered.ID}, nil)
 	var published struct {
 		Published bool `msgpack:"published"`
 	}
@@ -166,8 +168,8 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	if !published.Published {
 		t.Fatalf("publish_session = %+v", published)
 	}
-	must("shared_sessions", protocol.SharedSessionsPayload{Exclude: "native2"}, nil)
-	must("shared_forget", protocol.SharedForgetPayload{SessionID: "native1"}, nil)
+	must("shared_sessions", experiencepayloads.SharedSessionsPayload{Exclude: "native2"}, nil)
+	must("shared_forget", experiencepayloads.SharedForgetPayload{SessionID: "native1"}, nil)
 	must("prune", nil, nil)
 
 	if _, err := call("note", protocol.NotePayload{Content: "一条经验"}); err == nil {
@@ -175,10 +177,10 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	} else if e := new(spv2.Error); !errors.As(err, &e) || e.Code != spv2.CodeInvalidArgument {
 		t.Fatalf("note 错误码不符: %v", err)
 	}
-	if _, err := call("dig", protocol.DigPayload{}); err == nil {
+	if _, err := call("dig", experiencepayloads.DigPayload{}); err == nil {
 		t.Fatal("dig 缺少 entry_id/node_id 时应报错")
 	}
-	if _, err := call("lineheads", protocol.LineHeadsPayload{Query: "原生"}); err == nil {
+	if _, err := call("lineheads", experiencepayloads.LineHeadsPayload{Query: "原生"}); err == nil {
 		t.Fatal("lineheads 在缺少 embedding 服务时应报错")
 	}
 

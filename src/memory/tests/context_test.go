@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/facade/compose"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
@@ -22,7 +23,7 @@ func TestContextReturnsBaseAndExperience(t *testing.T) {
 	opened := caller.openWork(t, srv.WsURL(), "w-ctx", "conv-context", "上下文任务")
 	caller.storeV2(t, srv.WsURL(), "w-ctx", "conv-context", opened.TaskID, "user", "上一轮", "reasoner:prev")
 	current := caller.storeV2(t, srv.WsURL(), "w-ctx", "conv-context", opened.TaskID, "user", "给我上下文", "reasoner:cur")
-	if rp := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{
+	if rp := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{
 		Kind: "偏好", Content: "用户喜欢简洁", Priority: 1,
 	}); !rp.OK {
 		t.Fatalf("remember 失败: %s", rp.Error)

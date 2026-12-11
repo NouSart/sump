@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/memory/facade"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/memory/session"
 	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
@@ -37,7 +38,7 @@ func startFakeExperience(t *testing.T, settings []protocol.Setting) string {
 		return call.Reply(settings)
 	})
 	srv.Handle("inject", func(_ context.Context, call *spv2.Call) error {
-		return call.Reply(protocol.InjectResult{})
+		return call.Reply(mempayloads.InjectResult{})
 	})
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)

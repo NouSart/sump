@@ -15,6 +15,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -24,7 +25,7 @@ import (
 // 只有在这里落了记录才谈得上断言（见 native_test.go 的 TestReasonerNativeUserMessageBoss）。
 type stubBoss struct {
 	delivered chan protocol.DeliverPayload
-	progress  chan protocol.ProgressPayload
+	progress  chan payloads.ProgressPayload
 	delay     atomic.Int64 // 交付响应前的停顿：把补报卡在「正在交付」的窗口里（见 TestReportResultNotSwallowedWhileDelivering）
 
 	trMu  sync.Mutex
@@ -87,7 +88,7 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 		return call.Reply(map[string]any{"ok": true})
 	})
 	e.handle("progress", func(_ context.Context, call *spv2.Call) error {
-		var p protocol.ProgressPayload
+		var p payloads.ProgressPayload
 		_ = call.Frame.DecodeBody(&p)
 		b.noteWork("progress", call.Frame.Work)
 		if b.progress != nil {

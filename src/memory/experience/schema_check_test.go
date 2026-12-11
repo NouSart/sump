@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
 	"github.com/NouSart/sump/spv2"
@@ -56,14 +57,14 @@ func TestExperienceProdSchemasMatchPayloads(t *testing.T) {
 		outputExemptReason string
 	}{
 		{name: "note", payload: protocol.NotePayload{}, result: protocol.NoteResult{}},
-		{name: "dig", payload: protocol.DigPayload{}, result: protocol.DigResult{}},
-		{name: "lineheads", payload: protocol.LineHeadsPayload{}, result: protocol.LineHeadsResult{}},
-		{name: "remember", payload: protocol.RememberPayload{}, result: protocol.RememberResult{}},
-		{name: "forget", payload: protocol.ForgetPayload{}, result: protocol.ForgetResult{}},
-		{name: "shared_sessions", payload: protocol.SharedSessionsPayload{}, result: protocol.SharedSessionsResult{}},
-		{name: "shared_forget", payload: protocol.SharedForgetPayload{}, result: protocol.SharedForgetResult{}},
-		{name: "prune", payload: nil, inputExemptReason: "handler 忽略 body", result: protocol.PruneResult{}},
-		{name: "consolidate", payload: nil, inputExemptReason: "handler 忽略 body", result: protocol.ConsolidateResult{}},
+		{name: "dig", payload: payloads.DigPayload{}, result: payloads.DigResult{}},
+		{name: "lineheads", payload: payloads.LineHeadsPayload{}, result: payloads.LineHeadsResult{}},
+		{name: "remember", payload: payloads.RememberPayload{}, result: payloads.RememberResult{}},
+		{name: "forget", payload: payloads.ForgetPayload{}, result: payloads.ForgetResult{}},
+		{name: "shared_sessions", payload: payloads.SharedSessionsPayload{}, result: payloads.SharedSessionsResult{}},
+		{name: "shared_forget", payload: payloads.SharedForgetPayload{}, result: payloads.SharedForgetResult{}},
+		{name: "prune", payload: nil, inputExemptReason: "handler 忽略 body", result: payloads.PruneResult{}},
+		{name: "consolidate", payload: nil, inputExemptReason: "handler 忽略 body", result: payloads.ConsolidateResult{}},
 		{name: "publish_session", payload: protocol.PublishSessionPayload{}, outputExemptReason: "map[string]any"},
 	}
 
@@ -131,10 +132,10 @@ func noteMethod() expMethod {
 
 func TestDigSchemaMatchesPayload(t *testing.T) {
 	m := digMethod()
-	if err := schemacheck.Check(protocol.DigPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.DigPayload{}, m.Input); err != nil {
 		t.Fatalf("dig.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.DigResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.DigResult{}, m.Output); err != nil {
 		t.Fatalf("dig.output 与实际回执不符: %v", err)
 	}
 }
@@ -162,10 +163,10 @@ func digMethod() expMethod {
 
 func TestLineHeadsSchemaMatchesPayload(t *testing.T) {
 	m := lineheadsMethod()
-	if err := schemacheck.Check(protocol.LineHeadsPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.LineHeadsPayload{}, m.Input); err != nil {
 		t.Fatalf("lineheads.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.LineHeadsResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.LineHeadsResult{}, m.Output); err != nil {
 		t.Fatalf("lineheads.output 与实际回执不符: %v", err)
 	}
 }
@@ -189,7 +190,7 @@ func TestPruneSchemaMatchesPayload(t *testing.T) {
 	m := pruneMethod()
 	// prune 没有 payload 结构体：handler 读 `_ []byte`（忽略 body）。
 	// Input Schema 为 {}（空对象），豁免 Input 检查。
-	if err := schemacheck.Check(protocol.PruneResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.PruneResult{}, m.Output); err != nil {
 		t.Fatalf("prune.output 与实际回执不符: %v", err)
 	}
 }
@@ -209,10 +210,10 @@ func pruneMethod() expMethod {
 
 func TestRememberSchemaMatchesPayload(t *testing.T) {
 	m := rememberMethod()
-	if err := schemacheck.Check(protocol.RememberPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.RememberPayload{}, m.Input); err != nil {
 		t.Fatalf("remember.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.RememberResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.RememberResult{}, m.Output); err != nil {
 		t.Fatalf("remember.output 与实际回执不符: %v", err)
 	}
 }
@@ -238,10 +239,10 @@ func rememberMethod() expMethod {
 
 func TestForgetSchemaMatchesPayload(t *testing.T) {
 	m := forgetMethod()
-	if err := schemacheck.Check(protocol.ForgetPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.ForgetPayload{}, m.Input); err != nil {
 		t.Fatalf("forget.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.ForgetResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ForgetResult{}, m.Output); err != nil {
 		t.Fatalf("forget.output 与实际回执不符: %v", err)
 	}
 }
@@ -264,7 +265,7 @@ func TestConsolidateSchemaMatchesPayload(t *testing.T) {
 	m := consolidateMethod()
 	// consolidate 没有 payload 结构体：handler 忽略 body（decode 由 shared 实现内部完成）。
 	// Input Schema 为 {}（空对象），豁免 Input 检查。
-	if err := schemacheck.Check(protocol.ConsolidateResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ConsolidateResult{}, m.Output); err != nil {
 		t.Fatalf("consolidate.output 与实际回执不符: %v", err)
 	}
 }
@@ -316,10 +317,10 @@ func publishSessionMethod() expMethod {
 
 func TestSharedSessionsSchemaMatchesPayload(t *testing.T) {
 	m := sharedSessionsMethod()
-	if err := schemacheck.Check(protocol.SharedSessionsPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.SharedSessionsPayload{}, m.Input); err != nil {
 		t.Fatalf("shared_sessions.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.SharedSessionsResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.SharedSessionsResult{}, m.Output); err != nil {
 		t.Fatalf("shared_sessions.output 与实际回执不符: %v", err)
 	}
 }
@@ -342,10 +343,10 @@ func sharedSessionsMethod() expMethod {
 
 func TestSharedForgetSchemaMatchesPayload(t *testing.T) {
 	m := sharedForgetMethod()
-	if err := schemacheck.Check(protocol.SharedForgetPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.SharedForgetPayload{}, m.Input); err != nil {
 		t.Fatalf("shared_forget.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.SharedForgetResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.SharedForgetResult{}, m.Output); err != nil {
 		t.Fatalf("shared_forget.output 与实际回执不符: %v", err)
 	}
 }

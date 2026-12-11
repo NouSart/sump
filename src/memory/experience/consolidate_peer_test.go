@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/memory/experience/payloads"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
@@ -31,13 +33,13 @@ func startTestService(t *testing.T, svc *service.Service) {
 // fakeSession 是一个真的 /spv2 服务：只实现整理池三个内部 method。
 type fakeSession struct {
 	mu      sync.Mutex
-	items   []protocol.StagedItem
+	items   []mempayloads.StagedItem
 	marks   map[int64]string
 	retries map[int64]string
 	svc     *service.Service
 }
 
-func startFakeSession(t *testing.T, items []protocol.StagedItem) *fakeSession {
+func startFakeSession(t *testing.T, items []mempayloads.StagedItem) *fakeSession {
 	t.Helper()
 	fs := &fakeSession{items: items, marks: map[int64]string{}, retries: map[int64]string{}}
 	fs.svc = service.New(service.Config{
@@ -47,7 +49,7 @@ func startFakeSession(t *testing.T, items []protocol.StagedItem) *fakeSession {
 	fs.svc.HandleNative(spv2.Method{Name: "staged_pending"}, func(_ context.Context, call *spv2.Call) error {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
-		return call.Reply(protocol.StagedPendingResult{Items: append([]protocol.StagedItem(nil), fs.items...)})
+		return call.Reply(mempayloads.StagedPendingResult{Items: append([]mempayloads.StagedItem(nil), fs.items...)})
 	})
 	fs.svc.HandleNative(spv2.Method{Name: "staged_mark"}, func(_ context.Context, call *spv2.Call) error {
 		var p struct {
@@ -133,9 +135,9 @@ func (f *fakeReasoner) lastPrompt() string {
 }
 
 // TestConsolidateViaFakeSessionPeer 钉住跨服务成功路径：
-// 候选从 session 取（protocol.StagedItem）→ reasoner 分类 → 写共享长期记忆 → session 标记 done。
+// 候选从 session 取（mempayloads.StagedItem）→ reasoner 分类 → 写共享长期记忆 → session 标记 done。
 func TestConsolidateViaFakeSessionPeer(t *testing.T) {
-	fs := startFakeSession(t, []protocol.StagedItem{{
+	fs := startFakeSession(t, []mempayloads.StagedItem{{
 		ID: 7, ConversationID: "c-1", Role: "user", Content: "用户住在杭州", Status: "pending",
 	}})
 	fr := startFakeReasoner(t,
@@ -149,7 +151,7 @@ func TestConsolidateViaFakeSessionPeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("consolidate 失败: %v", err)
 	}
-	var res protocol.ConsolidateResult
+	var res payloads.ConsolidateResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +179,7 @@ func TestConsolidateViaFakeSessionPeer(t *testing.T) {
 // TestConsolidateFailureKeepsPoolAndWritesNothing 钉住失败语义：
 // reasoner 失败时候选回到 session 的整理池（retry），不写共享长期记忆。
 func TestConsolidateFailureKeepsPoolAndWritesNothing(t *testing.T) {
-	fs := startFakeSession(t, []protocol.StagedItem{{
+	fs := startFakeSession(t, []mempayloads.StagedItem{{
 		ID: 9, ConversationID: "c-2", Role: "user", Content: "一条不该被归档的观察", Status: "pending",
 	}})
 	fr := startFakeReasoner(t, "", true)

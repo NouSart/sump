@@ -11,6 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -383,7 +384,7 @@ func (s *Store) Recent(conversationID string, limit int, taskID string) ([]proto
 // History 返回该会话最近 limit 条记录（按时间正序，带落库时间与序号）——供门户回填对话视图。
 // 与 Recent 的区别：包含思考与工具轨迹（给人看），且显式夹紧上限。
 // AfterSeq > 0 时只取更新的记录（增量拉取，界面不必每次全量重来）。
-func (s *Store) History(conversationID string, limit int, afterSeq int64, taskID string) ([]protocol.HistoryEntry, error) {
+func (s *Store) History(conversationID string, limit int, afterSeq int64, taskID string) ([]payloads.HistoryEntry, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -405,9 +406,9 @@ func (s *Store) History(conversationID string, limit int, afterSeq int64, taskID
 	}
 	defer rows.Close()
 
-	out := make([]protocol.HistoryEntry, 0, limit)
+	out := make([]payloads.HistoryEntry, 0, limit)
 	for rows.Next() {
-		var m protocol.HistoryEntry
+		var m payloads.HistoryEntry
 		if err := rows.Scan(&m.ID, &m.Seq, &m.Role, &m.Kind, &m.Content, &m.Meta, &m.At, &m.TaskID); err != nil {
 			return nil, err
 		}

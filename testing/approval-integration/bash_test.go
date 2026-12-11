@@ -85,7 +85,7 @@ func TestBashReadOnlyAutoApprovedAndPathBoundary(t *testing.T) {
 					if r.ItemID != ack.ItemID || !r.Final {
 						continue
 					}
-					var data protocol.ShellEventData
+					var data shellEventDataMini
 					if err := protocol.DecodeRaw(r.Data, &data); err != nil {
 						t.Fatal(err)
 					}

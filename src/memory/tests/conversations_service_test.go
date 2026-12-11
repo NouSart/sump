@@ -3,6 +3,7 @@ package tests
 import (
 	"testing"
 
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -16,8 +17,8 @@ func TestConversationActions(t *testing.T) {
 	caller := startStubCaller(t, sc.URL())
 
 	// 空库先列一次：要的是空列表而不是错误（门户冷启动就是这么调的）。
-	var empty protocol.ConversationListResult
-	rp := caller.call(t, srv.WsURL(), "conversation_list", protocol.ConversationListPayload{})
+	var empty sessionpayloads.ConversationListResult
+	rp := caller.call(t, srv.WsURL(), "conversation_list", sessionpayloads.ConversationListPayload{})
 	if !rp.OK {
 		t.Fatalf("空库 conversation_list 失败: %s", rp.Error)
 	}
@@ -37,8 +38,8 @@ func TestConversationActions(t *testing.T) {
 		t.Fatalf("store 失败: %s", rp.Error)
 	}
 
-	var list protocol.ConversationListResult
-	rp = caller.call(t, srv.WsURL(), "conversation_list", protocol.ConversationListPayload{})
+	var list sessionpayloads.ConversationListResult
+	rp = caller.call(t, srv.WsURL(), "conversation_list", sessionpayloads.ConversationListPayload{})
 	if !rp.OK {
 		t.Fatalf("conversation_list 失败: %s", rp.Error)
 	}
@@ -52,8 +53,8 @@ func TestConversationActions(t *testing.T) {
 		t.Fatalf("会话内容不符: %+v", got)
 	}
 
-	var renamed protocol.ConversationResult
-	rp = caller.call(t, srv.WsURL(), "conversation_rename", protocol.ConversationRenamePayload{ID: "conv-a", Title: "  门户调样式  "})
+	var renamed sessionpayloads.ConversationResult
+	rp = caller.call(t, srv.WsURL(), "conversation_rename", sessionpayloads.ConversationRenamePayload{ID: "conv-a", Title: "  门户调样式  "})
 	if !rp.OK {
 		t.Fatalf("conversation_rename 失败: %s", rp.Error)
 	}
@@ -65,7 +66,7 @@ func TestConversationActions(t *testing.T) {
 	}
 
 	// 不存在的会话：明确报错，不悄悄造一个（否则门户一个手滑就多出一条空会话）。
-	rp = caller.call(t, srv.WsURL(), "conversation_rename", protocol.ConversationRenamePayload{ID: "nope", Title: "x"})
+	rp = caller.call(t, srv.WsURL(), "conversation_rename", sessionpayloads.ConversationRenamePayload{ID: "nope", Title: "x"})
 	if rp.OK {
 		t.Fatal("给不存在的会话改名应失败")
 	}

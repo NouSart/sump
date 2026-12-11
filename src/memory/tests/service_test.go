@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/experience"
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
 	"github.com/NouSart/sump/memory/facade"
 	"github.com/NouSart/sump/memory/facade/compose"
@@ -407,21 +408,21 @@ func TestRememberRecallInjection(t *testing.T) {
 	caller := startStubCaller(t, sc.URL())
 
 	// 写入核心条目（身份）与普通条目（偏好）。
-	rp := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "猫叫团子", Priority: 1})
+	rp := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "猫叫团子", Priority: 1})
 	if !rp.OK {
 		t.Fatalf("remember 失败: %s", rp.Error)
 	}
-	var rr protocol.RememberResult
+	var rr experiencepayloads.RememberResult
 	if err := protocol.DecodeRaw(rp.Data, &rr); err != nil || rr.ID <= 0 || !rr.Created {
 		t.Fatalf("remember 结果不符: %+v err=%v", rr, err)
 	}
 	// 幂等：重复写入跳过。
-	rp = caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "猫叫团子", Priority: 1})
-	var rr2 protocol.RememberResult
+	rp = caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "猫叫团子", Priority: 1})
+	var rr2 experiencepayloads.RememberResult
 	if err := protocol.DecodeRaw(rp.Data, &rr2); err != nil || rr2.Created || rr2.ID != rr.ID {
 		t.Fatalf("remember 幂等不符: %+v err=%v", rr2, err)
 	}
-	if rp := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "偏好", Content: "主人喜欢喝美式咖啡，不加糖"}); !rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "偏好", Content: "主人喜欢喝美式咖啡，不加糖"}); !rp.OK {
 		t.Fatalf("remember 失败: %s", rp.Error)
 	}
 
@@ -436,7 +437,7 @@ func TestRememberRecallInjection(t *testing.T) {
 	}
 
 	// forget 核心条目 → 新触发再 context 不再出现。
-	if rp := caller.call(t, srv.WsURL(), "forget", protocol.ForgetPayload{ID: rr.ID}); !rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "forget", experiencepayloads.ForgetPayload{ID: rr.ID}); !rp.OK {
 		t.Fatalf("forget 失败: %s", rp.Error)
 	}
 	q2 := caller.storeV2(t, srv.WsURL(), "w-t3", "t3", opened.TaskID, "user", "今天写点什么代码", "reasoner:q2")
@@ -445,7 +446,7 @@ func TestRememberRecallInjection(t *testing.T) {
 	}
 
 	// 忘记不存在的 id → 报错。
-	if rp := caller.call(t, srv.WsURL(), "forget", protocol.ForgetPayload{ID: 99999}); rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "forget", experiencepayloads.ForgetPayload{ID: 99999}); rp.OK {
 		t.Fatal("forget 不存在的 id 应报错")
 	}
 }

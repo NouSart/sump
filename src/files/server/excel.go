@@ -13,7 +13,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // isExcelFile 判定 .xlsx：mime 为准；扩展名兜底（xlsx 是 zip，嗅探只得 application/zip）。
@@ -119,7 +119,7 @@ func escapeTSVCell(s string) string {
 
 // editXlsx 对 xlsx 应用单元格编辑，返回写回后的完整字节与实际写入格数。
 // sheet 不存在时报错并附可用表清单；坐标非法逐格报错（不写入任何格）。
-func editXlsx(data []byte, sheet string, edits []protocol.FileWriteEdit) ([]byte, int, error) {
+func editXlsx(data []byte, sheet string, edits []payloads.FileWriteEdit) ([]byte, int, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{
 		UnzipSizeLimit:    maxExpandBytes,
 		UnzipXMLSizeLimit: maxExpandBytes,

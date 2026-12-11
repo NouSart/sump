@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
 	"github.com/NouSart/sump/spv2"
@@ -56,17 +57,17 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		outputExemptReason string
 	}{
 		{name: "store", payload: protocol.StorePayload{}, outputExemptReason: "map[string]any"},
-		{name: "history", payload: protocol.HistoryPayload{}, result: protocol.HistoryResult{}},
-		{name: "conversation_list", payload: protocol.ConversationListPayload{}, result: protocol.ConversationListResult{}},
-		{name: "conversation_rename", payload: protocol.ConversationRenamePayload{}, result: protocol.ConversationResult{}},
-		{name: "conversation_open", payload: protocol.ConversationOpenPayload{}, result: protocol.ConversationResult{}},
-		{name: "conversation_archive", payload: protocol.ConversationArchivePayload{}, result: protocol.ConversationResult{}},
-		{name: "task_current", payload: protocol.TaskCurrentPayload{}, result: protocol.TaskResult{}},
-		{name: "task_open", payload: protocol.TaskOpenPayload{}, result: protocol.TaskResult{}},
-		{name: "task_finish", payload: protocol.TaskFinishPayload{}, result: protocol.TaskResult{}},
-		{name: "task_rename", payload: protocol.TaskRenamePayload{}, result: protocol.TaskResult{}},
-		{name: "task_resume", payload: protocol.TaskResumePayload{}, result: protocol.TaskResumeResult{}},
-		{name: "task_list", payload: protocol.TaskListPayload{}, result: protocol.TaskListResult{}},
+		{name: "history", payload: payloads.HistoryPayload{}, result: payloads.HistoryResult{}},
+		{name: "conversation_list", payload: payloads.ConversationListPayload{}, result: payloads.ConversationListResult{}},
+		{name: "conversation_rename", payload: payloads.ConversationRenamePayload{}, result: payloads.ConversationResult{}},
+		{name: "conversation_open", payload: protocol.ConversationOpenPayload{}, result: payloads.ConversationResult{}},
+		{name: "conversation_archive", payload: payloads.ConversationArchivePayload{}, result: payloads.ConversationResult{}},
+		{name: "task_current", payload: payloads.TaskCurrentPayload{}, result: payloads.TaskResult{}},
+		{name: "task_open", payload: payloads.TaskOpenPayload{}, result: payloads.TaskResult{}},
+		{name: "task_finish", payload: protocol.TaskFinishPayload{}, result: payloads.TaskResult{}},
+		{name: "task_rename", payload: protocol.TaskRenamePayload{}, result: payloads.TaskResult{}},
+		{name: "task_resume", payload: payloads.TaskResumePayload{}, result: payloads.TaskResumeResult{}},
+		{name: "task_list", payload: payloads.TaskListPayload{}, result: payloads.TaskListResult{}},
 		{name: "work_open", payload: protocol.WorkOpenPayload{}, result: protocol.WorkOpenResult{}},
 		{name: "trigger_complete", payload: protocol.TriggerCompletePayload{}, result: protocol.TriggerCompleteResult{}},
 		{name: "transcript", payload: protocol.TranscriptPayload{}, result: protocol.TranscriptResult{}},
@@ -157,10 +158,10 @@ func storeMethod() spv2Method {
 
 func TestHistorySchemaMatchesPayload(t *testing.T) {
 	m := historyMethod()
-	if err := schemacheck.Check(protocol.HistoryPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.HistoryPayload{}, m.Input); err != nil {
 		t.Fatalf("history.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.HistoryResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.HistoryResult{}, m.Output); err != nil {
 		t.Fatalf("history.output 与实际回执不符: %v", err)
 	}
 }
@@ -186,10 +187,10 @@ func historyMethod() spv2Method {
 
 func TestConversationListSchemaMatchesPayload(t *testing.T) {
 	m := conversationListMethod()
-	if err := schemacheck.Check(protocol.ConversationListPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.ConversationListPayload{}, m.Input); err != nil {
 		t.Fatalf("conversation_list.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.ConversationListResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ConversationListResult{}, m.Output); err != nil {
 		t.Fatalf("conversation_list.output 与实际回执不符: %v", err)
 	}
 }
@@ -211,10 +212,10 @@ func conversationListMethod() spv2Method {
 
 func TestConversationRenameSchemaMatchesPayload(t *testing.T) {
 	m := conversationRenameMethod()
-	if err := schemacheck.Check(protocol.ConversationRenamePayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.ConversationRenamePayload{}, m.Input); err != nil {
 		t.Fatalf("conversation_rename.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.ConversationResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ConversationResult{}, m.Output); err != nil {
 		t.Fatalf("conversation_rename.output 与实际回执不符: %v", err)
 	}
 }
@@ -239,7 +240,7 @@ func TestConversationOpenSchemaMatchesPayload(t *testing.T) {
 	if err := schemacheck.Check(protocol.ConversationOpenPayload{}, m.Input); err != nil {
 		t.Fatalf("conversation_open.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.ConversationResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ConversationResult{}, m.Output); err != nil {
 		t.Fatalf("conversation_open.output 与实际回执不符: %v", err)
 	}
 }
@@ -262,10 +263,10 @@ func conversationOpenMethod() spv2Method {
 
 func TestConversationArchiveSchemaMatchesPayload(t *testing.T) {
 	m := conversationArchiveMethod()
-	if err := schemacheck.Check(protocol.ConversationArchivePayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.ConversationArchivePayload{}, m.Input); err != nil {
 		t.Fatalf("conversation_archive.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.ConversationResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.ConversationResult{}, m.Output); err != nil {
 		t.Fatalf("conversation_archive.output 与实际回执不符: %v", err)
 	}
 }
@@ -287,10 +288,10 @@ func conversationArchiveMethod() spv2Method {
 
 func TestTaskCurrentSchemaMatchesPayload(t *testing.T) {
 	m := taskCurrentMethod()
-	if err := schemacheck.Check(protocol.TaskCurrentPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.TaskCurrentPayload{}, m.Input); err != nil {
 		t.Fatalf("task_current.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskResult{}, m.Output); err != nil {
 		t.Fatalf("task_current.output 与实际回执不符: %v", err)
 	}
 }
@@ -311,10 +312,10 @@ func taskCurrentMethod() spv2Method {
 
 func TestTaskOpenSchemaMatchesPayload(t *testing.T) {
 	m := taskOpenMethod()
-	if err := schemacheck.Check(protocol.TaskOpenPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.TaskOpenPayload{}, m.Input); err != nil {
 		t.Fatalf("task_open.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskResult{}, m.Output); err != nil {
 		t.Fatalf("task_open.output 与实际回执不符: %v", err)
 	}
 }
@@ -339,7 +340,7 @@ func TestTaskFinishSchemaMatchesPayload(t *testing.T) {
 	if err := schemacheck.Check(protocol.TaskFinishPayload{}, m.Input); err != nil {
 		t.Fatalf("task_finish.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskResult{}, m.Output); err != nil {
 		t.Fatalf("task_finish.output 与实际回执不符: %v", err)
 	}
 }
@@ -361,10 +362,10 @@ func taskFinishMethod() spv2Method {
 
 func TestTaskResumeSchemaMatchesPayload(t *testing.T) {
 	m := taskResumeMethod()
-	if err := schemacheck.Check(protocol.TaskResumePayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.TaskResumePayload{}, m.Input); err != nil {
 		t.Fatalf("task_resume.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskResumeResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskResumeResult{}, m.Output); err != nil {
 		t.Fatalf("task_resume.output 与实际回执不符: %v", err)
 	}
 }
@@ -389,7 +390,7 @@ func TestTaskRenameSchemaMatchesPayload(t *testing.T) {
 	if err := schemacheck.Check(protocol.TaskRenamePayload{}, m.Input); err != nil {
 		t.Fatalf("task_rename.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskResult{}, m.Output); err != nil {
 		t.Fatalf("task_rename.output 与实际回执不符: %v", err)
 	}
 }
@@ -411,10 +412,10 @@ func taskRenameMethod() spv2Method {
 
 func TestTaskListSchemaMatchesPayload(t *testing.T) {
 	m := taskListMethod()
-	if err := schemacheck.Check(protocol.TaskListPayload{}, m.Input); err != nil {
+	if err := schemacheck.Check(payloads.TaskListPayload{}, m.Input); err != nil {
 		t.Fatalf("task_list.input 与实际载荷不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TaskListResult{}, m.Output); err != nil {
+	if err := schemacheck.Check(payloads.TaskListResult{}, m.Output); err != nil {
 		t.Fatalf("task_list.output 与实际回执不符: %v", err)
 	}
 }

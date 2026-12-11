@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
 	"github.com/NouSart/sump/protocol"
 )
@@ -125,17 +126,17 @@ func agoText(t, now time.Time) string {
 }
 
 // toSharedViews 把共享库的行转成协议视图（工具输出 / 门户调试用）。
-func toSharedViews(sessions []shared.Session, digestChars int) []protocol.SharedSessionView {
-	out := make([]protocol.SharedSessionView, 0, len(sessions))
+func toSharedViews(sessions []shared.Session, digestChars int) []payloads.SharedSessionView {
+	out := make([]payloads.SharedSessionView, 0, len(sessions))
 	for _, sess := range sessions {
-		view := protocol.SharedSessionView{
+		view := payloads.SharedSessionView{
 			SessionID: sess.ID,
 			Entry:     entryLabel(sess.Entry),
 			Title:     sess.Title,
 			UpdatedAt: sess.UpdatedAt.Format(time.RFC3339),
 		}
 		for _, t := range sess.Tasks {
-			view.Tasks = append(view.Tasks, protocol.SharedTaskView{
+			view.Tasks = append(view.Tasks, payloads.SharedTaskView{
 				Title:        t.Title,
 				Goal:         shared.Truncate(t.Goal, digestChars),
 				Outcome:      shared.Truncate(t.Outcome, digestChars),
@@ -177,7 +178,7 @@ func (s *Server) publishSession(body []byte) (any, error) {
 
 // sharedSessions 按需再取一次会话目录（自动注入只有几条，模型想多看时才用）。
 func (s *Server) sharedSessions(body []byte) (any, error) {
-	var p protocol.SharedSessionsPayload
+	var p payloads.SharedSessionsPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -193,12 +194,12 @@ func (s *Server) sharedSessions(body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shared_sessions: %w", err)
 	}
-	return protocol.SharedSessionsResult{Sessions: toSharedViews(sessions, chars)}, nil
+	return payloads.SharedSessionsResult{Sessions: toSharedViews(sessions, chars)}, nil
 }
 
 // sharedForget 删共享物（维护 / 门户删改用；不暴露给模型）。
 func (s *Server) sharedForget(body []byte) (any, error) {
-	var p protocol.SharedForgetPayload
+	var p payloads.SharedForgetPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -209,5 +210,5 @@ func (s *Server) sharedForget(body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shared_forget: %w", err)
 	}
-	return protocol.SharedForgetResult{Sessions: res.Sessions, Tasks: res.Tasks}, nil
+	return payloads.SharedForgetResult{Sessions: res.Sessions, Tasks: res.Tasks}, nil
 }

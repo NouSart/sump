@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/facade/compose"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
@@ -182,7 +183,7 @@ func TestRecallBudgetsLive(t *testing.T) {
 	caller := startStubCaller(t, sc.URL())
 
 	// 预置：两条核心（priority 2 / 1）+ 两条命中查询词「苹果」的相关条目（同分 → 新近优先）。
-	for _, p := range []protocol.RememberPayload{
+	for _, p := range []experiencepayloads.RememberPayload{
 		{Kind: "身份", Content: "核心甲高优", Priority: 2},
 		{Kind: "身份", Content: "核心乙低优", Priority: 1},
 		{Kind: "偏好", Content: "爱吃苹果"},

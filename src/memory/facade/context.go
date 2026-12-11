@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/NouSart/sump/memory/facade/compose"
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 	"github.com/vmihailenco/msgpack/v5"
@@ -46,7 +47,7 @@ func (s *Server) nativeContext(ctx context.Context, call *spv2.Call) error {
 	if cid == "" {
 		cid = "default"
 	}
-	injectRaw, err := s.CallWithRef(ctx, from, "experience", "inject", protocol.InjectPayload{
+	injectRaw, err := s.CallWithRef(ctx, from, "experience", "inject", mempayloads.InjectPayload{
 		Viewer: from.ID,
 		Origin: cid,
 		Query:  recallQuery(resp.Messages),
@@ -54,7 +55,7 @@ func (s *Server) nativeContext(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyForwardError(call, "experience", "inject", err)
 	}
-	var injected protocol.InjectResult
+	var injected mempayloads.InjectResult
 	if err := protocol.DecodeRaw(injectRaw, &injected); err != nil {
 		return call.ReplyError(spv2.CodeInternal, "inject 回执无法解码: "+err.Error(), true, nil)
 	}

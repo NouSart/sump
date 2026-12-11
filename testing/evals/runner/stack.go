@@ -747,6 +747,17 @@ type HistoryEntry struct {
 	At      string `msgpack:"at" json:"at"`
 }
 
+// historyPayload 是 memory 的 history 入参的最小本地投影。
+// 字段与 msgpack 标签照抄线上载荷：评测夹具不 import 任何业务服务模块（含 memory），
+// 只按线协议编解码。
+type historyPayload struct {
+	ConversationID string `msgpack:"conversation_id"`
+	Limit          int    `msgpack:"limit,omitempty"`
+	AfterSeq       int64  `msgpack:"after_seq,omitempty"`
+	TaskID         string `msgpack:"task_id,omitempty"`
+	AllTasks       bool   `msgpack:"all_tasks,omitempty"`
+}
+
 // WorkDir 是 shell/files 的根目录（文件类断言相对它解析）。
 func (s *Stack) WorkDir() string { return s.workDir }
 
@@ -762,7 +773,7 @@ func (s *Stack) History(conversationID string) ([]HistoryEntry, error) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("eval"), spv2.ServiceRef("memory"), "history",
-		protocol.HistoryPayload{ConversationID: conversationID, AllTasks: true, Limit: 500})
+		historyPayload{ConversationID: conversationID, AllTasks: true, Limit: 500})
 	if err != nil {
 		return nil, err
 	}

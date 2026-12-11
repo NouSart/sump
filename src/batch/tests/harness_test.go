@@ -14,6 +14,7 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/server"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
@@ -338,28 +339,28 @@ func mustRaw(v any) msgpack.RawMessage {
 	return raw
 }
 
-func items(n int) []protocol.BatchItem {
-	out := make([]protocol.BatchItem, 0, n)
+func items(n int) []payloads.BatchItem {
+	out := make([]payloads.BatchItem, 0, n)
 	for i := 0; i < n; i++ {
-		out = append(out, protocol.BatchItem{Input: mustRaw(map[string]any{"n": i})})
+		out = append(out, payloads.BatchItem{Input: mustRaw(map[string]any{"n": i})})
 	}
 	return out
 }
 
-func (f *fixture) callRun(t *testing.T, p protocol.BatchRunPayload) (protocol.BatchRunResult, error) {
+func (f *fixture) callRun(t *testing.T, p payloads.BatchRunPayload) (payloads.BatchRunResult, error) {
 	t.Helper()
 	raw, err := f.probe.call(t, "run", p)
 	if err != nil {
-		return protocol.BatchRunResult{}, err
+		return payloads.BatchRunResult{}, err
 	}
-	var res protocol.BatchRunResult
+	var res payloads.BatchRunResult
 	if err := protocol.DecodeRaw(raw, &res); err != nil {
 		t.Fatal(err)
 	}
 	return res, nil
 }
 
-func (f *fixture) mustRun(t *testing.T, p protocol.BatchRunPayload) protocol.BatchRunResult {
+func (f *fixture) mustRun(t *testing.T, p payloads.BatchRunPayload) payloads.BatchRunResult {
 	t.Helper()
 	res, err := f.callRun(t, p)
 	if err != nil {
@@ -391,12 +392,12 @@ func mustCall[T any](f *fixture, t *testing.T, action string, in any) T {
 	return decodeInto[T](t, raw)
 }
 
-func (f *fixture) status(t *testing.T, id string) protocol.BatchStatusResult {
+func (f *fixture) status(t *testing.T, id string) payloads.BatchStatusResult {
 	t.Helper()
-	return mustCall[protocol.BatchStatusResult](f, t, "status", protocol.BatchStatusPayload{ItemID: id})
+	return mustCall[payloads.BatchStatusResult](f, t, "status", payloads.BatchStatusPayload{ItemID: id})
 }
 
-func (f *fixture) waitPhase(t *testing.T, id, want string, within time.Duration) protocol.BatchStatusResult {
+func (f *fixture) waitPhase(t *testing.T, id, want string, within time.Duration) payloads.BatchStatusResult {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
@@ -411,9 +412,9 @@ func (f *fixture) waitPhase(t *testing.T, id, want string, within time.Duration)
 	return s
 }
 
-func (f *fixture) control(t *testing.T, p protocol.BatchControlPayload) protocol.BatchControlResult {
+func (f *fixture) control(t *testing.T, p payloads.BatchControlPayload) payloads.BatchControlResult {
 	t.Helper()
-	return mustCall[protocol.BatchControlResult](f, t, "control", p)
+	return mustCall[payloads.BatchControlResult](f, t, "control", p)
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }

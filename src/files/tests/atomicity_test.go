@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -28,7 +29,7 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 		{
 			name: "xlsx", filename: "原子.xlsx", data: makeXlsx(t), action: "write",
 			payload: func(id string) any {
-				return protocol.FileWritePayload{ID: id, Sheet: "Sheet1", Edits: []protocol.FileWriteEdit{
+				return payloads.FileWritePayload{ID: id, Sheet: "Sheet1", Edits: []payloads.FileWriteEdit{
 					{Cell: "A1", Value: "合法修改"},
 					{Cell: "!", Value: "非法坐标"},
 				}}
@@ -37,7 +38,7 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 		{
 			name: "docx_edit_word", filename: "原子.docx", data: makeDocx(t, "原文"), action: "edit_word",
 			payload: func(id string) any {
-				return protocol.FileWordEditPayload{ID: id, Operations: []protocol.WordEditOperation{
+				return payloads.FileWordEditPayload{ID: id, Operations: []payloads.WordEditOperation{
 					{Op: "replace", Old: "原文", New: "合法修改"},
 					{Op: "insert", Old: "x", New: "y"},
 				}}
@@ -46,7 +47,7 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 		{
 			name: "docx_patch", filename: "原子_patch.docx", data: makeDocx(t, "原文"), action: "patch",
 			payload: func(id string) any {
-				return protocol.DocPatchPayload{ID: id, Operations: []protocol.DocPatchOp{
+				return payloads.DocPatchPayload{ID: id, Operations: []payloads.DocPatchOp{
 					{Op: "replace_text", Node: "body/p1", Text: "合法修改"},
 					{Op: "replace_text", Node: "body/p99", Text: "非法节点"},
 				}}
@@ -55,7 +56,7 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 		{
 			name: "pptx", filename: "原子.pptx", data: makePptx(t, []string{"原文"}), action: "edit_ppt",
 			payload: func(id string) any {
-				return protocol.FilePptEditPayload{ID: id, Operations: []protocol.PptEditOperation{
+				return payloads.FilePptEditPayload{ID: id, Operations: []payloads.PptEditOperation{
 					{Op: "replace", Old: "原文", New: "合法修改"},
 					{Op: "insert", Old: "x", New: "y"},
 				}}
@@ -66,7 +67,7 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 				"BT /F1 24 Tf 72 720 Td (One) Tj ET",
 				"BT /F1 24 Tf 72 720 Td (Two) Tj ET"), action: "edit_pdf",
 			payload: func(id string) any {
-				return protocol.FilePdfEditPayload{ID: id, Operations: []protocol.PdfEditOperation{
+				return payloads.FilePdfEditPayload{ID: id, Operations: []payloads.PdfEditOperation{
 					{Op: "delete_pages", Pages: "2"},
 					{Op: "rotate", Degrees: 45},
 				}}
@@ -108,8 +109,8 @@ func TestFailedEditsLeaveAuthorityBytesUnchanged(t *testing.T) {
 	t.Run("control_docx_patch_applies", func(t *testing.T) {
 		id := saveDocx(t, srv.WsURL(), "对照.docx", makeDocx(t, "原文"))
 		before := fetchBytes(t, srv.WsURL(), id)
-		rp := call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{ID: id,
-			Operations: []protocol.DocPatchOp{
+		rp := call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{ID: id,
+			Operations: []payloads.DocPatchOp{
 				{Op: "replace_text", Node: "body/p1", Text: "合法修改"},
 			}})
 		if !rp.OK {

@@ -1,4 +1,7 @@
-package protocol
+// Package payloads 是 batch 服务的线载荷：batch 各 method 的入参、回执与查询形状。
+// 契约以名册 methods 上声明的 Schema 为准（schemacheck 门禁核对），这些结构体只是
+// 那些 Schema 的 Go 编解码形状，batch 之外不另存一份定义。
+package payloads
 
 import "github.com/vmihailenco/msgpack/v5"
 
@@ -204,23 +207,3 @@ type BatchControlResult struct {
 	Paused   int    `msgpack:"paused"`   // 操作后仍处于 paused 的任务数
 	Running  int    `msgpack:"running"`
 }
-
-// UserHoldPayload 是入口服务把"用户停手"这件事立刻告诉推理侧。
-//
-// 停手分三级，由入口服务按"这次操作碰到了哪些任务"决定（见 batch/README.md 的「停手三级」）：
-//   - primary  ：全部操作且碰到非常驻任务 → 停手，只等用户下一条消息；
-//   - secondary：单个/部分操作且碰到非常驻任务 → 停手，用户不说话时等其他非常驻任务全结束再唤醒；
-//   - none     ：只碰到常驻任务 → 不停手，附注随下一次汇报带出去。
-type UserHoldPayload struct {
-	ConversationID string   `msgpack:"conversation_id"`
-	Hold           string   `msgpack:"hold,omitempty"`         // ""/none | secondary | primary
-	PausedItems    []string `msgpack:"paused_items,omitempty"` // 被暂停/停止的异步句柄（不再算"可执行"）
-	Notes          []string `msgpack:"notes,omitempty"`        // 随之投递的附注（与 MessagePayload.Notes 同名同义）
-}
-
-// 停手级别的取值。
-const (
-	UserHoldNone      = "none"
-	UserHoldSecondary = "secondary"
-	UserHoldPrimary   = "primary"
-)

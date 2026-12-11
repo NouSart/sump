@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	mempayloads "github.com/NouSart/sump/memory/payloads"
+	"github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/memory/session/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
@@ -94,11 +96,11 @@ func TestStoreThenHistory(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store 失败: %v", err)
 	}
-	body, err = call(t, c, spv2.ServiceRef("portal"), "trace-history", "history", protocol.HistoryPayload{ConversationID: "c-1"})
+	body, err = call(t, c, spv2.ServiceRef("portal"), "trace-history", "history", payloads.HistoryPayload{ConversationID: "c-1"})
 	if err != nil {
 		t.Fatalf("history 失败: %v", err)
 	}
-	var res protocol.HistoryResult
+	var res payloads.HistoryResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func TestWorkOpenLinksWorkTask(t *testing.T) {
 	}
 }
 
-// TestStagedReceipt 钉住整理池回执：item 走 protocol.StagedItem，
+// TestStagedReceipt 钉住整理池回执：item 走 mempayloads.StagedItem，
 // mark / retry 直接落到会话私有库。
 func TestStagedReceipt(t *testing.T) {
 	srv, st := startService(t)
@@ -214,7 +216,7 @@ func TestStagedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("staged_pending 失败: %v", err)
 	}
-	var res protocol.StagedPendingResult
+	var res mempayloads.StagedPendingResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}
@@ -335,11 +337,11 @@ func TestStandaloneStartsWithEmptyCenter(t *testing.T) {
 	}
 	// 没有名册也要能应答：真实一跳能回，才说明 /spv2 起来了。
 	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-standalone",
-		"conversation_list", protocol.ConversationListPayload{})
+		"conversation_list", payloads.ConversationListPayload{})
 	if err != nil {
 		t.Fatalf("独立模式下应答失败: %v", err)
 	}
-	var res protocol.ConversationListResult
+	var res payloads.ConversationListResult
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -50,7 +50,7 @@ func TestNativeSPV2MethodsRegistered(t *testing.T) {
 
 	// 再直连 /spv2 调一次 status：错误文本必须带 BATCH_JOB_UNKNOWN，证明原生 handler 真的在接客。
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("probe"), spv2.ServiceRef("batch"),
-		"status", protocol.BatchStatusPayload{ItemID: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"})
+		"status", payloads.BatchStatusPayload{ItemID: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ var exportsControl = map[string]bool{
 	"MaxCardMethodsBytes":  true,
 
 	// 控制面函数
-	"SchemaDescription":  true,
+	"SchemaDescription":   true,
 	"ValidateMethodsSize": true,
 	"EncodedMethodsBytes": true,
 

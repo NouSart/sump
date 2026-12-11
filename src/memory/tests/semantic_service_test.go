@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -21,7 +21,7 @@ type stubEmbedding struct {
 	http *httptest.Server
 
 	mu       sync.Mutex
-	requests []protocol.EmbedPayload
+	requests []experiencepayloads.EmbedPayload
 	vectors  map[string][]float64 // 文本 → 向量（未配置的文本回零向量）
 	delay    time.Duration        // 回复前先睡这么久（模拟慢/挂住的上游）
 	fail     bool                 // 回复一个错误（模拟上游报错）
@@ -80,10 +80,10 @@ func (e *stubEmbedding) SetVectors(m map[string][]float64) {
 }
 
 // Requests 返回收到的 embed 请求快照。
-func (e *stubEmbedding) Requests() []protocol.EmbedPayload {
+func (e *stubEmbedding) Requests() []experiencepayloads.EmbedPayload {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return append([]protocol.EmbedPayload(nil), e.requests...)
+	return append([]experiencepayloads.EmbedPayload(nil), e.requests...)
 }
 
 // RequestsFor 统计包含指定文本的请求条数。
@@ -101,7 +101,7 @@ func (e *stubEmbedding) RequestsFor(text string) int {
 }
 
 func (e *stubEmbedding) handleEmbed(_ context.Context, call *spv2.Call) error {
-	var p protocol.EmbedPayload
+	var p experiencepayloads.EmbedPayload
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, "bad payload", false, nil)
 	}
@@ -123,7 +123,7 @@ func (e *stubEmbedding) handleEmbed(_ context.Context, call *spv2.Call) error {
 	if fail {
 		return call.ReplyError(spv2.CodeUnavailable, "stub: 上游挂了", false, nil)
 	}
-	return call.Reply(protocol.EmbedResult{Vectors: vecs, Dim: 2, Model: "stub-1"})
+	return call.Reply(experiencepayloads.EmbedResult{Vectors: vecs, Dim: 2, Model: "stub-1"})
 }
 
 // ---------- 辅助 ----------
@@ -147,7 +147,7 @@ func waitRosterName(t *testing.T, srv *testStack, name string) {
 // remember 向 memory 写一条长期记忆。
 func remember(t *testing.T, caller *stubCaller, srv *testStack, kind, content string) {
 	t.Helper()
-	if rp := caller.call(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: kind, Content: content}); !rp.OK {
+	if rp := caller.call(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: kind, Content: content}); !rp.OK {
 		t.Fatalf("remember 失败: %s", rp.Error)
 	}
 }

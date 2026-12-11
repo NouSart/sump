@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
 	"github.com/NouSart/sump/spv2"
@@ -35,11 +36,11 @@ func TestBatchMethodSchemasMatchPayloads(t *testing.T) {
 		payload any
 		result  any
 	}{
-		{"run", protocol.BatchRunPayload{}, protocol.BatchRunResult{}},
-		{"status", protocol.BatchStatusPayload{}, protocol.BatchStatusResult{}},
-		{"result", protocol.BatchResultPayload{}, protocol.BatchResultResult{}},
-		{"list", protocol.BatchListPayload{}, protocol.BatchListResult{}},
-		{"control", protocol.BatchControlPayload{}, protocol.BatchControlResult{}},
+		{"run", payloads.BatchRunPayload{}, payloads.BatchRunResult{}},
+		{"status", payloads.BatchStatusPayload{}, payloads.BatchStatusResult{}},
+		{"result", payloads.BatchResultPayload{}, payloads.BatchResultResult{}},
+		{"list", payloads.BatchListPayload{}, payloads.BatchListResult{}},
+		{"control", payloads.BatchControlPayload{}, payloads.BatchControlResult{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

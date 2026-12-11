@@ -5,6 +5,7 @@ package tests
 import (
 	"testing"
 
+	experiencepayloads "github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/shared"
 	"github.com/NouSart/sump/protocol"
 )
@@ -19,11 +20,11 @@ func TestContextTouchesInjectedMemories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var cat, city protocol.RememberResult
-	if err := callMemory(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "我养了一只猫", Salience: 0.5}, &cat); err != nil {
+	var cat, city experiencepayloads.RememberResult
+	if err := callMemory(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "我养了一只猫", Salience: 0.5}, &cat); err != nil {
 		t.Fatal(err)
 	}
-	if err := callMemory(t, srv.WsURL(), "remember", protocol.RememberPayload{Kind: "身份", Content: "我住在杭州"}, &city); err != nil {
+	if err := callMemory(t, srv.WsURL(), "remember", experiencepayloads.RememberPayload{Kind: "身份", Content: "我住在杭州"}, &city); err != nil {
 		t.Fatal(err)
 	}
 

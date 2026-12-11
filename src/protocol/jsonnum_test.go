@@ -41,24 +41,24 @@ func TestNormalizeJSONNumbers(t *testing.T) {
 // TestNormalizeJSONNumbersFixesDecode 是当初线上故障的回归：
 // 未归一时（float64）解码进整数字段直接失败；归一后解码正常。
 func TestNormalizeJSONNumbersFixesDecode(t *testing.T) {
-	raw, err := EncodePayload(map[string]any{"priority": float64(3)})
+	raw, err := EncodePayload(map[string]any{"offset": float64(3)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var bad RememberPayload
+	var bad FileReadPayload
 	if err := DecodeRaw(raw, &bad); err == nil {
 		t.Fatal("前提不成立：float64 竟然能解码进 int 字段")
 	}
 
-	raw, err = EncodePayload(NormalizeJSONNumbers(map[string]any{"priority": float64(3)}))
+	raw, err = EncodePayload(NormalizeJSONNumbers(map[string]any{"offset": float64(3)}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ok RememberPayload
+	var ok FileReadPayload
 	if err := DecodeRaw(raw, &ok); err != nil {
 		t.Fatalf("归一后应能解码: %v", err)
 	}
-	if ok.Priority != 3 {
-		t.Fatalf("priority 应为 3，得到 %d", ok.Priority)
+	if ok.Offset != 3 {
+		t.Fatalf("Offset 应为 3，得到 %d", ok.Offset)
 	}
 }

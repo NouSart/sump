@@ -26,6 +26,7 @@ import (
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
+	"github.com/NouSart/sump/timer/payloads"
 )
 
 // Config 是 timer 的启动配置（引导只靠它：自己的名字/地址 + 设置中心地址 + 两条护栏 + 门户）。
@@ -428,14 +429,14 @@ func (s *Server) nativeList(_ context.Context, call *spv2.Call) error {
 
 func (s *Server) list() (any, error) {
 	s.mu.Lock()
-	items := make([]protocol.TimerItem, 0, len(s.pending))
+	items := make([]payloads.TimerItem, 0, len(s.pending))
 	for _, t := range s.pending {
 		items = append(items, timerItem(t))
 	}
 	seq := s.seq
 	s.mu.Unlock()
 	sort.Slice(items, func(i, j int) bool { return items[i].FireAt < items[j].FireAt })
-	return protocol.TimerListResult{Seq: seq, Timers: items}, nil
+	return payloads.TimerListResult{Seq: seq, Timers: items}, nil
 }
 
 // pushPortalState 把当前在计时器按 boss 分组推给门户（一次变动一条快照）。
@@ -452,7 +453,7 @@ func (s *Server) pushPortalState(trace string) {
 		return
 	}
 	s.mu.Lock()
-	groups := map[string][]protocol.TimerItem{}
+	groups := map[string][]payloads.TimerItem{}
 	cur := map[string]bool{}
 	for _, t := range s.pending {
 		groups[t.caller] = append(groups[t.caller], timerItem(t))
@@ -464,18 +465,18 @@ func (s *Server) pushPortalState(trace string) {
 	s.mu.Unlock()
 
 	for boss, items := range groups {
-		s.Fire(portal, "timer_state", protocol.TimerStatePayload{Boss: boss, Seq: seq, Timers: items}, trace)
+		s.Fire(portal, "timer_state", payloads.TimerStatePayload{Boss: boss, Seq: seq, Timers: items}, trace)
 	}
 	for boss := range prev {
 		if !cur[boss] {
-			s.Fire(portal, "timer_state", protocol.TimerStatePayload{Boss: boss, Seq: seq}, trace)
+			s.Fire(portal, "timer_state", payloads.TimerStatePayload{Boss: boss, Seq: seq}, trace)
 		}
 	}
 }
 
 // timerItem 把一条在计时器描述成对外形状。
-func timerItem(t *timing) protocol.TimerItem {
-	return protocol.TimerItem{
+func timerItem(t *timing) payloads.TimerItem {
+	return payloads.TimerItem{
 		ItemID: t.item,
 		Caller: t.caller,
 		MS:     t.ms,

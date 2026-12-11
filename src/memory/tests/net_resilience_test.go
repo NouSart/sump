@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -178,11 +179,11 @@ func TestConcurrentStoresKeepSeqOrder(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	rp := caller.call(t, srv.WsURL(), "history", protocol.HistoryPayload{ConversationID: "c-seq", Limit: 50, AllTasks: true})
+	rp := caller.call(t, srv.WsURL(), "history", sessionpayloads.HistoryPayload{ConversationID: "c-seq", Limit: 50, AllTasks: true})
 	if !rp.OK {
 		t.Fatalf("history 失败: %s", rp.Error)
 	}
-	var res protocol.HistoryResult
+	var res sessionpayloads.HistoryResult
 	if err := protocol.DecodeRaw(rp.Data, &res); err != nil {
 		t.Fatal(err)
 	}

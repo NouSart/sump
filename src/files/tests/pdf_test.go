@@ -14,6 +14,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -78,11 +79,11 @@ func savePdf(t *testing.T, addr, filename string, data []byte) string {
 // fetchPdf 取回文件二进制。
 func fetchPdf(t *testing.T, addr, id string) []byte {
 	t.Helper()
-	rp := call(t, addr, "fetch", protocol.FileFetchPayload{ID: id})
+	rp := call(t, addr, "fetch", payloads.FileFetchPayload{ID: id})
 	if !rp.OK {
 		t.Fatalf("fetch 失败: %s", rp.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +175,9 @@ func TestEditPdf(t *testing.T) {
 		"BT /F1 24 Tf 72 720 Td (World) Tj ET",
 	))
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
 		ID: id,
-		Operations: []protocol.PdfEditOperation{
+		Operations: []payloads.PdfEditOperation{
 			{Op: "set_info", Properties: map[string]string{"Title": "新标题", "Author": "测试"}},
 			{Op: "rotate", Pages: "1", Degrees: 90},
 		},
@@ -184,7 +185,7 @@ func TestEditPdf(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("edit_pdf 失败: %s", rp.Error)
 	}
-	var pr protocol.FilePdfEditResult
+	var pr payloads.FilePdfEditResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -213,8 +214,8 @@ func TestEditPdfPages(t *testing.T) {
 		t.Fatalf("初始页数应为 3，得 %d", n)
 	}
 
-	rp := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "delete_pages", Pages: "2"}},
+	rp := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "delete_pages", Pages: "2"}},
 	})
 	if !rp.OK {
 		t.Fatalf("delete_pages 失败: %s", rp.Error)
@@ -223,8 +224,8 @@ func TestEditPdfPages(t *testing.T) {
 		t.Fatalf("删页后应为 2 页，得 %d", n)
 	}
 
-	rp2 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "keep_pages", Pages: "1"}},
+	rp2 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "keep_pages", Pages: "1"}},
 	})
 	if !rp2.OK {
 		t.Fatalf("keep_pages 失败: %s", rp2.Error)
@@ -242,54 +243,54 @@ func TestEditPdfErrors(t *testing.T) {
 
 	// 非 pdf。
 	txtID := saveText(t, srv.WsURL(), "a.txt", "文本")
-	bad1 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: txtID, Operations: []protocol.PdfEditOperation{{Op: "rotate", Degrees: 90}},
+	bad1 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: txtID, Operations: []payloads.PdfEditOperation{{Op: "rotate", Degrees: 90}},
 	})
 	if bad1.OK || !strings.Contains(bad1.Error, "仅支持编辑 .pdf") {
 		t.Fatalf("非 pdf 应拒绝: %+v", bad1)
 	}
 
 	// 空 operations。
-	bad2 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{ID: id})
+	bad2 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{ID: id})
 	if bad2.OK || !strings.Contains(bad2.Error, "operations 至少一条") {
 		t.Fatalf("空 operations 应报错: %+v", bad2)
 	}
 
 	// 未知 op。
-	bad3 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "watermark"}},
+	bad3 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "watermark"}},
 	})
 	if bad3.OK || !strings.Contains(bad3.Error, "不支持 op") {
 		t.Fatalf("未知 op 应报错: %+v", bad3)
 	}
 
 	// 越界页选集。
-	bad4 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "delete_pages", Pages: "9"}},
+	bad4 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "delete_pages", Pages: "9"}},
 	})
 	if bad4.OK || !strings.Contains(bad4.Error, "无效") {
 		t.Fatalf("越界页选集应报错: %+v", bad4)
 	}
 
 	// 非法角度。
-	bad5 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "rotate", Degrees: 45}},
+	bad5 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "rotate", Degrees: 45}},
 	})
 	if bad5.OK || !strings.Contains(bad5.Error, "90 的整数倍") {
 		t.Fatalf("非法角度应报错: %+v", bad5)
 	}
 
 	// delete_pages 缺 pages。
-	bad6 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "delete_pages"}},
+	bad6 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "delete_pages"}},
 	})
 	if bad6.OK || !strings.Contains(bad6.Error, "需要 pages") {
 		t.Fatalf("delete_pages 缺 pages 应报错: %+v", bad6)
 	}
 
 	// set_info 缺 properties。
-	bad7 := call(t, srv.WsURL(), "edit_pdf", protocol.FilePdfEditPayload{
-		ID: id, Operations: []protocol.PdfEditOperation{{Op: "set_info"}},
+	bad7 := call(t, srv.WsURL(), "edit_pdf", payloads.FilePdfEditPayload{
+		ID: id, Operations: []payloads.PdfEditOperation{{Op: "set_info"}},
 	})
 	if bad7.OK || !strings.Contains(bad7.Error, "需要 properties") {
 		t.Fatalf("set_info 缺 properties 应报错: %+v", bad7)

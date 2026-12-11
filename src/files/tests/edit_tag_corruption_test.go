@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -22,9 +23,9 @@ func TestEditPptDoesNotRewriteTags(t *testing.T) {
 
 	// "t" 与 "p" 只出现在标签/命名空间里，正文是 "abc" 没有它们。
 	for _, old := range []string{"t", "p"} {
-		rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+		rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 			ID:         id,
-			Operations: []protocol.PptEditOperation{{Op: "replace", Old: old, New: "Z"}},
+			Operations: []payloads.PptEditOperation{{Op: "replace", Old: old, New: "Z"}},
 		})
 		if rp.OK {
 			t.Fatalf("old=%q 只出现在标签里，不该替换成功", old)
@@ -48,14 +49,14 @@ func TestEditPptReplacesTextOnly(t *testing.T) {
 	orig := makePptx(t, []string{"abc"})
 	id := savePptx(t, srv.WsURL(), "deck.pptx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "abc", New: "XYZ"}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "abc", New: "XYZ"}},
 	})
 	if !rp.OK {
 		t.Fatalf("edit_ppt 失败: %s", rp.Error)
 	}
-	var pr protocol.FilePptEditResult
+	var pr payloads.FilePptEditResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +76,14 @@ func TestEditPptEmptyNewDoesNotEmptyDocument(t *testing.T) {
 	orig := makePptx(t, []string{"abc"})
 	id := savePptx(t, srv.WsURL(), "deck.pptx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "a", New: ""}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "a", New: ""}},
 	})
 	if !rp.OK {
 		t.Fatalf("删掉正文里的 a 应该成功: %s", rp.Error)
 	}
-	var pr protocol.FilePptEditResult
+	var pr payloads.FilePptEditResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -101,9 +102,9 @@ func TestEditWordDoesNotRewriteTags(t *testing.T) {
 	orig := makeDocx(t, "abc")
 	id := saveDocx(t, srv.WsURL(), "doc.docx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	rp := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         id,
-		Operations: []protocol.WordEditOperation{{Op: "replace", Old: "w", New: "Z"}},
+		Operations: []payloads.WordEditOperation{{Op: "replace", Old: "w", New: "Z"}},
 	})
 	if rp.OK {
 		t.Fatal("old=\"w\" 只出现在 xmlns 与标签里，不该替换成功")

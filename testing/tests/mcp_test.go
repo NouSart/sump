@@ -179,9 +179,9 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"lookup", "async_lookup"} {
-		rp := callJump(t, batchClient, "batch", "run", protocol.BatchRunPayload{
-			Service: "mcp", Action: action,
-			Items: []protocol.BatchItem{{Input: batchInput}},
+		rp := callJump(t, batchClient, "batch", "run", map[string]any{
+			"service": "mcp", "action": action,
+			"items": []map[string]any{{"input": batchInput}},
 		}, ctx)
 		if rp.OK || !strings.Contains(rp.Error, "BATCH_NOT_BATCHABLE") {
 			t.Fatalf("batch accepted undeclared MCP capability %s: %+v", action, rp)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -129,7 +130,7 @@ func TestReasonerNativeMethods(t *testing.T) {
 	}
 
 	// retry / resume：来源校验走原生错误码（v1 桥只会给 internal，能区分说明打到了原生 handler）。
-	_, err = c.Call(ctx, nativeCall(t, "tester", "retry", protocol.RetryPayload{ConversationID: "c-native"}))
+	_, err = c.Call(ctx, nativeCall(t, "tester", "retry", payloads.RetryPayload{ConversationID: "c-native"}))
 	if !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("retry 非门户来源应回 permission_denied，得到 %v", err)
 	}

@@ -1,11 +1,12 @@
 package session
 
 // 整理池属于会话私有库：experience 通过 SPv2 向本服务取候选 / 回写状态，
-// 不直接打开会话库。回执用 protocol.StagedItem（跨服务视图），不回传 store 类型。
+// 不直接打开会话库。回执用 mempayloads.StagedItem（跨服务视图），不回传 store 类型。
 
 import (
 	"context"
 
+	mempayloads "github.com/NouSart/sump/memory/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -24,9 +25,9 @@ func (s *Server) nativeStagedPending(_ context.Context, call *spv2.Call) error {
 	if err != nil {
 		return call.ReplyError(spv2.CodeInternal, "读取整理池失败: "+err.Error(), true, nil)
 	}
-	var out protocol.StagedPendingResult
+	var out mempayloads.StagedPendingResult
 	for _, it := range items {
-		out.Items = append(out.Items, protocol.StagedItem{
+		out.Items = append(out.Items, mempayloads.StagedItem{
 			ID:             it.ID,
 			ConversationID: it.ConversationID,
 			Role:           it.Role,

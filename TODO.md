@@ -53,6 +53,7 @@
 - [ ] **评测 · 真模型录制/回放** — `testing/evals/` 现在用剧本化假 LLM（`-record` / `-replay` 未实现），在它落地前评测结果**不能用来比较模型**（见 [evals/README.md](testing/evals/README.md)）
 - [ ] **评测 · 沙箱** — `shell` 类任务现在在临时工作目录里跑真命令；`sandbox: true` 的任务在加载时被拒，尚未实现可丢弃环境
 - [ ] **`src/protocol/` 是否对外发布版本**（当前是仓库内本地模块 `v0.0.0` + `replace`）
+- [ ] **遗留业务 DTO 还没迁回所属服务** — `ShellRunPayload`、`TimerSleepPayload`、`FileSavePayload`、`ImageFetchPayload`、`Task` 等一批业务载荷仍留在 [src/protocol](src/protocol) 里，只因调用方与被调方共用了同一个 Go 结构体，已在导出清单里标为「遗留业务 DTO（待按服务解耦）」；解法是各调用方改成按线协议用本地最小结构体或 `map[string]any` 编解码，之后这批类型再迁回各自服务的 `payloads` 包。
 - [ ] **qq** — 自主插话（巡检群里聊什么再决定开口）、群授权白名单（按群限制可做的动作 / 可外发的数据）、审批推送与数字裁决
 - [ ] **门户附件的续读 UI** — 图片显示缩略图、文件显示首块文本（`/api/attachment` 已支持 offset/next）；界面上还没有"继续读下一块"的按钮
 - [ ] **qq 只记录落库失败的展示面** — 失败现在有累计计数（日志）+ `report` 上报中心（`kind=store`），但门户里还没有健康面板展示它

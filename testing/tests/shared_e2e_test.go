@@ -89,12 +89,12 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 5) 删掉共享物：B 立刻看不到（而不是等下次复盘）。
-	rp = memoryCall(t, memURL, "shared_forget", protocol.SharedForgetPayload{SessionID: ownerCid})
+	rp = memoryCall(t, memURL, "shared_forget", map[string]any{"session_id": ownerCid})
 	if !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
-	var after protocol.SharedSessionsResult
-	rp = memoryCall(t, memURL, "shared_sessions", protocol.SharedSessionsPayload{Exclude: otherCid})
+	var after sharedSessionsResultMini
+	rp = memoryCall(t, memURL, "shared_sessions", map[string]any{"exclude": otherCid})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/memory/experience/longterm"
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/redact"
 	"github.com/NouSart/sump/protocol"
 )
@@ -21,7 +22,7 @@ import (
 // remember 写一条长期记忆（内容重复时幂等跳过）；来源记调用方服务名。
 // 新建条目顺带算一次向量（派生数据；失败仅记日志——召回时会懒补齐）。
 func (s *Server) remember(ctx context.Context, body []byte, meta callMeta) (any, error) {
-	var p protocol.RememberPayload
+	var p payloads.RememberPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -46,12 +47,12 @@ func (s *Server) remember(ctx context.Context, body []byte, meta callMeta) (any,
 			s.logger.Printf("remember 向量落库失败（召回时将懒补齐）: %v", err)
 		}
 	}
-	return protocol.RememberResult{ID: id, Created: created}, nil
+	return payloads.RememberResult{ID: id, Created: created}, nil
 }
 
 // forget 软删一条长期记忆（不暴露给模型——不给 LLM 删记忆的按钮；手动 / 直接跳转调用）。
 func (s *Server) forget(body []byte) (any, error) {
-	var p protocol.ForgetPayload
+	var p payloads.ForgetPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -68,7 +69,7 @@ func (s *Server) forget(body []byte) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("forget: 条目 %d 不存在或已删除", p.ID)
 	}
-	return protocol.ForgetResult{ID: p.ID}, nil
+	return payloads.ForgetResult{ID: p.ID}, nil
 }
 
 // rankRelevant 返回"相关记忆"条目：语义召回为主、bigram 兜底（embedding 缺失/失败/超时 → 静默回落）。
@@ -156,11 +157,11 @@ func (s *Server) embedTexts(ctx context.Context, trace string, texts []string, q
 	}
 	cctx, cancel := context.WithTimeout(ctx, embedTimeout)
 	defer cancel()
-	data, err := s.Call(cctx, name, "embed", protocol.EmbedPayload{Texts: texts, Query: query}, trace)
+	data, err := s.Call(cctx, name, "embed", payloads.EmbedPayload{Texts: texts, Query: query}, trace)
 	if err != nil {
 		return nil, "", err
 	}
-	var res protocol.EmbedResult
+	var res payloads.EmbedResult
 	if err := protocol.DecodeRaw(data, &res); err != nil {
 		return nil, "", fmt.Errorf("embed 结果解析失败: %w", err)
 	}

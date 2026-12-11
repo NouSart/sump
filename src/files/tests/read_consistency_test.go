@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -66,11 +67,11 @@ func TestDocxReadMatchesReadRange(t *testing.T) {
 	id := saveDocx(t, srv.WsURL(), "同口径.docx", makeDocxRaw(t, body))
 
 	rr := readFile(t, srv.WsURL(), id)
-	rp := call(t, srv.WsURL(), "read_range", protocol.DocReadPayload{ID: id, Limit: 4000})
+	rp := call(t, srv.WsURL(), "read_range", payloads.DocReadPayload{ID: id, Limit: 4000})
 	if !rp.OK {
 		t.Fatalf("read_range 失败: %s", rp.Error)
 	}
-	var dr protocol.DocReadResult
+	var dr payloads.DocReadResult
 	if err := protocol.DecodeRaw(rp.Data, &dr); err != nil {
 		t.Fatal(err)
 	}

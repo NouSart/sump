@@ -23,6 +23,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/protocol/fetchsafe"
@@ -215,7 +216,7 @@ func (s *Server) save(body []byte) (any, error) {
 
 // fetch 把文件转成 base64 发回调用方（凭牌取全量）。
 func (s *Server) fetch(body []byte) (any, error) {
-	var p protocol.FileFetchPayload
+	var p payloads.FileFetchPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func (s *Server) fetch(body []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return protocol.FileFetchResult{
+	return payloads.FileFetchResult{
 		ID:       p.ID,
 		Filename: meta.Filename,
 		Mime:     meta.Mime,
@@ -382,7 +383,7 @@ func (s *Server) readPdf(id string, meta store.Meta, offset, limit int) (any, er
 // 校验链：id 存在 → 必须 .xlsx → sheet 存在（报错附可用表清单）→ 坐标全量预检 → 写回库。
 // 全局写锁串行化 read-modify-write，防并发改同一文件丢更新。
 func (s *Server) write(body []byte) (any, error) {
-	var p protocol.FileWritePayload
+	var p payloads.FileWritePayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -416,13 +417,13 @@ func (s *Server) write(body []byte) (any, error) {
 		return nil, fmt.Errorf("write: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 xlsx %s（%s, 表 %s, %d 格）", p.ID, meta.Filename, p.Sheet, n)
-	return protocol.FileWriteResult{ID: p.ID, Sheet: p.Sheet, Updated: n}, nil
+	return payloads.FileWriteResult{ID: p.ID, Sheet: p.Sheet, Updated: n}, nil
 }
 
 // editWord 编辑 .docx 正文（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .docx → operations 非空 → 预检查所有 old 存在 → 写回库。
 func (s *Server) editWord(body []byte) (any, error) {
-	var p protocol.FileWordEditPayload
+	var p payloads.FileWordEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -453,13 +454,13 @@ func (s *Server) editWord(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_word: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 docx %s（%s, %d 处）", p.ID, meta.Filename, n)
-	return protocol.FileWordEditResult{ID: p.ID, Replaced: n}, nil
+	return payloads.FileWordEditResult{ID: p.ID, Replaced: n}, nil
 }
 
 // editPpt 编辑 .pptx 幻灯片文本（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .pptx → operations 非空 → 预检查所有 old 存在 → 写回库。
 func (s *Server) editPpt(body []byte) (any, error) {
-	var p protocol.FilePptEditPayload
+	var p payloads.FilePptEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -490,13 +491,13 @@ func (s *Server) editPpt(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_ppt: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 pptx %s（%s, %d 处）", p.ID, meta.Filename, n)
-	return protocol.FilePptEditResult{ID: p.ID, Replaced: n}, nil
+	return payloads.FilePptEditResult{ID: p.ID, Replaced: n}, nil
 }
 
 // editPdf 编辑 .pdf（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .pdf → operations 非空 → 依次应用（原子）→ 写回库。
 func (s *Server) editPdf(body []byte) (any, error) {
-	var p protocol.FilePdfEditPayload
+	var p payloads.FilePdfEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -527,7 +528,7 @@ func (s *Server) editPdf(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_pdf: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 pdf %s（%s, %d 个操作）", p.ID, meta.Filename, n)
-	return protocol.FilePdfEditResult{ID: p.ID, Applied: n}, nil
+	return payloads.FilePdfEditResult{ID: p.ID, Applied: n}, nil
 }
 
 // ---------- 文本类判定与截断 ----------

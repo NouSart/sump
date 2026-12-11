@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -195,9 +196,9 @@ func TestEditPpt(t *testing.T) {
 	orig := makePptx(t, []string{"标题", "第一页正文"}, []string{"第二页"})
 	id := savePptx(t, srv.WsURL(), "汇报.pptx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID: id,
-		Operations: []protocol.PptEditOperation{
+		Operations: []payloads.PptEditOperation{
 			{Op: "replace", Old: "标题", New: "新标题"},
 			{Op: "replace", Old: "第二页", New: "尾页"},
 		},
@@ -205,7 +206,7 @@ func TestEditPpt(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("edit_ppt 失败: %s", rp.Error)
 	}
-	var pr protocol.FilePptEditResult
+	var pr payloads.FilePptEditResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -219,11 +220,11 @@ func TestEditPpt(t *testing.T) {
 		t.Fatalf("替换未生效:\n%s", rr.Text)
 	}
 
-	rp2 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: id})
+	rp2 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: id})
 	if !rp2.OK {
 		t.Fatalf("fetch 失败: %s", rp2.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp2.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -244,42 +245,42 @@ func TestEditPptErrors(t *testing.T) {
 
 	// 非 pptx。
 	txtID := saveText(t, srv.WsURL(), "a.txt", "文本")
-	bad1 := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	bad1 := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         txtID,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "x", New: "y"}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "x", New: "y"}},
 	})
 	if bad1.OK || !strings.Contains(bad1.Error, "仅支持编辑 .pptx") {
 		t.Fatalf("非 pptx 应拒绝: %+v", bad1)
 	}
 
 	// 空 operations。
-	bad2 := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{ID: id})
+	bad2 := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{ID: id})
 	if bad2.OK || !strings.Contains(bad2.Error, "operations 至少一条") {
 		t.Fatalf("空 operations 应报错: %+v", bad2)
 	}
 
 	// 未知 op。
-	bad3 := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	bad3 := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "delete", Old: "标题"}},
+		Operations: []payloads.PptEditOperation{{Op: "delete", Old: "标题"}},
 	})
 	if bad3.OK || !strings.Contains(bad3.Error, "不支持 op") {
 		t.Fatalf("未知 op 应报错: %+v", bad3)
 	}
 
 	// old 未找到。
-	bad4 := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	bad4 := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "不存在", New: "x"}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "不存在", New: "x"}},
 	})
 	if bad4.OK || !strings.Contains(bad4.Error, "未找到") {
 		t.Fatalf("old 未找到应报错: %+v", bad4)
 	}
 
 	// old 为空。
-	bad5 := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	bad5 := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "   ", New: "x"}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "   ", New: "x"}},
 	})
 	if bad5.OK || !strings.Contains(bad5.Error, "old 不能为空") {
 		t.Fatalf("old 为空应报错: %+v", bad5)
@@ -292,9 +293,9 @@ func TestEditPptSpecialChars(t *testing.T) {
 	srv := startFiles(t, sc.URL(), 4000)
 	id := savePptx(t, srv.WsURL(), "汇报.pptx", makePptx(t, []string{"it's 和 a>b"}))
 
-	rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID: id,
-		Operations: []protocol.PptEditOperation{
+		Operations: []payloads.PptEditOperation{
 			{Op: "replace", Old: "it's", New: "it is"},
 			{Op: "replace", Old: "a>b", New: "a大于b"},
 		},
@@ -302,7 +303,7 @@ func TestEditPptSpecialChars(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("edit_ppt 失败: %s", rp.Error)
 	}
-	var pr protocol.FilePptEditResult
+	var pr payloads.FilePptEditResult
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -359,9 +360,9 @@ func TestEditPptKeepsPresentationOrder(t *testing.T) {
 		[]string{"甲"}, []string{"乙"}, []string{"丙"})
 	id := savePptx(t, srv.WsURL(), "乱序.pptx", data)
 
-	rp := call(t, srv.WsURL(), "edit_ppt", protocol.FilePptEditPayload{
+	rp := call(t, srv.WsURL(), "edit_ppt", payloads.FilePptEditPayload{
 		ID:         id,
-		Operations: []protocol.PptEditOperation{{Op: "replace", Old: "乙", New: "乙2"}},
+		Operations: []payloads.PptEditOperation{{Op: "replace", Old: "乙", New: "乙2"}},
 	})
 	if !rp.OK {
 		t.Fatalf("edit_ppt 失败: %s", rp.Error)

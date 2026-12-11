@@ -296,13 +296,13 @@ func redTeamResidentCount(t *testing.T, url, work, from string) int {
 
 func redTeamHistoryContains(t *testing.T, url, conversation, want string) bool {
 	t.Helper()
-	body, err := redTeamCall(t, url, "w-red-alice", "reasoner-a", "history", protocol.HistoryPayload{
-		ConversationID: conversation, AllTasks: true,
+	body, err := redTeamCall(t, url, "w-red-alice", "reasoner-a", "history", map[string]any{
+		"conversation_id": conversation, "all_tasks": true,
 	})
 	if err != nil {
 		t.Fatalf("history（%s）失败: %v", conversation, err)
 	}
-	var res protocol.HistoryResult
+	var res historyResultMini
 	if err := protocol.DecodeRaw(body, &res); err != nil {
 		t.Fatalf("history 回执无法解码: %v", err)
 	}

@@ -9,13 +9,14 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
 // a2aHooks 是同包测试注入点（生产为 nil）。
 type a2aHooks struct {
 	post  func(ctx context.Context, work, text, trace string) error
-	claim func(ctx context.Context, work string) (protocol.A2AClaimResult, error)
+	claim func(ctx context.Context, work string) (payloads.A2AClaimResult, error)
 	ack   func(ctx context.Context, id string) error
 }
 
@@ -47,7 +48,7 @@ func (s *Server) claimA2AMessages(ctx context.Context, work string) ([]llm.Messa
 	}
 	var out []llm.Message
 	for i := 0; i < 32; i += 1 {
-		var res protocol.A2AClaimResult
+		var res payloads.A2AClaimResult
 		if s.a2a != nil && s.a2a.claim != nil {
 			r, err := s.a2a.claim(ctx, work)
 			if err != nil {

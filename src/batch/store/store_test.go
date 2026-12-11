@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/batch/payloads"
 )
 
 func newStore(t *testing.T) *Store {
@@ -18,14 +18,14 @@ func newStore(t *testing.T) *Store {
 	return s
 }
 
-func twoItems() []protocol.BatchItem {
-	return []protocol.BatchItem{
+func twoItems() []payloads.BatchItem {
+	return []payloads.BatchItem{
 		{Input: []byte("first-raw-input")},
 		{Input: []byte("second-raw-input"), Key: true, Tag: "关键"},
 	}
 }
 
-var pol = Policy{Concurrency: 2, TimeoutMS: 30000, OnError: protocol.BatchOnErrorContinue, WakeMode: protocol.BatchWakeAll}
+var pol = Policy{Concurrency: 2, TimeoutMS: 30000, OnError: payloads.BatchOnErrorContinue, WakeMode: payloads.BatchWakeAll}
 
 // rawInput 直读 input 列——这里就得绕过 Items()，因为要验的正是"库里还留着没有"。
 func rawInput(t *testing.T, s *Store, itemID string, seq int) []byte {
@@ -47,7 +47,7 @@ func TestMarkItemClearsInput(t *testing.T) {
 	if got := rawInput(t, s, "j1", 0); string(got) != "first-raw-input" {
 		t.Fatalf("受理后应留着 input（重启恢复要用），实际 %q", got)
 	}
-	if err := s.MarkItem("j1", Item{Seq: 0, Status: protocol.BatchItemOK, Preview: []byte(`{"n":1}`)}); err != nil {
+	if err := s.MarkItem("j1", Item{Seq: 0, Status: payloads.BatchItemOK, Preview: []byte(`{"n":1}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := rawInput(t, s, "j1", 0); len(got) != 0 {
@@ -88,10 +88,10 @@ func TestPruneOnlyTerminalAndOld(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Finish("old-done", protocol.BatchPhaseDone, 2, 0, 0, "完成", old); err != nil {
+	if err := s.Finish("old-done", payloads.BatchPhaseDone, 2, 0, 0, "完成", old); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Finish("fresh-done", protocol.BatchPhaseDone, 2, 0, 0, "完成", now); err != nil {
+	if err := s.Finish("fresh-done", payloads.BatchPhaseDone, 2, 0, 0, "完成", now); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.Prune(now, time.Hour)
@@ -121,10 +121,10 @@ func TestKeyDoneRoundTrip(t *testing.T) {
 	if err := s.SetKeyDone("j1", 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MarkItem("j1", Item{Seq: 1, Status: protocol.BatchItemOK}); err != nil {
+	if err := s.MarkItem("j1", Item{Seq: 1, Status: payloads.BatchItemOK}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Finish("j1", protocol.BatchPhaseDone, 2, 0, 0, "完成", time.Now()); err != nil {
+	if err := s.Finish("j1", payloads.BatchPhaseDone, 2, 0, 0, "完成", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	j, ok, err := s.Job("j1")
@@ -139,7 +139,7 @@ func TestKeyDoneRoundTrip(t *testing.T) {
 // TestPolicyRoundTrip：声明的策略必须能从账本读回来（恢复任务照原样接着跑）。
 func TestPolicyRoundTrip(t *testing.T) {
 	s := newStore(t)
-	pol := Policy{Concurrency: 3, TimeoutMS: 1234, OnError: protocol.BatchOnErrorStop, WakeMode: protocol.BatchWakeKey}
+	pol := Policy{Concurrency: 3, TimeoutMS: 1234, OnError: payloads.BatchOnErrorStop, WakeMode: payloads.BatchWakeKey}
 	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestMarkInterruptedClearsInput(t *testing.T) {
 	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.SetItemStatus("j1", 0, protocol.BatchItemRunning)
+	_ = s.SetItemStatus("j1", 0, payloads.BatchItemRunning)
 	n, err := s.MarkInterrupted("j1", "重启中断")
 	if err != nil {
 		t.Fatal(err)
@@ -178,8 +178,8 @@ func TestItemsStatusFilter(t *testing.T) {
 	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.MarkItem("j1", Item{Seq: 0, Status: protocol.BatchItemOK})
-	_ = s.MarkItem("j1", Item{Seq: 1, Status: protocol.BatchItemFailed, Error: "炸了"})
+	_ = s.MarkItem("j1", Item{Seq: 0, Status: payloads.BatchItemOK})
+	_ = s.MarkItem("j1", Item{Seq: 1, Status: payloads.BatchItemFailed, Error: "炸了"})
 
 	all, matched, err := s.Items("j1", "", 0, 10)
 	if err != nil {
@@ -188,7 +188,7 @@ func TestItemsStatusFilter(t *testing.T) {
 	if matched != 2 || len(all) != 2 {
 		t.Fatalf("应返回 2 项，实际 matched=%d len=%d", matched, len(all))
 	}
-	failed, matched, err := s.Items("j1", protocol.BatchItemFailed, 0, 10)
+	failed, matched, err := s.Items("j1", payloads.BatchItemFailed, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/NouSart/sump/files/docmodel"
 	_ "github.com/NouSart/sump/files/docmodel/ooxml/docx" // 注册 docx 实现
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
 )
@@ -51,8 +52,8 @@ func (s *Server) loadDoc(id, action string) (docmodel.Document, store.Meta, erro
 }
 
 // toDocNode 把节点树转成线上形态（逐层递归；P0 的树只有 body→tbl→tr→tc→p 这几层）。
-func toDocNode(n docmodel.Node) protocol.DocNode {
-	out := protocol.DocNode{
+func toDocNode(n docmodel.Node) payloads.DocNode {
+	out := payloads.DocNode{
 		ID:          n.ID.String(),
 		Type:        string(n.Type),
 		Text:        n.Text,
@@ -61,7 +62,7 @@ func toDocNode(n docmodel.Node) protocol.DocNode {
 		ExactAnchor: n.ExactAnchor,
 	}
 	if len(n.Children) > 0 {
-		out.Children = make([]protocol.DocNode, 0, len(n.Children))
+		out.Children = make([]payloads.DocNode, 0, len(n.Children))
 		for _, c := range n.Children {
 			out.Children = append(out.Children, toDocNode(c))
 		}
@@ -71,7 +72,7 @@ func toDocNode(n docmodel.Node) protocol.DocNode {
 
 // docOutline 返回文档目录（结构树 + 规模 + 整篇指纹）。
 func (s *Server) docOutline(ctx context.Context, body []byte) (any, error) {
-	var p protocol.DocOutlinePayload
+	var p payloads.DocOutlinePayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -83,12 +84,12 @@ func (s *Server) docOutline(ctx context.Context, body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("outline: 解析 %s 失败: %w", meta.Filename, err)
 	}
-	nodes := make([]protocol.DocNode, 0, len(outline.Nodes))
+	nodes := make([]payloads.DocNode, 0, len(outline.Nodes))
 	for _, n := range outline.Nodes {
 		nodes = append(nodes, toDocNode(n))
 	}
 	s.logger.Printf("已列出文档结构 %s（%s, %d 个顶层节点, %d 字）", p.ID, meta.Filename, len(nodes), outline.Stats.Chars)
-	return protocol.DocOutlineResult{
+	return payloads.DocOutlineResult{
 		ID:          p.ID,
 		DocKind:     outline.Kind.String(),
 		Digest:      doc.Digest(),
@@ -104,7 +105,7 @@ func (s *Server) docOutline(ctx context.Context, body []byte) (any, error) {
 
 // docReadRange 按节点分页读（node 空 = 整篇）。
 func (s *Server) docReadRange(ctx context.Context, body []byte) (any, error) {
-	var p protocol.DocReadPayload
+	var p payloads.DocReadPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -120,7 +121,7 @@ func (s *Server) docReadRange(ctx context.Context, body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read_range: 读取 %s 失败: %w", meta.Filename, err)
 	}
-	return protocol.DocReadResult{
+	return payloads.DocReadResult{
 		ID:          p.ID,
 		DocKind:     doc.Kind().String(),
 		Digest:      doc.Digest(),
@@ -134,7 +135,7 @@ func (s *Server) docReadRange(ctx context.Context, body []byte) (any, error) {
 
 // docFind 返回命中位置（节点 + 字符区间 + 上下文），不改文档。
 func (s *Server) docFind(ctx context.Context, body []byte) (any, error) {
-	var p protocol.DocFindPayload
+	var p payloads.DocFindPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -154,9 +155,9 @@ func (s *Server) docFind(ctx context.Context, body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("find: 在 %s 中查找失败: %w", meta.Filename, err)
 	}
-	out := make([]protocol.DocMatch, 0, len(matches))
+	out := make([]payloads.DocMatch, 0, len(matches))
 	for _, m := range matches {
-		out = append(out, protocol.DocMatch{
+		out = append(out, payloads.DocMatch{
 			Node:        m.Node.String(),
 			Run:         m.Run,
 			Start:       m.Start,
@@ -165,7 +166,7 @@ func (s *Server) docFind(ctx context.Context, body []byte) (any, error) {
 			ExactAnchor: m.ExactAnchor,
 		})
 	}
-	return protocol.DocFindResult{
+	return payloads.DocFindResult{
 		ID:          p.ID,
 		Digest:      doc.Digest(),
 		ExactDigest: doc.ExactDigest(),
@@ -177,7 +178,7 @@ func (s *Server) docFind(ctx context.Context, body []byte) (any, error) {
 // 校验链：id 必填 → 必须 .docx → operations 非空 → 整篇 anchor → 逐条转换 → 原子写入。
 // 写锁串行化 read-modify-write，防并发改同一文件丢更新。
 func (s *Server) docPatch(ctx context.Context, body []byte) (any, error) {
-	var p protocol.DocPatchPayload
+	var p payloads.DocPatchPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -213,9 +214,9 @@ func (s *Server) docPatch(ctx context.Context, body []byte) (any, error) {
 	if err := s.cfg.Store.Overwrite(p.ID, doc.Bytes()); err != nil {
 		return nil, fmt.Errorf("patch: 写回库失败: %w", err)
 	}
-	diff := make([]protocol.DocDiff, 0, len(res.Diff))
+	diff := make([]payloads.DocDiff, 0, len(res.Diff))
 	for _, d := range res.Diff {
-		diff = append(diff, protocol.DocDiff{
+		diff = append(diff, payloads.DocDiff{
 			Op:     string(d.Op),
 			Node:   d.Node.String(),
 			Before: d.Before,
@@ -223,7 +224,7 @@ func (s *Server) docPatch(ctx context.Context, body []byte) (any, error) {
 		})
 	}
 	s.logger.Printf("已按节点编辑 docx %s（%s, %d 条操作）", p.ID, meta.Filename, res.Applied)
-	return protocol.DocPatchResult{
+	return payloads.DocPatchResult{
 		ID:          p.ID,
 		Applied:     res.Applied,
 		Digest:      doc.Digest(),
@@ -234,7 +235,7 @@ func (s *Server) docPatch(ctx context.Context, body []byte) (any, error) {
 }
 
 // toDocPatchOp 把线上操作转成 docmodel 操作（只做形状校验，语义校验在格式层）。
-func toDocPatchOp(op protocol.DocPatchOp) (docmodel.PatchOp, error) {
+func toDocPatchOp(op payloads.DocPatchOp) (docmodel.PatchOp, error) {
 	if strings.TrimSpace(op.Op) == "" {
 		return docmodel.PatchOp{}, errors.New("op 必填")
 	}
@@ -260,7 +261,7 @@ const verifyChunkRunes = 64 << 10
 // docVerify 改完自查：整篇指纹 + 必须出现 / 必须不出现的片段。
 // 结果永远是"已判定的结论"（ok=false 也只描述事实，不报错）——让模型自己决定下一步。
 func (s *Server) docVerify(ctx context.Context, body []byte) (any, error) {
-	var p protocol.DocVerifyPayload
+	var p payloads.DocVerifyPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -299,7 +300,7 @@ func (s *Server) docVerify(ctx context.Context, body []byte) (any, error) {
 		}
 	}
 	s.logger.Printf("已校验 docx %s（%s, 通过=%v）", p.ID, meta.Filename, len(failures) == 0)
-	return protocol.DocVerifyResult{
+	return payloads.DocVerifyResult{
 		ID:       p.ID,
 		OK:       len(failures) == 0,
 		Digest:   digest,

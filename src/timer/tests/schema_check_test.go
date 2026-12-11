@@ -13,6 +13,7 @@ import (
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service/schemacheck"
 	"github.com/NouSart/sump/spv2"
+	"github.com/NouSart/sump/timer/payloads"
 	"github.com/NouSart/sump/timer/server"
 )
 
@@ -52,10 +53,10 @@ func TestTimerSchemasMatchPayloads(t *testing.T) {
 	}
 
 	list := timerMethod(t, card.Methods, "list")
-	if err := schemacheck.Check(protocol.TimerListResult{}, list.Output); err != nil {
+	if err := schemacheck.Check(payloads.TimerListResult{}, list.Output); err != nil {
 		t.Fatalf("list.output 与实际回执不符: %v", err)
 	}
-	if err := schemacheck.Check(protocol.TimerItem{}, timerSchemaItems(t, timerSchemaProp(t, list.Output, "timers"))); err != nil {
+	if err := schemacheck.Check(payloads.TimerItem{}, timerSchemaItems(t, timerSchemaProp(t, list.Output, "timers"))); err != nil {
 		t.Fatalf("list.output.timers 的元素与 TimerItem 不符: %v", err)
 	}
 	// 显式豁免：list 不读请求体，Input 只是空对象占位（没有载荷结构体可比）。

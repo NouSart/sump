@@ -19,6 +19,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
+	"github.com/NouSart/sump/timer/payloads"
 	"github.com/NouSart/sump/timer/server"
 )
 
@@ -319,7 +320,7 @@ type portalStub struct {
 	http *httptest.Server
 
 	mu  sync.Mutex
-	got []protocol.TimerStatePayload
+	got []payloads.TimerStatePayload
 }
 
 func startPortalStub(t *testing.T, sc *stubCenter, name string) *portalStub {
@@ -335,7 +336,7 @@ func startPortalStub(t *testing.T, sc *stubCenter, name string) *portalStub {
 	}
 	p.srv = srv
 	srv.Handle("timer_state", func(_ context.Context, call *spv2.Call) error {
-		var st protocol.TimerStatePayload
+		var st payloads.TimerStatePayload
 		if err := call.Frame.DecodeBody(&st); err == nil {
 			p.mu.Lock()
 			p.got = append(p.got, st)
@@ -361,12 +362,12 @@ func (p *portalStub) snapCount() int {
 }
 
 // waitState 等第 n 条快照（n 从 1 数）；到达顺序无保证，但快照带 seq，按 seq 取第 n 小的。
-func (p *portalStub) waitState(t *testing.T, n int, timeout time.Duration) protocol.TimerStatePayload {
+func (p *portalStub) waitState(t *testing.T, n int, timeout time.Duration) payloads.TimerStatePayload {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		p.mu.Lock()
-		got := append([]protocol.TimerStatePayload(nil), p.got...)
+		got := append([]payloads.TimerStatePayload(nil), p.got...)
 		p.mu.Unlock()
 		if len(got) >= n {
 			sort.Slice(got, func(i, j int) bool { return got[i].Seq < got[j].Seq })
@@ -377,7 +378,7 @@ func (p *portalStub) waitState(t *testing.T, n int, timeout time.Duration) proto
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	t.Fatalf("等待第 %d 条快照超时；已收到 %d 条", n, len(p.got))
-	return protocol.TimerStatePayload{}
+	return payloads.TimerStatePayload{}
 }
 
 // ---------- 用例 ----------
@@ -624,7 +625,7 @@ func TestList(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("list 被拒: %s", rp.Error)
 	}
-	var lr protocol.TimerListResult
+	var lr payloads.TimerListResult
 	if err := protocol.DecodeRaw(rp.Data, &lr); err != nil {
 		t.Fatal(err)
 	}

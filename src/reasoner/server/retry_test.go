@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/payloads"
 )
 
 func newRetryServer(t *testing.T) *Server {
@@ -27,7 +28,7 @@ func newRetryServer(t *testing.T) *Server {
 
 func retryPayload(t *testing.T, cid string) []byte {
 	t.Helper()
-	raw, err := protocol.EncodePayload(protocol.RetryPayload{ConversationID: cid})
+	raw, err := protocol.EncodePayload(payloads.RetryPayload{ConversationID: cid})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestActionRetryAccepts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("合法重试被拒: %v", err)
 	}
-	res, ok := out.(protocol.RetryResult)
+	res, ok := out.(payloads.RetryResult)
 	if !ok || !res.Retried || res.ConversationID != "c1" {
 		t.Fatalf("回执不符: %#v", out)
 	}

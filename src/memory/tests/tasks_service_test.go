@@ -9,13 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	sessionpayloads "github.com/NouSart/sump/memory/session/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
 // taskResult 解一个单任务回执。
-func taskResult(t *testing.T, rp callResult) protocol.TaskResult {
+func taskResult(t *testing.T, rp callResult) sessionpayloads.TaskResult {
 	t.Helper()
-	var out protocol.TaskResult
+	var out sessionpayloads.TaskResult
 	if err := protocol.DecodeRaw(rp.Data, &out); err != nil {
 		t.Fatalf("解析任务回执失败: %v", err)
 	}
@@ -28,7 +29,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	caller := startStubCaller(t, sc.URL())
 
 	// 空会话：没有当前任务，返回空 Task 而不是报错。
-	rp := caller.call(t, srv.WsURL(), "task_current", protocol.TaskCurrentPayload{ConversationID: "task-c1"})
+	rp := caller.call(t, srv.WsURL(), "task_current", sessionpayloads.TaskCurrentPayload{ConversationID: "task-c1"})
 	if !rp.OK {
 		t.Fatalf("task_current 失败: %s", rp.Error)
 	}
@@ -37,7 +38,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	}
 
 	// 新开任务：默认名字与 active 状态。
-	rp = caller.call(t, srv.WsURL(), "task_open", protocol.TaskOpenPayload{ConversationID: "task-c1", Name: "写测试"})
+	rp = caller.call(t, srv.WsURL(), "task_open", sessionpayloads.TaskOpenPayload{ConversationID: "task-c1", Name: "写测试"})
 	if !rp.OK {
 		t.Fatalf("task_open 失败: %s", rp.Error)
 	}
@@ -48,7 +49,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	taskID := opened.ID
 
 	// 当前任务 = 刚开的那条。
-	rp = caller.call(t, srv.WsURL(), "task_current", protocol.TaskCurrentPayload{ConversationID: "task-c1"})
+	rp = caller.call(t, srv.WsURL(), "task_current", sessionpayloads.TaskCurrentPayload{ConversationID: "task-c1"})
 	if got := taskResult(t, rp); got.Task == nil || got.Task.ID != taskID {
 		t.Fatalf("当前任务不符: %+v", got.Task)
 	}
@@ -73,11 +74,11 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	}
 
 	// 恢复任务：带回该任务自己的记录（两条），且不会把别的任务消息串进来。
-	rp = caller.call(t, srv.WsURL(), "task_resume", protocol.TaskResumePayload{TaskID: taskID})
+	rp = caller.call(t, srv.WsURL(), "task_resume", sessionpayloads.TaskResumePayload{TaskID: taskID})
 	if !rp.OK {
 		t.Fatalf("task_resume 失败: %s", rp.Error)
 	}
-	var resumed protocol.TaskResumeResult
+	var resumed sessionpayloads.TaskResumeResult
 	if err := protocol.DecodeRaw(rp.Data, &resumed); err != nil {
 		t.Fatal(err)
 	}
@@ -99,29 +100,29 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	}
 
 	// 已完结的任务只能看不能继续。
-	rp = caller.call(t, srv.WsURL(), "task_resume", protocol.TaskResumePayload{TaskID: taskID})
+	rp = caller.call(t, srv.WsURL(), "task_resume", sessionpayloads.TaskResumePayload{TaskID: taskID})
 	if rp.OK || !strings.Contains(rp.Error, "已完结") {
 		t.Fatalf("已完结任务恢复应被拒: ok=%v err=%q", rp.OK, rp.Error)
 	}
 
 	// 完结后可以再开一个新任务；列表最近活跃在前。
-	rp = caller.call(t, srv.WsURL(), "task_open", protocol.TaskOpenPayload{ConversationID: "task-c1", Name: "下一件事"})
+	rp = caller.call(t, srv.WsURL(), "task_open", sessionpayloads.TaskOpenPayload{ConversationID: "task-c1", Name: "下一件事"})
 	if !rp.OK {
 		t.Fatalf("第二个 task_open 失败: %s", rp.Error)
 	}
 	next := taskResult(t, rp).Task
 
 	// 当前任务跟着最近一次 open 走。
-	rp = caller.call(t, srv.WsURL(), "task_current", protocol.TaskCurrentPayload{ConversationID: "task-c1"})
+	rp = caller.call(t, srv.WsURL(), "task_current", sessionpayloads.TaskCurrentPayload{ConversationID: "task-c1"})
 	if got := taskResult(t, rp); got.Task == nil || got.Task.ID != next.ID {
 		t.Fatalf("当前任务应切到新任务: %+v", got.Task)
 	}
 
-	rp = caller.call(t, srv.WsURL(), "task_list", protocol.TaskListPayload{ConversationID: "task-c1"})
+	rp = caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "task-c1"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}
-	var list protocol.TaskListResult
+	var list sessionpayloads.TaskListResult
 	if err := protocol.DecodeRaw(rp.Data, &list); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	}
 
 	// limit 生效。
-	rp = caller.call(t, srv.WsURL(), "task_list", protocol.TaskListPayload{ConversationID: "task-c1", Limit: 1})
+	rp = caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "task-c1", Limit: 1})
 	if !rp.OK {
 		t.Fatalf("task_list(limit) 失败: %s", rp.Error)
 	}
@@ -142,7 +143,7 @@ func TestTaskActionsLifecycle(t *testing.T) {
 	}
 
 	// 没写名字的任务用默认名，而不是空串。
-	rp = caller.call(t, srv.WsURL(), "task_open", protocol.TaskOpenPayload{ConversationID: "task-c2"})
+	rp = caller.call(t, srv.WsURL(), "task_open", sessionpayloads.TaskOpenPayload{ConversationID: "task-c2"})
 	if got := taskResult(t, rp).Task; got == nil || got.Name != "未命名任务" {
 		t.Fatalf("空名字应回落默认名: %+v", got)
 	}
@@ -160,9 +161,9 @@ func TestTaskActionsValidateInput(t *testing.T) {
 		want   string
 	}{
 		{"finish_without_id", "task_finish", protocol.TaskFinishPayload{}, "task_id 必填"},
-		{"resume_without_id", "task_resume", protocol.TaskResumePayload{}, "task_id 必填"},
+		{"resume_without_id", "task_resume", sessionpayloads.TaskResumePayload{}, "task_id 必填"},
 		{"rename_without_id", "task_rename", protocol.TaskRenamePayload{}, "task_id 必填"},
-		{"resume_unknown", "task_resume", protocol.TaskResumePayload{TaskID: "no-such-task"}, "任务不存在"},
+		{"resume_unknown", "task_resume", sessionpayloads.TaskResumePayload{TaskID: "no-such-task"}, "任务不存在"},
 		{"finish_unknown", "task_finish", protocol.TaskFinishPayload{TaskID: "no-such-task"}, "完结任务失败"},
 	}
 	for _, tc := range cases {
@@ -175,11 +176,11 @@ func TestTaskActionsValidateInput(t *testing.T) {
 	}
 
 	// 空会话的列表是空数组（不是 null），门户可直接渲染。
-	rp := caller.call(t, srv.WsURL(), "task_list", protocol.TaskListPayload{ConversationID: "empty"})
+	rp := caller.call(t, srv.WsURL(), "task_list", sessionpayloads.TaskListPayload{ConversationID: "empty"})
 	if !rp.OK {
 		t.Fatalf("task_list 失败: %s", rp.Error)
 	}
-	var list protocol.TaskListResult
+	var list sessionpayloads.TaskListResult
 	if err := protocol.DecodeRaw(rp.Data, &list); err != nil {
 		t.Fatal(err)
 	}

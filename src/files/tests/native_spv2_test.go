@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -97,7 +98,7 @@ func TestNativeSPV2Methods(t *testing.T) {
 
 	// fetch：仍按原语义返回 base64。
 	fetchCall, err := spv2.NewCall("work-native", spv2.ServiceRef("test"), spv2.ServiceRef("files"), "fetch",
-		protocol.FileFetchPayload{ID: sr.ID})
+		payloads.FileFetchPayload{ID: sr.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +106,7 @@ func TestNativeSPV2Methods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("原生 fetch 失败: %v", err)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := fetchResp.DecodeBody(&fr); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestNativeSPV2Methods(t *testing.T) {
 
 	// 错误路径：不存在的文件应回 not_found，而不是笼统的 internal。
 	missingCall, err := spv2.NewCall("work-native", spv2.ServiceRef("test"), spv2.ServiceRef("files"), "fetch",
-		protocol.FileFetchPayload{ID: "missing"})
+		payloads.FileFetchPayload{ID: "missing"})
 	if err != nil {
 		t.Fatal(err)
 	}

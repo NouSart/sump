@@ -14,6 +14,7 @@ import (
 
 	"github.com/NouSart/sump/memory/experience/longterm"
 	"github.com/NouSart/sump/memory/experience/memnet"
+	"github.com/NouSart/sump/memory/experience/payloads"
 	"github.com/NouSart/sump/memory/experience/redact"
 	"github.com/NouSart/sump/protocol"
 )
@@ -161,7 +162,7 @@ func (s *Server) note(ctx context.Context, body []byte, meta callMeta) (any, err
 //   - 给 entry_id：翻出这条经验同一大类里够近的兄弟（"还有没有类似的"）；
 //   - 给 node_id：展开整个大类（"这一类都有什么"）。
 func (s *Server) dig(body []byte) (any, error) {
-	var p protocol.DigPayload
+	var p payloads.DigPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -175,7 +176,7 @@ func (s *Server) dig(body []byte) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dig: %w", err)
 		}
-		return protocol.DigResult{
+		return payloads.DigResult{
 			EntryID: center.ID,
 			Content: center.Content,
 			TaskID:  center.TaskID,
@@ -187,7 +188,7 @@ func (s *Server) dig(body []byte) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dig: %w", err)
 		}
-		return protocol.DigResult{
+		return payloads.DigResult{
 			NodeID:  node.ID,
 			Content: node.Anchor,
 			Notes:   noteViews(notes),
@@ -200,7 +201,7 @@ func (s *Server) dig(body []byte) (any, error) {
 
 // lineHeads 直接要线头（门户/调试用；注入里是自动带的）。
 func (s *Server) lineHeads(ctx context.Context, body []byte, meta callMeta) (any, error) {
-	var p protocol.LineHeadsPayload
+	var p payloads.LineHeadsPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -216,9 +217,9 @@ func (s *Server) lineHeads(ctx context.Context, body []byte, meta callMeta) (any
 	if err != nil {
 		return nil, fmt.Errorf("lineheads: %w", err)
 	}
-	out := make([]protocol.LineHeadView, 0, len(heads))
+	out := make([]payloads.LineHeadView, 0, len(heads))
 	for _, h := range heads {
-		out = append(out, protocol.LineHeadView{
+		out = append(out, payloads.LineHeadView{
 			NodeID:  h.NodeID,
 			Text:    h.Text,
 			Count:   h.Count,
@@ -227,7 +228,7 @@ func (s *Server) lineHeads(ctx context.Context, body []byte, meta callMeta) (any
 			Members: h.Members,
 		})
 	}
-	return protocol.LineHeadsResult{Heads: out}, nil
+	return payloads.LineHeadsResult{Heads: out}, nil
 }
 
 // netPrune 软剪枝（只标状态、只断干枯的线，不删行）。
@@ -240,13 +241,13 @@ func (s *Server) netPrune(_ []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prune: %w", err)
 	}
-	return protocol.PruneResult{Entries: res.Entries, Links: res.Links}, nil
+	return payloads.PruneResult{Entries: res.Entries, Links: res.Links}, nil
 }
 
-func noteViews(notes []memnet.Note) []protocol.NoteView {
-	out := make([]protocol.NoteView, 0, len(notes))
+func noteViews(notes []memnet.Note) []payloads.NoteView {
+	out := make([]payloads.NoteView, 0, len(notes))
 	for _, n := range notes {
-		out = append(out, protocol.NoteView{
+		out = append(out, payloads.NoteView{
 			ID:         n.ID,
 			Content:    n.Content,
 			TaskID:     n.TaskID,

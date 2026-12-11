@@ -18,8 +18,8 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/store"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 )
 
@@ -369,8 +369,8 @@ func (s *Server) recoverAfterRestart() {
 			s.logger.Printf("任务 %s：%d 项因服务重启中断（结果未知）", j.ItemID, n)
 			// 计数按项的真实状态重算——只改 items 不改 jobs 会让面板显示成 0 失败。
 			if counts, err := s.store.CountByStatus(j.ItemID); err == nil {
-				if err := s.store.SetCounts(j.ItemID, counts[protocol.BatchItemOK],
-					counts[protocol.BatchItemFailed], counts[protocol.BatchItemSkipped]); err != nil {
+				if err := s.store.SetCounts(j.ItemID, counts[payloads.BatchItemOK],
+					counts[payloads.BatchItemFailed], counts[payloads.BatchItemSkipped]); err != nil {
 					s.logger.Printf("重算任务 %s 计数失败: %v", j.ItemID, err)
 				}
 			} else {
@@ -387,7 +387,7 @@ func (s *Server) recoverAfterRestart() {
 		if autoResume {
 			if rj, err := s.rebuildJob(j); err != nil {
 				s.logger.Printf("恢复任务 %s 失败: %v", j.ItemID, err)
-				if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 				}
 			} else if s.reserve(rj.reserved) {
@@ -402,13 +402,13 @@ func (s *Server) recoverAfterRestart() {
 				}
 			} else {
 				s.logger.Printf("恢复任务 %s 失败：全局槽位不足，转暂停", j.ItemID)
-				if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 				}
 			}
 			continue
 		}
-		if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+		if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 			s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 			continue
 		}
@@ -441,15 +441,15 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 	}
 	onError := j.OnError
 	switch onError {
-	case protocol.BatchOnErrorStop:
+	case payloads.BatchOnErrorStop:
 	default:
-		onError = protocol.BatchOnErrorContinue
+		onError = payloads.BatchOnErrorContinue
 	}
 	wakeMode := j.WakeMode
 	switch wakeMode {
-	case protocol.BatchWakeKey:
+	case payloads.BatchWakeKey:
 	default:
-		wakeMode = protocol.BatchWakeAll
+		wakeMode = payloads.BatchWakeAll
 	}
 	rj := &runningJob{
 		id: j.ItemID, service: j.Service, action: j.Action,
@@ -503,8 +503,8 @@ func (s *Server) previewValue() int {
 
 // kindOf 归一化任务类别。
 func kindOf(v string) string {
-	if strings.EqualFold(strings.TrimSpace(v), protocol.BatchKindResident) {
-		return protocol.BatchKindResident
+	if strings.EqualFold(strings.TrimSpace(v), payloads.BatchKindResident) {
+		return payloads.BatchKindResident
 	}
-	return protocol.BatchKindOnce
+	return payloads.BatchKindOnce
 }

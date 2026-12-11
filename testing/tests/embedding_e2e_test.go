@@ -87,7 +87,7 @@ func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
 
 	// 写入三条（embedding 尚未上线 → 向量留空）。
 	for _, content := range []string{"apple pie", "apples are red", "天气好"} {
-		rp := memoryCall(t, memURL, "remember", protocol.RememberPayload{Kind: "偏好", Content: content})
+		rp := memoryCall(t, memURL, "remember", map[string]any{"kind": "偏好", "content": content})
 		if !rp.OK {
 			t.Fatalf("remember %q 失败: %s", content, rp.Error)
 		}
