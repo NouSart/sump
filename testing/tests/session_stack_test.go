@@ -1,13 +1,10 @@
 package tests
 
-// 去门面的起栈 helper：session + experience 两个独立进程，各自 -center 接入同一个
-// 设置中心（先起二者并等它们出现在名册里），不再启动 memory 门面。
-// 旧的 startMemoryStack* 暂留在 memory_stack_test.go，供专门测门面的用例使用，
-// 随门面一起删除。
+// 起栈 helper：session + experience 两个独立进程，各自 -center 接入同一个
+// 设置中心（先起二者并等它们出现在名册里）——不再有 memory 门面（已整模块删除）。
 //
 // 本文件还带两件迁移期工具：
-//   - callService：指定 to 服务名的原生调用（spv2 校验 to 必须是目标服务本名，
-//     直连 session / experience 时不能再用 "memory"）；
+//   - callService：指定 to 服务名的原生调用（spv2 校验 to 必须是目标服务本名）；
 //   - composeExperience：reasoner 式上下文拼装的测试镜像——session.context 只回基座，
 //     experience.inject 出四节，记忆块的拼装与插入位置由调用方（生产里是 reasoner，
 //     这里是测试）完成。逻辑照抄 src/reasoner/server/context_assemble.go 的
@@ -87,7 +84,7 @@ func startSessionStackProcs(t *testing.T, centerURL string, dbFile, sharedFile s
 }
 
 // callService 向指定服务发一次原生调用并解回执（to 必须是目标服务本名）。
-// 与 callFakePeer 的区别只在 to 可指定；callFakePeer 留给门面用例。
+// 与 stubCaller.callTo 的区别只在 from 可指定。
 func callService(t *testing.T, url, from, to, work, method string, in, out any) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -176,7 +173,7 @@ func composeExperience(ctx context.Context, experienceURL, from, work string, re
 	return nil
 }
 
-// recallQueryText 取最后一条非空 user 消息作为召回查询（与 reasoner / 旧门面同口径）。
+// recallQueryText 取最后一条非空 user 消息作为召回查询（与 reasoner 同口径）。
 func recallQueryText(messages []protocol.LLMMessage) string {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "user" && strings.TrimSpace(messages[i].Content) != "" {

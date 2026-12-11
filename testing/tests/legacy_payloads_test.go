@@ -1,6 +1,6 @@
 // 跨服务 e2e 用的线载荷最小本地投影。
 //
-// 这些类型原先住在 protocol 包里，现在已迁回各自的服务（memory / experience），
+// 这些类型原先住在 protocol 包里，现在已迁回各自的服务（session / experience），
 // 而规则不允许测试夹具新增对业务服务模块的依赖——所以这里按**线协议**各定义一份
 // 只含本模块用例真正会读的字段的最小结构体，由 protocol.DecodeRaw 解码。
 // 字段名、类型与 msgpack 标签必须与线上定义一致；线上形状以名册 methods 上的
@@ -9,7 +9,7 @@ package tests
 
 import "github.com/NouSart/sump/protocol"
 
-// ---------- memory.lineheads（experience 的线头列表） ----------
+// ---------- experience.lineheads（线头列表） ----------
 
 // lineHeadsPayloadMini 是 lineheads 的请求载荷。
 type lineHeadsPayloadMini struct {
@@ -32,7 +32,7 @@ type lineHeadsResultMini struct {
 	Heads []lineHeadViewMini `msgpack:"heads"`
 }
 
-// ---------- memory.conversation_list（会话清单） ----------
+// ---------- session.conversation_list（会话清单） ----------
 
 // conversationMini 是一个会话的元信息（只取本模块断言会用到的列）。
 type conversationMini struct {
@@ -55,7 +55,7 @@ type conversationListResultMini struct {
 	Conversations []conversationMini `msgpack:"conversations"`
 }
 
-// ---------- memory.dig / memory.prune ----------
+// ---------- experience.dig / experience.prune ----------
 
 // digResultMini 是 dig 的回执（只取本模块断言会用到的字段）。
 type digResultMini struct {
@@ -68,7 +68,7 @@ type pruneResultMini struct {
 	Entries int `msgpack:"entries"`
 }
 
-// ---------- memory.history（会话记录） ----------
+// ---------- session.history（会话记录） ----------
 
 // historyEntryMini 是一条落库记录（只取本模块断言会用到的字段）。
 type historyEntryMini struct {
@@ -87,7 +87,7 @@ type shellEventDataMini struct {
 	Error string `msgpack:"error,omitempty"`
 }
 
-// ---------- memory.shared_sessions（共享目录） ----------
+// ---------- experience.shared_sessions（共享目录） ----------
 
 // sharedSessionsResultMini 是 shared_sessions 回执的最小本地投影（本模块只断言空 / 非空）。
 type sharedSessionsResultMini struct {

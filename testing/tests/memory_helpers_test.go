@@ -1,10 +1,7 @@
 package tests
 
-// memory 门面测试用共享助手：设置中心替身、调用方替身、辅助注册。
-// 不 import 任何业务服务模块（session/experience/memory），只走 SPv2 网络调用。
-//
-// 原在 _migrated_tests_work/memory_migrated/service_test.go 中定义，
-// 现抽取为独立文件供所有迁移后的测试共用。
+// 跨服务 e2e 用共享助手：设置中心替身、调用方替身、辅助注册。
+// 不 import 任何业务服务模块（session/experience），只走 SPv2 网络调用。
 
 import (
 	"context"
@@ -173,19 +170,6 @@ func (c *stubCaller) URL() string {
 	return "ws" + strings.TrimPrefix(c.http.URL, "http") + "/spv2"
 }
 
-// call 向 memory 门面发一次原生调用并等回执（短连接）。留给门面用例；
-// 直连 session / experience 的用例走 callTo / callToAsWork。
-func (c *stubCaller) call(t *testing.T, memoryURL, action string, input any) callResult {
-	t.Helper()
-	return c.callToAsWork(t, memoryURL, "memory", "trace-test", action, input)
-}
-
-// callAsWork 同 call，但指定帧头 work（门面用例专用）。
-func (c *stubCaller) callAsWork(t *testing.T, memoryURL, work, action string, input any) callResult {
-	t.Helper()
-	return c.callToAsWork(t, memoryURL, "memory", work, action, input)
-}
-
 // callTo 直连版 call：to 指定目标服务本名（session / experience）。
 func (c *stubCaller) callTo(t *testing.T, url, to, action string, input any) callResult {
 	t.Helper()
@@ -213,12 +197,6 @@ func (c *stubCaller) callToAsWork(t *testing.T, url, to, work, action string, in
 	return callResult{OK: true, Data: resp.Body}
 }
 
-// openWork 登记 work / 任务（门面用例专用；直连走 openWorkOn）。
-func (c *stubCaller) openWork(t *testing.T, memoryURL, work, cid, taskName string) protocol.WorkOpenResult {
-	t.Helper()
-	return c.openWorkOn(t, memoryURL, "memory", work, cid, taskName)
-}
-
 // openWorkOn 直连版 openWork：to 指定目标服务本名。
 func (c *stubCaller) openWorkOn(t *testing.T, url, to, work, cid, taskName string) protocol.WorkOpenResult {
 	t.Helper()
@@ -233,12 +211,6 @@ func (c *stubCaller) openWorkOn(t *testing.T, url, to, work, cid, taskName strin
 		t.Fatalf("work_open 回执无法解码: %v", err)
 	}
 	return out
-}
-
-// storeV2 同步落一条记录并返回回执（门面用例专用；直连走 storeV2On）。
-func (c *stubCaller) storeV2(t *testing.T, memoryURL, work, cid, taskID, role, content, key string) protocol.StoreResult {
-	t.Helper()
-	return c.storeV2On(t, memoryURL, "memory", work, cid, taskID, role, content, key)
 }
 
 // storeV2On 直连版 storeV2：to 指定目标服务本名。
@@ -258,12 +230,6 @@ func (c *stubCaller) storeV2On(t *testing.T, url, to, work, cid, taskID, role, c
 	return out
 }
 
-// contextFor 发一次 context/2（门面用例专用；直连走 contextForOn）。
-func (c *stubCaller) contextFor(t *testing.T, memoryURL, work string, trigger protocol.Trigger) protocol.ContextResponse {
-	t.Helper()
-	return c.contextForOn(t, memoryURL, "memory", work, trigger)
-}
-
 // contextForOn 直连版 contextFor：to 指定目标服务本名。
 // 直连 session 时只回基座；记忆块由调用方用 composeExperience 拼装。
 func (c *stubCaller) contextForOn(t *testing.T, url, to, work string, trigger protocol.Trigger) protocol.ContextResponse {
@@ -277,57 +243,4 @@ func (c *stubCaller) contextForOn(t *testing.T, url, to, work string, trigger pr
 		t.Fatalf("context 回执无法解码: %v", err)
 	}
 	return out
-}
-
-// metricsOf 读门面的 SPv2 metrics。
-func metricsOf(t *testing.T, facadeURL string) []spv2.Metric {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, err := spv2.Dial(ctx, facadeURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	frame, err := spv2.NewCall("metrics-read", spv2.ServiceRef("test"), spv2.ServiceRef("memory"), "metrics", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := conn.Call(ctx, frame)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out spv2.MetricsResponse
-	if err := protocol.DecodeRaw(resp.Body, &out); err != nil {
-		t.Fatalf("解析 metrics 失败: %v", err)
-	}
-	return out.Metrics
-}
-
-// startMemory 起 session + experience + facade 三独立进程（临时库）。
-// 返回可用的门面 URL 与 stubCenter。
-func startMemory(t *testing.T, centerURL string, historyLimit int) string {
-	t.Helper()
-	dir := t.TempDir()
-	u, _, _ := startMemoryStackAt(t, centerURL,
-		filepathJoin(dir, "memory.db"), filepathJoin(dir, "experience.db"))
-	return u
-}
-
-// filepathJoin 为避免 import "path/filepath" 重复——此文件已 import 了大量包，
-// 且 filepath.Join 在同一包的其他文件中已通过 import 可用。
-// 这里用匿名函数简化调用。
-func filepathJoin(elem ...string) string {
-	if len(elem) == 0 {
-		return ""
-	}
-	// 简单实现：用 / 连接（临时目录路径不含特殊字符）
-	result := elem[0]
-	for i := 1; i < len(elem); i++ {
-		if !strings.HasSuffix(result, "/") && !strings.HasSuffix(result, "\\") {
-			result += "/"
-		}
-		result += elem[i]
-	}
-	return result
 }

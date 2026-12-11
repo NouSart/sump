@@ -1,8 +1,10 @@
 package tests
 
-// 工具暴露面：名片 methods 里只有 dig / remember / shared_sessions 标了 Tool:true，
-// 其余动作（recall / store / history / 发布会话摘要 …）不得被模型看见。
+// 工具暴露面：experience 名片 methods 里只有 dig / remember / shared_sessions 标了 Tool:true，
+// 其余动作（note / lineheads / prune / consolidate / 发布会话摘要 …）不得被模型看见。
 // 改错一个 flag，模型就会多一个不该有的工具；这里钉住。
+//
+// （同一组断言原先读的是 memory 门面名片；门面已删，改读 experience 自己的卡。）
 
 import (
 	"testing"
@@ -10,17 +12,11 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-func TestToolExposure(t *testing.T) {
-	sc := startStubCenter(t)
-	_ = startMemory(t, sc.URL(), 12)
+func TestExperienceToolExposure(t *testing.T) {
+	centerURL := startRealSettingsCenter(t)
+	experienceURL := startExperienceProc(t, centerURL)
 
-	sc.mu.Lock()
-	card := sc.cards["memory"]
-	sc.mu.Unlock()
-	if card.Name != "memory" {
-		t.Fatalf("未找到 memory 名片: %+v", card)
-	}
-
+	card := fetchCardViaHello(t, experienceURL, "experience")
 	tools := map[string]spv2.Method{}
 	for _, m := range card.Methods {
 		if m.Tool {
@@ -32,16 +28,15 @@ func TestToolExposure(t *testing.T) {
 	}
 	for _, want := range []string{"dig", "remember", "shared_sessions"} {
 		if _, ok := tools[want]; !ok {
-			t.Fatalf("memory.%s 没暴露给模型（Tool: true 缺失）; 实际暴露=%v", want, tools)
+			t.Fatalf("experience.%s 没暴露给模型（Tool: true 缺失）; 实际暴露=%v", want, tools)
 		}
 	}
 	for _, notWant := range []string{
-		"context", "work_open", "trigger_complete",
-		"store", "history", "conversation_list", "conversation_rename", "note", "lineheads", "prune",
-		"publish_session", "shared_forget", "conversation_open", "conversation_archive",
+		"note", "lineheads", "prune", "consolidate",
+		"publish_session", "shared_forget", "forget", "inject", "settings_schema",
 	} {
 		if _, ok := tools[notWant]; ok {
-			t.Fatalf("memory.%s 不应作为工具暴露", notWant)
+			t.Fatalf("experience.%s 不应作为工具暴露", notWant)
 		}
 	}
 }

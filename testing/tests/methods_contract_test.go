@@ -3,17 +3,16 @@ package tests
 // 名片契约测试（WP-1.2d）：用真进程 + 真 WS 断言注册名片里的 methods 与迁移前
 // d80fe83 的手写清单逐条相同（名称 / Tool / LongRunning / Batchable 四项）。
 //
-// 本文件不 import 任何业务服务模块（session / experience / memory）：它只当第三方
+// 本文件不 import 任何业务服务模块（session / experience）：它只当第三方
 // 调用方——起真正的服务进程（接入真实的设置中心），连上去发 hello 取名片，再比对。
 //
-// 三组断言：
+// 两组断言：
 //  1. session 名片的外部 method 与迁移前 session 手写清单逐条一致（19 条，全部不是工具/长任务/批量动作）
 //  2. experience 名片的外部 method 与迁移前 experience 手写清单逐条一致（10 条，dig/remember/shared_sessions 是工具）
-//  3. 门面的 method 与迁移前门面手写清单逐条一致（30 条；控制面方法另列不参与对比但三项标志全 false）
-//     暴露给模型的工具恰好仍是 dig/remember/shared_sessions 三个
 //
-// 起栈方式：先起真设置中心，再只起需要的那个服务进程（session / experience 单独起；
-// 门面用 startMemoryStack 起 session + experience + 门面三进程）；卡片一律经 hello 取。
+// （第三组「门面 memory 名片」随门面整模块删除一起删除：被测对象已不存在。）
+//
+// 起栈方式：先起真设置中心，再只起需要的那个服务进程；卡片一律经 hello 取。
 
 import (
 	"context"
@@ -22,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -34,7 +32,7 @@ type legacyMethod struct {
 	Batchable   bool
 }
 
-// legacySessionMethods 是从 d80fe83:src/memory/session/session.go 抄出的手写清单（一字未改）。
+// legacySessionMethods 是从 d80fe83 的会话实现里抄出的手写清单（一字未改）。
 var legacySessionMethods = []legacyMethod{
 	{Name: "store"},
 	{Name: "history"},
@@ -57,7 +55,7 @@ var legacySessionMethods = []legacyMethod{
 	{Name: "resident_list"},
 }
 
-// legacyExperienceMethods 是从 d80fe83:src/memory/experience/experience.go 抄出的手写清单。
+// legacyExperienceMethods 是从 d80fe83 的经验实现里抄出的手写清单。
 var legacyExperienceMethods = []legacyMethod{
 	{Name: "note"},
 	{Name: "dig", Tool: true},
@@ -68,40 +66,6 @@ var legacyExperienceMethods = []legacyMethod{
 	{Name: "publish_session"},
 	{Name: "shared_sessions", Tool: true},
 	{Name: "shared_forget"},
-	{Name: "forget"},
-}
-
-// legacyFacadeMethods 是从 d80fe83:src/memory/facade/domain.go 抄出的手写清单（30 条，只保留四项标志）。
-var legacyFacadeMethods = []legacyMethod{
-	{Name: "context"},
-	{Name: "work_open"},
-	{Name: "trigger_complete"},
-	{Name: "transcript"},
-	{Name: "call_open"},
-	{Name: "call_control"},
-	{Name: "call_status"},
-	{Name: "resident_list"},
-	{Name: "store"},
-	{Name: "history"},
-	{Name: "conversation_list"},
-	{Name: "conversation_rename"},
-	{Name: "note"},
-	{Name: "dig", Tool: true},
-	{Name: "lineheads"},
-	{Name: "prune"},
-	{Name: "remember", Tool: true},
-	{Name: "consolidate"},
-	{Name: "publish_session"},
-	{Name: "shared_sessions", Tool: true},
-	{Name: "shared_forget"},
-	{Name: "conversation_open"},
-	{Name: "conversation_archive"},
-	{Name: "task_current"},
-	{Name: "task_open"},
-	{Name: "task_finish"},
-	{Name: "task_rename"},
-	{Name: "task_resume"},
-	{Name: "task_list"},
 	{Name: "forget"},
 }
 
@@ -120,14 +84,6 @@ var sessionInternalMethods = map[string]bool{
 
 // experienceInternalMethods 是 experience 的域内 method（同样只在域内可见）。
 var experienceInternalMethods = map[string]bool{"inject": true, "settings_schema": true}
-
-// facadeInternalMethods 是门面透传的内部面（work / A2A）：也进名片，
-// 但从未出现在迁移前的对外清单里，契约比对时按名单排除。
-var facadeInternalMethods = map[string]bool{
-	"work_get": true, "lease_charge": true, "lease_release": true,
-	"work_update": true, "work_sweep": true, "work_cancel": true, "work_renew": true,
-	"message_post": true, "message_claim": true, "message_ack": true, "message_nack": true,
-}
 
 // controlPlaneMethods 是服务骨架自带的控制面 method：不在迁移前清单里，三项标志必须全 false。
 var controlPlaneMethods = []string{"hello", "health", "metrics", "configure"}
@@ -217,30 +173,6 @@ func TestExperienceMethodsMatchLegacy(t *testing.T) {
 
 	card := fetchCardViaHello(t, experienceURL, "experience")
 	assertCardMethodsMatchLegacy(t, "experience", card.Methods, legacyExperienceMethods, experienceInternalMethods, wantModelTools)
-}
-
-// ---------- facade ----------
-
-func TestFacadeMethodsMatchLegacy(t *testing.T) {
-	centerURL := startRealSettingsCenter(t)
-	facadeURL := startMemoryStack(t, centerURL)
-
-	card := fetchCardViaHello(t, facadeURL, "memory")
-	if card.Name != "memory" {
-		t.Fatalf("未找到 memory 名片")
-	}
-
-	assertCardMethodsMatchLegacy(t, "memory", card.Methods, legacyFacadeMethods, facadeInternalMethods, wantModelTools)
-
-	// 有散文描述的条目其 Input/Output 散文（Schema description）非空。
-	byName := methodIndex(t, "memory", card.Methods)
-	for _, legacy := range legacyFacadeMethods {
-		m := byName[legacy.Name]
-		if protocol.SchemaDescription(m.Input) == "" || protocol.SchemaDescription(m.Output) == "" {
-			t.Fatalf("memory.%s 的 Input/Output 散文不应为空（迁移自 d80fe83 手写清单）: input=%q output=%q",
-				legacy.Name, protocol.SchemaDescription(m.Input), protocol.SchemaDescription(m.Output))
-		}
-	}
 }
 
 // ---------- 助手 ----------
