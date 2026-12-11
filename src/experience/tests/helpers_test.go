@@ -239,13 +239,13 @@ func (c *stubCaller) storeV2(t *testing.T, targetURL, work, cid, taskID, role, c
 
 func (c *stubCaller) contextFor(t *testing.T, targetURL, work string, trigger protocol.Trigger) protocol.ContextResponse {
 	t.Helper()
-	rp := c.callAsWork(t, targetURL, work, "context_base", protocol.ContextRequest{Work: work, Trigger: trigger})
+	rp := c.callAsWork(t, targetURL, work, "context", protocol.ContextRequest{Work: work, Trigger: trigger})
 	if !rp.OK {
-		t.Fatalf("context_base 失败: %s", rp.Error)
+		t.Fatalf("context 失败: %s", rp.Error)
 	}
 	var out protocol.ContextResponse
 	if err := protocol.DecodeRaw(rp.Data, &out); err != nil {
-		t.Fatalf("context_base 回执无法解码: %v", err)
+		t.Fatalf("context 回执无法解码: %v", err)
 	}
 	return out
 }

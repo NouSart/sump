@@ -67,8 +67,8 @@ func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 	if calls, _ := slow.Stats(); calls != 1 {
 		t.Fatalf("工具执行次数 = %d, want 1", calls)
 	}
-	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("context_base")) == 0 || got[0] != mem.Works("context_base")[0] {
-		t.Fatalf("lease_charge 的 work 应与 context_base 同一 trace: %v / %v", got, mem.Works("context_base"))
+	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("context")) == 0 || got[0] != mem.Works("context")[0] {
+		t.Fatalf("lease_charge 的 work 应与 context 同一 trace: %v / %v", got, mem.Works("context"))
 	}
 	// boardClose 的 work_update 是异步 Fire：等它到达（经真 WS + 替身）。
 	deadline := time.Now().Add(3 * time.Second)

@@ -433,22 +433,22 @@ func taskListMethod() spv2Method {
 	}
 }
 
-// ---------- context_base ----------
+// ---------- context ----------
 
 func TestContextBaseSchemaMatchesPayload(t *testing.T) {
 	m := contextBaseMethodDecl()
 	if err := schemacheck.Check(protocol.ContextRequest{}, m.Input); err != nil {
-		t.Fatalf("context_base.input 与实际载荷不符: %v", err)
+		t.Fatalf("context.input 与实际载荷不符: %v", err)
 	}
 	if err := schemacheck.Check(protocol.ContextResponse{}, m.Output); err != nil {
-		t.Fatalf("context_base.output 与实际回执不符: %v", err)
+		t.Fatalf("context.output 与实际回执不符: %v", err)
 	}
 }
 
-// contextBaseMethodDecl 是 context_base 的 Schema 声明（独立成函数，避免与 contextBaseMethod 导出函数重名）。
+// contextBaseMethodDecl 是 context 的 Schema 声明（独立成函数，避免与 contextBaseMethod 导出函数重名）。
 func contextBaseMethodDecl() spv2Method {
 	return spv2Method{
-		Name: "context_base",
+		Name: "context",
 		Input: objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{

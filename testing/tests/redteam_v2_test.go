@@ -4,7 +4,7 @@ package tests
 //
 // 来源 af6cfc8:src/memory/tests/redteam_v2_test.go 的四条红线中与 v2 入口相关的用例，
 // 按新架构改写：
-//   - work 由 facade 的 context → session.context_base 真实登记（owner=部署默认人，
+//   - work 由 facade 的 context → session.context 真实登记（owner=部署默认人，
 //     agent=原帧 from），不再直接读写会话库；
 //   - 所有调用都经过 facade，从而顺带验证门面用 CallWithRef(from=原帧 From) 转发；
 //   - 拒绝必须等于零副作用：

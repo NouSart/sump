@@ -39,7 +39,7 @@
 
 - **`store` 是 v2 原子路径**：`work` 必填（记录归属执行单元，不能用 `task_id` 冒充）；`client_item_id` 是幂等键（reasoner 与 qq 每条记录都带），同键同载荷的重放回同一条 `{item_id, seq, deduped: true}`，同键不同载荷回 `conflict`；`task_id` 可省略，落库时由 work→task 推导；载荷里的 `seq` 不参与取号（由会话服务分配，见上文）。ACK 只在事务提交后返回，写失败回错误码（调用方据此中止本轮）——没有「尽力落库、失败只记日志」。
 - `after_seq` 是**增量拉取**：只回序号更大的记录（门户重连 / 回填不必每次全量重来）。
-- `task_name` 现在只在 `work_open` 上（建链前登记 work 时给一次，见 §3）：正文可能带来源标注（见 [protocol.md §7](protocol.md)），从第一行推会推出一串标签；`context_base` 请求已没有这个字段。
+- `task_name` 现在只在 `work_open` 上（建链前登记 work 时给一次，见 §3）：正文可能带来源标注（见 [protocol.md §7](protocol.md)），从第一行推会推出一串标签；`context` 请求已没有这个字段。
 - **实况推送**：reasoner 在落库的同时，若入口方（帧头 `from`）在名册 `methods` 里声明了 `progress`，就推一条 `{conversation_id, seq, kind, content, meta, at}`——界面进行中就能看见思考与命令，不必等最终答复。**没声明的不推**（QQ 之类），否则对方只会回 unknown action。会话记录是真相，`progress` 只是「别等最后才看见」：丢一条不影响历史。
 
 ### 2.1 来源标注：谁在说话、多少人听得见
@@ -69,13 +69,13 @@ QQ 这类多人入口，模型必须能分辨「主人在私聊里说的」和�
 | `task_resume` | `{task_id}` | `{task, messages[]}`（把未完结任务顶成当前，记录一并带走） |
 | `task_list` | `{conversation_id, limit?}` | `{tasks[]}`（最近活跃在前） |
 
-- **没有任务必须创建**：建链前先 `work_open`（`{work, conversation_id?, task_name?, boss?}`）——登记 work 并解析当前任务（`EnsureTask` 在这里）：没有 active 任务就以这次用户消息命名建一个，`task_id` 随同步 reply 带回 reasoner；拿不到任务，这一轮不该开工。`context_base` 只读已登记的 work 与它关联的任务：work 没挂任务就显式 `not_found`，不静默新建。
+- **没有任务必须创建**：建链前先 `work_open`（`{work, conversation_id?, task_name?, boss?}`）——登记 work 并解析当前任务（`EnsureTask` 在这里）：没有 active 任务就以这次用户消息命名建一个，`task_id` 随同步 reply 带回 reasoner；拿不到任务，这一轮不该开工。`context` 只读已登记的 work 与它关联的任务：work 没挂任务就显式 `not_found`，不静默新建。
 - **一个会话最多一个 active 任务**：靠 SQLite 部分唯一索引 `CREATE UNIQUE INDEX ... ON tasks(conversation_id) WHERE status='active'` 保证；并发下建不上的那一方回头读现有的那个（任务不会分叉）。
 - **完成判定权在 reasoner**：内置工具 `task_status{status: done|continue, title?, note?, silent?}`，收尾门禁要求交付前必须调用一次（没判就催一轮，最多两次；两次都不判按 continue 记账）。`done` → `task_finish`（顺带用 `title` 把任务名改准）；`continue` → `task_rename`（任务保持进行中）。**落库时机是收尾那一刻，不是判定那一刻**：判定之后这一轮可能被拒收尾（还有工具在跑），或者紧接着又派发了新工具（判定当场作废）——提前把任务标成 done，下半程的工作就会挂在一个"已完成"的任务里，而会话服务不会把 done 的任务重新打开。
 - **静默收尾（`silent: true`）**：这一轮**不发出去**（群里判断不该插话、或没什么可说）。文字仍以 `kind=reasoning`（前缀「（静默：这一轮没有对任何人发出去）」）留在记录里——门户能看见它想过什么，人才能判断静默得对不对。静默不粘性：每次判定重设，派发新工具时与「已判定」一起作废。它只影响「说不说」，不影响任务是否完结。
 - **完结 = 不再续**：已完结任务不接受继续（`task_resume` 明确拒绝）。但它的记录还在会话里：门户按**任务分节**连续展示整段会话，侧栏是「会话 → 任务」的目录，点任务只是跳到那一段（不切换视图、不过滤）。**未完结 = 可恢复**：记录都还在（`task_id` 一列），点开就回到那一段继续。
 - **记录归属**：`store` 带 `work`（`task_id` 可省略，由 work→task 推导）；work 归属哪个任务由 `work_open` 的 `LinkWorkTask` 决定，已挂到别的任务时回 `conflict`——不再有「最近任务」兜底。**连续两条 role+content 完全相同的对话消息只留一条**（旧路径语义保留，回执指向保留那条）：同一个人把同一句话原样再发一遍会被吞掉；事件类记录（思考 / 工具）不去重。
-- **LLM 上下文按 work 组装**：`context_base` 取本 work 的历史组装基座（`RecentMessagesByWork`），快照只冻结基座（messages / task / work）；experience 的注入由 reasoner 每次现取现拼——细则见 [protocol.md §5.4](protocol.md)。
+- **LLM 上下文按 work 组装**：`context` 取本 work 的历史组装基座（`RecentMessagesByWork`），快照只冻结基座（messages / task / work）；experience 的注入由 reasoner 每次现取现拼——细则见 [protocol.md §5.4](protocol.md)。
 - **老数据**：迁移时每个会话补一个已完结的「历史记录」任务，旧消息全部挂上去（不丢历史）。
 - 任务现在**只存事实**（名字 / 状态 / 归属），不解释语义。要独立成服务时，把 `tasks` 表与这六个动作整体搬走即可。
 

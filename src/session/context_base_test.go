@@ -1,6 +1,6 @@
 package session
 
-// context_base / trigger_complete 的包内测试（S-001 §3.1、§3.1.1）。
+// context / trigger_complete 的包内测试（S-001 §3.1、§3.1.1）。
 //
 // 直接构造 Server + 真 SQLite（不启 WS）：这两个入口的全部业务语义都在共享实现里，
 // 原生 handler 只做「解码 body → 调用 → 映射错误码」，所以这里测共享实现与 method 声明。
@@ -88,7 +88,7 @@ func callContextBase(t *testing.T, s *Server, req protocol.ContextRequest) (prot
 	}
 	resp, ok := out.(protocol.ContextResponse)
 	if !ok {
-		t.Fatalf("context_base 应返回 protocol.ContextResponse，实际 %T", out)
+		t.Fatalf("context 应返回 protocol.ContextResponse，实际 %T", out)
 	}
 	return resp, nil
 }
@@ -555,7 +555,7 @@ func TestTriggerCompletePendingConflict(t *testing.T) {
 	item := insertContextBaseMessage(t, st, workID, taskID, "user", "user", "触发", "", 1)
 	payload := protocol.TriggerCompletePayload{Work: workID, Trigger: protocol.Trigger{Kind: "user", Item: item}}
 
-	// 还没调过 context_base（pending / 没有状态记录）→ conflict。
+	// 还没调过 context（pending / 没有状态记录）→ conflict。
 	if _, err := callTriggerComplete(t, s, payload); !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("pending 触发调 trigger_complete 应 conflict，实际: %v", err)
 	}
@@ -625,14 +625,14 @@ func TestContextBaseMethodDeclarations(t *testing.T) {
 			t.Errorf("%s 的 input 应必填 work 与 trigger: %+v", m.Name, m.Input)
 		}
 	}
-	if contextBaseMethod().Name != "context_base" || triggerCompleteMethod().Name != "trigger_complete" {
-		t.Fatal("method 名不符合契约（context_base / trigger_complete）")
+	if contextBaseMethod().Name != "context" || triggerCompleteMethod().Name != "trigger_complete" {
+		t.Fatal("method 名不符合契约（context / trigger_complete）")
 	}
 	// 输出契约：schema 与 trigger_state 必填（调用方据此判断这是新一轮投影还是只补 ACK）；
 	// messages 在有消息的分支里存在，但 completed 分支按 §3.1.1 只补 ACK、不带消息，
 	// 所以 messages 出现在 properties 里而不在 required 里。
 	if !schemaRequires(contextBaseMethod().Output, "snapshot_id") {
-		t.Fatalf("context_base 的 output 应必填 snapshot_id: %+v", contextBaseMethod().Output)
+		t.Fatalf("context 的 output 应必填 snapshot_id: %+v", contextBaseMethod().Output)
 	}
 	if !schemaHasProperty(contextBaseMethod().Output, "messages") ||
 		!schemaHasProperty(contextBaseMethod().Output, "task") ||
@@ -641,7 +641,7 @@ func TestContextBaseMethodDeclarations(t *testing.T) {
 		!schemaHasProperty(contextBaseMethod().Output, "warnings") ||
 		!schemaHasProperty(contextBaseMethod().Output, "completed") ||
 		!schemaHasProperty(contextBaseMethod().Output, "trigger_state") {
-		t.Fatalf("context_base 的 output 缺少 A 切片核心字段: %+v", contextBaseMethod().Output)
+		t.Fatalf("context 的 output 缺少 A 切片核心字段: %+v", contextBaseMethod().Output)
 	}
 	if !schemaRequires(triggerCompleteMethod().Output, "completed") {
 		t.Fatalf("trigger_complete 的 output 应必填 completed: %+v", triggerCompleteMethod().Output)

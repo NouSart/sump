@@ -256,7 +256,7 @@ func (fx *doubleRunFixture) callContext(triggerSeq int64) (protocol.ContextRespo
 		Trigger: protocol.Trigger{Kind: "user", Item: item},
 		Schema:  "context/2",
 	}
-	body, err := doubleRunCall(fx.t, fx.srv.WsURL(), doubleRunWorkID, doubleRunAgent, "context_base", req)
+	body, err := doubleRunCall(fx.t, fx.srv.WsURL(), doubleRunWorkID, doubleRunAgent, "context", req)
 	if err != nil {
 		return protocol.ContextResponse{}, err
 	}

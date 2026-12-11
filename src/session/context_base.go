@@ -1,6 +1,6 @@
 package session
 
-// context_base 与 trigger_complete（S-001 §3.1 / §3.1.1）。
+// context 与 trigger_complete（S-001 §3.1 / §3.1.1）。
 //
 // memory 是唯一组装者（INV-1 / INV-3）：调用方只给 work + 触发源，拿回一份带
 // snapshot_id 的消息链。同一触发只能组装一次——`trigger_states` 决定重复触发是
@@ -41,17 +41,17 @@ const (
 
 // ---------- 注册 ----------
 
-// registerContextBase 注册 context_base 与 trigger_complete（在 registerNative 里调用）。
+// registerContextBase 注册 context 与 trigger_complete（在 registerNative 里调用）。
 // 两个都不是工具（Tool=false）：模型不该自己决定「要不要重开一轮」或「这轮算不算完」。
 func (s *Server) registerContextBase() {
 	s.HandleNative(contextBaseMethod(), s.nativeContextBase)
 	s.HandleNative(triggerCompleteMethod(), s.nativeTriggerComplete)
 }
 
-// contextBaseMethod 是 context_base 的服务卡声明（独立成函数，测试可直接校验 schema）。
+// contextBaseMethod 是 context 的服务卡声明（独立成函数，测试可直接校验 schema）。
 func contextBaseMethod() spv2.Method {
 	return spv2.Method{
-		Name:        "context_base",
+		Name:        "context",
 		Description: "按 work + 触发源取组装好的上下文；同一触发复用同一快照（不重复组装）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
@@ -139,9 +139,9 @@ func recordSnapshotEvictionsTo(m *spv2.Registry, n int) {
 	m.Counter("sump_snapshot_evictions_total", "快照容量逐出的快照份数", nil, float64(n))
 }
 
-// ---------- context_base ----------
+// ---------- context ----------
 
-// contextBase 是 context_base 的共享实现（handler 只做转发）。
+// contextBase 是 context 的共享实现（handler 只做转发）。
 //
 // 分支（S-001 §3.1 规则 2）：
 //   - pending / 没有记录：首次组装，落快照 + 置 assembled；
@@ -152,44 +152,44 @@ func recordSnapshotEvictionsTo(m *spv2.Registry, n int) {
 func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, error) {
 	var req protocol.ContextRequest
 	if err := protocol.DecodeRaw(body, &req); err != nil {
-		return nil, v2Error(spv2.CodeInvalidArgument, "context_base body 无效: %v", err)
+		return nil, v2Error(spv2.CodeInvalidArgument, "context body 无效: %v", err)
 	}
 	work := strings.TrimSpace(req.Work)
 	kind := strings.TrimSpace(req.Trigger.Kind)
 	item := strings.TrimSpace(req.Trigger.Item)
 	if work == "" {
-		return nil, v2Error(spv2.CodeInvalidArgument, "context_base: work 必填")
+		return nil, v2Error(spv2.CodeInvalidArgument, "context: work 必填")
 	}
 	if kind == "" || item == "" {
-		return nil, v2Error(spv2.CodeInvalidArgument, "context_base: trigger.kind 与 trigger.item 必填")
+		return nil, v2Error(spv2.CodeInvalidArgument, "context: trigger.kind 与 trigger.item 必填")
 	}
 	if req.Schema != "" && req.Schema != contextBaseSchema {
 		return nil, v2Error(spv2.CodeInvalidArgument,
-			"context_base: 不支持的 schema %q（只支持 %s）", req.Schema, contextBaseSchema)
+			"context: 不支持的 schema %q（只支持 %s）", req.Schema, contextBaseSchema)
 	}
 	// 授权在触发存在性 / 快照读取之前：越权请求不能借状态差异探测别人的 work。
-	w, err := s.authorizeTargetWork(ctx, work, c.work, "context_base", c.from)
+	w, err := s.authorizeTargetWork(ctx, work, c.work, "context", c.from)
 	if err != nil {
 		return nil, err
 	}
 	if spv2.IsTerminal(w.Status) {
 		return nil, v2Error(spv2.CodeConflict,
-			"context_base: work %s 已终态（%s），不能再取上下文", work, w.Status)
+			"context: work %s 已终态（%s），不能再取上下文", work, w.Status)
 	}
 
 	// 触发条目必须已落库：没落库的 item 会让快照绑定到一个不存在的事实上。
 	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	if !exists {
 		return nil, v2Error(spv2.CodeInvalidArgument,
-			"context_base: trigger.item %s 未落库或不属于 work %s", item, work)
+			"context: trigger.item %s 未落库或不属于 work %s", item, work)
 	}
 
 	state, snapshotID, err := s.cfg.Store.GetTriggerState(ctx, work, kind, item)
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	switch state {
 	case store.TriggerStateCompleted:
@@ -203,9 +203,9 @@ func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, e
 		return s.assembleContextBase(ctx, work, kind, item, time.Now())
 	case store.TriggerStateExpired:
 		return nil, v2Error(spv2.CodeNotFound,
-			"context_base: 触发（%s/%s）的快照已过期，只能显式 resume 新触发，不能静默重建", kind, item)
+			"context: 触发（%s/%s）的快照已过期，只能显式 resume 新触发，不能静默重建", kind, item)
 	default:
-		return nil, v2Error(spv2.CodeInternal, "context_base: 未知触发状态 %q", state)
+		return nil, v2Error(spv2.CodeInternal, "context: 未知触发状态 %q", state)
 	}
 }
 
@@ -230,16 +230,16 @@ func (s *Server) loadContextBaseSnapshot(ctx context.Context, work, kind, item, 
 	switch {
 	case errors.Is(err, store.ErrSnapshotNotFound):
 		return protocol.ContextResponse{}, v2Error(spv2.CodeNotFound,
-			"context_base: 触发（%s/%s）状态为 %s，但快照不存在；不能静默重建", kind, item, state)
+			"context: 触发（%s/%s）状态为 %s，但快照不存在；不能静默重建", kind, item, state)
 	case errors.Is(err, store.ErrSnapshotExpired):
 		return protocol.ContextResponse{}, v2Error(spv2.CodeNotFound,
-			"context_base: 触发（%s/%s）状态为 %s，但快照已过期；不能静默重建", kind, item, state)
+			"context: 触发（%s/%s）状态为 %s，但快照已过期；不能静默重建", kind, item, state)
 	case err != nil:
-		return protocol.ContextResponse{}, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return protocol.ContextResponse{}, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	var resp protocol.ContextResponse
 	if err := protocol.DecodeRaw(payload, &resp); err != nil {
-		return protocol.ContextResponse{}, v2Error(spv2.CodeInternal, "context_base: 快照载荷无法解析: %v", err)
+		return protocol.ContextResponse{}, v2Error(spv2.CodeInternal, "context: 快照载荷无法解析: %v", err)
 	}
 	// 状态以 trigger_states 为准（快照是那份不可变投影，不随身边的状态改）。
 	resp.TriggerState = state
@@ -252,28 +252,28 @@ func (s *Server) loadContextBaseSnapshot(ctx context.Context, work, kind, item, 
 func (s *Server) assembleContextBase(ctx context.Context, work, kind, item string, now time.Time) (any, error) {
 	taskID, err := s.cfg.Store.TaskIDOfWork(ctx, work)
 	if errors.Is(err, store.ErrWorkNotFound) {
-		return nil, v2Error(spv2.CodeNotFound, "context_base: work %s 不存在", work)
+		return nil, v2Error(spv2.CodeNotFound, "context: work %s 不存在", work)
 	}
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	if taskID == "" {
 		return nil, v2Error(spv2.CodeNotFound,
-			"context_base: work %s 未关联任务（先调 work_open 登记 work 与任务）", work)
+			"context: work %s 未关联任务（先调 work_open 登记 work 与任务）", work)
 	}
 	task, err := s.cfg.Store.TaskByID(taskID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, v2Error(spv2.CodeNotFound, "context_base: work %s 所属任务 %q 不存在", work, taskID)
+		return nil, v2Error(spv2.CodeNotFound, "context: work %s 所属任务 %q 不存在", work, taskID)
 	}
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	w, err := s.cfg.Store.GetWork(ctx, work)
 	if spv2.IsCode(err, spv2.CodeNotFound) {
-		return nil, v2Error(spv2.CodeNotFound, "context_base: work %s 不存在", work)
+		return nil, v2Error(spv2.CodeNotFound, "context: work %s 不存在", work)
 	}
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 
 	// history_limit 是「每次带上多少条旧对话」：0 = 不带历史（trigger 本身仍需已落库）。
@@ -282,7 +282,7 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 	if limit := s.currentHistoryLimit(); limit != 0 {
 		rows, err = s.cfg.Store.RecentMessagesByWork(ctx, work, limit)
 		if err != nil {
-			return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+			return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 		}
 	}
 	history, toolCalls, toolResults := recordsFromMessageRows(rows)
@@ -303,7 +303,7 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 		Now:     now,
 	})
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: 组装失败: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: 组装失败: %v", err)
 	}
 
 	expiresAt := now.Add(contextBaseSnapshotTTL)
@@ -321,12 +321,12 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 	}
 	payload, err := protocol.EncodePayload(resp)
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: 序列化快照失败: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: 序列化快照失败: %v", err)
 	}
 	evicted, err := s.cfg.Store.SaveSnapshot(ctx, resp.SnapshotID, work, kind, item, payload, contextBaseSchema, now, expiresAt)
 	if evicted > 0 {
 		recordSnapshotEvictionsTo(s.Metrics(), evicted)
-		s.logger.Printf("context_base: 快照总量超过上限，逐出 %d 份（work=%s trigger=%s/%s）",
+		s.logger.Printf("context: 快照总量超过上限，逐出 %d 份（work=%s trigger=%s/%s）",
 			evicted, work, kind, item)
 	}
 	if errors.Is(err, store.ErrSnapshotConflict) {
@@ -346,15 +346,15 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 	if errors.Is(err, store.ErrSnapshotTooLarge) {
 		// 容量上限是显式失败（S-001 §4.4）：不截断投影、不静默丢弃，也不写触发状态。
 		// 存储层错误已带 work / trigger 与字节数，这里只补线上错误码。
-		return nil, v2Error(spv2.CodeInvalidArgument, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInvalidArgument, "context: %v", err)
 	}
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	if err := s.cfg.Store.SetTriggerState(ctx, work, kind, item, store.TriggerStateAssembled, resp.SnapshotID); err != nil {
 		// 快照已落库（不可变事实）而状态没写上：返回快照仍然安全——下次触发会重新组装、
 		// 被唯一约束拦住后沿用这份快照，不会产生第二份投影。
-		return nil, v2Error(spv2.CodeInternal, "context_base: %v", err)
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	return resp, nil
 }

@@ -3,7 +3,7 @@
 > **读者**：改单步推理、工具派发、任务判定的人 ｜ **读完能做**：知道一轮推理从哪进、结果从哪出、状态落在哪 ｜ **状态**：有效 ｜ **最后校验**：2026-11-01
 
 **单步推理器**：没有常驻循环，一次只决定「下一步做什么」。用户消息进来后先把上下文托管给 session，
-收到入口 `message` 先同步向 session 取会话基座（`context_base`）、向 experience 取经验注入（`inject`）并本地拼装，拿到才开黑板调模型；工具调用即时回执、结果注入黑板再唤醒下一轮。
+收到入口 `message` 先同步向 session 取会话基座（`context`）、向 experience 取经验注入（`inject`）并本地拼装，拿到才开黑板调模型；工具调用即时回执、结果注入黑板再唤醒下一轮。
 
 ## 职责
 
@@ -55,7 +55,7 @@
 
 | 目标 | 动作 | 什么时候 |
 | --- | --- | --- |
-| `session` | `work_open` / `context_base` / `store` / `task_finish` / `task_rename` / `call_*` | 入口取会话基座、记录轨迹、判定落库、调用账本 |
+| `session` | `work_open` / `context` / `store` / `task_finish` / `task_rename` / `call_*` | 入口取会话基座、记录轨迹、判定落库、调用账本 |
 | `experience` | `inject` / `note` / `publish_session` | 取长期记忆注入块、复盘写经验网 |
 | `images` | `fetch_full` | 最近一条带图消息内联给模型 |
 | 结果归属方（帧头 `from`） | `deliver` | 收尾 |

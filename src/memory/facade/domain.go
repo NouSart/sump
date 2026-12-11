@@ -12,7 +12,7 @@ var sessionMethods = map[string]bool{
 	"conversation_open": true, "conversation_archive": true,
 	"task_current": true, "task_open": true, "task_finish": true,
 	"task_resume": true, "task_rename": true, "task_list": true,
-	// v2 上下文四态（R-023 P2）：context 由门面组合（session.context_base + experience），
+	// v2 上下文四态（R-023 P2）：context 由门面组合（session.context + experience），
 	// work_open / trigger_complete 由 session 实现，门面只转发。
 	"work_open": true, "trigger_complete": true,
 	// transcript（S-001 §3.2）：同样由 session 实现，门面只转发。
@@ -54,9 +54,10 @@ var proxyMethods = func() map[string]bool {
 	return out
 }()
 
-// internalMethods 是域内 method：门面不得注册、不得出现在名片。
+// internalMethods 是域内 method：门面不得按内部服务的卡片原样转发、也不会以这些名字单独出现
+// 在名片上（context 例外：门面自己组合这个同名 method，这里只挡住 session 那一份，避免重复注册）。
 var internalMethods = map[string]bool{
-	"context_base": true, "inject": true, "settings_schema": true,
+	"context": true, "inject": true, "settings_schema": true,
 	"staged_pending": true, "staged_mark": true, "staged_retry": true,
 }
 

@@ -1,7 +1,7 @@
 package session
 
 // 会话服务的真进程级测试：真 WS + 真 SQLite，不依赖设置中心、不依赖外网。
-// 覆盖：store→history 回路、context_base 的授权与正常路径、整理池回执、
+// 覆盖：store→history 回路、context 的授权与正常路径、整理池回执、
 // 名片只含本域 method、独立模式（空 Center）可启动。
 
 import (
@@ -113,7 +113,7 @@ func TestStoreThenHistory(t *testing.T) {
 	}
 }
 
-// TestContextBase 钉住 context_base 的两条路径：正常组装（work_open 登记的任务 + work + 历史）
+// TestContextBase 钉住 context 的两条路径：正常组装（work_open 登记的任务 + work + 历史）
 // 与越权（别人的 work 不能拿来要上下文）。
 func TestContextBase(t *testing.T) {
 	srv, _ := startService(t)
@@ -144,9 +144,9 @@ func TestContextBase(t *testing.T) {
 	req := protocol.ContextRequest{
 		Work: "w-ctx", Trigger: protocol.Trigger{Kind: "user", Item: stored.ItemID},
 	}
-	body, err = call(t, c, spv2.AgentRef("agent-a"), "w-ctx", "context_base", req)
+	body, err = call(t, c, spv2.AgentRef("agent-a"), "w-ctx", "context", req)
 	if err != nil {
-		t.Fatalf("context_base 正常路径失败: %v", err)
+		t.Fatalf("context 正常路径失败: %v", err)
 	}
 	var res protocol.ContextResponse
 	if err := protocol.DecodeRaw(body, &res); err != nil {
@@ -163,14 +163,14 @@ func TestContextBase(t *testing.T) {
 	}
 
 	// 换一个调用方用同一条 work：不是它的 agent/owner/entry，必须拒绝。
-	if _, err := call(t, c, spv2.AgentRef("agent-b"), "w-ctx", "context_base", req); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if _, err := call(t, c, spv2.AgentRef("agent-b"), "w-ctx", "context", req); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("越权应回 permission_denied，实际: %v", err)
 	}
 }
 
 // TestWorkOpenLinksWorkTask 钉住 work → task 归属（R-023 P4.5）：
 // work_open 登记 work 之后，必须把解析出的任务写进 works.task——
-// context_base 的 TaskIDOfWork 靠这一列找任务；不接线时 works.task 永远是空的。
+// context 的 TaskIDOfWork 靠这一列找任务；不接线时 works.task 永远是空的。
 func TestWorkOpenLinksWorkTask(t *testing.T) {
 	srv, st := startService(t)
 	c := dial(t, srv.WsURL())
@@ -278,7 +278,7 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		// 内部 method（注册进名片，但不暴露给模型）
 		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",
-		"context_base", "staged_pending", "staged_mark", "staged_retry", "settings_schema",
+		"context", "staged_pending", "staged_mark", "staged_retry", "settings_schema",
 		// 骨架自带
 		"configure", "hello", "health", "metrics",
 	}

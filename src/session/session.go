@@ -3,7 +3,7 @@
 //
 // 边界：只碰会话私有库（memory/store）。共享经验（长期记忆 / 经验网 / 会话目录）
 // 不在这里——那是 experience 域的事，本包不 import 它的任何实现；两个域之间
-// 只有 SPv2 协议。上下文组装只发生在 context_base：纯函数 assemble 只吃会话库快照，
+// 只有 SPv2 协议。上下文组装只发生在 context：纯函数 assemble 只吃会话库快照，
 // 不注入共享记忆（记忆四节仍由 experience 提供，由 facade 在快照之上现注入）。
 package session
 
@@ -26,7 +26,7 @@ type Config struct {
 	Standalone        bool              // 独立模式：只启动 /spv2，不连设置中心、不注册名册
 	Peers             map[string]string // 静态内部对端（服务名 → ws://.../spv2）
 	Store             *store.Store      // 会话库（私有：messages / tasks / conversations / work）
-	HistoryLimit      int               // context_base 返回的最近记录条数（默认 12）
+	HistoryLimit      int               // context 返回的最近记录条数（默认 12）
 	DBPath            string            // 会话库路径（只读项展示用：换它要重启）
 	HeartbeatInterval time.Duration     // 心跳间隔（默认 15s）
 	Logger            *log.Logger       // 日志（New 的 logger 为空时用它；再空则 log.Default）
@@ -40,7 +40,7 @@ type Config struct {
 // 本域默认值。
 const (
 	defaultName         = "session" // 服务名
-	defaultHistoryLimit = 12        // context_base 带的最近消息条数
+	defaultHistoryLimit = 12        // context 带的最近消息条数
 )
 
 // Server 是 session 服务实例（服务骨架 + 会话库）。
@@ -51,7 +51,7 @@ type Server struct {
 	logger *log.Logger
 
 	setMu        sync.Mutex // 运行时可设项（设置下发即时生效）
-	historyLimit int        // context_base 返回的最近消息条数
+	historyLimit int        // context 返回的最近消息条数
 
 	ownerMu     sync.RWMutex // ownerClient 的注入/读取（Start 前后都可能问）
 	ownerClient OwnerClient  // 执行服务客户端（可空：nil 有明确语义，见 owner_client.go）

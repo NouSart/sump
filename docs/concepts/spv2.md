@@ -315,7 +315,7 @@ body: { "card": { ... } }
 ### 6.2 Work 与 call
 
 - **Work**：用户消息、A2A thread、spawn 出来的 agent。有 owner/lease/状态。
-- **Call**：work 内的一次 method 调用（shell.run / files.read / session.context_base）。**不新建 work**，只带同一个 `work`。
+- **Call**：work 内的一次 method 调用（shell.run / files.read / session.context）。**不新建 work**，只带同一个 `work`。
 - **Child Work**：A2A thread、spawn。带 `parent`，有自己的 owner/agent/lease。
 - 工具调用不会把 work 表撑爆；work 树只记录真正的“意图分支”。
 
@@ -358,7 +358,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 | `deliver` | entry | `from == work.agent && authority=runtime`，或 `from == work.owner && authority=owner` | `permission_denied` |
 | `message`（human） | reasoner | `from.kind=human`，入口 allowlist，`authority=owner` | `permission_denied` |
 | `message`（agent） | reasoner | `from.kind=agent`，`authority=none`，目标必须是同 owner 的 work/participant | `permission_denied` |
-| `context_base` | session | `from.kind=agent/service`，work 的 agent/owner 匹配 | `permission_denied` |
+| `context` | session | `from.kind=agent/service`，work 的 agent/owner 匹配 | `permission_denied` |
 | `cancel` / `renew` | reasoner / session | owner 或 runtime | `permission_denied` |
 | 工具 call | reasoner | `from.kind=agent`，`authority=none` | 不涉及 authority |
 | `health` / `metrics` | 任意 | 无 | — |
@@ -454,7 +454,7 @@ work_messages(
 
 - `messages` 表加 `work_id`；A2A 正文只存 `messages` 一份，`work_messages.body_ref` 只存指针。
 - reasoner 只缓存 work 行；工具不建 work 表；entry 只认 `deliver` 的 `conversation`。
-- `session.work_open` 在建链前登记 work 行（幂等）；`session.context_base` 只读已登记的 work / task。
+- `session.work_open` 在建链前登记 work 行（幂等）；`session.context` 只读已登记的 work / task。
 - `work_open` 是 session 对外的公开 method（直接注册，在名册 `methods` 里、`tool: false`，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
 
 ---
@@ -464,7 +464,7 @@ work_messages(
 | method | 方向 | 说明 | tool |
 |---|---|---|---|
 | `message` | entry/agent → reasoner | 统一的人类/agent 消息 | true（reasoner） |
-| `context_base` | reasoner → session | 同步取会话基座（长期记忆另向 experience 取） | false |
+| `context` | reasoner → session | 同步取会话基座（长期记忆另向 experience 取） | false |
 | `deliver` | reasoner → entry | 只有 owner/runtime 能调 | false |
 | `cancel` | owner/runtime/caller | 取消 work / stream | false |
 | `renew` | owner/runtime | 续 lease | false |
@@ -490,10 +490,10 @@ body: {
 - agent：`from.kind=agent`、`authority=none`；只能发给同 owner 的 work/agent；participant 只能 reply。
 - 没有 `user_message` / `agent_message` 两套。
 
-### 7.2 `context_base`
+### 7.2 `context`
 
 ```jsonc
-call method=context_base work=w1
+call method=context work=w1
 body: {
   "messages": [ ... ],
   "owner": { ... },
@@ -610,7 +610,7 @@ reply body: {
 ### 7.9 工具生成
 
 - `tool:true` 的 method → 一个 LLM tool；名字 `service.method`；参数用 `input` schema。
-- 链上方法（`deliver` / `context_base` / `cancel` / `renew`）`tool:false`。
+- 链上方法（`deliver` / `context` / `cancel` / `renew`）`tool:false`。
 - `message` 是唯一 `tool:true` 的链入口；reasoner 工具路径强制 `from.kind=agent`、`authority=none`。
 - 没有中央 reserved 列表；`tool` 标记是唯一闸门。
 
@@ -621,7 +621,7 @@ reply body: {
 ```jsonc
 {
   "code": "deadline_exceeded",
-  "message": "session.context_base 超过 30s",
+  "message": "session.context 超过 30s",
   "retryable": true,
   "details": {
     "method": "context",
@@ -987,7 +987,7 @@ call method=message work=w1
 
 ### 19.1 顺序
 
-1. **P0 核心**：帧/Ref/card/hello；session work 表 + lease 账本 + work_messages；`message` / `context_base` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
+1. **P0 核心**：帧/Ref/card/hello；session work 表 + lease 账本 + work_messages；`message` / `context` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
 2. **P1 工具与 A2A**：工具 call；A2A queue claim/ack/nack；stream；cancel；idempotency；契约测试。
 3. **P2 观测**：骨架指标、最小指标集、门户快照；负向/红队测试。
 4. **P3 迁移**：v2-only 直接切换——不做 v1 适配器；服务逐个改为只暴露 `/spv2`，全部迁完后删除 protocol 的 v1 传输。

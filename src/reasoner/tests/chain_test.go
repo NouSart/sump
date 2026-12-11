@@ -1,6 +1,6 @@
 package tests
 
-// M5 全链测试（异步工具 + 完全启动）：message → session.context_base → 工具派发
+// M5 全链测试（异步工具 + 完全启动）：message → session.context → 工具派发
 // （即时受理回执）→ boardKick 开轮 → LLM 调 wait 阻塞至结果入账 → 收尾轮 → deliver 直达 boss。
 
 import (

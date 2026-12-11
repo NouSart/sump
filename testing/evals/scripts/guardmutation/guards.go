@@ -974,7 +974,7 @@ var guards = []guard{
 		new:  `	if false && time.Now().After(exp) {`,
 	},
 	{
-		name: "V2 context_base completed 改为读快照（已完成轮被重新打开）",
+		name: "V2 context completed 改为读快照（已完成轮被重新打开）",
 		file: "src/session/context_base.go",
 		old: `	case store.TriggerStateCompleted:
 		// 已完成：只补 ACK。这一步的意义在于「不做事」——不重新组装、不再灌一遍历史，
@@ -986,7 +986,7 @@ var guards = []guard{
 		return s.loadContextBaseSnapshot(ctx, work, kind, item, state)`,
 	},
 	{
-		name: "V2 context_base assembled 改为重新组装（同一轮续跑被重开）",
+		name: "V2 context assembled 改为重新组装（同一轮续跑被重开）",
 		file: "src/session/context_base.go",
 		old: `	case store.TriggerStateAssembled:
 		// 同一轮的续跑：沿用那份不可变投影，不重新查库、不重新组装。

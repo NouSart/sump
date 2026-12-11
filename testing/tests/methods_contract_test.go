@@ -114,7 +114,7 @@ var sessionInternalMethods = map[string]bool{
 	"work_get": true, "lease_charge": true, "lease_release": true,
 	"work_update": true, "work_sweep": true, "work_cancel": true, "work_renew": true,
 	"message_post": true, "message_claim": true, "message_ack": true, "message_nack": true,
-	"context_base": true, "staged_pending": true, "staged_mark": true, "staged_retry": true,
+	"context": true, "staged_pending": true, "staged_mark": true, "staged_retry": true,
 	"settings_schema": true,
 }
 

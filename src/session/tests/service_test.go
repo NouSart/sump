@@ -1,7 +1,7 @@
 package tests
 
 // 从原 _migrated_tests_work/memory_migrated/service_test.go 恢复的会话服务测试：
-// context_base 的历史投影、消息排序、系统提示与空记忆块。
+// context 的历史投影、消息排序、系统提示与空记忆块。
 // 不 import experience / facade / memory，只通过 WS 调用 session。
 
 import (

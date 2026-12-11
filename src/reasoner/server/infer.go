@@ -1,7 +1,7 @@
 package server
 
 // 单步推理：roster → LLM 工具、工具派发（异步）与交付（deliver）。
-// 完全启动链：任务入口同步向 session 服务要上下文基座（context_base）；拿到组装后的上下文才
+// 完全启动链：任务入口同步向 session 服务要上下文基座（context）；拿到组装后的上下文才
 // 才触发对 LLM API 的调用。任务上下文与在跑工具由内存黑板持有（见 board.go）：
 // 工具调用即时回执、结果注入黑板再唤醒下一轮；服务不驻留循环。
 
@@ -460,19 +460,19 @@ type fetchedContext struct {
 	trigger protocol.Trigger
 }
 
-// fetchContext 同步向 session 要上下文基座（context_base，R-026 P2c）：请求只带 work + trigger；
+// fetchContext 同步向 session 要上下文基座（context，R-026 P2c）：请求只带 work + trigger；
 // 调用方 systemPrompt 不再随请求传，拿到基座后在这里 prepend。
 // 拿不到基座就失败，绝不在没有上下文的状态下继续调 LLM。work / task 已由 work_open 登记。
 // 基座之上由本服务自己拼 experience 四节记忆（见 context_assemble.go）：experience 是软依赖，
 // 缺席 / 出错 / 超时都只降级；completed 的基座只补 ACK，不再取记忆。
 func (s *Server) fetchContext(ctx context.Context, boss, trace, conversationID string, trigger protocol.Trigger) (fetchedContext, error) {
-	data, err := s.Call(ctx, s.sessionName(), "context_base", protocol.ContextRequest{
+	data, err := s.Call(ctx, s.sessionName(), "context", protocol.ContextRequest{
 		Work:    trace,
 		Trigger: trigger,
 		Schema:  "context/2",
 	}, trace)
 	if err != nil {
-		return fetchedContext{}, fmt.Errorf("session context_base 失败（本轮不启动）: %w", err)
+		return fetchedContext{}, fmt.Errorf("session context 失败（本轮不启动）: %w", err)
 	}
 	var res protocol.ContextResponse
 	if err := protocol.DecodeRaw(data, &res); err != nil {

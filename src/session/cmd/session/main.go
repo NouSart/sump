@@ -19,7 +19,7 @@ func main() {
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
 	db := flag.String("db", "data/memory.db", "会话库（私有）路径")
 	_ = flag.String("shared-db", "", "共享经验库路径（session 不打开它；保留参数兼容旧脚本）")
-	history := flag.Int("history", 12, "context_base 返回的最近消息条数")
+	history := flag.Int("history", 12, "context 返回的最近消息条数")
 	snapshotTotal := flag.Int64("snapshot-total", store.DefaultSnapshotTotalLimit,
 		"已存上下文快照总量上限（字节，按 gzip 后的 payload 累加）")
 	flag.Parse()

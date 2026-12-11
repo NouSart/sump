@@ -1,6 +1,6 @@
 package server
 
-// 上下文本地拼装：session 的 context_base 只回**基座**（messages / task / work），
+// 上下文本地拼装：session 的 context 只回**基座**（messages / task / work），
 // experience 只产生四节记忆（core / relevant / experience / others）——拼成一条 system
 // 记忆块、以及它插在基座消息链的哪里，都由 reasoner 自己决定。
 //

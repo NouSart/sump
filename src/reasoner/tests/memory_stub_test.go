@@ -1,8 +1,8 @@
 package tests
 
 // stubMemory 是记忆侧替身（完全启动链）：同一份状态按两个服务名注册——
-// session（账本：work_open / context_base / store / lease / A2A…）与
-// experience（inject / note / publish_session）。context_base → 只回基座（不拼记忆块）；
+// session（账本：work_open / context / store / lease / A2A…）与
+// experience（inject / note / publish_session）。context → 只回基座（不拼记忆块）；
 // experience.inject → 回四节固定记忆，记忆块由 reasoner 自己拼进基座；
 // store → 记录（供断言）。全部走原生 /spv2。
 
@@ -27,7 +27,7 @@ type stubMemory struct {
 	recalls     int    // 收到的 recall 次数
 	reasonerURL string // resume 的投递目标（reasoner 启动后设置）
 	stores      []protocol.StorePayload
-	// workOpens / contexts 是收到的 work_open 与 context_base 请求（断言任务名与触发源）。
+	// workOpens / contexts 是收到的 work_open 与 context 请求（断言任务名与触发源）。
 	workOpens map[string]protocol.WorkOpenPayload
 	contexts  []protocol.ContextRequest
 
@@ -41,7 +41,7 @@ type stubMemory struct {
 	// works 记录每次入站调用的帧头 work（SPv2 的链路 id / trace）：
 	// 「trace 原样沿链」只有在对端留下记录之后才是可断言的事实。
 	works map[string][]string
-	// contextOverride 非空时 context_base 直接回这组消息（测试消息链形状用）。
+	// contextOverride 非空时 context 直接回这组消息（测试消息链形状用）。
 	contextOverride []protocol.LLMMessage
 	// A2A 队列替身：message_post/claim/ack。
 	a2aQueue    map[string][]protocol.A2AMessage
@@ -54,7 +54,7 @@ type stubMemory struct {
 	// R-030 调用账本：call_open 收到的载荷与 call_open 失败注入。
 	callOpens   []protocol.CallOpenPayload
 	callOpenErr string
-	// store / context_base 的失败注入（非空时一律回 internal 错误）：
+	// store / context 的失败注入（非空时一律回 internal 错误）：
 	// 入口硬门的三处失败点里，这两处要「session 在名册但调用报错」才能走到。
 	storeErr   string
 	contextErr string
@@ -95,7 +95,7 @@ func (m *stubMemory) setStoreError(msg string) {
 	m.storeErr = msg
 }
 
-// setContextError 让后续 context_base 一律回 internal 错误（空串 = 恢复正常）。
+// setContextError 让后续 context 一律回 internal 错误（空串 = 恢复正常）。
 func (m *stubMemory) setContextError(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -166,7 +166,7 @@ func stubSessionMethods() []spv2.Method {
 	return []spv2.Method{
 		{Name: "work_open", Shape: spv2.ShapeCall},
 		{Name: "call_open", Shape: spv2.ShapeCall},
-		{Name: "context_base", Shape: spv2.ShapeCall},
+		{Name: "context", Shape: spv2.ShapeCall},
 		{Name: "trigger_complete", Shape: spv2.ShapeCall},
 		{Name: "store", Shape: spv2.ShapeCall},
 		{Name: "task_finish", Shape: spv2.ShapeCall},
@@ -307,12 +307,12 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		}
 		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
 	})
-	e.handle("context_base", func(_ context.Context, call *spv2.Call) error {
+	e.handle("context", func(_ context.Context, call *spv2.Call) error {
 		var req protocol.ContextRequest
 		if err := call.Frame.DecodeBody(&req); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
-		m.noteWork("context_base", call.Frame.Work)
+		m.noteWork("context", call.Frame.Work)
 		m.mu.Lock()
 		if m.contextErr != "" {
 			errMsg := m.contextErr
@@ -522,7 +522,7 @@ func (m *stubMemory) setReasonerURL(u string) {
 	m.mu.Unlock()
 }
 
-// setContextOverride 让 context_base 直接回这组消息（nil = 走默认注入逻辑）。
+// setContextOverride 让 context 直接回这组消息（nil = 走默认注入逻辑）。
 func (m *stubMemory) setContextOverride(msgs []protocol.LLMMessage) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -570,7 +570,7 @@ func (m *stubMemory) Recalls() int {
 	return m.recalls
 }
 
-// RecallContexts 返回 context_base 请求对应的 work_open 投影（断言任务名 / 会话 / boss 已托管）。
+// RecallContexts 返回 context 请求对应的 work_open 投影（断言任务名 / 会话 / boss 已托管）。
 func (m *stubMemory) RecallContexts() []protocol.TaskContext {
 	m.mu.Lock()
 	defer m.mu.Unlock()

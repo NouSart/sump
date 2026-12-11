@@ -5,7 +5,7 @@ package facade
 // R-026-D1=(a)：session 的快照只存基座（messages / task / work），experience 每次现注入。
 // 处理顺序固定：
 //  1. 解码 ContextRequest（形状错误在门面就拒绝）；
-//  2. 原样转发到 session.context_base（授权 / 触发状态 / 快照都在 session）；
+//  2. 原样转发到 session.context（授权 / 触发状态 / 快照都在 session）；
 //  3. completed 直通——不读快照、不调 experience（R-026-D2）；
 //  4. 其余：用基座最后一条 user 消息做召回查询，调 experience 四节，注入后返回。
 //
@@ -27,14 +27,14 @@ func (s *Server) nativeContext(ctx context.Context, call *spv2.Call) error {
 		return call.ReplyError(spv2.CodeInvalidArgument, "context body 无效: "+err.Error(), false, nil)
 	}
 	from := call.Frame.From
-	baseRaw, err := s.CallWithRef(ctx, from, "session", "context_base",
+	baseRaw, err := s.CallWithRef(ctx, from, "session", "context",
 		msgpack.RawMessage(call.Frame.Body), call.Frame.Work)
 	if err != nil {
-		return replyForwardError(call, "session", "context_base", err)
+		return replyForwardError(call, "session", "context", err)
 	}
 	var resp protocol.ContextResponse
 	if err := protocol.DecodeRaw(baseRaw, &resp); err != nil {
-		return call.ReplyError(spv2.CodeInternal, "context_base 回执无法解码: "+err.Error(), true, nil)
+		return call.ReplyError(spv2.CodeInternal, "context 回执无法解码: "+err.Error(), true, nil)
 	}
 	// completed：本轮已经收口。只补 ACK，不读快照、不注入 experience。
 	if resp.Completed {

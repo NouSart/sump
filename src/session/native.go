@@ -6,7 +6,7 @@ package session
 // 用 call.Reply / call.ReplyError 回应。业务语义全在共享实现里。
 //
 // 注册分两档：对外 method（对调用方承诺的动作）与内部 method（work / A2A /
-// context_base / staged_* / settings_schema：同样注册进名片，但不作为模型工具、只做内部调用）。
+// context / staged_* / settings_schema：同样注册进名片，但不作为模型工具、只做内部调用）。
 
 import (
 	"context"

@@ -38,8 +38,8 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 | 服务 | 语言 | 一句话职责 |
 | --- | --- | --- |
 | settings-center | Go | 维护「服务名 → 名片」注册表；注册返回名册、新注册广播名册；保管设置并提供存取动作 |
-| reasoner | Go | 单步推理器：收到入口 `message` 先同步向 session 取会话基座（`context_base`）、向 experience 取经验注入（`inject`），在本地拼装成上下文，拿到才开黑板调 LLM；工具异步派发（即时回执 → 结果注入 → 唤醒），收尾门禁保护，结果 deliver 直达结果归属方（帧头 `from`） |
-| session | Go | 会话消息的唯一保管者：`store` / `history` / `conversation_*` / `task_*` / `context_base`（最近历史 + 任务基座）与 work / 调用账本；会话库私有，读接口按会话 `entry` 归属鉴权 |
+| reasoner | Go | 单步推理器：收到入口 `message` 先同步向 session 取会话基座（`context`）、向 experience 取经验注入（`inject`），在本地拼装成上下文，拿到才开黑板调 LLM；工具异步派发（即时回执 → 结果注入 → 唤醒），收尾门禁保护，结果 deliver 直达结果归属方（帧头 `from`） |
+| session | Go | 会话消息的唯一保管者：`store` / `history` / `conversation_*` / `task_*` / `context`（最近历史 + 任务基座）与 work / 调用账本；会话库私有，读接口按会话 `entry` 归属鉴权 |
 | experience | Go | 共享经验服务：长期记忆（`remember` / `forget`，语义召回 + bigram 兜底）、经验网（`note` / `dig` / `lineheads` / `prune`）、会话目录（`publish_session` / `shared_sessions`）与注入（`inject`）；不持有会话库 |
 | images | Go | save（URL/base64 落盘）返回 id；fetch（id → base64） |
 | files | Go | save / fetch / read（文本截断、xlsx 转 TSV、docx/pptx 提取正文）/ write（单元格级编辑）/ edit_word / edit_ppt |
@@ -62,7 +62,7 @@ memory 拆分后的现状：`session` 与 `experience` 是各自独立模块与�
 
 ```text
 门户/QQ ──message(call, from=自己)──▶ reasoner
-reasoner ──context_base──▶ session      （同步取会话基座：消息 + 任务）
+reasoner ──context──▶ session      （同步取会话基座：消息 + 任务）
 reasoner ──inject──▶ experience         （取长期记忆注入块；缺席即降级，不阻断）
 reasoner ──本地拼装──▶ 黑板            （基座 + 注入拼成上下文才开黑板、调模型；session 失败直接回错误）
 reasoner ──call──▶ 工具服务（shell / files / images / timer / batch / …）
@@ -91,7 +91,7 @@ flowchart LR
 
 LLM 服务不自己持有记忆——**每次新任务启动前，都要先向 session / experience 要上下文并本地拼装**：
 
-- 收到入口 `message` 时先同步调 session `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context_base` 不再建任务）；再 `store` 落这条用户消息，最后按 work + 触发源取基座（`context_base`），并取 experience 的注入块——**等到拼装好的 messages/task 才开黑板**；session 失败直接回错误、不调 LLM，experience 缺席按软降级处理。
+- 收到入口 `message` 时先同步调 session `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息，最后按 work + 触发源取基座（`context`），并取 experience 的注入块——**等到拼装好的 messages/task 才开黑板**；session 失败直接回错误、不调 LLM，experience 缺席按软降级处理。
 - session 只按 `work_open` 已登记的 work 读基座；长期记忆与经验由 experience 单独注入——**两者的结果在 reasoner 侧拼装**（reasoner 负责把拼装结果交给 LLM API）。
 - 任务内的后续轮次由黑板延续，不再重复取上下文；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
 - 结果归属：SPv2 没有 `boss` 字段，归属方就是帧头 `from`——入口服务把 `from` 设成自己，交付时 reasoner 沿它 deliver。
@@ -104,7 +104,7 @@ sequenceDiagram
     participant X as 经验服务（experience）
     B->>L: message（from=归属方）
     L->>M: work_open（work + 会话 + 任务名）
-    L->>M: context_base（work + 触发源）
+    L->>M: context（work + 触发源）
     L->>X: inject（work + 触发源）
     Note over M: 读已登记的 work/task 历史
     M->>L: reply(messages + task)

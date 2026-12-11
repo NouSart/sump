@@ -72,7 +72,7 @@ settings-center 与调用方只看见 `memory`。门面按对端名片的 `metho
 门面与 `session` / `experience` 之间**不定义另一套 RPC**，内部调用就是普通 SPv2 帧：同一套 `Frame`、`/spv2`、msgpack、错误码、超时与指标。
 
 ```text
-call to=session method=context_base work=w1
+call to=session method=context work=w1
   body {work, trigger:{kind, item}, schema?}   // schema = "context/2"（四态：首次组装 / 复用快照 / 已完成 / 过期 not_found）
   reply {schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed}
         // 基座：只读 work_open 已登记的 work 与它关联的任务；不再 ensure work、不再 EnsureTask
@@ -93,7 +93,7 @@ call to=experience method=inject work=w1
 
 `context` 模块只做：
 
-1. 通过 SPv2 调 `session.context_base` 拿 task/work/history；
+1. 通过 SPv2 调 `session.context` 拿 task/work/history；
 2. 通过 SPv2 调 `experience.inject` 拿过滤后的记忆块；
 3. 把块插入消息链、按预算裁剪；
 4. 返回 `ContextResult{messages, work, task}`。
@@ -161,7 +161,7 @@ src/experience/           # 独立模块 + 独立进程：cmd/experience、longt
 实施可以分阶段，但**架构约束从第一阶段就生效**：
 
 1. **门面骨架**：`memory` 卡片、路由表、设置/health/metrics 聚合；session / experience 从第一阶段就是独立进程，门面只通过 SPv2 调它们。
-2. **纵切一条链**：`memory.context` → `session.context_base` → `experience.inject` → 拼装。
+2. **纵切一条链**：`memory.context` → `session.context` → `experience.inject` → 拼装。
 3. **迁移 method**：按归属表搬，`memory.*` 不变。
 4. **补可见性过滤与故障注入**。
 5. **补契约测试**：同一套 SPv2 契约分别打真 session / experience 与假 peer，禁止走进程内快捷路径。
@@ -193,7 +193,7 @@ src/experience/           # 独立模块 + 独立进程：cmd/experience、longt
 - `service` 骨架新增 `Standalone`（不连设置中心）、`Peers`（静态内部地址）、`SetPeer`（后上线依赖）、`MetricsExtra`（门面聚合指标）。
 - 三个包互不 import；`src/memory/architecture_test.go` 用 `go list` 钉住 import 规则，共享物只有 `protocol` / `spv2` / `service`。
 - 门面启动自检：两个内部服务必须可达、method 不得重叠、每个域内 method 必须有人声明；缺失或冲突直接启动失败。`/healthz` 带 session / experience 探针。
-- `context` 两跳：`session.context_base`（任务 / work / 历史）+ `experience.inject`（核心 / 相关 / 线头 / 其他会话），门面本地 `compose.Inject`。
+- `context` 两跳：`session.context`（任务 / work / 历史）+ `experience.inject`（核心 / 相关 / 线头 / 其他会话），门面本地 `compose.Inject`。
 - 整理池跨域：`experience.consolidate` 通过 `session.staged_pending|mark|retry` 读写，不直接打开会话库。
 - 设置下发：门面保留 13 个键，按归属转发 `configure`；只读项由门面展示。内部服务用 `settings_schema` 报自己的键，门面启动时检查重复。Session / experience 只声明本域键（不再声明 name / addr / center）。
 - metrics：`spv2` 的 `metrics` 与 `/metrics` 都支持 `MetricsExtra`；门面把 session / experience 的指标追加到自己的响应里。

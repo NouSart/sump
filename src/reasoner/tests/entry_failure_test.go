@@ -71,7 +71,7 @@ func TestEntryFailureNotifiesBoss(t *testing.T) {
 			name:        "拿不到上下文基座",
 			withSession: true,
 			inject:      func(m *stubMemory) { m.setContextError("db locked") },
-			wantReply:   "session context_base 失败",
+			wantReply:   "session context 失败",
 			wantCause:   "db locked",
 		},
 	}
