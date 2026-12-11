@@ -89,7 +89,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 否则一个合法大小的文件会在协议层被 1MiB 默认读限直接断开。
 		MaxMessageBytes: cfg.MaxBytes/3*4 + 1<<20,
 		Description:     "文件服务：保存文件（URL/base64），按需取回（fetch）或读取文本内容（read：文本类/.xlsx/.docx/.pptx/.pdf）",
-		// 名片不在这里声明：provides 由已注册 method 派生（见 native.go）。
+		// 名片不在这里声明：名册条目里的 methods 就是 native.go 注册的那份声明。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。

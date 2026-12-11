@@ -14,9 +14,9 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// registerNativeMethods 注册 files 的全部对外动作。method 声明是唯一来源：名册里的
-// provides 由骨架据这里派生（Action = Name；Tool / LongRunning / Batchable 取同名标志；
-// Input / Output 的散文取各自 Schema 顶层的 description），不要再另写一份名片。
+// registerNativeMethods 注册 files 的全部对外动作。method 声明是唯一来源：名册条目里的
+// methods 就是这里注册的那份声明（Tool / LongRunning / Batchable 直接读同名标志；
+// 给模型看的说明取各自 Schema 顶层的 description），不要再另写一份名片。
 // 这些动作都同步回包（LongRunning=false）；批量调用没有契约也没有测试（Batchable=false）。
 func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
@@ -403,8 +403,8 @@ func objectSchema(properties map[string]any, required ...string) map[string]any 
 }
 
 // describedObjectSchema 是带顶层 description 的对象 Schema。
-// 名册 provides 的 input/output 散文取自这里（protocol.ProvidesFromMethods），
-// 所以"这个动作接受什么/回什么"只写一次：写进 Schema，不再另写名片。
+// 给模型看的「这个动作接受什么/回什么」取自这里（Schema 顶层 description，读法见
+// protocol.SchemaDescription），所以只写一次：写进 Schema，不再另写名片。
 func describedObjectSchema(desc string, properties map[string]any, required ...string) map[string]any {
 	m := objectSchema(properties, required...)
 	if desc != "" {

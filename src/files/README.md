@@ -26,7 +26,7 @@ SUMP v2 的文件库：独立 SQLite 元数据 + 二进制目录，支持保存�
 - 单文件上限默认 100MiB，可通过 `-max-mb` 或设置中心 `max_mb` 调整。
 - `read` 单次返回上限默认 4000 字符，可通过 `-read-max-chars` 或设置中心 `read_max_chars` 调整；`limit` 只能缩小、不能放大这个上限。
 - `read` 支持 `offset`/`limit` 续读，结果带 `total` 与 `next`。不带 `offset` 时文本类按字符、DOCX/PPTX/Excel 按段落/行边界截断（沿用旧手感）；带 `offset` 时按字符精确切片，拼接回来不会丢字。
-- 混合版本时（新调用方打到旧 `files`）：旧服务的 `read` 名片只有 `{id}`，按协议忽略不认识的 `offset`/`limit`，从头返回。续读前先看名册里对端的 `provides[].input`，不要只凭动作名 `read` 假定支持 `offset`。
+- 混合版本时（新调用方打到旧 `files`）：旧服务的 `read` 名片只有 `{id}`，按协议忽略不认识的 `offset`/`limit`，从头返回。续读前先看名册里对端的 `methods[].input`（JSON Schema）有没有 `offset`，不要只凭动作名 `read` 假定支持 `offset`。
 - 文本类目前按 UTF-8 解码；GBK / UTF-16 等其它编码没有自动探测与转码（可能被当作非法 UTF-8 拒绝，也可能带 NUL/BOM 原样返回）。
 - 旧版 `.xls` 与 `.doc`（OLE2）不支持阅读和编辑，会提示另存为 `.xlsx` / `.docx`。
 - `edit_word` v0 为纯文本占位符替换：要求 `old` 在 `word/document.xml` 的某个 `<w:t>` 节点内连续出现；不支持跨 run、段落/表格结构增删、图片替换。未知 `op` 类型直接报错。

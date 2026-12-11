@@ -292,9 +292,9 @@ func TestToolExposure(t *testing.T) {
 	}
 	tools := map[string]bool{}
 	for _, reg := range sc.Registers() {
-		for _, p := range reg.Provides {
-			if p.Tool {
-				tools[p.Action] = true
+		for _, m := range reg.Methods {
+			if m.Tool {
+				tools[m.Name] = true
 			}
 		}
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// TestNativeSPV2Methods 验证 files 的 provides 动作都有原生 method，且调用链不走 v1。
+// TestNativeSPV2Methods 验证 files 的每个公开动作都有原生 method，且调用链不走 v1。
 func TestNativeSPV2Methods(t *testing.T) {
 	sc := startStubCenter(t)
 	srv := startFiles(t, sc.URL(), 4000)
@@ -32,7 +32,7 @@ func TestNativeSPV2Methods(t *testing.T) {
 		t.Fatalf("hello 失败: %v", err)
 	}
 
-	// 每个 provides 动作都应有原生 method，且带 Tool/LongRunning/Input/Output 声明。
+	// 每个公开动作都应有原生 method，且带 Tool/LongRunning/Input/Output 声明。
 	wantTool := map[string]bool{
 		"save": true, "fetch": false, "read": true, "write": true,
 		"edit_word": true, "edit_ppt": true, "edit_pdf": true,

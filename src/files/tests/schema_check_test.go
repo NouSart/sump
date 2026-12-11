@@ -71,8 +71,8 @@ func TestFileMethodSchemasMatchPayloads(t *testing.T) {
 		{"patch", protocol.DocPatchPayload{}, protocol.DocPatchResult{}},
 		{"verify", protocol.DocVerifyPayload{}, protocol.DocVerifyResult{}},
 	}
-	if len(cases) != len(legacyFileProvides) {
-		t.Fatalf("用例数 %d 与迁移前公开动作数 %d 不同：新增/删除动作时同步这里的清单", len(cases), len(legacyFileProvides))
+	if len(cases) != len(legacyFileDeclarations) {
+		t.Fatalf("用例数 %d 与迁移前公开动作数 %d 不同：新增/删除动作时同步这里的清单", len(cases), len(legacyFileDeclarations))
 	}
 	for _, tc := range cases {
 		m := fileMethod(t, reg.Methods, tc.method)
