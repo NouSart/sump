@@ -87,7 +87,7 @@
 | `configure` | call | 设置中心 → 服务 | 设置下发（由 `src/service/` 骨架统一承接） |
 | `hello` / `health` / `metrics` | call | 任何服务 → 任何服务 | 取服务卡 / 健康 / 指标（`spv2.Server` 内置） |
 
-名册只放 `name` / `addr` / `title` / `description` / `provides` / `heartbeat_ms`（`protocol.ServiceCard`），完整 method schema 由服务卡 `hello` 提供。
+名册携带 `name` / `addr` / `title` / `description` / `provides` / `methods` / `heartbeat_ms`（`protocol.ServiceCard`）。`methods[]` 是完整 method 声明（含 `input`/`output` JSON Schema，键与 hello 卡一致）；`provides` 是过渡期兼容字段（散文描述），消费者应优先读 `methods`。体积上限：单个 method 的 `input`+`output` ≤ 16 KiB、整张卡的 `methods` ≤ 256 KiB（均按 MessagePack 编码计），注册时超限拒绝并报错（不静默截断）。
 
 ## 5. Method 词汇与工具暴露
 
@@ -213,7 +213,7 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `provides`
 | 审批枚举 | 取值由 approval 服务定义，见 [approval.md](approval.md) | `decision`：`allow` / `deny` / `review`；`reason_code`：`RULE_ALLOW` `POLICY_DENY` `DYNAMIC_BEHAVIOR` `NO_MATCHING_RULE` `PARSE_ERROR` `UNSUPPORTED_DIALECT` `CONTEXT_UNKNOWN` `RUNTIME_MISMATCH` `LIMIT_EXCEEDED`，第二层用户裁决：`USER_APPROVED` `USER_DENIED` |
 | 服务名 | 小写短名 | `settings-center` `reasoner` `memory` `images` `files` `qq` `shell` `timer` `batch` `mcp` `frontend` `embedding` `approval` |
 | 设置键 | `<域>.<名>` 小写 + 下划线；由服务自己声明 | `tool.notify_mode` `tool.concurrency` `tool.timeout_ms` `concurrency` `max_concurrency` `max_inflight` `max_items` `item_timeout_ms` `preview_bytes` `job_ttl_ms` `resume_on_start`（batch 现状是裸键；按本行规则改名属于破坏性变更，见 TODO.md 的命名统一） `context.history_limit` `context.core_limit` `context.core_max_chars` `context.rel_limit` `context.rel_max_chars` `context.embedding` `share.on` `share.sessions_limit` `share.digest_chars` `shared_db` `max_mb` `read_max_chars` `owner` `group.mode` `sweep_ms` `heartbeat_fallback_ms` `exec.shell` `exec.root` `exec.timeout_ms` `exec.max_output_kb` `exec.max_running` `approval.service` `approval.timeout_ms` `policy.json` `max_ms` `max_pending` `portal` `llm.base` `llm.model` `llm.key` `memory` `images` `files` `auto_approve` `reflect.on` `name` `addr` `center` `settings` `napcat.url` `napcat.token` `reasoner` `http.token` `db` `dir` `web` |
-| 名片字段（`provides[]`） | 小写下划线；跨语言一致 | `action` `input` `output` `tool` `async` `batchable` |
+| 名片字段（`provides[]` / `methods[]`） | 小写下划线；跨语言一致 | `action` `input` `output` `tool` `async` `batchable`；method：`name` `shape` `version` `tool` `idempotent` `idempotency_ttl_ms` `streaming` `long_running` `batchable` `timeout_ms` `description` `input` `output` |
 
 审批设置键补充：`policy.json`（approval 声明的规则快照配置）。`approval_result` 没有注册为动作；审批结果作为 `approval_request` 的响应返回，并由 shell 的 `report_result` 承载后续反馈。
 

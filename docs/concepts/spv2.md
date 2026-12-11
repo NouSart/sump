@@ -276,7 +276,7 @@ body: { "card": { ... } }
 | `settings` | center → service | 设置下发/回传 |
 | `report` | service → center | 错误/告警事件 |
 
-- 名册只放 `name / actor / addr / version / methods 摘要 / capabilities`；完整 schema 按需拉。
+- 名册携带 `name / addr / title / description / provides / methods / heartbeat_ms`（`protocol.ServiceCard`）：`methods` 是完整 method 声明（含 `input`/`output` JSON Schema），`provides` 是过渡期兼容字段；消费者应优先读 `methods`。
 - 设置中心不做业务转发，不存指标时间序列。
 - `register` 失败必须回明确错误；不得静默降级。
 
