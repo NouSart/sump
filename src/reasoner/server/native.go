@@ -220,6 +220,9 @@ func (s *Server) registerNativeMethods() {
 						"final":          map[string]any{"type": "boolean", "description": "终态标记"},
 					},
 				},
+				// M2 S1b 协议加法字段（protocol.ResumePayload.Phase）：本帧通知 agent 去做什么。
+				// Schema 随协议同步补齐（schemacheck 门禁要求覆盖 handler 解码的载荷）。
+				"phase": map[string]any{"type": "string", "description": "本帧通知 agent 去做什么（reason=单步推理；省略=M1 补报通知语义）"},
 			},
 			"required": []any{"work", "trigger", "report"},
 		},
