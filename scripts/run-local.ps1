@@ -53,13 +53,14 @@ $serviceNames = @('session', 'experience', 'embedding', 'images', 'files', 'qq',
 # 为什么探测而不是固定塞：run-local 先构建全部二进制，各服务主程序接入 Config.EnrollFile
 # 有先后；把 -enroll 硬塞给还不认识它的 flag 集，Go 会直接拒绝启动（一键启动就断在这里）。
 # 已生成令牌但二进制还不支持的，收进 $script:enrollPending 最后统一提示，不逐条刷屏。
+# -ProbeArgs 是探测用的前置参数：approval 的 flag 挂在 serve 子命令上，顶层 -h 看不到它们。
 $script:enrollPending = @()
-function Get-EnrollArgs([string]$exe, [string]$name) {
+function Get-EnrollArgs([string]$exe, [string]$name, [string[]]$ProbeArgs = @()) {
     $tokenFile = Join-Path $dataDir (Join-Path 'bootstrap' ($name + '.token'))
     if (-not (Test-Path -LiteralPath $tokenFile)) { return @() }
     $prevEAP = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $help = (& $exe -h 2>&1 | Out-String) } finally { $ErrorActionPreference = $prevEAP }
+    try { $help = (& $exe (@($ProbeArgs) + @('-h')) 2>&1 | Out-String) } finally { $ErrorActionPreference = $prevEAP }
     if ($help -notmatch '(?m)^\s*-enroll\b') {
         $script:enrollPending += $name
         return @()
@@ -329,7 +330,7 @@ try {
     if (-not (Wait-Port $QQAddr 60 $qq)) { throw 'qq 未在 60 秒内就绪' }
 
     Write-Host '[7/9] 启动 approval + batch + shell + timer + mcp ...' -ForegroundColor Cyan
-    $approvalSvc = Start-Process -FilePath (Join-Path $binDir 'sump-approval.exe') -ArgumentList (@('serve', '-addr', $ApprovalAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend') + (Get-EnrollArgs (Join-Path $binDir 'sump-approval.exe') 'approval')) -PassThru -WindowStyle Hidden
+    $approvalSvc = Start-Process -FilePath (Join-Path $binDir 'sump-approval.exe') -ArgumentList (@('serve', '-addr', $ApprovalAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend') + (Get-EnrollArgs (Join-Path $binDir 'sump-approval.exe') 'approval' @('serve'))) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $ApprovalAddr 60 $approvalSvc)) { throw 'approval 未在 60 秒内就绪' }
     $batchSvc = Start-Process -FilePath (Join-Path $binDir 'batch.exe') -ArgumentList (@('-addr', $BatchAddr, '-center', "ws://$CenterAddr/spv2", '-db', ('"' + (Join-Path $dataDir 'batch.db') + '"')) + (Get-EnrollArgs (Join-Path $binDir 'batch.exe') 'batch')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $BatchAddr 60 $batchSvc)) { throw 'batch 未在 60 秒内就绪' }
