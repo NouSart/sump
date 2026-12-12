@@ -646,9 +646,11 @@ const evalBossName = "eval-boss"
 
 // evalBossMethods 是评测入口声明的 method：deliver 收文本、progress 只回执。
 // hello 卡与注册名片共用这一份声明（tools 标志为 false：两者都不暴露给模型）。
+// deliver 声明幂等 + 保留 1 小时（M2 边界 2）：与真实入口一致，同键重发由骨架
+// 重放原回执，评测里的重复交付不会多记一条。
 func evalBossMethods() []spv2.Method {
 	return []spv2.Method{
-		{Name: "deliver", Shape: spv2.ShapeCall},
+		{Name: "deliver", Shape: spv2.ShapeCall, Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds()},
 		{Name: "progress", Shape: spv2.ShapeCall},
 	}
 }
@@ -659,7 +661,7 @@ func startBoss() (*bossServer, error) {
 		Version: "eval-boss/1", Description: "评测器扮演的入口方",
 		Methods: evalBossMethods(),
 		Limits:  spv2.Limits{MaxBody: 1 << 20},
-	})
+	}, spv2.WithIdempotency(spv2.NewIdempotencyCache(time.Hour)))
 	if err != nil {
 		return nil, err
 	}
