@@ -1,11 +1,10 @@
 package server
 
-// 无状态单步处理器（第三步 M2 S2 第一小块）：stepRun 处理一次账本唤醒——
+// 无状态单步处理器（第三步 M2 S2）：stepRun 处理一次账本唤醒——
 // step_open 认领 → 按回执 phase 分派 → （reason 时）调一次模型 → step_commit 落账
-// → 派发工具 / 交付 → 返回。处理完一步即释放全部上下文，**不读写 board / asyncJobs /
-// holds 等任何跨请求内存表**；后续步骤由会话服务的唤醒触发（本文件不自递归、不轮询）。
-//
-// 本小块暂不注册到名片、暂不替换现有 resume——切换与删除旧代码是下一小块。
+// → 派发工具 / 交付 → 返回。处理完一步即释放全部上下文，**Server 上不存在任何
+// 按会话索引的跨请求内存表**（黑板 / 异步登记 / 停手 / 会话信号量已删除，M2 S2-3）；
+// 后续步骤由会话服务的唤醒触发（本文件不自递归、不轮询）。
 //
 // 同步 / 异步工具的统一推进（M2 边界 1）：每个工具调用都在 step_commit(calls) 时开账；
 // 区别只在谁来补报——异步工具（名册声明 long_running）由工具按帧头 report_to 直报
@@ -39,8 +38,8 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// stepSystemPrompt 是无状态单步的系统提示：与 systemPrompt 同一套判定门禁与来源标注，
-// 只是工具语义改为单步——没有 wait（结果会在后续步骤送达，不在本步内等）。
+// stepSystemPrompt 是无状态单步的系统提示：判定门禁与来源标注沿用既有口径，
+// 工具语义是单步——没有 wait（结果会在后续步骤送达，不在本步内等）。
 const stepSystemPrompt = `你是 SUMP 服务网络中的“单步推理器”（reasoner 服务）。
 你始终在**一个具体任务**里工作（任务名会在上下文里给你）。你的职责是决定下一步：
 1. 需要外部能力时，调用提供的工具（工具 = 网络中其他服务的动作）；
@@ -68,7 +67,7 @@ const stepSystemPrompt = `你是 SUMP 服务网络中的“单步推理器”（
 - 「已@我 / 未@我」说明这条有没有点到你：没点到的群消息可能只是在说说，先想清楚是否真的需要开口。
 - 群里拿不准该不该说、该不该外发敏感内容时，默认**不说、不发**：用 task_status 的 silent 收尾。`
 
-// stepRun 处理一次账本唤醒（内部名；下一小块把 resume 原生入口切换到它）。
+// stepRun 处理一次账本唤醒（resume 原生入口经 resumeStep 打到这里）。
 // 返回的 status 是本步的可观察结局：skipped（未认领）/ conflict（围栏冲突）/
 // calls / final / parked / stalled（模型失败）/ deliver_failed。
 func (s *Server) stepRun(ctx context.Context, work string, trigger protocol.Trigger) (map[string]any, error) {
@@ -205,7 +204,7 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 	}
 	req := llm.ChatRequest{
 		Messages: llmMsgs,
-		Tools:    s.stepTools(),
+		Tools:    s.rosterTools(),
 		Images:   s.resolveImages(ctx, work, llmMsgs),
 	}
 	resp, usage, err := s.chatLLMWithUsage(ctx, req)
@@ -243,23 +242,10 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 	return s.stepParked(ctx, work, trigger, open, "", "empty_response", nil)
 }
 
-// stepTools 是本步给模型的工具列表：名册工具 + task_status，不含 wait
-// （无状态单步不在进程内等待；异步结果由后续步骤送达）。
-func (s *Server) stepTools() []llm.Tool {
-	all := s.rosterTools()
-	out := make([]llm.Tool, 0, len(all))
-	for _, t := range all {
-		if t.Function.Name == waitToolName {
-			continue
-		}
-		out = append(out, t)
-	}
-	return out
-}
-
 // splitStepCalls 把模型输出拆成「本步判定」与「外部工具调用」。
-// task_status 沿用现有解析规则（applyTaskStatus 的参数口径）：解析不出 / 值不合法
-// 不算判定；多次判定时最后一次有效判定生效。wait 不属于单步工具，忽略。
+// task_status 沿用现有解析规则：解析不出 / 值不合法不算判定；多次判定时最后一次
+// 有效判定生效。内置 wait 已删除（M2 S2-3）：模型若仍点名 wait，按无效工具名
+// 走外部调用的失败补报，下一步看得到错误。
 func splitStepCalls(calls []llm.ToolCall) (*protocol.StepJudgement, []llm.ToolCall) {
 	var judgement *protocol.StepJudgement
 	var external []llm.ToolCall
@@ -269,8 +255,6 @@ func splitStepCalls(calls []llm.ToolCall) (*protocol.StepJudgement, []llm.ToolCa
 			if j := parseStepJudgement(call); j != nil {
 				judgement = j
 			}
-		case waitToolName:
-			// 忽略：单步没有进程内等待。
 		default:
 			external = append(external, call)
 		}
@@ -628,21 +612,6 @@ func (s *Server) stepFinishTask(work string, base *protocol.ContextResponse, jud
 		}
 	}
 	s.updateWorkStatus(work, "done")
-}
-
-// stepWakeReflect 按现有复盘开关安排复盘：改为向会话服务发 wake {kind: reflect}，
-// 不再起后台协程（复盘触发的消费随 resume 切换接入）。失败只记日志——交付已完成。
-func (s *Server) stepWakeReflect(ctx context.Context, work string, trigger protocol.Trigger) {
-	if !s.reflectOn() {
-		return
-	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if _, err := s.Call(cctx, s.sessionName(), "wake", protocol.WakePayload{
-		Work: work, Trigger: protocol.Trigger{Kind: "reflect", Item: trigger.Item},
-	}, work); err != nil {
-		s.logger.Printf("stepRun: 复盘唤醒失败（交付不受影响）: work=%s: %v", work, err)
-	}
 }
 
 // ---------- outcome = parked ----------

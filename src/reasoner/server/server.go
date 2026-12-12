@@ -1,9 +1,9 @@
 package server
 
 // reasoner 服务的核心：把单步推理相关动作注册到服务骨架（注册 / 心跳 /
-// 名册 / 断线自愈 / 告别见 service 包）。任务上下文与在跑工具由内存黑板持有
-// （board.go），窗口 = 任务在跑期；轮次由事件驱动（派发 / 结果注入 / 等待 /
-// 收尾门禁），轮次间在进程内直接衔接——服务本身不驻留循环。
+// 名册 / 断线自愈 / 告别见 service 包）。生产路径是无状态单步 stepRun
+// （step_run.go）：每次账本唤醒认领一步、调一次模型、落账派发 / 交付即释放
+// 全部上下文；后续步骤由会话服务的唤醒驱动，服务不驻留循环、不持有会话状态。
 
 import (
 	"context"
@@ -36,7 +36,7 @@ type Config struct {
 	LLMBase           string        // LLM API 地址（llm.base 的启动值）
 	LLMModel          string        // LLM 模型名（llm.model 的启动值）
 	LLMKey            string        // LLM API Key 的启动值（-llm-key / 环境变量；空 = 未配置）
-	ToolConcurrency   int           // 单会话工具并发上限（默认 10；负值 = 不限制；同一服务可并发重复）
+	ToolConcurrency   int           // 单步内工具并发上限（默认 10；负值 = 不限制；信号量随请求生灭）
 	ToolTimeout       time.Duration // 单个工具调用的执行超时（默认 60s）
 	ExperienceTimeout time.Duration // 单次 experience 注入的超时（默认 2s；长期记忆是软依赖，超时只降级）
 	NotifyMode        string        // 工具结果通知模式："each"（逐条唤醒，默认）/ "batch"（攒批唤醒）；设置中心 tool.notify_mode 覆盖此项
@@ -52,17 +52,8 @@ type Server struct {
 	cfg    Config
 	logger *log.Logger
 
-	semsMu sync.Mutex               // 工具并发信号量表锁
-	sems   map[string]chan struct{} // 会话 → 工具并发信号量（懒创建）
-
 	boardMu sync.Mutex            // 黑板锁
 	board   map[string]*taskState // 会话 → 进行中的任务（窗口 = 任务在跑期）
-
-	asyncMu      sync.Mutex // 异步登记、待回执及早到补报共用锁（见 async.go）
-	asyncJobs    map[asyncKey]*asyncJob
-	asyncPending map[*asyncJob]bool
-	asyncEarly   map[asyncKey][]protocol.AsyncResultPayload
-	asyncDone    map[asyncKey]time.Time
 
 	// 测试注入（生产不设置）：租约扣减 / work 状态推进的同包断言用。
 	a2a *a2aHooks // A2A 最小闭环的测试注入点（生产 nil）
@@ -116,18 +107,13 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}
 	s := &Server{
 		cfg: cfg, logger: logger,
-		sems:         map[string]chan struct{}{},
-		board:        map[string]*taskState{},
-		asyncJobs:    map[asyncKey]*asyncJob{},
-		asyncPending: map[*asyncJob]bool{},
-		asyncEarly:   map[asyncKey][]protocol.AsyncResultPayload{},
-		asyncDone:    map[asyncKey]time.Time{},
-		notify:       cfg.NotifyMode,
-		conc:         cfg.ToolConcurrency,
-		timeout:      cfg.ToolTimeout,
-		expTime:      cfg.ExperienceTimeout,
-		reflect:      cfg.Reflect,
-		share:        cfg.Share,
+		board:   map[string]*taskState{},
+		notify:  cfg.NotifyMode,
+		conc:    cfg.ToolConcurrency,
+		timeout: cfg.ToolTimeout,
+		expTime: cfg.ExperienceTimeout,
+		reflect: cfg.Reflect,
+		share:   cfg.Share,
 
 		llm:        cfg.LLM,
 		session:    cfg.Session,
@@ -143,7 +129,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		SecretFile:        cfg.SecretFile,
-		Description:       "LLM 单步推理：任务先同步向会话服务要上下文基座，拿到组装后的上下文才开黑板并调 LLM API",
+		Description:       "LLM 无状态单步推理：账本唤醒后经 step_open 从会话服务组装上下文，调一次模型，step_commit 落账并派发 / 交付",
 		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
 		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
 		// 都取自 src/reasoner/server/native.go 的 spv2.Method。
@@ -323,7 +309,7 @@ func (s *Server) toolConcurrency() int {
 	return s.conc
 }
 
-// setToolConcurrency 更新单会话工具并发上限（已建的会话信号量不缩容，新会话用新值）。
+// setToolConcurrency 更新单步内工具并发上限（信号量随请求生灭，下一步即用新值）。
 func (s *Server) setToolConcurrency(n int) {
 	s.setMu.Lock()
 	s.conc = n

@@ -3,7 +3,7 @@ package server
 // resume 切换到无状态单步（M2 S2-2）的端到端测试：真 reasoner 实例 + 真 WS。
 // 一帧 resume（来源=会话服务）→ step_open 认领 → 调一次模型 → step_commit 落账
 // → 派发 / 交付；处理完不保留任何会话内存状态。鉴权口径保持 M1（只认会话服务）。
-// 旧 M1 黑板衔接实现的纯逻辑覆盖保留在 resume_test.go（resumeReportLegacy）。
+// 旧 M1 黑板衔接实现（resumeReportLegacy）已删除（M2 S2-3）。
 
 import (
 	"context"

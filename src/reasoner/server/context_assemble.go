@@ -10,7 +10,7 @@ package server
 // reasoner 不 import memory… 的任何包：跨服务只有 SPv2 协议（架构红线）。
 //
 // experience 是**软依赖**：名册里没有 / 调用出错 / 超时都只降级（记日志 + 指标 + 一条
-// system 提示），本轮照常调 LLM；session 仍是硬依赖——拿不到基座本轮不启动（见 fetchContext）。
+// system 提示），本轮照常调 LLM；session 仍是硬依赖——拿不到基座本步不启动（见 stepRun）。
 
 import (
 	"context"

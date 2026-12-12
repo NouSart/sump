@@ -1,8 +1,8 @@
 package tests
 
 // 从模型那一侧看 context 的消息链形状（与 server/resume_messages_test.go 同一件事的另一半）：
-// R-026 P2c 后调用方 systemPrompt 由 reasoner 在基座前 prepend；context 回以 user 开头的
-// 基座时，第一条用户消息原样到达模型，不被顶掉、不被覆盖。
+// reasoner 的单步系统提示在基座前 prepend；step_open 回以 user 开头的基座时，
+// 第一条用户消息原样到达模型，不被顶掉、不被覆盖。
 
 import (
 	"strings"

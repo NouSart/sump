@@ -4,8 +4,7 @@ package server
 //
 // 替身沿用 tests/memory_stub_test.go 的记忆服务桩形状，扩展出 step_open / step_commit /
 // wake / trigger_complete / report_result / work_get 等单步账本方法。测试放在本包
-// （而不是 tests 包）有两个原因：stepRun 暂不注册到名片（线上入口还没切换），
-// 且「处理完后 Server 上不存在任何会话表项」要用同包的黑板访问函数断言。
+// （而不是 tests 包）：「处理完后 Server 上不存在任何会话表项」要用同包断言。
 //
 // 覆盖：正常一步（异步派发帧头 + 零内存状态）、同步工具执行与补报（含失败）、
 // 最终文本（交付幂等键 / 静默 / 缺判定停车）、deliver / redispatch 阶段不调模型、
@@ -591,22 +590,16 @@ func runStep(t *testing.T, s *Server) (map[string]any, error) {
 	return s.stepRun(ctx, "w-step", protocol.Trigger{Kind: "user", Item: "msg-1"})
 }
 
-// assertNoStepState 断言处理完后 Server 上没有任何跨请求会话表项（黑板 / 异步登记 /
-// 会话信号量全空）——无状态单步不保留内存上下文。内存停手表已删除（M2 S2-3 组2）。
+// assertNoStepState 断言处理完后 Server 上没有任何跨请求会话表项——无状态单步不保留
+// 内存上下文。异步登记 / 停手 / 会话信号量表已删除（M2 S2-3 组2/组3）；黑板残余在
+// 下一组删除后，本断言升级为结构门禁（Server 上不得存在 map / channel 字段）。
 func assertNoStepState(t *testing.T, s *Server) {
 	t.Helper()
 	s.boardMu.Lock()
 	board := len(s.board)
 	s.boardMu.Unlock()
-	s.asyncMu.Lock()
-	jobs, pending, early, done := len(s.asyncJobs), len(s.asyncPending), len(s.asyncEarly), len(s.asyncDone)
-	s.asyncMu.Unlock()
-	s.semsMu.Lock()
-	sems := len(s.sems)
-	s.semsMu.Unlock()
-	if board != 0 || jobs != 0 || pending != 0 || early != 0 || done != 0 || sems != 0 {
-		t.Fatalf("单步处理后残留内存状态: board=%d jobs=%d pending=%d early=%d done=%d sems=%d",
-			board, jobs, pending, early, done, sems)
+	if board != 0 {
+		t.Fatalf("单步处理后残留内存状态: board=%d", board)
 	}
 	if st := s.boardGet("c1"); st != nil {
 		t.Fatal("boardGet(c1) 应为空")

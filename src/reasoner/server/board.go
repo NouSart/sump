@@ -1,24 +1,8 @@
 package server
 
-// 黑板与轮次（异步工具模型的核心）：
-//   - 任务窗口内，每个会话在进程内保留“最新消息链 + 未完成工具表”（唯一副本）；
-//   - 工具调用 = 派发 + 即时受理回执（占住 API 的 tool_calls 配对位），执行在后台；
-//   - 结果以 [工具结果] 消息注入黑板，并按通知模式唤醒下一轮；
-//   - 收尾门禁：仍有工具在跑、或模型看过的快照已过期 → 拒绝收尾（暂存它的答复，等下一轮）；
-//   - 窗口 = 任务在跑期：交付 / 被取代即释放（不落盘、不跨重启——见 docs/concepts/agent-loop.md）。
-//
-// 轮次衔接走 boardKick（进程内推进；上下文在黑板里；原自跳链实现已删除，见 8c403ad）。
-//
-// 状态机（taskState 四态 + 水位；除 closed 的读取外均由本文件维护，st.mu 保护）：
-//   - gen     消息链变化水位：派发回执 / 结果入账 / 拒绝收尾各自 +1；
-//   - seen    已交给某轮 LLM 的水位：轮开始时对齐 gen；gen != seen ⇒ 存在“未处理的进展”，必须最终被一轮消化；
-//   - running 每会话同时至多一轮 LLM（boardKick 互斥，防重入）；
-//   - closed  已交付（boardClose）/ 被取代（boardOpen）：此后一切写入与唤醒直接丢弃。
-//
-// 唤醒契约（保证 gen != seen 终被消化；开轮统一经 boardKick）：
-//   - 结果入账：each 模式每条都踢；batch 模式把 seen 推进到 gen（暂不踢），最后一条才踢；
-//   - 拒绝收尾：仍有工具在跑时 seen = gen（“停车”），等结果入账来踢——避免空转烧 LLM；
-//   - 轮末兜底：一轮结束时若 gen != seen（期间有新进展），boardKick 补一轮。
+// 黑板残余（M2 S2-3 删除进行中）：旧轮次循环（boardKick / boardRound / 工具派发 /
+// wait 轮询）已删除——生产路径是无状态单步 stepRun（step_run.go），唤醒由 session
+// 账本驱动。本文件只剩旧收尾门禁（tryClose，随下一组删除）与 retry / 入口失败通知。
 
 import (
 	"context"
@@ -33,12 +17,6 @@ import (
 	"github.com/NouSart/sump/reasoner/llm"
 	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
-)
-
-const (
-	waitToolName = "wait"                 // 内置工具名（不来自名册）
-	waitCap      = 5 * time.Minute        // wait 的阻塞上限（安全阀；工具超时另计）
-	waitPoll     = 100 * time.Millisecond // wait 轮询间隔
 )
 
 // pendingJob 是一个已受理、正在执行的工具调用。
@@ -116,12 +94,9 @@ func (s *Server) boardClose(st *taskState) {
 	pending := len(st.pending)
 	st.mu.Unlock()
 	// §17.2 指鹿为马：done 前必须没有在飞工具；否则只能 waiting，不能把"没干完"标成完成。
-	// 在飞工具既包括同步在跑的（st.pending），也包括已受理、尚未终态的异步调用（asyncJobs）——
-	// 后者的结果还要经 session 的 resume 补报回来；提前标 done 会让 session 关闭通知闸门，
-	// 模型永远等不到执行结果（第三步 M1 出口回归）。
-	asyncInflight := s.hasInflightAsync(st.cid)
-	if pending > 0 || asyncInflight {
-		s.logger.Printf("会话 %s：仍有在飞工具（同步 %d 个 / 异步在途=%v），work 记 waiting（不能 done）", st.cid, pending, asyncInflight)
+	// 异步在途的判定已随 asyncJobs 删除——无状态单步里由 stepCalls 在有异步派发时记 waiting。
+	if pending > 0 {
+		s.logger.Printf("会话 %s：仍有在飞工具（同步 %d 个），work 记 waiting（不能 done）", st.cid, pending)
 		s.updateWorkStatus(st.trace, "waiting")
 	} else {
 		s.updateWorkStatus(st.trace, "done")
@@ -149,258 +124,6 @@ func (s *Server) completeTrigger(st *taskState) {
 		protocol.TriggerCompletePayload{Work: trace, Trigger: trigger}, trace); err != nil {
 		s.logger.Printf("会话 %s：trigger_complete(%s/%s) 失败: %v", st.cid, trigger.Kind, trigger.Item, err)
 	}
-}
-
-// boardKick 若有未处理的进展且当前没有轮在跑，开一轮（防轮次重入、防丢唤醒）。
-func (s *Server) boardKick(st *taskState) {
-	st.mu.Lock()
-	if st.closed || st.running || st.gen == st.seen {
-		st.mu.Unlock()
-		return
-	}
-	st.running = true
-	st.mu.Unlock()
-	go func() {
-		s.boardRound(st)
-		st.mu.Lock()
-		more := !st.closed && st.gen != st.seen
-		st.running = false
-		st.mu.Unlock()
-		if more {
-			s.boardKick(st)
-		}
-	}()
-}
-
-// ---------- 轮次 ----------
-
-// boardRound 跑一轮：LLM（用黑板快照）→ 决策（派发 / 收尾 / 拒绝收尾）。
-func (s *Server) boardRound(st *taskState) {
-	st.mu.Lock()
-	if st.closed {
-		st.mu.Unlock()
-		return
-	}
-	snapshot := make([]llm.Message, len(st.messages))
-	copy(snapshot, st.messages)
-	st.seen = st.gen
-	gen0 := st.gen
-	st.mu.Unlock()
-
-	client := s.llmClient()
-	if client == nil {
-		s.logger.Printf("会话 %s：LLM 未配置，任务停住（等下一次事件）", st.cid)
-		return
-	}
-	req := llm.ChatRequest{
-		Messages: snapshot,
-		Tools:    s.rosterTools(),
-		Images:   s.resolveImages(context.Background(), st.trace, snapshot),
-	}
-	resp, usage, err := s.chatLLMWithUsage(context.Background(), req)
-	if err != nil {
-		s.logger.Printf("会话 %s：LLM 调用失败: %v（任务保留，可在门户重试）", st.cid, err)
-		st.mu.Lock()
-		st.lastError = err.Error()
-		st.mu.Unlock()
-		// LLM 失败不是终态：work 记 waiting，门户重试时同一 work 还能继续。
-		s.updateWorkStatus(st.trace, "waiting")
-		s.notifyRoundFailure(st, err)
-		return
-	}
-	// spec §6.4：LLM usage 计入 token 租约；扣不到就中止本轮（不许先花后记账地静默放行）。
-	if err := s.chargeTokenLease(context.Background(), st.trace, usage); err != nil {
-		s.logger.Printf("会话 %s：%v（本轮中止）", st.cid, err)
-		st.mu.Lock()
-		st.lastError = err.Error()
-		st.mu.Unlock()
-		s.updateWorkStatus(st.trace, "stalled")
-		s.notifyRoundFailure(st, err)
-		return
-	}
-
-	// 思考先落库再派发：seq 保证「想了什么 → 跑了什么」的先后（给人看的历史）。
-	if _, err := s.record(st.cid, st.boss, st.trace, st.taskID, kindReasoning, "assistant", resp.Reasoning, nil); err != nil {
-		s.logger.Printf("会话 %s：思考轨迹落库失败（不阻塞推理）: %v", st.cid, err)
-	}
-
-	switch {
-	case len(resp.ToolCalls) > 0:
-		s.dispatchToolCalls(st, resp)
-	case strings.TrimSpace(resp.Content) != "":
-		s.tryClose(st, gen0, resp.Content)
-	default:
-		s.logger.Printf("会话 %s：LLM 返回为空（既无 tool_calls 也无内容）", st.cid)
-	}
-}
-
-// dispatchToolCalls 处理一轮里的工具调用：助手消息与受理回执即刻入账（占住配对位），
-// 执行转入后台；wait / task_status 是内置工具，不跳任何服务。
-func (s *Server) dispatchToolCalls(st *taskState, resp llm.Message) {
-	// task_status 先算：它要读改写黑板状态（自己会加锁），不能放在持锁段里做（不可重入）。
-	judgements := make([]llm.Message, 0, 1)
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name != taskStatusToolName {
-			continue
-		}
-		judgements = append(judgements, llm.Message{Role: "tool", ToolCallID: call.ID, Content: s.applyTaskStatus(st, call)})
-	}
-
-	st.mu.Lock()
-	if st.closed {
-		st.mu.Unlock()
-		return
-	}
-	st.messages = append(st.messages, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
-	st.gen++
-	// 又要派工具 = 又有了新进展：之前的判定作废，交付前必须重新判定。
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name != waitToolName && call.Function.Name != taskStatusToolName {
-			st.judged = false
-			st.judgedDone = false
-			st.judgedSilent = false
-			break
-		}
-	}
-	acks := make([]llm.Message, 0, len(resp.ToolCalls))
-	dispatched := 0
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name == waitToolName || call.Function.Name == taskStatusToolName {
-			continue
-		}
-		st.pending[call.ID] = pendingJob{name: call.Function.Name}
-		acks = append(acks, llm.Message{Role: "tool", ToolCallID: call.ID, Content: ackText(call)})
-		dispatched++
-	}
-	st.messages = append(st.messages, acks...)
-	st.messages = append(st.messages, judgements...)
-	st.gen += int64(len(acks) + len(judgements))
-	cid, boss, trace, taskID := st.cid, st.boss, st.trace, st.taskID
-	st.mu.Unlock()
-
-	// 命令先落库再执行：即使执行超时/进程崩了，"跑过什么"也该留在记忆里。
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name == waitToolName || call.Function.Name == taskStatusToolName {
-			continue
-		}
-		text, meta := toolCallTrace(call)
-		if _, err := s.record(cid, boss, trace, taskID, kindToolCall, "assistant", text, meta); err != nil {
-			s.logger.Printf("会话 %s：工具调用轨迹落库失败（不阻塞执行）: %v", cid, err)
-		}
-	}
-
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name == waitToolName || call.Function.Name == taskStatusToolName {
-			continue
-		}
-		go s.runToolJob(st, call)
-	}
-	if dispatched > 0 {
-		s.logger.Printf("会话 %s：派发 %d 个工具（单会话并发上限 %d）", st.cid, dispatched, s.toolConcurrency())
-	}
-
-	var waits []llm.Message
-	for _, call := range resp.ToolCalls {
-		if call.Function.Name != waitToolName {
-			continue
-		}
-		waits = append(waits, llm.Message{Role: "tool", ToolCallID: call.ID, Content: s.waitPending(st)})
-	}
-	if len(waits) > 0 {
-		st.mu.Lock()
-		if !st.closed {
-			st.messages = append(st.messages, waits...)
-			st.gen += int64(len(waits))
-		}
-		st.mu.Unlock()
-	}
-}
-
-// waitPending 阻塞等待本任务的工具全部结束（上限 waitCap）。
-// 异步受理（Method.LongRunning）不在等待之列——受理已完成，但它尚未回报：如实披露，不假装“都完成了”。
-func (s *Server) waitPending(st *taskState) string {
-	deadline := time.Now().Add(waitCap)
-	for {
-		st.mu.Lock()
-		if st.closed {
-			st.mu.Unlock()
-			return "任务已被取代或结束"
-		}
-		n := len(st.pending)
-		names := pendingNames(st.pending)
-		st.mu.Unlock()
-		if n == 0 {
-			text := "全部工具任务已完成；结果已作为 [工具结果] 消息写入对话。"
-			if async := s.outstandingAsync(st.cid); len(async) > 0 {
-				text += fmt.Sprintf("另有 %d 个已受理的异步任务尚未回报（%s）：受理只表示已排队，其结果的到达方式是以 [后续补报] 开头的消息——在那之前不要断言执行结果。",
-					len(async), strings.Join(async, ", "))
-			}
-			return text
-		}
-		if time.Now().After(deadline) {
-			return fmt.Sprintf("等待超时：仍有 %d 个工具任务在运行（%s）；结果到达后会再次唤醒你。", n, names)
-		}
-		time.Sleep(waitPoll)
-	}
-}
-
-// runToolJob 后台执行一次工具调用：会话级并发上限 + 单次工具超时；完成后结果入账。
-func (s *Server) runToolJob(st *taskState, call llm.ToolCall) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.toolTimeout())
-	defer cancel()
-
-	if sem := s.toolSem(st.cid); sem != nil {
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-ctx.Done():
-			s.boardResult(st, call, "错误: 等待并发额度超时")
-			return
-		}
-	}
-	content, err := s.runToolCall(ctx, st, call)
-	if err != nil {
-		s.logger.Printf("工具 %s 失败: %v", call.Function.Name, err)
-		content = "错误: " + err.Error()
-	} else {
-		s.logger.Printf("工具 %s 完成: %.120s", call.Function.Name, content)
-	}
-	s.boardResult(st, call, content)
-}
-
-// boardResult 结果入账：清 pending、追加 [工具结果] 消息，并按通知模式决定是否唤醒。
-// batch 模式在还有工具在跑时只入账不唤醒（唤醒攒到最后一个结果）。
-func (s *Server) boardResult(st *taskState, call llm.ToolCall, content string) {
-	mode := s.notifyMode()
-	st.mu.Lock()
-	if st.closed {
-		st.mu.Unlock()
-		s.logger.Printf("工具 %s 的结果到达，但任务已结束（丢弃）", call.Function.Name)
-		return
-	}
-	if _, ok := st.pending[call.ID]; !ok {
-		st.mu.Unlock()
-		s.logger.Printf("工具 %s 的结果不属于当前任务（丢弃）", call.Function.Name)
-		return
-	}
-	job := st.pending[call.ID]
-	delete(st.pending, call.ID)
-	st.messages = append(st.messages, llm.Message{Role: "user", Content: resultText(call, content)})
-	st.gen++
-	remaining := len(st.pending)
-	if mode == "batch" && remaining > 0 {
-		st.seen = st.gen // 攒批：非最后一条不唤醒
-	}
-	cid, boss, trace, taskID := st.cid, st.boss, st.trace, st.taskID
-	st.mu.Unlock()
-	if !job.async {
-		if _, err := s.record(cid, boss, trace, taskID, kindToolResult, "tool", content,
-			map[string]any{"tool": call.Function.Name, "call_id": call.ID}); err != nil {
-			s.logger.Printf("会话 %s：工具结果落库失败（不阻塞下一轮）: %v", cid, err)
-		}
-	}
-	s.logger.Printf("会话 %s：工具 %s 结果入账（还剩 %d 个在跑）", st.cid, call.Function.Name, remaining)
-	s.boardKick(st)
 }
 
 // tryClose 收尾判定：仍有工具在跑、或本轮的快照已过期（期间有新消息）→ 拒绝收尾。
@@ -690,22 +413,11 @@ func (s *Server) deliverToBoss(st *taskState, text string) error {
 
 // ---------- 文案与辅助 ----------
 
-// ackText 是受理回执（tool 消息）：占住该 tool_call 的配对位。
-func ackText(call llm.ToolCall) string {
-	return fmt.Sprintf("已受理：%s 正在执行（job=%s）；结果稍后作为 [工具结果] 消息送达（可用 %s 工具等待）。",
-		call.Function.Name, call.ID, waitToolName)
-}
-
-// resultText 是注入黑板的工具结果（role=user：外部世界的回报，不是 assistant 发言）。
-func resultText(call llm.ToolCall, content string) string {
-	return fmt.Sprintf("[工具结果] %s（job=%s）：\n%s", call.Function.Name, call.ID, content)
-}
-
 // refuseNotice 是拒绝收尾时注入的提示。
 func refuseNotice(pending int, names string) string {
 	if pending > 0 {
-		return fmt.Sprintf("【系统】尚有 %d 个工具任务在运行（%s）。现在不能收尾；结果到齐后你会被再次唤醒（也可调用 %s 立即等待）。",
-			pending, names, waitToolName)
+		return fmt.Sprintf("【系统】尚有 %d 个工具任务在运行（%s）。现在不能收尾；结果到齐后你会被再次唤醒。",
+			pending, names)
 	}
 	return "【系统】你的上下文已过期（等待期间有新消息到达）。请基于最新消息重新给出最终答复。"
 }

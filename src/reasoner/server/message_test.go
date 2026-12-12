@@ -1,8 +1,9 @@
 package server
 
 // message 的权限矩阵（spec §6.5/§7.1）：human 必须 owner，agent 必须 none，
-// runtime/owner 不能冒充 agent。M2 S2-2 起 agent 消息走 A2A 入队+唤醒（不再查黑板
-// 「有没有进行中的任务」），该旧拒绝路径的覆盖随 injectAgentMessage 保留在下方单测。
+// runtime/owner 不能冒充 agent。M2 S2-2 起 agent 消息走 A2A 入队+唤醒；
+// M2 S2-3 删除了 injectAgentMessage（内存注入）——「终态 work 拒绝入队」由
+// session 侧账本闸门承担（session/store/a2a.go 的终态检查与其变异守卫）。
 
 import (
 	"context"
@@ -49,24 +50,6 @@ func TestMessageAuthorityMatrix(t *testing.T) {
 				t.Fatalf("错误信息应含 %q: %v", tc.want, err)
 			}
 		})
-	}
-}
-
-func TestInjectAgentMessageIntoOpenTask(t *testing.T) {
-	s := msgServerForTest()
-	st := s.boardOpen("c-agent", "boss", "w-agent", "task-1", "任务", nil)
-	t.Cleanup(func() { s.boardClose(st) })
-	out, err := s.injectAgentMessage(spv2.AgentRef("A"), protocol.MessagePayload{Text: "进展如何", Conversation: "c-agent"}, "c-agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := out.(map[string]any); got["status"] != "accepted" {
-		t.Fatalf("回执不符: %+v", out)
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if len(st.messages) == 0 || !strings.Contains(st.messages[len(st.messages)-1].Content, "来自 agent:A") {
-		t.Fatalf("agent 消息没注入到任务: %+v", st.messages)
 	}
 }
 

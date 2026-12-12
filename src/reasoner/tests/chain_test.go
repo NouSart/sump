@@ -1,7 +1,8 @@
 package tests
 
-// M5 全链测试（异步工具 + 完全启动）：message → session.context → 工具派发
-// （即时受理回执）→ boardKick 开轮 → LLM 调 wait 阻塞至结果入账 → 收尾轮 → deliver 直达 boss。
+// 全链测试（M2 S2-2 无状态单步）：message → work_open + store(wake) → session 唤醒
+// → step_open 组装上下文 → 工具派发（帧头带 call_id / report_to）→ 补报入账唤醒
+// → 下一步判定 + 最终答复 → deliver 直达 boss。
 
 import (
 	"context"

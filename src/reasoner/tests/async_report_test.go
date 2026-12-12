@@ -2,7 +2,7 @@
 //   - 受理即回执的动作（Method.LongRunning）→ reasoner 派发后 work 记 waiting；
 //   - 工具直报 session（report_to）入账 → session 唤醒 → 下一步 step_open 组装结果 → 交付；
 //   - work 已终态后迟到的补报唤醒 → step_open conflict，不重复交付；
-//   - 回退路径：无 call_id 的入站补报对不上在途受理 → ignored（不打扰任何任务）。
+//   - 入站保留 method（M2 S2-3）：reasoner 不持有在途登记，任何入站补报 → ignored。
 package tests
 
 import (
@@ -107,7 +107,7 @@ type asyncOutcome struct {
 	Delivery string `msgpack:"delivery"`
 }
 
-// fireReport 以“异步服务”的身份向 reasoner 送一条入站补报（回退路径）。
+// fireReport 以“异步服务”的身份向 reasoner 送一条入站补报（保留 method，恒 ignored）。
 func fireReport(t *testing.T, s *server.Server, trace, item, phase, text string, final bool) asyncOutcome {
 	t.Helper()
 	c := dialReasoner(t, s)
@@ -127,21 +127,6 @@ func fireReport(t *testing.T, s *server.Server, trace, item, phase, text string,
 		t.Fatal(err)
 	}
 	return out
-}
-
-// reportUntilAccepted 重试送补报，直到 reasoner 认领。
-func reportUntilAccepted(t *testing.T, s *server.Server, trace, item, phase, text string, final bool) asyncOutcome {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		out := fireReport(t, s, trace, item, phase, text, final)
-		if out.Status == "accepted" {
-			return out
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	t.Fatalf("补报 %s 始终未被认领", item)
-	return asyncOutcome{}
 }
 
 // fireSessionReport 以工具身份向会话服务直报补报（新路径：帧头带 call_id / work）。
@@ -282,7 +267,8 @@ func TestAsyncReportAfterDoneNoRedeliver(t *testing.T) {
 	}
 }
 
-// TestInboundReportWithoutMatchingIgnored：回退路径——无对应受理的入站补报被忽略。
+// TestInboundReportWithoutMatchingIgnored：入站保留 method——reasoner 不持有在途登记，
+// 入站补报一律 ignored（不缓冲、不注入、不代写）。
 func TestInboundReportWithoutMatchingIgnored(t *testing.T) {
 	sc := startStubCenter(t)
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "hi", ToolCalls: []llm.ToolCall{judgeDone()}}}}

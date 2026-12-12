@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/reasoner/llm"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -63,30 +62,4 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, trace string, body 
 
 func fmtMessageDenied(from spv2.Ref, why string) string {
 	return fmt.Sprintf("message: 拒绝来源 %s:%s（%s）", from.Kind, from.ID, why)
-}
-
-// injectAgentMessage 把 agent 消息注入同一会话进行中的任务，并唤醒一轮。
-// 没有进行中的任务 = 没有可归属的 work：拒绝，而不是凭空开任务。
-func (s *Server) injectAgentMessage(from spv2.Ref, p protocol.MessagePayload, cid string) (any, error) {
-	st := s.boardGet(cid)
-	if st == nil {
-		return nil, &permissionError{msg: "message: 会话 " + cid + " 没有进行中的任务，agent 只能回复同 work"}
-	}
-	label := "agent:" + from.ID
-	if p.Sender != nil {
-		if l := p.Sender.Label(); l != "" {
-			label = l
-		}
-	}
-	text := "（来自 " + label + "）" + p.Text
-	st.mu.Lock()
-	if st.closed {
-		st.mu.Unlock()
-		return nil, &permissionError{msg: "message: 会话 " + cid + " 的任务已收尾，拒绝注入"}
-	}
-	st.messages = append(st.messages, llm.Message{Role: "user", Content: text})
-	st.gen++
-	st.mu.Unlock()
-	s.boardKick(st)
-	return map[string]any{"status": "accepted"}, nil
 }
