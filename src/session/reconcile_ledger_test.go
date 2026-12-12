@@ -26,13 +26,16 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// reconcileEnv 是对账测试环境：session + 假 agent（捕获 resume）+ 假业务工具。
+// reconcileEnv 是对账测试环境：session + 假 agent（捕获 resume）+ 假业务工具
+// + 假入口 frontend（捕获 progress 实况；对账的超时终态按 M2 边界 3 由 session 推）。
 type reconcileEnv struct {
-	srv     *Server
-	st      *store.Store
-	resumes chan protocol.ResumePayload
-	agent   *service.Service
-	tools   map[string]*service.Service
+	srv           *Server
+	st            *store.Store
+	resumes       chan protocol.ResumePayload
+	agent         *service.Service
+	tools         map[string]*service.Service
+	entry         *service.Service
+	entryProgress chan progressPayload
 }
 
 // startReconcileEnv 起 session、假 agent（agent-r）与五个假业务工具，全部注册进
@@ -78,7 +81,7 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 	t.Cleanup(env.agent.Shutdown)
 	waitRosterName(t, srv, "agent-r")
 
-	for _, name := range []string{"shell", "files", "mcp", "timer", "batch", "frontend"} {
+	for _, name := range []string{"shell", "files", "mcp", "timer", "batch"} {
 		tool := service.New(service.Config{
 			Name: name, Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
 			Logger: log.New(io.Discard, "", 0),
@@ -98,6 +101,38 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 		env.tools[name] = tool
 		waitRosterName(t, srv, name)
 	}
+
+	// 假入口 frontend：不是业务工具——对账生成可见超时终态后按 M2 边界 3 向入口
+	// 推一条 tool_result 实况（progress_push.go），这里捕获供断言；除 progress 外
+	// 的任何动作（deliver / 业务方法）仍属越界，调到即失败。
+	env.entryProgress = make(chan progressPayload, 32)
+	env.entry = service.New(service.Config{
+		Name: "frontend", Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
+		Logger: log.New(io.Discard, "", 0),
+	})
+	env.entry.HandleNative(spv2.Method{
+		Name: "progress", Input: map[string]any{"type": "object"},
+	}, func(_ context.Context, call *spv2.Call) error {
+		var p progressPayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		env.entryProgress <- p
+		return call.Reply(map[string]any{"accepted": true})
+	})
+	for _, action := range []string{"run", "read", "write", "list", "call", "sleep", "deliver"} {
+		env.entry.HandleNative(spv2.Method{
+			Name: action, Input: map[string]any{"type": "object"},
+		}, func(_ context.Context, call *spv2.Call) error {
+			t.Errorf("对账越界：session 向入口 frontend 发出了 %s 调用（只允许 progress 实况）", call.Frame.Method)
+			return call.ReplyError(spv2.CodeInternal, "对账只向入口推实况", false, nil)
+		})
+	}
+	if err := env.entry.Start(ctx); err != nil {
+		t.Fatalf("启动假入口 frontend: %v", err)
+	}
+	t.Cleanup(env.entry.Shutdown)
+	waitRosterName(t, srv, "frontend")
 	return env
 }
 
@@ -117,6 +152,14 @@ func assertNoBusinessCalls(t *testing.T, env *reconcileEnv) {
 		if m.Name == "sump_requests_total" && m.Value > 0 {
 			if method := m.Labels["method"]; method != "resume" && method != "hello" {
 				t.Fatalf("agent 只应收 resume，实际收到 %s: %+v", method, m)
+			}
+		}
+	}
+	// 入口不是业务工具：只允许 progress 实况（M2 边界 3 的超时终态推送）与握手。
+	for _, m := range env.entry.Metrics().Snapshot() {
+		if m.Name == "sump_requests_total" && m.Value > 0 {
+			if method := m.Labels["method"]; method != "progress" && method != "hello" {
+				t.Fatalf("入口只应收 progress 实况，实际收到 %s: %+v", method, m)
 			}
 		}
 	}

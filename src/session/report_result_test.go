@@ -24,16 +24,26 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// reportEnv 是一次直报测试的环境：session 服务 + 会话库 + 可选的假 agent。
+// reportEnv 是一次直报测试的环境：session 服务 + 会话库 + 可选的假 agent
+// + 假入口 frontend（捕获 tool_result 实况；M2 边界 3 由 session 在异步终态入账后推）。
 type reportEnv struct {
-	srv     *Server
-	st      *store.Store
-	resumes chan protocol.ResumePayload // 假 agent 收到的 resume 载荷（无 agent 时为 nil）
+	srv           *Server
+	st            *store.Store
+	resumes       chan protocol.ResumePayload // 假 agent 收到的 resume 载荷（无 agent 时为 nil）
+	entry         *service.Service            // 假入口（名册声明 progress 与否由 startReportEnvEntry 决定）
+	entryProgress chan progressPayload        // 假入口收到的实况载荷
 }
 
 // startReportEnv 起 session（接设置中心替身）；agentName 非空时再起一个同名假 agent
-// 服务注册进同一个中心，用 resume method 捕获通知载荷。
+// 服务注册进同一个中心，用 resume method 捕获通知载荷。入口 frontend 声明 progress。
 func startReportEnv(t *testing.T, agentName string) *reportEnv {
+	t.Helper()
+	return startReportEnvEntry(t, agentName, true)
+}
+
+// startReportEnvEntry 同 startReportEnv，但可指定入口是否在名册上声明 progress
+// （不声明时 session 不该推实况——负向对照用入口指标取证）。
+func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress bool) *reportEnv {
 	t.Helper()
 	sc := startStubCenter(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
@@ -75,6 +85,30 @@ func startReportEnv(t *testing.T, agentName string) *reportEnv {
 		t.Cleanup(peer.Shutdown)
 		waitRosterName(t, srv, agentName)
 	}
+	// 假入口 frontend：声明 progress 时捕获实况载荷；不声明时不注册 progress
+	// （session 若误推，入口回 not_found，负向用例用入口指标取证）。
+	env.entryProgress = make(chan progressPayload, 32)
+	env.entry = service.New(service.Config{
+		Name: "frontend", Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
+		Logger: log.New(io.Discard, "", 0),
+	})
+	if entryDeclaresProgress {
+		env.entry.HandleNative(spv2.Method{
+			Name: "progress", Input: map[string]any{"type": "object"},
+		}, func(_ context.Context, call *spv2.Call) error {
+			var p progressPayload
+			if err := call.Frame.DecodeBody(&p); err != nil {
+				return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+			}
+			env.entryProgress <- p
+			return call.Reply(map[string]any{"accepted": true})
+		})
+	}
+	if err := env.entry.Start(ctx); err != nil {
+		t.Fatalf("启动假入口 frontend: %v", err)
+	}
+	t.Cleanup(env.entry.Shutdown)
+	waitRosterName(t, srv, "frontend")
 	return env
 }
 

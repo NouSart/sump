@@ -524,6 +524,9 @@ func (s *Server) recordCallTimeout(ctx context.Context, w spv2.Work, row store.C
 		return // 已判定过：不重复计数、不重复唤醒
 	}
 	recordReconcileMetric(metrics, ledgerTimeoutMetric, 1, nil)
+	// 超时终态也是 tool_result 实况的唯一来源（M2 边界 3）：工具永不回报时
+	// reasoner 不会为它推实况，这条可见的超时由本服务推给入口（声明了 progress 才推）。
+	s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, text, string(meta))
 	if spv2.IsTerminal(w.Status) {
 		return
 	}

@@ -37,6 +37,10 @@ package session
 // 通知（M1 与 M2 共用契约，见 protocol.ResumePayload）：每条非重复补报入账后，向
 // works.agent 的服务（经名册解析）发一帧 resume，trigger.item = 刚写入的账本消息 id。
 // work 已终态时只入账不通知（记日志）；通知失败只记日志与低基数指标，不影响回 recorded。
+//
+// 实况（M2 边界 3）：异步调用的非重复终态补报入账后，向 work 的入口推一条
+// tool_result 实况（pushToolResultProgress，入口声明了 progress 才推）；
+// 同步调用的 tool_result 由 reasoner 推，本服务不推——职责划分见 progress_push.go。
 
 import (
 	"context"
@@ -194,6 +198,13 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 	if !ledgerOK {
 		s.logger.Printf("report_result: phase=%q final=%v 不在账本词汇（或与 final 不自洽），只入消息不推进账本（work=%s call=%s）",
 			p.Phase, p.Final, work, callID)
+	}
+
+	// 实况单一职责（M2 边界 3，见 progress_push.go）：异步调用的终态补报由本服务
+	// 推一条 tool_result 实况（reasoner 只为同步调用推；中间态 accepted/approved
+	// 只入账不推——门户对一次调用恰好一条 tool_call + 一条终态 tool_result）。
+	if ledgerOK && p.Final && !row.Sync {
+		s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, content, string(meta))
 	}
 
 	// 唤醒 work 的 agent：work 已终态只入账不唤醒；唤醒策略按该调用行的 wake
