@@ -42,7 +42,23 @@ func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResu
 	if _, err := s.authorizeTargetWork(context.Background(), work, c.work, "store", c.from); err != nil {
 		return protocol.StoreResult{}, err
 	}
-	return s.recordStoreV2(p)
+	res, err := s.recordStoreV2(p)
+	if err != nil {
+		return protocol.StoreResult{}, err
+	}
+	// 用户消息触发（M2 S1b）：kind=user 且载荷带 wake:true 时，在入账事务提交后
+	// 创建 user 触发并尽力唤醒 work.agent（入口投递用户消息用）。重放（deduped）
+	// 不再唤醒（首次入账已唤醒过）；其它 kind 带 true 不生效；wake 不参与 payload_hash。
+	if p.Wake && !res.Deduped && storeKindIsUser(p) {
+		s.wakeAfterUserStore(work, res.ItemID)
+	}
+	return res, nil
+}
+
+// storeKindIsUser 判断入账消息的有效 kind 是否 user（kind 空时按 role 推断，
+// 与整理池入池同口径）。
+func storeKindIsUser(p *protocol.StorePayload) bool {
+	return p.Kind == "user" || (p.Kind == "" && p.Role == "user")
 }
 
 // storeV2Options 是入账时的可选开关（目前只有 report_result 直报路径会改它）。
