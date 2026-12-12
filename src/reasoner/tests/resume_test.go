@@ -175,12 +175,14 @@ func TestResumeAcceptedIsNoop(t *testing.T) {
 	<-async.got
 	trace := (<-async.calls).Work
 	waitDelivery(t, boss, "已受理，结果稍后送达")
-	// 等这一轮完全收尾（assistant 落库、work 记 done 都在交付之后）再取快照，
+	// 等这一轮完全收尾（assistant 落库、work 状态推进都在交付之后）再取快照，
 	// 避免把上一轮的收尾落库误算成 accepted 通知的副作用。
+	// 收尾时异步调用仍在途（只受理、未终态），work 记 waiting 而非 done——
+	// 这正是 M1 出口回归的修复点：提前标 done 会让 session 关掉 resume 通知闸门。
 	deadline := time.Now().Add(5 * time.Second)
-	for !workStatusSeen(mem, "done") {
+	for !workStatusSeen(mem, "waiting") {
 		if time.Now().After(deadline) {
-			t.Fatal("等待任务收尾（work done）超时")
+			t.Fatal("等待任务收尾（work waiting）超时")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -256,6 +258,86 @@ func TestResumeUnmatchedIgnored(t *testing.T) {
 		t.Fatalf("ignored 的 resume 不应有交付: %+v", d)
 	case <-time.After(300 * time.Millisecond):
 	}
+}
+
+// TestResumeApprovalFeedbackKeepsWorkOpen 钉住 M1 出口回归（需要审批的异步调用）：
+// 受理后任务不得把 work 标终态——否则 session 的终态闸门会吞掉后续 approved/done 的
+// resume 通知，模型永远等不到执行结果（TestLLMReviewChain / TestRealReasoner… 由绿变红的根因）。
+// 必须等终态补报经 resume 注入后才收尾交付；模型上下文里 approved 与 done 两条反馈都要到达。
+func TestResumeApprovalFeedbackKeepsWorkOpen(t *testing.T) {
+	sc := startStubCenter(t)
+	async := startStubAsync(t, sc, "cmd-approval-regression")
+	fake := &llm.Fake{Replies: []llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{
+			ID: "call_1", Type: "function",
+			Function: llm.FunctionCall{Name: "stub-async__run", Arguments: `{"command":"Get-Process"}`},
+		}}},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{
+			ID: "call_wait", Type: "function", Function: llm.FunctionCall{Name: "wait", Arguments: "{}"},
+		}}},
+		{Role: "assistant", Content: "已受理，结果稍后送达"},
+		{Role: "assistant", Content: "审批已通过，等待执行结果"},
+		{Role: "assistant", Content: "执行完成，补充答复"},
+	}}
+	s, boss, mem := startReportEnv(t, sc, fake)
+	sendUser(t, s, "跑个需要审批的命令")
+
+	<-async.got
+	trace := (<-async.calls).Work
+	waitCallOpens(t, mem, 1)
+
+	// 受理后的阶段性答复交付（wait 已过 ⇒ 受理登记必已完成，异步调用仍在途）。
+	waitDelivery(t, boss, "已受理，结果稍后送达")
+
+	// 回归核心：异步调用尚未终态，work 不得标 done（只能 waiting），否则 session 不再通知。
+	// work_update 是异步 Fire，等它到达再断言（与 TestResumeAcceptedIsNoop 同一锚点口径）。
+	deadline := time.Now().Add(5 * time.Second)
+	for !workStatusSeen(mem, "waiting") {
+		if time.Now().After(deadline) {
+			t.Fatalf("受理后异步在途，work 应记 waiting: %v", mem.WorkStatuses())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if workStatusSeen(mem, "done") {
+		t.Fatalf("受理后异步仍在途，work 不得标终态 done: %v", mem.WorkStatuses())
+	}
+
+	// approved（非终态）经 resume 注入：模型必须看到审批通过反馈。
+	out, err := fireResume(t, s, "session", resumePayload(trace, "stub-async", "cmd-approval-regression", "call-1", "approved", "审批通过 USER_APPROVED，已开始执行", false))
+	if err != nil {
+		t.Fatalf("approved resume 未被受理: %v", err)
+	}
+	if out.Status != "accepted" || out.Delivery != "new_task" {
+		t.Fatalf("任务已收尾时 approved resume 应开补报轮: %+v", out)
+	}
+	waitDelivery(t, boss, "审批已通过，等待执行结果")
+	if last := fake.LastRequest(); last == nil || !requestHas(*last, "USER_APPROVED") {
+		t.Fatalf("模型上下文应含审批通过反馈: %+v", last)
+	}
+	if workStatusSeen(mem, "done") {
+		t.Fatalf("approved 非终态，work 仍不得标 done: %v", mem.WorkStatuses())
+	}
+
+	// done（终态）经 resume 注入：模型看到执行结果，任务这才收尾，work 推进到 done。
+	out, err = fireResume(t, s, "session", resumePayload(trace, "stub-async", "cmd-approval-regression", "call-1", "done", "命令执行完成 llm-regression-ok", true))
+	if err != nil {
+		t.Fatalf("done resume 未被受理: %v", err)
+	}
+	if out.Status != "accepted" || out.Delivery != "new_task" {
+		t.Fatalf("终态 resume 应开补报轮交付结果: %+v", out)
+	}
+	waitDelivery(t, boss, "执行完成，补充答复")
+	if last := fake.LastRequest(); last == nil || !requestHas(*last, "phase=done", "llm-regression-ok") {
+		t.Fatalf("模型上下文应含执行结果反馈: %+v", last)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for !workStatusSeen(mem, "done") {
+		if time.Now().After(deadline) {
+			t.Fatalf("终态补报交付后 work 应推进到 done: %v", mem.WorkStatuses())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	assertNoReportStores(t, mem)
 }
 
 // workStatusSeen 判断记忆替身是否收到过某个 work 状态（收尾时序的确定性锚点）。

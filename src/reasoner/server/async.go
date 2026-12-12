@@ -144,6 +144,28 @@ func (s *Server) outstandingAsync(cid string) []string {
 	return out
 }
 
+// hasInflightAsync 判断某会话是否还有「已受理、尚未终态」的异步调用（含待回执的预留）。
+// 收尾时据此决定 work 能否标终态：受理回执只表示已排队，执行结果还要经补报回来；
+// 在这之前把 work 标 done 会让 session 认为任务已结束、不再把后续补报经 resume 通知
+// 本服务（见 session report_result 的终态闸门），模型就永远等不到执行结果。
+// 常驻任务（resident）按设计长期在跑，不算「收尾前必须等完」的在途调用。
+func (s *Server) hasInflightAsync(cid string) bool {
+	s.asyncMu.Lock()
+	defer s.asyncMu.Unlock()
+	for _, j := range s.asyncJobs {
+		if j.cid == cid && j.kind != protocol.BatchKindResident {
+			return true
+		}
+	}
+	// 回执未到前 kind/item_id 未知，保守计入：这次调用仍可能执行并补报。
+	for j := range s.asyncPending {
+		if j.cid == cid {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) sweepAsyncLocked(now time.Time) {
 	for k, j := range s.asyncJobs {
 		if now.Sub(j.at) > asyncJobTTL {
@@ -342,6 +364,9 @@ func (s *Server) deliverFollowUp(j *asyncJob, text string) string {
 			messages: []llm.Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: text + "\n\n" + followUpHint}}}
 		s.board[j.cid] = st
 		s.boardMu.Unlock()
+		// 补报唤醒开新一轮 = work 重新在跑：上一轮收尾时因异步在途记的是 waiting，
+		// 这里推进回 running，收尾才能在无在途调用时合法地 running→done（状态机不允许 waiting→done）。
+		s.updateWorkStatus(j.trace, "running")
 		s.boardKick(st)
 		return "new_task"
 	}

@@ -120,8 +120,12 @@ func (s *Server) boardClose(st *taskState) {
 		sink.close()
 	}
 	// §17.2 指鹿为马：done 前必须没有在飞工具；否则只能 waiting，不能把"没干完"标成完成。
-	if pending > 0 {
-		s.logger.Printf("会话 %s：还有 %d 个在飞工具，work 记 waiting（不能 done）", st.cid, pending)
+	// 在飞工具既包括同步在跑的（st.pending），也包括已受理、尚未终态的异步调用（asyncJobs）——
+	// 后者的结果还要经 session 的 resume 补报回来；提前标 done 会让 session 关闭通知闸门，
+	// 模型永远等不到执行结果（第三步 M1 出口回归）。
+	asyncInflight := s.hasInflightAsync(st.cid)
+	if pending > 0 || asyncInflight {
+		s.logger.Printf("会话 %s：仍有在飞工具（同步 %d 个 / 异步在途=%v），work 记 waiting（不能 done）", st.cid, pending, asyncInflight)
 		s.updateWorkStatus(st.trace, "waiting")
 	} else {
 		s.updateWorkStatus(st.trace, "done")

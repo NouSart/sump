@@ -445,14 +445,16 @@ var guards = []guard{
 	{
 		name: "有在飞工具仍标 done",
 		file: "src/reasoner/server/board.go",
-		old: `	if pending > 0 {
-		s.logger.Printf("会话 %s：还有 %d 个在飞工具，work 记 waiting（不能 done）", st.cid, pending)
+		old: `	asyncInflight := s.hasInflightAsync(st.cid)
+	if pending > 0 || asyncInflight {
+		s.logger.Printf("会话 %s：仍有在飞工具（同步 %d 个 / 异步在途=%v），work 记 waiting（不能 done）", st.cid, pending, asyncInflight)
 		s.updateWorkStatus(st.trace, "waiting")
 	} else {
 		s.updateWorkStatus(st.trace, "done")
 	}
 `,
 		new: `	_ = pending
+	_ = s.hasInflightAsync(st.cid)
 	s.updateWorkStatus(st.trace, "done")
 `,
 	},
