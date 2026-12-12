@@ -62,11 +62,14 @@ var legacyReasonerMethods = []legacyMethodSpec{
 // 但它们都不是模型工具、不是长耗时受理、也不能攒批重放。
 var reasonerNewlyRostered = []string{
 	"report_result", // 入站：异步动作的补报回灌
-	"user_hold",     // 入站：门户停手 / 继续的控制面
-	"configure",     // 骨架：设置中心下发单个设置项
-	"hello",         // 骨架：取服务卡
-	"health",        // 骨架：健康探针
-	"metrics",       // 骨架：指标快照
+	// 第三步 M1 经确认的新增方法（2026-12-11 出口标准第 3 条「M1 的架构约定」）：
+	// session 直报入账后的账本唤醒。只增不改的加法；非工具 / 非长任务 / 非批量。
+	"resume",
+	"user_hold", // 入站：门户停手 / 继续的控制面
+	"configure", // 骨架：设置中心下发单个设置项
+	"hello",     // 骨架：取服务卡
+	"health",    // 骨架：健康探针
+	"metrics",   // 骨架：指标快照
 }
 
 // reasonerRegister 取 reasoner 的注册载荷（名片与 methods 同一份来源）。

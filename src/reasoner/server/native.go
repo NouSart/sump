@@ -36,7 +36,7 @@ func replyNativeError(call *spv2.Call, err error) error {
 	return call.ReplyError(code, err.Error(), false, nil)
 }
 
-// registerNativeMethods 注册 7 个原生 method。
+// registerNativeMethods 注册 8 个原生 method（M1 新增 resume：session 的账本唤醒）。
 //
 // 标志一律显式写出来（不靠零值）：它们就是名册 method 上的 tool / long_running /
 // batchable，读名片的人只该看到一处答案。
@@ -186,6 +186,52 @@ func (s *Server) registerNativeMethods() {
 			},
 		},
 	}, s.nativeReportResult)
+	// resume：第三步 M1 经确认的新增方法（出口标准第 3 条「M1 的架构约定」）。
+	// session 直报入账后的账本唤醒；只认会话服务来源，不暴露给模型。
+	s.HandleNative(spv2.Method{
+		Name:        "resume",
+		Tool:        false,
+		LongRunning: false,
+		Batchable:   false,
+		Description: "账本唤醒：session 补报入账后通知继续推进（只认会话服务来源；不写账本）",
+		Input: map[string]any{
+			"type":        "object",
+			"description": "账本唤醒 {work, trigger:{kind:\"report\", item}, report:{source_service, remote_item_id, call_id, phase, text?, data?, final?}}（帧头 work 须与载荷一致；accepted 通知无事可做）",
+			"properties": map[string]any{
+				"work": map[string]any{"type": "string", "description": "执行单元 id（与帧头 work 一致）"},
+				"trigger": map[string]any{
+					"type":        "object",
+					"description": "触发源（kind=report；item=刚落库的账本消息 id）",
+					"properties": map[string]any{
+						"kind": map[string]any{"type": "string", "description": "恒为 report"},
+						"item": map[string]any{"type": "string", "description": "账本消息 id"},
+					},
+				},
+				"report": map[string]any{
+					"type":        "object",
+					"description": "补报摘要（与 report_receipts 落库的那条一致）",
+					"properties": map[string]any{
+						"source_service": map[string]any{"type": "string", "description": "补报的工具服务名"},
+						"remote_item_id": map[string]any{"type": "string", "description": "owner 的受理句柄"},
+						"call_id":        map[string]any{"type": "string", "description": "调用账本标识"},
+						"phase":          map[string]any{"type": "string", "description": "账本词汇或 owner 原样 phase"},
+						"text":           map[string]any{"type": "string"},
+						"data":           map[string]any{"type": "object", "description": "owner 自定结构化补充的对象摘要"},
+						"final":          map[string]any{"type": "boolean", "description": "终态标记"},
+					},
+				},
+			},
+			"required": []any{"work", "trigger", "report"},
+		},
+		Output: map[string]any{
+			"type":        "object",
+			"description": "回执 {status, delivery}：accepted 通知无事可做（无 delivery）；对不上在途任务时 status=ignored",
+			"properties": map[string]any{
+				"status":   map[string]any{"type": "string", "description": "accepted / buffered / ignored / duplicate"},
+				"delivery": map[string]any{"type": "string", "description": "已交付时补报被送去了哪里（如 injected / new_task）"},
+			},
+		},
+	}, s.nativeResume)
 	s.HandleNative(spv2.Method{
 		Name:        "user_hold",
 		Tool:        false,
@@ -280,6 +326,14 @@ func (s *Server) nativeMessage(ctx context.Context, call *spv2.Call) error {
 
 func (s *Server) nativeReportResult(_ context.Context, call *spv2.Call) error {
 	out, err := s.reportResult(call.Frame.From.ID, call.Frame.To.ID, call.Frame.Work, call.Frame.Body)
+	if err != nil {
+		return replyNativeError(call, err)
+	}
+	return call.Reply(out)
+}
+
+func (s *Server) nativeResume(_ context.Context, call *spv2.Call) error {
+	out, err := s.resumeReport(call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}

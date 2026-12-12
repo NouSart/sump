@@ -395,9 +395,12 @@ func waitStoresUntil(t *testing.T, m *stubMemory, ok func([]protocol.StorePayloa
 	return nil
 }
 
-// TestResumeMethodRemoved 验证旧链已删：resume 回调不再存在，调用必须 not_found，
-// 不能被悄悄接住（否则等于留了个兼容层）。
-func TestResumeMethodRemoved(t *testing.T) {
+// TestResumeMethodContract：旧链的 resume 回调（context 载荷）已删，不能被悄悄接住。
+// M1 等价修改（2026-12-11 出口标准第 3 条）：resume 以经确认的新增方法重新引入——
+// 账本唤醒（protocol.ResumePayload），与旧回调完全不同。旧断言「调用必须 not_found」
+// 改为新契约的两条拒绝路径：非会话来源 permission_denied（鉴权先于解码）；
+// 会话来源带旧式 context 载荷 invalid_argument（形状不符，绝不悄悄接住）。
+func TestResumeMethodContract(t *testing.T) {
 	sc := startStubCenter(t)
 	s := startReasoner(t, sc.URL())
 
@@ -405,11 +408,19 @@ func TestResumeMethodRemoved(t *testing.T) {
 	defer cancel()
 	c := dialReasoner(t, s)
 
-	rp := jump(t, c, "resume", map[string]any{"context": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}}, ctx)
+	legacy := map[string]any{"context": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}}
+	rp := jump(t, c, "resume", legacy, ctx)
 	if rp.OK {
-		t.Fatal("resume 已删除，调用应 not_found")
+		t.Fatal("非会话来源的 resume 应被拒绝")
 	}
-	if !strings.Contains(rp.Error, "not_found") {
-		t.Fatalf("resume 删除后应回 not_found: %s", rp.Error)
+	if !strings.Contains(rp.Error, "permission_denied") {
+		t.Fatalf("非会话来源应回 permission_denied: %s", rp.Error)
+	}
+	rp = callFrom(t, c, "session", "w-resume", "resume", legacy, ctx)
+	if rp.OK {
+		t.Fatal("旧式 context 载荷不应被新 resume 接住")
+	}
+	if !strings.Contains(rp.Error, "invalid_argument") {
+		t.Fatalf("旧式载荷应回 invalid_argument: %s", rp.Error)
 	}
 }
