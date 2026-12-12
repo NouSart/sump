@@ -51,6 +51,13 @@ type RegisterPayload struct {
 	Methods     []spv2.Method `msgpack:"methods,omitempty"` // 完整 method 声明（含 input/output JSON Schema）；只增不改
 	Settings    []Setting     `msgpack:"settings,omitempty"`
 	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；0 = 未声明，中心用默认）
+	// EnrollToken 是注册令牌明文（内容来自引导生成的 data/bootstrap/<服务名>.token）。
+	// 鉴权严格时，设置中心用它和登记的哈希做常量时间比对；off 模式下忽略。
+	// 它只出现在注册帧里，**不进名册**（Card 不带它）。
+	EnrollToken string `msgpack:"enroll_token,omitempty"`
+	// Pubkey 是本服务的 Ed25519 验签公钥：32 字节、无填充 base64url（RFC 8032）。
+	// 空 = 未提供（过渡期）；鉴权严格时设置中心把它写进名册条目。
+	Pubkey string `msgpack:"pubkey,omitempty"`
 }
 
 // ServiceCard 是 roster 中一个服务的公开部分。
@@ -61,6 +68,9 @@ type ServiceCard struct {
 	Description string        `msgpack:"description,omitempty"`
 	Methods     []spv2.Method `msgpack:"methods,omitempty"`      // 完整 method 声明（含 input/output JSON Schema）
 	HeartbeatMS int64         `msgpack:"heartbeat_ms,omitempty"` // 心跳间隔（毫秒；离线判定用）
+	// Pubkey 是该服务的 Ed25519 验签公钥（32 字节、无填充 base64url）；空 = 未登记。
+	// 名册公开这一项，供各服务校验 hello 签名与能力令牌的签发者。
+	Pubkey string `msgpack:"pubkey,omitempty"`
 }
 
 // Card 返回名片去掉私有部分（settings）后的公开视图。
@@ -72,6 +82,7 @@ func (r RegisterPayload) Card() ServiceCard {
 		Description: r.Description,
 		Methods:     r.Methods,
 		HeartbeatMS: r.HeartbeatMS,
+		Pubkey:      r.Pubkey,
 	}
 }
 
