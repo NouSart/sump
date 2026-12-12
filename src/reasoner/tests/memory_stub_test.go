@@ -824,7 +824,7 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if registered {
 			m.notifyResume(p.Work, p.Trigger.Kind, p.Trigger.Item)
 		}
-		return call.Reply(protocol.WakeResult{Queued: true})
+		return call.Reply(protocol.WakeResult{Pending: true})
 	})
 	e.handle("work_latest", func(_ context.Context, call *spv2.Call) error {
 		var req struct {

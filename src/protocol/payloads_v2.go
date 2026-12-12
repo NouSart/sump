@@ -380,11 +380,11 @@ type WakePayload struct {
 	Trigger Trigger `msgpack:"trigger" json:"trigger"`
 }
 
-// WakeResult 是 wake 的回执：Queued=true 表示触发已处于待处理（新建或既有），
+// WakeResult 是 wake 的回执：Pending=true 表示触发已登记为待处理（新建或既有），
 // 并已尽力通知 agent（通知失败不影响该事实，对账兜底）；
-// Queued=false 表示触发已 completed，不重新打开、不再通知。
+// Pending=false 表示触发已 completed，不重新打开、不再通知。
 type WakeResult struct {
-	Queued bool `msgpack:"queued" json:"queued"`
+	Pending bool `msgpack:"pending" json:"pending"`
 }
 
 // ResumeReport 是唤醒帧携带的补报摘要（与 report_receipts 落库的那条一致）：

@@ -300,7 +300,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		m.mu.Lock()
 		m.wakes = append(m.wakes, p)
 		m.mu.Unlock()
-		return call.Reply(protocol.WakeResult{Queued: true})
+		return call.Reply(protocol.WakeResult{Pending: true})
 	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.AsyncResultPayload

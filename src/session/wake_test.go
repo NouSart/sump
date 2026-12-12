@@ -65,8 +65,8 @@ func TestWakePersistsPendingAndNotifies(t *testing.T) {
 	res, err := callWake(t, env.srv, protocol.WakePayload{
 		Work: "w-wake1", Trigger: protocol.Trigger{Kind: "user", Item: item},
 	})
-	if err != nil || !res.Queued {
-		t.Fatalf("首次 wake 应 queued=true: %+v err=%v", res, err)
+	if err != nil || !res.Pending {
+		t.Fatalf("首次 wake 应 pending=true: %+v err=%v", res, err)
 	}
 	state, _, err := env.st.GetTriggerState(context.Background(), "w-wake1", "user", item)
 	if err != nil || state != store.TriggerStatePending {
@@ -93,8 +93,8 @@ func TestWakeRepeatIdempotentKeepsFence(t *testing.T) {
 
 	for i := 0; i < 2; i++ {
 		res, err := callWake(t, env.srv, req)
-		if err != nil || !res.Queued {
-			t.Fatalf("第 %d 次 wake 应 queued=true: %+v err=%v", i+1, res, err)
+		if err != nil || !res.Pending {
+			t.Fatalf("第 %d 次 wake 应 pending=true: %+v err=%v", i+1, res, err)
 		}
 		waitResume(t, env) // 重复 wake 照常通知；防重复派发靠 step_open 围栏，不靠抑制通知
 	}
@@ -108,8 +108,8 @@ func TestWakeRepeatIdempotentKeepsFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := callWake(t, env.srv, req)
-	if err != nil || !res.Queued {
-		t.Fatalf("已认领触发的 wake 应 queued=true（既有待处理）: %+v err=%v", res, err)
+	if err != nil || !res.Pending {
+		t.Fatalf("已认领触发的 wake 应 pending=true（既有待处理）: %+v err=%v", res, err)
 	}
 	waitResume(t, env)
 	state, _, err := env.st.GetTriggerState(context.Background(), "w-wake2", "user", item)
@@ -125,7 +125,7 @@ func TestWakeRepeatIdempotentKeepsFence(t *testing.T) {
 	}
 }
 
-// completed 的触发：queued=false，不重开、不通知。
+// completed 的触发：pending=false，不重开、不通知。
 func TestWakeCompletedNotReopened(t *testing.T) {
 	env := startReportEnv(t, "agent-r")
 	seedReportWork(t, env.st, "w-wake3", "agent-r")
@@ -140,8 +140,8 @@ func TestWakeCompletedNotReopened(t *testing.T) {
 	if err != nil {
 		t.Fatalf("completed 触发的 wake 应正常回执而不是报错: %v", err)
 	}
-	if res.Queued {
-		t.Fatalf("completed 触发应 queued=false: %+v", res)
+	if res.Pending {
+		t.Fatalf("completed 触发应 pending=false: %+v", res)
 	}
 	state, _, err := env.st.GetTriggerState(ctx, "w-wake3", "user", item)
 	if err != nil || state != store.TriggerStateCompleted {
@@ -178,19 +178,19 @@ func TestWakeAuthRejectsZeroSideEffects(t *testing.T) {
 	}
 	// 入口服务放行。
 	res, err := callWakeAs(t, env.srv, req, caller{work: "w-wake4", from: spv2.ServiceRef("frontend")})
-	if err != nil || !res.Queued {
+	if err != nil || !res.Pending {
 		t.Fatalf("入口应可 wake: %+v err=%v", res, err)
 	}
 	waitResume(t, env)
 	// owner（与 works.owner 精确匹配）放行。
 	res, err = callWakeAs(t, env.srv, req, caller{work: "w-别的", from: spv2.HumanRef("owner")})
-	if err != nil || !res.Queued {
+	if err != nil || !res.Pending {
 		t.Fatalf("owner 应可 wake: %+v err=%v", res, err)
 	}
 	waitResume(t, env)
 }
 
-// 通知失败（agent 不在名册）：触发仍持久化为 pending，回执仍 queued=true，
+// 通知失败（agent 不在名册）：触发仍持久化为 pending，回执仍 pending=true，
 // 只记日志与低基数指标（不带业务 label）。
 func TestWakeNotifyFailureKeepsPending(t *testing.T) {
 	env := startReportEnv(t, "") // 不起假 agent
@@ -200,7 +200,7 @@ func TestWakeNotifyFailureKeepsPending(t *testing.T) {
 	res, err := callWakeAs(t, env.srv, protocol.WakePayload{
 		Work: "w-wake5", Trigger: protocol.Trigger{Kind: "user", Item: item},
 	}, caller{work: "w-wake5", from: spv2.AgentRef("ghost-agent")})
-	if err != nil || !res.Queued {
+	if err != nil || !res.Pending {
 		t.Fatalf("通知失败不得影响 wake 回执: %+v err=%v", res, err)
 	}
 	state, _, err := env.st.GetTriggerState(context.Background(), "w-wake5", "user", item)
@@ -284,10 +284,10 @@ func TestWakeMethodDeclaration(t *testing.T) {
 	if !schemaRequires(m.Input, "work") || !schemaRequires(m.Input, "trigger") {
 		t.Fatalf("input 应必填 work 与 trigger: %+v", m.Input)
 	}
-	if !schemaRequires(m.Output, "queued") {
-		t.Fatalf("output 应必填 queued: %+v", m.Output)
+	if !schemaRequires(m.Output, "pending") {
+		t.Fatalf("output 应必填 pending: %+v", m.Output)
 	}
-	if wakeQueuedKey() != "queued" {
-		t.Fatalf("回执键应与 protocol.WakeResult 的 msgpack tag 一致: %q", wakeQueuedKey())
+	if wakePendingKey() != "pending" {
+		t.Fatalf("回执键应与 protocol.WakeResult 的 msgpack tag 一致: %q", wakePendingKey())
 	}
 }

@@ -28,22 +28,22 @@ func TestWakePayloadWireShape(t *testing.T) {
 		t.Fatalf("wake 入参往返丢失: %+v", back)
 	}
 
-	// 回执：queued 必须显式上线（false 也有意义：completed 不重开）。
-	for _, queued := range []bool{true, false} {
-		raw, err = EncodePayload(WakeResult{Queued: queued})
+	// 回执：pending 必须显式上线（false 也有意义：completed 不重开）。
+	for _, pending := range []bool{true, false} {
+		raw, err = EncodePayload(WakeResult{Pending: pending})
 		if err != nil {
 			t.Fatal(err)
 		}
 		m = decodeMap(t, raw)
-		if m["queued"] != queued {
-			t.Fatalf("queued=%v 应显式上线: %v", queued, m)
+		if m["pending"] != pending {
+			t.Fatalf("pending=%v 应显式上线: %v", pending, m)
 		}
 		var res WakeResult
 		if err := DecodeRaw(raw, &res); err != nil {
 			t.Fatal(err)
 		}
-		if res.Queued != queued {
-			t.Fatalf("queued 往返丢失: %+v", res)
+		if res.Pending != pending {
+			t.Fatalf("pending 往返丢失: %+v", res)
 		}
 	}
 }

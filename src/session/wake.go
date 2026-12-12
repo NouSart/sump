@@ -7,8 +7,8 @@ package session
 //   - 通知：向 works.agent 的服务发一帧 resume（经名册解析，不硬编码服务名），载荷
 //     {work, trigger, phase:"reason"}。通知是 best-effort：失败只记日志与低基数指标，
 //     **不影响触发已持久化的事实**（下一小块的对账会兜底重新唤醒）。
-//   - 回执 {queued}：queued=true 表示触发已处于待处理（新建或既有）并已尽力通知；
-//     queued=false 表示触发已 completed，不重开、不通知。
+//   - 回执 {pending}：pending=true 表示触发已登记为待处理（新建或既有）并已尽力通知；
+//     pending=false 表示触发已 completed，不重开、不通知。
 //
 // 鉴权：调用方必须是该 work 的 agent / 入口 / owner / runtime（authorizeTargetWork，
 // 与 store / context 同口径）——入口投递用户消息后要能 wake，所以入口也算。
@@ -36,16 +36,16 @@ func (s *Server) registerWake() {
 	s.HandleNative(wakeMethod(), s.nativeWake)
 }
 
-// wakeQueuedKey 从 protocol.WakeResult 的 msgpack tag 取回执键名：键名只在载荷类型上
+// wakePendingKey 从 protocol.WakeResult 的 msgpack tag 取回执键名：键名只在载荷类型上
 // 定义一次（单一真相），名片 Schema 不另抄一份字面量，避免两处漂移。
-func wakeQueuedKey() string {
-	f, _ := reflect.TypeOf(protocol.WakeResult{}).FieldByName("Queued")
+func wakePendingKey() string {
+	f, _ := reflect.TypeOf(protocol.WakeResult{}).FieldByName("Pending")
 	return strings.Split(f.Tag.Get("msgpack"), ",")[0]
 }
 
 // wakeMethod 是 wake 的服务卡声明。
 func wakeMethod() spv2.Method {
-	queued := wakeQueuedKey()
+	pending := wakePendingKey()
 	return spv2.Method{
 		Name:        "wake",
 		Description: "把触发持久化为待处理并尽力通知 work 的 agent（已存在不重复建；completed 不重开；通知失败不丢唤醒）",
@@ -57,8 +57,8 @@ func wakeMethod() spv2.Method {
 			}, "kind", "item"),
 		}, "work", "trigger"), "{work, trigger:{kind,item}}（kind=user|retry|reflect|report…；item 须已落库且属于该 work）"),
 		Output: withDesc(objectSchema(map[string]any{
-			queued: booleanSchema(),
-		}, queued), "{queued}（queued=false = 触发已 completed，不重开、不通知；不暴露给模型）"),
+			pending: booleanSchema(),
+		}, pending), "{pending}（pending=false = 触发已 completed，不重开、不通知；不暴露给模型）"),
 		Tool: false,
 	}
 }
@@ -105,10 +105,10 @@ func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
 	}
 	if state == store.TriggerStateCompleted {
 		// 已完成的触发不重新打开、不再通知（要开始新一轮请换 trigger.item）。
-		return protocol.WakeResult{Queued: false}, nil
+		return protocol.WakeResult{Pending: false}, nil
 	}
 	s.notifyAgentWake(w, work, kind, item)
-	return protocol.WakeResult{Queued: true}, nil
+	return protocol.WakeResult{Pending: true}, nil
 }
 
 // notifyAgentWake 向 works.agent 的服务发一帧 resume（phase=reason，不带 report 摘要）。
