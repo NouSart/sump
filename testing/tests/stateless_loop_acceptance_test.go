@@ -24,6 +24,10 @@ package tests
 // 覆盖值生效以 settings 事件（cause=register）确认。周期对账的首轮间隔在进程启动时读取，
 // 与覆盖值下发存在先后竞态（生产实现如此，测试不改它）：首轮最坏沿用默认 30s，故对账相关
 // 的等待上限放到 45s 覆盖该最坏情形，保证连跑不抖。
+//
+// 严格模式（第四步 B）：中心与全部 Go 服务按助手的登记参数启动（注册令牌 + 独立签名密钥 +
+// 严格入站）；假门户 / 假审批 / 假工具 / 观察者用 h.RegisterStub 以严格口径登记；测试客户端
+// （发消息 e2e-boss、发账本唤醒 session）一律用 h.DialAs 以登记身份连接。
 
 import (
 	"context"
@@ -47,11 +51,20 @@ import (
 
 // ---------- 起栈替身 ----------
 
-// s4Center 起 settings-center，并把 session 的设置覆盖值预置进 settings.json（注册即对齐）。
-// overrides 为空时不落覆盖值。
-func s4Center(t *testing.T, overrides map[string]string) string {
+// s4Enroll 登记本文件起栈要用的全部名字（设置中心 / session / experience / 假审批 /
+// 假门户 / 观察者），再补上用例自己的名字（shell / reasoner / 假工具）。
+// 必须在 h.Bootstrap 之前调用。
+func s4Enroll(h *authHarness, extra ...string) {
+	h.Enroll(append([]string{
+		"settings-center", "session", "experience", "e2e-approval", "e2e-boss", "e2e-observer",
+	}, extra...)...)
+}
+
+// s4StrictCenter 起严格模式的 settings-center（-auth-mode strict + 引导密钥），并把 session
+// 的设置覆盖值预置进 settings.json（注册即对齐）。overrides 为空时不落覆盖值。
+func s4StrictCenter(t *testing.T, h *authHarness, overrides map[string]string) string {
 	t.Helper()
-	bin := buildService(t, "github.com/NouSart/sump/settings-center")
+	bin := h.CenterBinary(t)
 	dir := t.TempDir()
 	settingsPath := filepath.Join(dir, "settings.json")
 	if len(overrides) > 0 {
@@ -65,8 +78,10 @@ func s4Center(t *testing.T, overrides map[string]string) string {
 	}
 	port := freePort(t)
 	url := spv2URL(port)
-	startProc(t, bin, "-addr", fmt.Sprintf("127.0.0.1:%d", port), "-settings", settingsPath)
+	startProc(t, bin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port), "-settings", settingsPath)...)
 	waitWSReady(t, url, 60*time.Second)
+	h.AttachCenter(t, url)
 	return url
 }
 
@@ -94,24 +109,39 @@ func s4WaitSettingApplied(t *testing.T, rec *settingsRecorder, service, key stri
 	t.Fatalf("等待 %s.%s 下发生效超时（服务侧未确认应用该覆盖值）", service, key)
 }
 
-// s4RegisterStub 把替身注册进真中心，并在测试期间持续发心跳维持在线（短测试可省，
-// 但对账最坏 30s 的用例必须保活，否则门户会被判离线、交付解析不到地址）。
-func s4RegisterStub(t *testing.T, centerURL, name, addr, desc string, methods []spv2.Method) {
+// s4StrictObserver 以严格口径注册「设置热链观察者」，返回它的签名连接与事件记录器：
+// 签名 hello + 注册令牌 + 公钥（中心只把 settings 事件广播给**已注册连接**，所以要登记的
+// 正是这条连接），每 5 秒心跳保活（中心按 15s 兜底、2× 判离线）。
+//
+// 名字取 e2e-observer：callJump 的 from 就是它，strict 下帧的 from.id 必须等于连接身份。
+func s4StrictObserver(t *testing.T, h *authHarness) (*spv2.Client, *settingsRecorder) {
 	t.Helper()
-	c := dialSPV2(t, centerURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	const name = "e2e-observer"
+	rec := &settingsRecorder{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	c, err := spv2.Dial(ctx, h.centerURL,
+		spv2.WithHelloAuthSigner(h.signer(t, name)),
+		spv2.WithOnEvent(rec.onEvent),
+	)
+	if err != nil {
+		t.Fatalf("观察者以 %q 身份连接设置中心失败: %v", name, err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: desc, Methods: methods})
+		protocol.RegisterPayload{
+			Name: name, Addr: authCallerPlaceholderAddr, Description: "设置热链观察者",
+			EnrollToken: h.token(t, name), Pubkey: h.pubkey(t, name),
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var roster protocol.RosterPayload
 	if err := c.CallDecode(ctx, call, &roster); err != nil {
-		t.Fatalf("替身 %s 注册失败: %v", name, err)
+		t.Fatalf("观察者 %s 注册失败: %v", name, err)
 	}
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop); _ = c.Close() })
+	t.Cleanup(func() { close(stop) })
 	go func() {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
@@ -129,16 +159,18 @@ func s4RegisterStub(t *testing.T, centerURL, name, addr, desc string, methods []
 			}
 		}
 	}()
+	return c, rec
 }
 
-// s4StartReasoner 起 reasoner（接假 LLM、不复盘、秘密不落盘、攒批唤醒），返回 URL 与进程句柄。
-// logPath 非空时把该实例的 stdout/stderr 单独落盘（跨实例接力用例用来区分两个进程）。
-func s4StartReasoner(t *testing.T, centerURL, llmURL, logPath string) (string, *exec.Cmd) {
+// s4StartReasoner 起严格模式的 reasoner（接假 LLM、不复盘、秘密不落盘、攒批唤醒），
+// 返回 URL 与进程句柄。logPath 非空时把该实例的 stdout/stderr 单独落盘
+// （跨实例接力用例用来区分两个进程）。
+func s4StartReasoner(t *testing.T, h *authHarness, centerURL, llmURL, logPath string) (string, *exec.Cmd) {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/reasoner")
 	port := freePort(t)
 	url := spv2URL(port)
-	cmd := exec.Command(bin,
+	args := append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
 		"-center", centerURL,
 		"-llm-base", llmURL,
@@ -148,6 +180,7 @@ func s4StartReasoner(t *testing.T, centerURL, llmURL, logPath string) (string, *
 		"-reflect=false",
 		"-tool-notify", "batch",
 	)
+	cmd := exec.Command(bin, args...)
 	if logPath != "" {
 		f, err := os.Create(logPath)
 		if err != nil {
@@ -313,7 +346,7 @@ func (p *s4Portal) calls() int {
 	return p.handlerCalls
 }
 
-func s4StartPortal(t *testing.T, centerURL string) *s4Portal {
+func s4StartPortal(t *testing.T, h *authHarness) *s4Portal {
 	t.Helper()
 	p := &s4Portal{delivered: make(chan string, 8)}
 	srv := newStubServer(t, "e2e-boss", "S4 假门户", stubDeliverMethod())
@@ -338,14 +371,17 @@ func s4StartPortal(t *testing.T, centerURL string) *s4Portal {
 		}
 		return call.Reply(map[string]any{"ok": true})
 	})
-	h := serveStub(t, srv)
-	s4RegisterStub(t, centerURL, "e2e-boss", wsURL(h), "S4 假门户", []spv2.Method{stubDeliverMethod()})
+	hs := serveStub(t, srv)
+	// 严格口径登记：签名 hello + 注册令牌 + 公钥（登记连接保持并心跳，对账最坏 30s 的用例
+	// 必须保活，否则门户会被判离线、交付解析不到地址）。
+	h.RegisterStub(t, srv, wsURL(hs))
 	return p
 }
 
 // s4StartVoidTool 起「受理后永不补报」的假工具：long_running 方法，收到调用只回受理回执，
 // 并按帧头 report_to 直报一条 accepted（让账本推进到 running），之后什么都不做。
-func s4StartVoidTool(t *testing.T, centerURL string) {
+// 严格模式下补报用 e2e-voidtool 的登记身份签名（名册解析与补报连接都在测试主 goroutine 里建好）。
+func s4StartVoidTool(t *testing.T, h *authHarness) {
 	t.Helper()
 	m := spv2.Method{
 		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
@@ -355,32 +391,35 @@ func s4StartVoidTool(t *testing.T, centerURL string) {
 		}},
 	}
 	srv := newStubServer(t, "e2e-voidtool", "受理后永不补报的假工具", m)
+	hs := serveStub(t, srv)
+	h.RegisterStub(t, srv, wsURL(hs))
+	centerClient := h.DialAs(t, "e2e-voidtool", h.centerURL)
+	signer := h.signer(t, "e2e-voidtool")
 	srv.Handle("run", func(_ context.Context, call *spv2.Call) error {
 		itemID := "void-" + spv2.NewID()
 		if call.Frame.ReportTo != nil && call.Frame.CallID != "" {
 			rt, work, cid := call.Frame.ReportTo.ID, call.Frame.Work, call.Frame.CallID
 			go func() {
-				if err := s4ReportAccepted(t, centerURL, rt, work, cid, itemID); err != nil {
+				if err := s4ReportAccepted(t, centerClient, signer, rt, work, cid, itemID); err != nil {
 					t.Errorf("假工具直报 accepted 失败: %v", err)
 				}
 			}()
 		}
 		return call.Reply(map[string]any{"item_id": itemID, "phase": "queued"})
 	})
-	h := serveStub(t, srv)
-	s4RegisterStub(t, centerURL, "e2e-voidtool", wsURL(h), "受理后永不补报的假工具", []spv2.Method{m})
 }
 
 // s4ReportAccepted 按帧头 report_to 经名册解析地址，直报一条 accepted（之后永不补报）。
-func s4ReportAccepted(t *testing.T, centerURL, reportTo, work, callID, itemID string) error {
+// 名册解析走已登记的 e2e-voidtool 连接；补报连接用同一身份的签名器新建。
+func s4ReportAccepted(t *testing.T, centerClient *spv2.Client, signer spv2.HelloAuthSigner, reportTo, work, callID, itemID string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	addr, err := s4ResolveAddr(ctx, centerURL, reportTo)
+	addr, err := s4ResolveAddr(ctx, centerClient, reportTo)
 	if err != nil {
 		return err
 	}
-	c, err := spv2.Dial(ctx, addr)
+	c, err := spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(signer))
 	if err != nil {
 		return err
 	}
@@ -400,12 +439,7 @@ func s4ReportAccepted(t *testing.T, centerURL, reportTo, work, callID, itemID st
 }
 
 // s4ResolveAddr 经设置中心名册把服务名解析成地址（工具按帧头 report_to 路由补报用）。
-func s4ResolveAddr(ctx context.Context, centerURL, name string) (string, error) {
-	c, err := spv2.Dial(ctx, centerURL)
-	if err != nil {
-		return "", err
-	}
-	defer c.Close()
+func s4ResolveAddr(ctx context.Context, c *spv2.Client, name string) (string, error) {
 	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("e2e-voidtool"), spv2.ServiceRef("settings-center"), "roster", nil)
 	if err != nil {
 		return "", err
@@ -428,8 +462,8 @@ func s4ResolveAddr(ctx context.Context, centerURL, name string) (string, error) 
 
 // ---------- 消息 / 唤醒 / 等待 ----------
 
-// s4SendMessage 以门户身份发起一轮对话（from 即结果归属方；帧头 work 即 work id）。
-func s4SendMessage(t *testing.T, reasonerURL, work, conv, text string) {
+// s4SendMessage 以门户（e2e-boss）登记身份发起一轮对话（from 即结果归属方；帧头 work 即 work id）。
+func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -439,7 +473,7 @@ func s4SendMessage(t *testing.T, reasonerURL, work, conv, text string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dialSPV2(t, reasonerURL).Call(ctx, f); err != nil {
+	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, f); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 }
@@ -447,7 +481,8 @@ func s4SendMessage(t *testing.T, reasonerURL, work, conv, text string) {
 // s4SendMessageAsync 异步发起一轮对话，回执误差经通道返回。
 // 用途：message 的 store(wake:true) 会同步唤醒 reasoner 跑第一步（模型调用在唤醒内），
 // 要把首个模型调用停住并在「租约持有中」插入重复唤醒，就不能让发消息阻塞测试主流程。
-func s4SendMessageAsync(t *testing.T, reasonerURL, work, conv, text string) <-chan error {
+// 连接由调用方在测试主 goroutine 里用 h.DialAs 建好（h.DialAs 失败要能直接判失败）。
+func s4SendMessageAsync(t *testing.T, c *spv2.Client, work, conv, text string) <-chan error {
 	t.Helper()
 	ch := make(chan error, 1)
 	go func() {
@@ -460,12 +495,6 @@ func s4SendMessageAsync(t *testing.T, reasonerURL, work, conv, text string) <-ch
 			ch <- err
 			return
 		}
-		c, err := spv2.Dial(ctx, reasonerURL)
-		if err != nil {
-			ch <- err
-			return
-		}
-		defer c.Close()
 		_, err = c.Call(ctx, f)
 		ch <- err
 	}()
@@ -666,20 +695,23 @@ func s4WaitReceiptPhase(t *testing.T, db *sql.DB, work, phase string, timeout ti
 // TestS4RestartResumesInflight：验收①——重启不丢在途结果并自动续跑收尾。
 func TestS4RestartResumesInflight(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := s4Center(t, map[string]string{"reconcile.interval_ms": "300"})
-	obs, rec := registerObserver(t, centerURL)
+	h := newAuthHarness(t)
+	s4Enroll(h, "shell", "reasoner")
+	h.Bootstrap(t)
+	centerURL := s4StrictCenter(t, h, map[string]string{"reconcile.interval_ms": "300"})
+	obs, rec := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	sessURL, _ := startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	sessURL, _ := startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 	s4WaitSettingApplied(t, rec, "session", "reconcile.interval_ms", 30*time.Second)
 	_ = sessURL
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
-	portal := s4StartPortal(t, centerURL)
+	portal := s4StartPortal(t, h)
 	llm := s4StartLLM(t, "shell__run", `{"command":"sleep 4 && echo s4-restart-ok"}`,
 		"命令执行完成", "S4 重启续跑答复", false)
-	reasonerURL, rsCmd := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL, rsCmd := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "session", 10*time.Second)
@@ -688,7 +720,7 @@ func TestS4RestartResumesInflight(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-restart"
-	s4SendMessage(t, reasonerURL, work, "s4-restart-conv", "跑一条慢命令，验证重启续跑")
+	s4SendMessage(t, h, reasonerURL, work, "s4-restart-conv", "跑一条慢命令，验证重启续跑")
 
 	db := openLedgerDB(t, dbFile)
 	// approved 入账 = 命令即将/正在执行（sleep 4 留出杀进程窗口）。
@@ -713,7 +745,7 @@ func TestS4RestartResumesInflight(t *testing.T) {
 	m1AssertReceiptChain(t, m1Receipts(t, db, callID), "accepted", "approved", "done")
 
 	// 同名重启 reasoner（新端口、重新注册）→ 名册指向它。
-	reasonerURL2, _ := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL2, _ := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 	waitRosterAddr(t, obs, "reasoner", reasonerURL2, 60*time.Second)
 
 	// 对账唤醒续跑收尾：门户收到答复（首轮对账最坏沿用默认 30s，上限放宽到 45s）。
@@ -742,19 +774,22 @@ func TestS4RestartResumesInflight(t *testing.T) {
 // TestS4CrossInstanceRelay：验收②——相邻两步由两个不同实例接力。
 func TestS4CrossInstanceRelay(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := s4Center(t, nil)
-	obs, _ := registerObserver(t, centerURL)
+	h := newAuthHarness(t)
+	s4Enroll(h, "shell", "reasoner")
+	h.Bootstrap(t)
+	centerURL := s4StrictCenter(t, h, nil)
+	obs, _ := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
-	portal := s4StartPortal(t, centerURL)
+	portal := s4StartPortal(t, h)
 	// 两个实例各接一个假 LLM 端点：哪个进程调了模型，由对应端点的计数钉死。
 	llm1 := s4StartLLM(t, "shell__run", `{"command":"sleep 4 && echo s4-relay-ok"}`,
 		"命令执行完成", "S4 接力答复", false)
-	reasonerURL1, cmd1 := s4StartReasoner(t, centerURL, llm1.URL(), filepath.Join(dir, "reasoner-1.log"))
+	reasonerURL1, cmd1 := s4StartReasoner(t, h, centerURL, llm1.URL(), filepath.Join(dir, "reasoner-1.log"))
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "session", 10*time.Second)
@@ -763,7 +798,7 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-relay"
-	s4SendMessage(t, reasonerURL1, work, "s4-relay-conv", "跑一条慢命令，验证跨实例接力")
+	s4SendMessage(t, h, reasonerURL1, work, "s4-relay-conv", "跑一条慢命令，验证跨实例接力")
 
 	db := openLedgerDB(t, dbFile)
 	callID := m1WaitReceiptPhase(t, db, work, "approved", 60*time.Second)
@@ -775,7 +810,7 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 	// 命令执行期间启动实例 2，同名重新注册 → 名册指向它。
 	llm2 := s4StartLLM(t, "shell__run", `{"command":"sleep 4 && echo s4-relay-ok"}`,
 		"命令执行完成", "S4 接力答复", false)
-	reasonerURL2, cmd2 := s4StartReasoner(t, centerURL, llm2.URL(), filepath.Join(dir, "reasoner-2.log"))
+	reasonerURL2, cmd2 := s4StartReasoner(t, h, centerURL, llm2.URL(), filepath.Join(dir, "reasoner-2.log"))
 	waitRosterAddr(t, obs, "reasoner", reasonerURL2, 60*time.Second)
 	if cmd1.Process.Pid == cmd2.Process.Pid {
 		t.Fatal("两个实例进程号相同，接力前提不成立")
@@ -808,21 +843,24 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 // TestS4DuplicateWakeExecutesOnce：验收③——重复唤醒下外部副作用命令恰好执行一次。
 func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := s4Center(t, nil)
-	obs, _ := registerObserver(t, centerURL)
+	h := newAuthHarness(t)
+	s4Enroll(h, "shell", "reasoner")
+	h.Bootstrap(t)
+	centerURL := s4StrictCenter(t, h, nil)
+	obs, _ := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
-	portal := s4StartPortal(t, centerURL)
+	portal := s4StartPortal(t, h)
 	marker := filepath.Join(dir, "runs.txt")
 	command := fmt.Sprintf("sleep 2 && printf 'x\\n' >> '%s'", filepath.ToSlash(marker))
 	args, _ := json.Marshal(map[string]any{"command": command})
 	// gate：首个模型调用先停住，便于在「认领租约持有中」精确插入重复唤醒。
 	llm := s4StartLLM(t, "shell__run", string(args), "命令执行完成", "S4 恰好一次答复", true)
-	reasonerURL, _ := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL, _ := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "session", 10*time.Second)
@@ -833,7 +871,7 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 	const work = "w-s4-once"
 	db := openLedgerDB(t, dbFile)
 	// 异步发消息：store(wake:true) 同步唤醒第一步，首个模型调用被 gate 停住（租约持有中）。
-	msgDone := s4SendMessageAsync(t, reasonerURL, work, "s4-once-conv", "跑一条命令，验证重复唤醒恰好一次")
+	msgDone := s4SendMessageAsync(t, h.DialAs(t, "e2e-boss", reasonerURL), work, "s4-once-conv", "跑一条命令，验证重复唤醒恰好一次")
 	select {
 	case <-llm.arrived:
 	case <-time.After(30 * time.Second):
@@ -842,7 +880,8 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 	_, userItem := s4TriggerState(t, db, work, "user")
 
 	// 重复唤醒①：模型调用进行中再发同一 (work, user 触发) 的 resume → 认领围栏 conflict。
-	rc := dialSPV2(t, reasonerURL)
+	// 账本唤醒只有会话服务能发：用 session 的登记身份连接。
+	rc := h.DialAs(t, "session", reasonerURL)
 	if status := s4SendResume(t, rc, work, "user", userItem); status != "conflict" {
 		t.Fatalf("租约持有中的重复 resume 应回 conflict，实际 %q", status)
 	}
@@ -892,20 +931,23 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 // TestS4ExactlyOneDelivery：验收④——门户恰好收到一份最终答复（交付已送达、收口前崩溃）。
 func TestS4ExactlyOneDelivery(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := s4Center(t, map[string]string{"reconcile.interval_ms": "300", "deliver.retry_ms": "1000"})
-	obs, rec := registerObserver(t, centerURL)
+	h := newAuthHarness(t)
+	s4Enroll(h, "shell", "reasoner")
+	h.Bootstrap(t)
+	centerURL := s4StrictCenter(t, h, map[string]string{"reconcile.interval_ms": "300", "deliver.retry_ms": "1000"})
+	obs, rec := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 	s4WaitSettingApplied(t, rec, "session", "reconcile.interval_ms", 30*time.Second)
 	s4WaitSettingApplied(t, rec, "session", "deliver.retry_ms", 30*time.Second)
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
-	portal := s4StartPortal(t, centerURL)
+	portal := s4StartPortal(t, h)
 	llm := s4StartLLM(t, "shell__run", `{"command":"echo s4-once-ok"}`,
 		"命令执行完成", "S4 恰好一份答复", false)
-	reasonerURL, rsCmd := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL, rsCmd := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 	// 门户收到第一条 deliver 后立刻结束 reasoner：触发停在 completing（收口前崩溃）。
 	portal.armKill(rsCmd)
 
@@ -916,7 +958,7 @@ func TestS4ExactlyOneDelivery(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-deliver"
-	s4SendMessage(t, reasonerURL, work, "s4-deliver-conv", "跑一条命令，验证恰好一份答复")
+	s4SendMessage(t, h, reasonerURL, work, "s4-deliver-conv", "跑一条命令，验证恰好一份答复")
 
 	// 第一条 deliver 到达（门户处理器执行了一次，并随即结束了 reasoner）。
 	text := s4WaitDeliver(t, portal, 45*time.Second, "第一条 deliver（随后 reasoner 被结束）")
@@ -932,7 +974,7 @@ func TestS4ExactlyOneDelivery(t *testing.T) {
 	s4WaitTriggerState(t, db, work, "report", "completing", 15*time.Second)
 
 	// 同名重启 reasoner → 对账以 deliver 阶段唤醒重发同一 deliver_id → 门户按幂等键去重。
-	reasonerURL2, _ := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL2, _ := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 	waitRosterAddr(t, obs, "reasoner", reasonerURL2, 60*time.Second)
 
 	// 交付收口（deliveries.state=sent、触发 completed）；首轮对账最坏 30s，上限 45s。
@@ -956,19 +998,22 @@ func TestS4ExactlyOneDelivery(t *testing.T) {
 
 // TestS4ExecTimeoutClosesTask：验收⑤——工具永不回报时到期可见超时、任务正常收口。
 func TestS4ExecTimeoutClosesTask(t *testing.T) {
-	centerURL := s4Center(t, map[string]string{"reconcile.interval_ms": "300", "call.exec_timeout_ms": "2500"})
-	obs, rec := registerObserver(t, centerURL)
+	h := newAuthHarness(t)
+	s4Enroll(h, "e2e-voidtool", "reasoner")
+	h.Bootstrap(t)
+	centerURL := s4StrictCenter(t, h, map[string]string{"reconcile.interval_ms": "300", "call.exec_timeout_ms": "2500"})
+	obs, rec := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 	s4WaitSettingApplied(t, rec, "session", "reconcile.interval_ms", 30*time.Second)
 	s4WaitSettingApplied(t, rec, "session", "call.exec_timeout_ms", 30*time.Second)
-	s4StartVoidTool(t, centerURL)
+	s4StartVoidTool(t, h)
 
-	portal := s4StartPortal(t, centerURL)
+	portal := s4StartPortal(t, h)
 	llm := s4StartLLM(t, "e2e-voidtool__run", `{"note":"永不回报"}`,
 		"已按终态标败", "S4 超时收口答复", false)
-	reasonerURL, _ := s4StartReasoner(t, centerURL, llm.URL(), "")
+	reasonerURL, _ := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "session", 10*time.Second)
@@ -977,7 +1022,7 @@ func TestS4ExecTimeoutClosesTask(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-timeout"
-	s4SendMessage(t, reasonerURL, work, "s4-timeout-conv", "派一个永不回报的工具，验证超时收口")
+	s4SendMessage(t, h, reasonerURL, work, "s4-timeout-conv", "派一个永不回报的工具，验证超时收口")
 
 	db := openLedgerDB(t, dbFile)
 	// 工具受理后永不补报：账本先停在 running（accepted），执行期限到期后对账生成 timeout 终态。

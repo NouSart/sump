@@ -5,6 +5,7 @@ package tests
 //
 // 验四件事：受理即回执（长计时也不等）、到点补报跳回调用方、撤销后不再到点、
 // 以及设置热链（经中心改 timer.max_ms 后新上限立即生效）。
+// 全部进程与替身按严格模式启动 / 登记（注册令牌 + 独立签名密钥 + 严格入站，见 auth_harness_test.go）。
 
 import (
 	"context"
@@ -37,7 +38,9 @@ type e2eCaller struct {
 	got []protocol.AsyncResultPayload
 }
 
-func startE2ECaller(t *testing.T, centerURL, name string) *e2eCaller {
+// startE2ECaller 起调用方替身并以严格口径登记：像任何服务一样进名册（签名 hello + 注册令牌
+// + 公钥），并收 timer 调回来的补报。
+func startE2ECaller(t *testing.T, h *authHarness, name string) *e2eCaller {
 	t.Helper()
 	c := &e2eCaller{}
 	srv := newStubServer(t, name, "端到端调用方替身", spv2.Method{Name: "report_result", Shape: spv2.ShapeCall})
@@ -52,7 +55,7 @@ func startE2ECaller(t *testing.T, centerURL, name string) *e2eCaller {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	c.srv = serveStub(t, srv)
-	registerServiceWithDesc(t, centerURL, name, c.URL(), "端到端调用方替身")
+	h.RegisterStub(t, srv, c.URL())
 	return c
 }
 
@@ -114,7 +117,9 @@ type e2ePortal struct {
 	got []timerStatePayloadMini
 }
 
-func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
+// startE2EPortal 起门户替身并以严格口径登记：只收 timer 推来的计时快照（真门户是 node
+// 进程，这里验的是推的链路本身）。
+func startE2EPortal(t *testing.T, h *authHarness, name string) *e2ePortal {
 	t.Helper()
 	p := &e2ePortal{}
 	srv := newStubServer(t, name, "端到端口户替身", spv2.Method{Name: "timer_state", Shape: spv2.ShapeCall})
@@ -129,7 +134,7 @@ func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	p.srv = serveStub(t, srv)
-	registerServiceWithDesc(t, centerURL, name, p.URL(), "端到端口户替身")
+	h.RegisterStub(t, srv, p.URL())
 	return p
 }
 
@@ -157,7 +162,12 @@ func (p *e2ePortal) waitTimers(t *testing.T, ok func(timerStatePayloadMini) bool
 }
 
 func TestTimerSleepWakeE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	// 严格模式（第四步 B）：先把全部名字登记（含两个替身），再生成引导材料、起中心。
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "timer", "e2e-caller", "e2e-portal")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 
 	scPort := freePort(t)
@@ -167,23 +177,26 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 
 	// -settings ""：测试中心的覆盖值不落盘——否则本用例设的 max_ms=500 会写进
 	// 仓库的 data/settings.json，下次跑（新中心读到旧覆盖）就在前面的用例上翻车。
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", "",
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// 调用方替身先注册（timer 到点时要能在名册里找到它）；门户替身也注册（验推快照这条链路）。
-	caller := startE2ECaller(t, centerURL, "e2e-caller")
-	portal := startE2EPortal(t, centerURL, "e2e-portal")
+	caller := startE2ECaller(t, h, "e2e-caller")
+	portal := startE2EPortal(t, h, "e2e-portal")
 
-	startProc(t, timerBin,
+	startProc(t, timerBin, append(h.Args("timer"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
 		"-center", centerURL,
 		"-portal", "e2e-portal",
-	)
+	)...)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "timer", 60*time.Second)
+	h.WaitRosterHas(t, "timer", 60*time.Second)
 
-	cl := dialSPV2(t, timerURL)
+	cl := h.DialAs(t, "e2e-caller", timerURL)
 
 	// 断言 a：受理即回执——400ms 的计时，回执不该等它（真进程上同样成立）。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -251,9 +264,10 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 	caller.absent(t, "done", res2.ItemID, 1800*time.Millisecond)
 
 	// 断言 d：设置热链——经中心把 timer.max_ms 改成 500，新上限立刻生效（900ms 被拒）。
+	// 严格模式下改设置也要有登记身份的连接：用调用方身份 e2e-caller（管理面能力收口是 C 步）。
 	ctx4, cancel4 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel4()
-	rp4 := callJump(t, obs, "settings-center", "set_setting",
+	rp4 := callJumpFrom(t, h.DialAs(t, "e2e-caller", centerURL), "e2e-caller", "settings-center", "set_setting",
 		protocol.SetSettingPayload{Service: "timer", Key: "max_ms", Value: "500"}, ctx4)
 	if !rp4.OK {
 		t.Fatalf("set_setting 被拒: %s", rp4.Error)

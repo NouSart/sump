@@ -123,8 +123,13 @@ func waitLedgerRow(t *testing.T, db *sql.DB, work string) (callID, remote string
 }
 
 // TestCallLedgerE2E：timer 一条完整链，账本从 created 走到 done，句柄来自 owner 回执。
+// 严格模式（第四步 B）：全部进程与假 boss 都先登记身份，测试客户端以 e2e-boss 的签名连接发帧。
 func TestCallLedgerE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "timer", "reasoner", "e2e-boss")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 	rsBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
@@ -133,21 +138,27 @@ func TestCallLedgerE2E(t *testing.T) {
 	reasonerURL := spv2URL(rsPort)
 
 	// -settings ""：本用例不改全局设置，测试中心也不要落盘到仓库 data/。
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", "",
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	sessURL, _ := startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	sessURL, _ := startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 
 	boss := startE2EBoss(t)
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	boss.registerStrict(t, h)
 
-	startProc(t, timerBin, "-addr", fmt.Sprintf("127.0.0.1:%d", timerPort), "-center", centerURL)
+	startProc(t, timerBin, append(h.Args("timer"),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
+		"-center", centerURL,
+	)...)
 
 	llm := startLedgerLLM(t)
-	startProc(t, rsBin,
+	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort),
 		"-center", centerURL,
 		"-llm-base", llm.URL(),
@@ -155,17 +166,16 @@ func TestCallLedgerE2E(t *testing.T) {
 		"-llm-model", "fake-model",
 		"-reflect=false",
 		"-tool-notify", "batch", // 异步 timer 到点终态后攒批唤醒一步判定+交付（accepted 进展不唤醒）
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "timer", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "timer", 10*time.Second)
 
 	const work = "e2e-call-ledger"
-	ac := dialSPV2(t, reasonerURL)
+	ac := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	call, err := spv2.NewCall(work, spv2.ServiceRef("e2e-boss"), spv2.ServiceRef("reasoner"), "message",
@@ -234,7 +244,8 @@ func TestCallLedgerE2E(t *testing.T) {
 	}
 
 	// session 对外仍可用（会话进程没被测试的只读连接打扰）。
-	sessClient := dialSPV2(t, sessURL)
+	// 读历史用 e2e-boss（该会话的入口）的登记身份。
+	sessClient := h.DialAs(t, "e2e-boss", sessURL)
 	if rp := callJumpFrom(t, sessClient, "e2e-boss", "session", "history",
 		map[string]any{"conversation_id": "e2e-call-ledger-conv", "limit": 5}, ctx); !rp.OK {
 		t.Fatalf("账本写入后 session.history 失败: %s", rp.Error)
