@@ -14,7 +14,8 @@ package server
 //
 // 实况职责划分（M2 边界 3）：reasoning / tool_call / tool_result（同步工具的结果）
 // 三类实况都经唯一责任点 pushProgress 推向 work.entry（名册声明了 progress 才推）；
-// 异步工具的结果由工具直报会话服务，本服务**不再**为它们推送 tool_result（避免重复）。
+// 异步工具的终态 tool_result 由会话服务在补报入账成功后推送（session/progress_push.go），
+// 本服务**不再**为它们推送（避免重复）；中间态补报（accepted/approved）只入账不推实况。
 //
 // 入口去硬编码（M2 边界 2）：交付与实况的目标一律取该 work 的入口（step_open 回执
 // context.work.entry，或经 work_get 查到的 entry）；不使用 isPortalFrom，不出现
@@ -794,10 +795,11 @@ func stepClientItemID(work string, trigger protocol.Trigger, n int) string {
 	return fmt.Sprintf("step:%s:%s:%s:%d", work, trigger.Kind, trigger.Item, n)
 }
 
-// pushProgress 是实况推送的**唯一责任点**（M2 边界 3）：reasoning / tool_call /
-// tool_result（同步工具的结果）三类都经这里推向 work.entry；是否推送按名册中该入口
-// 服务声明的 Methods 是否包含 progress 判断（bossWantsProgress，不用 isPortalFrom）。
-// 异步工具的结果由工具直报会话服务入账，reasoner 不再为它们推送 tool_result（避免重复）。
+// pushProgress 是 reasoner 侧实况推送的**唯一责任点**（M2 边界 3）：reasoning /
+// tool_call / tool_result（同步工具的结果）三类都经这里推向 work.entry；是否推送按
+// 名册中该入口服务声明的 Methods 是否包含 progress 判断（bossWantsProgress，不用
+// isPortalFrom）。异步工具的终态 tool_result 由会话服务入账时推送（session/
+// progress_push.go），reasoner 不为它们推送——两侧职责互不重叠。
 func (s *Server) pushProgress(entry, cid, taskID string, seq int64, kind, content, meta, work string) {
 	if !s.bossWantsProgress(entry) {
 		return
