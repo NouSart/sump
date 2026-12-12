@@ -95,7 +95,14 @@ func newNativeServer(s *Server) (*spv2.Server, error) {
 		Methods: methods, Limits: spv2.Limits{MaxBody: 1 << 20},
 		Observability: spv2.Observability{Health: true, Metrics: true, Format: "spv2.metrics.v1"},
 	}
-	srv, err := spv2.NewServer(card, spv2.WithMaxMessageBytes(1<<20))
+	opts := []spv2.ServerOption{spv2.WithMaxMessageBytes(1 << 20)}
+	// 连接认证：strict 时配置 verifier。设置中心的特殊之处是「没有持久名册」：
+	// 名册里已有公钥的名字当场验签；第一次出现的名字只做结构记录，真正的验签在
+	// register 时用载荷里的 pubkey 完成（见 hello_auth.go 的 checkRegisterHelloAuth）。
+	if s.authMode == AuthModeStrict {
+		opts = append(opts, spv2.WithHelloAuth(s.verifyHelloAuth))
+	}
+	srv, err := spv2.NewServer(card, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -339,8 +346,17 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 	if err := validatePubkey(reg.Pubkey); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, "register: "+err.Error(), false, nil)
 	}
+	// 连接认证（strict）：把这次 register 与它的 hello.auth 绑定——用载荷里的 pubkey
+	// 验签。缺失 pubkey / 验签不符一律 permission_denied，且发生在任何名册 / 设置改动之前。
+	if err := s.checkRegisterHelloAuth(reg, call); err != nil {
+		return call.ReplyError(spv2.CodePermissionDenied, "register: "+err.Error(), false, nil)
+	}
 	if err := s.checkEnrollToken(reg); err != nil {
 		return call.ReplyError(spv2.CodePermissionDenied, err.Error(), false, nil)
+	}
+	if s.authMode == AuthModeStrict {
+		// 这条连接已经用载荷公钥验过 hello：待验证记录用完了，清掉（不留给下一条连接）。
+		s.clearHelloAuths(reg.Name)
 	}
 	nc := &nativeConn{call: call, name: reg.Name, connKey: callConnKey(call)}
 	roster, changed := s.hub.Register(reg.Card(), nc)

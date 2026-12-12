@@ -102,12 +102,19 @@ func (s *Service) buildSPv2() error {
 	if s.cfg.MetricsExtra != nil {
 		opts = append(opts, spv2.WithMetricsExtra(s.cfg.MetricsExtra))
 	}
+	// 入站连接认证：strict 时 hello 必须验签，通过后连接身份 = 名册里该名字。
+	// off（过渡期默认）不配置 verifier，行为与接入认证之前完全一致。
+	if s.cfg.AuthMode == AuthModeStrict {
+		opts = append(opts, spv2.WithHelloAuth(s.verifyHelloAuth))
+	}
 	srv, err := spv2.NewServer(card, opts...)
 	if err != nil {
 		return err
 	}
+	// 每个入站 method 都经同一层守卫：strict 下 from.id 必须等于连接身份，
+	// 不一致时 call 回 permission_denied、event 丢弃并记日志，处理器不执行。
 	for _, name := range nativeNames {
-		srv.Handle(name, spv2.Handler(s.native[name].Handler))
+		srv.Handle(name, s.guardHandler(name, spv2.Handler(s.native[name].Handler)))
 	}
 	s.spv2Srv = srv
 	return nil
@@ -119,8 +126,12 @@ func (s *Service) callSPv2(ctx context.Context, name, addr, action string, raw m
 }
 
 // dialPeer 建立一条到目标 /spv2 的新连接（连接池用）。
+// 每条骨架发起的连接都装 hello 签名器：strict 对端据此认定本服务的连接身份。
 func (s *Service) dialPeer(ctx context.Context, target string) (*spv2.Client, error) {
-	return spv2.Dial(ctx, target, spv2.WithClientMaxMessageBytes(s.maxMessageBytes()))
+	return spv2.Dial(ctx, target,
+		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
+		spv2.WithHelloAuthSigner(s.signHello),
+	)
 }
 
 // callSPv2From 向目标发一跳：连接从池里借（同一目标地址复用），只有「帧可证明未发出」

@@ -40,6 +40,8 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 	c, err := spv2.Dial(ctx, target,
 		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
 		spv2.WithOnEvent(s.onNativeCenterEvent),
+		// 到设置中心也是骨架发起的连接：hello 带本服务签名（strict 中心据此绑定名字）。
+		spv2.WithHelloAuthSigner(s.signHello),
 	)
 	if err != nil {
 		return err
@@ -56,6 +58,9 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		Settings:    s.declarations(),
 		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
 		EnrollToken: enrollToken,
+		// 公钥随注册上报：设置中心写进名册（ServiceCard.Pubkey），
+		// 其它服务据此验本服务的 hello 签名。
+		Pubkey: s.PublicKey(),
 	}
 	frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "register", reg)
 	if err != nil {

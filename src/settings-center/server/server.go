@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -67,6 +68,11 @@ type Server struct {
 	// enrollment 是「服务名 → 注册令牌 SHA-256（hex）」；strict 模式下注册据此校验。
 	authMode   string
 	enrollment map[string]string
+	// pendingHello 是 strict 模式下尚未与公钥绑定的 hello.auth：
+	// 设置中心没有持久名册，某个名字第一次出现时还不知道它的公钥，
+	// 真正的验签发生在 register（用载荷里的 pubkey）——见 hello_auth.go。
+	pendingMu    sync.Mutex
+	pendingHello map[string][]pendingHelloAuth
 
 	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
@@ -138,7 +144,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
 	})
 	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
-		authMode: cfg.AuthMode, enrollment: enrollment}
+		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
 	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。

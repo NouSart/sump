@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +32,12 @@ type stubCenter struct {
 	reports  []reportRecord
 	announce []announceRecord        // 收到的设置回传（report_setting）
 	settings protocol.SettingsResult // list_settings 的应答
+	// cards / rev 是替身中心的名册：真中心会把名片（含 pubkey）广播给所有服务，
+	// strict 模式下各服务要靠这份名册验对端 hello，所以这里照做。
+	cards map[string]protocol.ServiceCard
+	rev   int64
+	// hellos 是配置了 hello verifier 时收到的 hello.auth（出站签名测试用）。
+	hellos []spv2.HelloAuth
 }
 
 // announceRecord 是中心收到的一条设置回传。
@@ -46,11 +54,29 @@ type reportRecord struct {
 
 func startStubCenter(t *testing.T) *stubCenter {
 	t.Helper()
+	return newStubCenter(t, false)
+}
+
+// startStubCenterAuth 起一个会接收并记录 hello.auth 的替身中心：
+// 它只记录、不做验签（验签由测试自己用公钥做），用来证明骨架出站连接确实签了名。
+func startStubCenterAuth(t *testing.T) *stubCenter {
+	t.Helper()
+	return newStubCenter(t, true)
+}
+
+func newStubCenter(t *testing.T, recordHelloAuth bool) *stubCenter {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc := &stubCenter{ln: ln, conns: map[*spv2.Call]struct{}{}}
+	url := "ws://" + ln.Addr().String() + "/spv2"
+	sc := &stubCenter{
+		ln: ln, conns: map[*spv2.Call]struct{}{}, rev: 1,
+		cards: map[string]protocol.ServiceCard{
+			"settings-center": {Name: "settings-center", Addr: url},
+		},
+	}
 	card := spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: "settings-center", Actor: spv2.ServiceRef("settings-center"),
 		Version: "stub-center/0.1",
@@ -63,7 +89,19 @@ func startStubCenter(t *testing.T) *stubCenter {
 		},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
 	}
-	srv, err := spv2.NewServer(card)
+	opts := []spv2.ServerOption{}
+	if recordHelloAuth {
+		opts = append(opts, spv2.WithHelloAuth(func(req spv2.HelloRequest) (string, bool) {
+			if req.Auth == nil {
+				return "", false
+			}
+			sc.mu.Lock()
+			sc.hellos = append(sc.hellos, *req.Auth)
+			sc.mu.Unlock()
+			return req.Auth.Name, true
+		}))
+	}
+	srv, err := spv2.NewServer(card, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +129,52 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	sc.mu.Lock()
 	sc.regs = append(sc.regs, reg)
 	sc.conns[call] = struct{}{}
+	card := reg.Card()
+	if old, ok := sc.cards[card.Name]; !ok || !reflect.DeepEqual(old, card) {
+		sc.rev++
+	}
+	sc.cards[card.Name] = card
+	roster := sc.rosterLocked()
 	sc.mu.Unlock()
-	return call.Reply(protocol.RosterPayload{
-		Services: []protocol.ServiceCard{{Name: "settings-center", Addr: sc.URL()}},
-		Revision: 1,
-	})
+	if err := call.Reply(roster); err != nil {
+		return err
+	}
+	// 真相在中心：注册/重连后把最新名册广播给所有已连接服务（与真中心一致）。
+	sc.Broadcast("roster", roster)
+	return nil
+}
+
+// rosterLocked 返回当前名册快照（调用方持锁）。
+func (sc *stubCenter) rosterLocked() protocol.RosterPayload {
+	names := make([]string, 0, len(sc.cards))
+	for n := range sc.cards {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]protocol.ServiceCard, 0, len(names))
+	for _, n := range names {
+		out = append(out, sc.cards[n])
+	}
+	return protocol.RosterPayload{Services: out, Revision: sc.rev}
+}
+
+// PutCard 模拟中心广播一张名片（strict 测试需要名册里有对端公钥）。
+func (sc *stubCenter) PutCard(card protocol.ServiceCard) {
+	sc.mu.Lock()
+	sc.cards[card.Name] = card
+	sc.rev++
+	roster := sc.rosterLocked()
+	sc.mu.Unlock()
+	sc.Broadcast("roster", roster)
+}
+
+// Hellos 返回替身中心收到的 hello.auth 快照（只有 startStubCenterAuth 会记录）。
+func (sc *stubCenter) Hellos() []spv2.HelloAuth {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	out := make([]spv2.HelloAuth, len(sc.hellos))
+	copy(out, sc.hellos)
+	return out
 }
 
 func (sc *stubCenter) handleHeartbeat(_ context.Context, call *spv2.Call) error {

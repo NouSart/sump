@@ -33,9 +33,12 @@ func registerRaw(t *testing.T, url, name string, hbMS int64, desc string, opts .
 }
 
 // pullRoster 通过原生 roster 拉取最新全量清单。
+// 严格模式下中心要求 hello 认证：用一次性身份签名（名册外名字的 hello 在 register
+// 时才绑定公钥，roster 是只读调用，仅用于观察名册）。off 模式下多带一个 auth 无副作用。
 func pullRoster(t *testing.T, url string) protocol.RosterPayload {
 	t.Helper()
-	c := dialCenter(t, url)
+	seed, _ := newCenterIdentity(t)
+	c := dialCenter(t, url, signedHello(seed, "test"))
 	var roster protocol.RosterPayload
 	if err := callCenter(t, c, "roster", nil, &roster); err != nil {
 		t.Fatalf("roster 拉取失败: %v", err)

@@ -56,6 +56,13 @@ type Config struct {
 	// 非空时注册载荷带 enroll_token（鉴权严格时中心据此校验）；
 	// 留空 = 不带令牌（过渡期的 off 模式仍可注册）；指定了但读不到 / 为空 → 启动失败。
 	EnrollFile string
+	// KeyFile 是本服务的 Ed25519 私钥种子文件路径（32 字节种子的无填充 base64url）。
+	// 空 = data/keys/<服务名>.key；文件不存在时启动生成，存在时读取；"-" 表示只放内存。
+	// 公钥随 register 载荷上报（RegisterPayload.Pubkey），私钥用于给出站 hello 签名。
+	KeyFile string
+	// AuthMode 是入站连接认证口径：strict / off；空 = TransitionalDefaultAuthMode（过渡期 off）。
+	// off：不验签，from 是发送方自称；strict：hello 必须验签，帧的 from.id 必须等于连接身份。
+	AuthMode string
 	// MetricsExtra 在 /metrics 与 metrics method 的本地快照后追加外部指标。
 	MetricsExtra func(context.Context) []spv2.Metric
 }
@@ -108,6 +115,12 @@ type Service struct {
 	// 必须在 Start 前设置；运行期只读。
 	writeSecretsHook func(map[string]string) error
 
+	// 连接认证的签名密钥（Start 或首次用到时加载；加载成功后只读）。
+	keyMu    sync.Mutex
+	keySeed  []byte // Ed25519 私钥种子（32 字节）
+	keyPub   string // 公钥（32 字节，无填充 base64url）
+	keyReady bool   // keySeed / keyPub 是否已加载
+
 	httpSrv      *http.Server
 	healthChecks []spv2.HealthChecker // 依赖探针（AddHealthCheck 注入；Start 前）
 }
@@ -128,6 +141,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.IdempotencyTTL <= 0 {
 		cfg.IdempotencyTTL = defaultIdempotencyTTL
+	}
+	if cfg.AuthMode == "" {
+		cfg.AuthMode = TransitionalDefaultAuthMode
 	}
 	po := poolDefaults(cfg)
 	cfg.PoolMaxPerTarget = po.maxPerTarget
@@ -243,6 +259,18 @@ func (s *Service) Start(ctx context.Context) error {
 
 	// 秘密项先落地：它们不在中心那边（中心没有值可下发），服务得自己带起来。
 	s.loadSecrets()
+
+	// 连接认证：先定死模式、再加载签名密钥。注册要带公钥、出站 hello 要签名，
+	// 两者都依赖这把密钥——密钥文件坏了必须在启动时暴露，不能等到第一次拨号。
+	if err := s.validateAuthMode(); err != nil {
+		lifeCancel()
+		return err
+	}
+	if err := s.ensureSigningKey(); err != nil {
+		lifeCancel()
+		return fmt.Errorf("加载签名密钥失败: %w", err)
+	}
+	s.logAuthMode()
 
 	if err := s.buildSPv2(); err != nil {
 		lifeCancel()

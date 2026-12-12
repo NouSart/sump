@@ -100,13 +100,16 @@ func expectCode(t *testing.T, err error, code, what string) {
 
 // TestStrictRegisterEnrollToken：正确令牌 → 成功且名册带 pubkey；错误 / 缺失 / 未登记名字
 // 与非法公钥 → 拒绝，且名册与 revision 完全不变。
+//
+// strict 下注册连接还要过 hello 认证：每条连接都用自己的私钥签 hello.auth，
+// 名册里已有的名字当场验签；register 再用载荷里的 pubkey 复核签名（见 hello_auth_test.go）。
 func TestStrictRegisterEnrollToken(t *testing.T) {
 	s, res := startStrictCenter(t, "svc-secret")
 	url := centerURL(s)
 	token := tokenOf(t, res, "svc-secret")
-	pub := testPubkey(t)
+	seed, pub := newCenterIdentity(t)
 
-	c := dialCenter(t, url)
+	c := dialSigned(t, url, "svc-secret", seed)
 	roster, err := registerIdentity(t, c, protocol.RegisterPayload{
 		Name: "svc-secret", Addr: "ws://127.0.0.1:1/spv2",
 		EnrollToken: token, Pubkey: pub,
@@ -124,39 +127,45 @@ func TestStrictRegisterEnrollToken(t *testing.T) {
 
 	// 名册不变的口径：快照（含 revision）逐字段相等。
 	before := pullRoster(t, url)
+	unknownSeed, unknownPub := newCenterIdentity(t)
 	cases := []struct {
 		name string
 		p    protocol.RegisterPayload
+		seed []byte
 		want string
 	}{
 		{
 			name: "错误令牌",
 			p: protocol.RegisterPayload{Name: "svc-secret", Addr: "ws://127.0.0.1:2/spv2",
-				EnrollToken: "wrong-" + token, Pubkey: testPubkey(t)},
+				EnrollToken: "wrong-" + token, Pubkey: pub},
+			seed: seed,
 			want: spv2.CodePermissionDenied,
 		},
 		{
 			name: "缺失令牌",
 			p: protocol.RegisterPayload{Name: "svc-secret", Addr: "ws://127.0.0.1:3/spv2",
-				Pubkey: testPubkey(t)},
+				Pubkey: pub},
+			seed: seed,
 			want: spv2.CodePermissionDenied,
 		},
 		{
 			name: "未登记的名字",
 			p: protocol.RegisterPayload{Name: "svc-unknown", Addr: "ws://127.0.0.1:4/spv2",
-				EnrollToken: token, Pubkey: testPubkey(t)},
+				EnrollToken: token, Pubkey: unknownPub},
+			seed: unknownSeed,
 			want: spv2.CodePermissionDenied,
 		},
 		{
 			name: "非法公钥",
 			p: protocol.RegisterPayload{Name: "svc-secret", Addr: "ws://127.0.0.1:5/spv2",
 				EnrollToken: token, Pubkey: "not-base64url!"},
+			seed: seed,
 			want: spv2.CodeInvalidArgument,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c2 := dialCenter(t, url)
+			c2 := dialSigned(t, url, tc.p.Name, tc.seed)
 			_, err := registerIdentity(t, c2, tc.p)
 			expectCode(t, err, tc.want, tc.name)
 			after := pullRoster(t, url)
