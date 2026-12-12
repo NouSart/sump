@@ -8,6 +8,8 @@
 # 注：mcp 初次启动无 token 时拒绝外部请求；在面板设置 http.token，并显式配置 data/mcp.json，见 mcp/README.md。
 # 注：frontend 需要 Node ≥ 22；首次运行会自动 npm install + npm run build（面板 http://127.0.0.1:9501/）
 # 注：embedding 需要 Python ≥ 3.12；首次运行自动建 venv + 装依赖；模型缺席时以 fake 后端启动（语义召回不可用，控制台会显著警告）
+# 注：首次运行会自动生成引导材料（data/bootstrap/：注册令牌 + 主人令牌）并打印文件位置；已有则复用。
+#     各服务用 -enroll 指定自己的注册令牌文件（二进制还不认识该开关时自动跳过，不影响启动）。
 param(
     [string]$CenterAddr = '127.0.0.1:9000',
     [string]$EmbeddingAddr = '127.0.0.1:9601',
@@ -40,7 +42,30 @@ if (-not $approvalRuntime) { throw '命令审批需要 PowerShell' }
 
 $root   = Split-Path -Parent $PSScriptRoot
 $binDir = Join-Path $env:TEMP 'sump-v2-bin'
+$dataDir = Join-Path $root 'data'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+# 引导时需要的服务名：本脚本启动、会向设置中心注册的全部服务（含 frontend / qq / embedding）。
+# 主人令牌与各服务注册令牌都由 settings-center -bootstrap 幂等生成。
+$serviceNames = @('session', 'experience', 'embedding', 'images', 'files', 'qq', 'shell', 'approval', 'batch', 'timer', 'mcp', 'reasoner', 'frontend')
+
+# Get-EnrollArgs：给一个 Go 服务补 -enroll 参数（仅当该二进制已经认识这个开关）。
+# 为什么探测而不是固定塞：run-local 先构建全部二进制，各服务主程序接入 Config.EnrollFile
+# 有先后；把 -enroll 硬塞给还不认识它的 flag 集，Go 会直接拒绝启动（一键启动就断在这里）。
+# 已生成令牌但二进制还不支持的，收进 $script:enrollPending 最后统一提示，不逐条刷屏。
+$script:enrollPending = @()
+function Get-EnrollArgs([string]$exe, [string]$name) {
+    $tokenFile = Join-Path $dataDir (Join-Path 'bootstrap' ($name + '.token'))
+    if (-not (Test-Path -LiteralPath $tokenFile)) { return @() }
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $help = (& $exe -h 2>&1 | Out-String) } finally { $ErrorActionPreference = $prevEAP }
+    if ($help -notmatch '(?m)^\s*-enroll\b') {
+        $script:enrollPending += $name
+        return @()
+    }
+    return @('-enroll', ('"' + $tokenFile + '"'))
+}
 
 function Assert-PortFree([string]$Addr) {
     $h, $p = $Addr.Split(':')
@@ -207,7 +232,22 @@ if ($null -ne $rebuildWhy) {
     Write-Host '  强制重建：cd frontend; npm run build' -ForegroundColor DarkGray
 }
 
-$dataDir = Join-Path $root 'data'
+# 引导材料：首次运行生成，之后复用（settings-center -bootstrap 幂等）。
+$bootstrapDir   = Join-Path $dataDir 'bootstrap'
+$enrollManifest = Join-Path $bootstrapDir 'enrollment.json'
+$ownerTokenFile = Join-Path $bootstrapDir 'owner.token'
+if (-not (Test-Path -LiteralPath $enrollManifest)) {
+    Write-Host '[引导] 首次运行：生成引导材料（注册令牌 + 主人令牌）...' -ForegroundColor Cyan
+    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',')
+    if ($LASTEXITCODE -ne 0) { throw '引导失败：settings-center -bootstrap 退出码非 0' }
+} else {
+    Write-Host '[引导] 已存在 data\bootstrap\enrollment.json，复用已有引导材料' -ForegroundColor DarkGray
+}
+Write-Host ''
+Write-Host "主人令牌文件: $ownerTokenFile" -ForegroundColor Yellow
+Write-Host '  本地登录：浏览器打开 http://127.0.0.1:9501/，出示该文件里的主人令牌。' -ForegroundColor Yellow
+Write-Host '  （门户登录校验在后续小步接通；本步只生成与提示，不会自动登录。）' -ForegroundColor DarkGray
+Write-Host ''
 
 Write-Host '[3/9] 准备 embedding（venv + 依赖 + 模型检测）...' -ForegroundColor Cyan
 $embeddingDir = Join-Path $root 'src' 'embedding'
@@ -269,38 +309,40 @@ try {
     $dbFile = Join-Path $dataDir 'memory.db'
     $sharedFile = Join-Path $dataDir 'experience.db'
     # session 与 experience 各自向设置中心注册，同伴地址一律取自名册。
-    $memSession = Start-Process -FilePath (Join-Path $binDir 'session.exe') -ArgumentList '-addr', $sessionAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2" -PassThru -WindowStyle Hidden
+    $memSession = Start-Process -FilePath (Join-Path $binDir 'session.exe') -ArgumentList (@('-addr', $sessionAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2") + (Get-EnrollArgs (Join-Path $binDir 'session.exe') 'session')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $sessionAddr 60 $memSession)) { throw 'session 未在 60 秒内就绪' }
-    $memExperience = Start-Process -FilePath (Join-Path $binDir 'experience.exe') -ArgumentList '-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2", '-embedding', 'embedding' -PassThru -WindowStyle Hidden
+    $memExperience = Start-Process -FilePath (Join-Path $binDir 'experience.exe') -ArgumentList (@('-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2", '-embedding', 'embedding') + (Get-EnrollArgs (Join-Path $binDir 'experience.exe') 'experience')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $experienceAddr 60 $memExperience)) { throw 'experience 未在 60 秒内就绪' }
     $emb = Start-Process -FilePath $embPython -ArgumentList (@('-m', 'sump_embedding') + $embeddingArgs) -WorkingDirectory $root -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $EmbeddingAddr 60 $emb)) { throw 'embedding 未在 60 秒内就绪（首次启动需加载模型，或依赖缺失——见上方日志）' }
 
     Write-Host '[6/9] 启动 images + files + qq ...' -ForegroundColor Cyan
-    $img = Start-Process -FilePath (Join-Path $binDir 'sump-images.exe') -ArgumentList '-addr', $ImageAddr, '-center', "ws://$CenterAddr/spv2", '-db', (Join-Path $dataDir 'images.db'), '-dir', (Join-Path $dataDir 'images') -PassThru -WindowStyle Hidden
+    $img = Start-Process -FilePath (Join-Path $binDir 'sump-images.exe') -ArgumentList (@('-addr', $ImageAddr, '-center', "ws://$CenterAddr/spv2", '-db', (Join-Path $dataDir 'images.db'), '-dir', (Join-Path $dataDir 'images')) + (Get-EnrollArgs (Join-Path $binDir 'sump-images.exe') 'images')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $ImageAddr 60 $img)) { throw 'images 未在 60 秒内就绪' }
-    $fil = Start-Process -FilePath (Join-Path $binDir 'sump-files.exe') -ArgumentList '-addr', $FilesAddr, '-center', "ws://$CenterAddr/spv2", '-db', (Join-Path $dataDir 'files.db'), '-dir', (Join-Path $dataDir 'files') -PassThru -WindowStyle Hidden
+    $fil = Start-Process -FilePath (Join-Path $binDir 'sump-files.exe') -ArgumentList (@('-addr', $FilesAddr, '-center', "ws://$CenterAddr/spv2", '-db', (Join-Path $dataDir 'files.db'), '-dir', (Join-Path $dataDir 'files')) + (Get-EnrollArgs (Join-Path $binDir 'sump-files.exe') 'files')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $FilesAddr 60 $fil)) { throw 'files 未在 60 秒内就绪' }
     $qqArgs = @('-addr', $QQAddr, '-center', "ws://$CenterAddr/spv2", '-napcat', $NapCatURL)
+    $qqArgs += Get-EnrollArgs (Join-Path $binDir 'qq.exe') 'qq'
     if ($NapCatToken) { $qqArgs += @('-napcat-token', $NapCatToken) }
     if ($Owner) { $qqArgs += @('-owner', $Owner) }
     $qq = Start-Process -FilePath (Join-Path $binDir 'qq.exe') -ArgumentList $qqArgs -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $QQAddr 60 $qq)) { throw 'qq 未在 60 秒内就绪' }
 
     Write-Host '[7/9] 启动 approval + batch + shell + timer + mcp ...' -ForegroundColor Cyan
-    $approvalSvc = Start-Process -FilePath (Join-Path $binDir 'sump-approval.exe') -ArgumentList 'serve', '-addr', $ApprovalAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend' -PassThru -WindowStyle Hidden
+    $approvalSvc = Start-Process -FilePath (Join-Path $binDir 'sump-approval.exe') -ArgumentList (@('serve', '-addr', $ApprovalAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend') + (Get-EnrollArgs (Join-Path $binDir 'sump-approval.exe') 'approval')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $ApprovalAddr 60 $approvalSvc)) { throw 'approval 未在 60 秒内就绪' }
-    $batchSvc = Start-Process -FilePath (Join-Path $binDir 'batch.exe') -ArgumentList '-addr', $BatchAddr, '-center', "ws://$CenterAddr/spv2", '-db', ('"' + (Join-Path $dataDir 'batch.db') + '"') -PassThru -WindowStyle Hidden
+    $batchSvc = Start-Process -FilePath (Join-Path $binDir 'batch.exe') -ArgumentList (@('-addr', $BatchAddr, '-center', "ws://$CenterAddr/spv2", '-db', ('"' + (Join-Path $dataDir 'batch.db') + '"')) + (Get-EnrollArgs (Join-Path $binDir 'batch.exe') 'batch')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $BatchAddr 60 $batchSvc)) { throw 'batch 未在 60 秒内就绪' }
-    $shellSvc = Start-Process -FilePath (Join-Path $binDir 'shell.exe') -ArgumentList '-addr', $ShellAddr, '-center', "ws://$CenterAddr/spv2", '-root', ('"' + $root + '"'), '-approval', 'approval' -PassThru -WindowStyle Hidden
+    $shellSvc = Start-Process -FilePath (Join-Path $binDir 'shell.exe') -ArgumentList (@('-addr', $ShellAddr, '-center', "ws://$CenterAddr/spv2", '-root', ('"' + $root + '"'), '-approval', 'approval') + (Get-EnrollArgs (Join-Path $binDir 'shell.exe') 'shell')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $ShellAddr 60 $shellSvc)) { throw 'shell 未在 60 秒内就绪' }
     # -portal frontend：把在计时器推给门户展示倒计时（留空 = 不推）。
-    $timerSvc = Start-Process -FilePath (Join-Path $binDir 'timer.exe') -ArgumentList '-addr', $TimerAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend' -PassThru -WindowStyle Hidden
+    $timerSvc = Start-Process -FilePath (Join-Path $binDir 'timer.exe') -ArgumentList (@('-addr', $TimerAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend') + (Get-EnrollArgs (Join-Path $binDir 'timer.exe') 'timer')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $TimerAddr 60 $timerSvc)) { throw 'timer 未在 60 秒内就绪' }
 
     $mcpArgs = @('-addr', $MCPAddr, '-center', "ws://$CenterAddr/spv2", '-http-addr', $MCPHTTPAddr,
         '-config', ('"' + (Join-Path $dataDir 'mcp.json') + '"'),
         '-secret-file', ('"' + (Join-Path $dataDir 'mcp-secret.json') + '"'))
+    $mcpArgs += Get-EnrollArgs (Join-Path $binDir 'sump-mcp.exe') 'mcp'
     $mcpSvc = Start-Process -FilePath (Join-Path $binDir 'sump-mcp.exe') -ArgumentList $mcpArgs -WorkingDirectory $root -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $MCPAddr 60 $mcpSvc)) { throw 'mcp 内部 WS 未在 60 秒内就绪' }
     if (-not (Wait-Port $MCPHTTPAddr 60 $mcpSvc)) { throw 'mcp HTTP 未在 60 秒内就绪' }
@@ -308,6 +350,7 @@ try {
     Write-Host '[8/9] 启动 reasoner ...' -ForegroundColor Cyan
     $reasonerArgs = @('-addr', $ReasonerAddr, '-center', "ws://$CenterAddr/spv2", '-llm-base', $LlmBase, '-llm-model', $LlmModel)
     if ($LlmKey) { $reasonerArgs += @('-llm-key', $LlmKey) }
+    $reasonerArgs += Get-EnrollArgs (Join-Path $binDir 'reasoner.exe') 'reasoner'
     $reasoner = Start-Process -FilePath (Join-Path $binDir 'reasoner.exe') -ArgumentList $reasonerArgs -PassThru -WindowStyle Hidden
 
     Write-Host '[9/9] 启动 frontend ...' -ForegroundColor Cyan
@@ -330,6 +373,10 @@ try {
     Write-Host '                 首次使用：面板设置 mcp/http.token，data/mcp.json 配置导入/导出绑定。' -ForegroundColor DarkGray
     Write-Host "reasoner:       ws://$ReasonerAddr/spv2  (PID $($reasoner.Id))"
     Write-Host "frontend:       http://$FrontendAddr/  (PID $($frontend.Id))  ← 设置面板" -ForegroundColor Green
+    if ($script:enrollPending.Count -gt 0) {
+        Write-Host ''
+        Write-Host (' 提示: 以下服务的二进制还不认识 -enroll（注册令牌已生成，待其主程序接入后自动生效）：' + ($script:enrollPending -join '、')) -ForegroundColor DarkYellow
+    }
     Write-Host '按 Ctrl+C 停止' -ForegroundColor Yellow
 
     Wait-Process -Id $center.Id, $memSession.Id, $memExperience.Id, $emb.Id, $img.Id, $fil.Id, $qq.Id, $shellSvc.Id, $approvalSvc.Id, $batchSvc.Id, $timerSvc.Id, $mcpSvc.Id, $reasoner.Id, $frontend.Id
