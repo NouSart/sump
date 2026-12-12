@@ -442,20 +442,17 @@ var guards = []guard{
 `,
 		new: "",
 	},
+	// M2 S2-3 重定向：旧 boardClose 的在飞检查已随黑板删除；无状态单步的等价闸门
+	// 是 stepCalls 在有异步派发时把 work 记 waiting（不得提前 done）。
 	{
-		name: "有在飞工具仍标 done",
-		file: "src/reasoner/server/board.go",
-		old: `	asyncInflight := s.hasInflightAsync(st.cid)
-	if pending > 0 || asyncInflight {
-		s.logger.Printf("会话 %s：仍有在飞工具（同步 %d 个 / 异步在途=%v），work 记 waiting（不能 done）", st.cid, pending, asyncInflight)
-		s.updateWorkStatus(st.trace, "waiting")
-	} else {
-		s.updateWorkStatus(st.trace, "done")
+		name: "有在途异步调用不记 waiting（在飞不得 done 的闸门）",
+		file: "src/reasoner/server/step_run.go",
+		old: `	if asyncDispatched {
+		// 有在途异步调用：work 记 waiting（不能 done——结果还要经补报回来）。
+		s.updateWorkStatus(work, "waiting")
 	}
 `,
-		new: `	_ = pending
-	_ = s.hasInflightAsync(st.cid)
-	s.updateWorkStatus(st.trace, "done")
+		new: `	_ = asyncDispatched
 `,
 	},
 	// ---------- message 入口（src/reasoner · spec §7.1）----------
@@ -477,19 +474,15 @@ var guards = []guard{
 		}
 		return map[string]any{"status": "accepted"}, nil`,
 	},
-	// ---------- 流式 message（src/reasoner · spec §16.3）----------
+	// ---------- 流式（src/reasoner/llm · spec §16.3）----------
+	// M2 S2-3：旧「流式终态不带最终答案」守卫（server/stream.go 的 finalAssistantText）
+	// 随内存流式管道删除——token 级流式不在 M2 范围，待按账本链路另行设计时再立守卫。
+	// llm 客户端的 delta 回调能力保留（ChatStream），守卫照旧。
 	{
 		name: "token 增量不再回调给调用方",
 		file: "src/reasoner/llm/client.go",
 		old:  `			onDelta(choice.Delta.Content)`,
 		new:  `			_ = choice.Delta.Content`,
-	},
-
-	{
-		name: "流式终态不带最终答案",
-		file: "src/reasoner/server/stream.go",
-		old:  `		return msgs[i].Content`,
-		new:  `		return ""`,
 	},
 	// ---------- A2A 最小闭环（src/reasoner · spec §6.8；M2 S2-2 入队+唤醒）----------
 	{
@@ -498,11 +491,14 @@ var guards = []guard{
 		old:  `		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace)`,
 		new:  `		bodyRef, err := int64(0), error(nil) // 异变：跳过入队`,
 	},
+	// M2 S2-3 重定向：A2A 领取进上下文已从 reasoner 开任务（startTask，已删除）移交
+	// session 的 step_open（ClaimA2AForStep）；等价闸门是领取的消息必须进单步上下文。
 	{
-		name: "开任务时不注入 A2A 队列",
-		file: "src/reasoner/server/infer.go",
-		old:  `	} else if len(queued) > 0 {`,
-		new:  `	} else if false && len(queued) > 0 {`,
+		name: "单步上下文不注入 A2A 队列",
+		file: "src/session/step.go",
+		old:  `	ctxResp, scope, err := s.assembleStepContext(ctx, w, work, kind, item, now, a2aStepRecords(work, claimed))`,
+		new: `	_ = claimed
+	ctxResp, scope, err := s.assembleStepContext(ctx, w, work, kind, item, now, nil)`,
 	},
 	// ---------- 设置键改名（src/session · recall.* → context.*）----------
 	{
@@ -609,12 +605,9 @@ var guards = []guard{
 			return nil, &permissionError{msg: fmtMessageDenied(from, "agent 的 message 永远 authority=none")}
 `,
 	},
-	{
-		name: "agent 没有任务也注入",
-		file: "src/reasoner/server/message.go",
-		old:  `	if st == nil {`,
-		new:  `	if false && st == nil {`,
-	},
+	// M2 S2-3 移除：旧「agent 没有任务也注入」守卫（message.go 的 injectAgentMessage）
+	// 随内存注入路径删除——agent 消息改经 session 队列入队，「终态 work 拒绝入队」
+	// 由既有守卫「终态 work 仍可入队」（src/session/store/a2a.go）与其用例覆盖。
 	// ---------- max_header 与审批指标（spec §3.5/§12.3）----------
 	{
 		name: "不检查 max_header",
@@ -711,11 +704,12 @@ var guards = []guard{
 	}`,
 		new: `	_ = s.chargeToolLease(ctx, trace)`,
 	},
+	// M2 S2-3 重定向：收尾推进 work done 的等价位置是 stepFinishTask（旧 boardClose 已删除）。
 	{
 		name: "交付后不推进 work done",
-		file: "src/reasoner/server/board.go",
-		old:  `	s.updateWorkStatus(st.trace, "done")`,
-		new:  `	_ = st.trace`,
+		file: "src/reasoner/server/step_run.go",
+		old:  `	s.updateWorkStatus(work, "done")`,
+		new:  `	_ = work`,
 	},
 	// ---------- 生产 work 账本（src/session · spec §6/§6.8）----------
 	{

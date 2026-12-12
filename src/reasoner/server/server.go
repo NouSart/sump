@@ -61,7 +61,7 @@ type Server struct {
 
 	setMu   sync.Mutex    // 运行时可设项锁（设置下发 / 拉取即时生效）
 	notify  string        // 工具结果通知模式（each / batch）
-	conc    int           // 单会话工具并发上限（-1 = 不限制）
+	conc    int           // 单步内工具并发上限（-1 = 不限制；信号量随请求生灭）
 	timeout time.Duration // 单个工具调用的执行超时
 	expTime time.Duration // 单次 experience 注入的超时（长期记忆是软依赖）
 	reflect bool          // 交付后是否复盘写经验（reflect.on）

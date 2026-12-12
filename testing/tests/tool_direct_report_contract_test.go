@@ -120,17 +120,15 @@ func m1StartShell(t *testing.T, centerURL, root, bash string) string {
 	return url
 }
 
-// m1LLM 是 OpenAI 兼容假模型（扮演「有耐心的模型」）：第 1 轮调 shell__run 执行
-// 给定命令；终态补报（[后续补报] … phase=done）注入消息链之前一直调 wait——
-// wait 工具按设计不阻塞异步任务，只如实披露「另有异步任务尚未回报」，模型据此
-// 继续等；看到终态后调 task_status=done 过收尾门禁，再回固定文本交付。
-// 这样终态 resume 注入的是仍在运行的原任务（而不是收尾后另开补报轮），
-// 用例才能断言「恰好一份最终答复」。
+// m1LLM 是 OpenAI 兼容假模型（M2 S2-3 无状态单步剧本）：第 1 步调 shell__run 执行
+// 给定命令；accepted / approved 补报唤醒的后续步回空响应（parked，零副作用——
+// 相当于「暂时无事可做，等下一次唤醒」）；看到终态工具结果（shell 的「命令执行完成」
+// 文案）后，判定与最终答复同条给出（task_status=done + 固定文本）交付。
+// 没有 wait——异步工具的结果在后续步骤送达，不在进程内等待。
 type m1LLM struct {
-	mu     sync.Mutex
-	calls  int
-	judged bool
-	srv    *httptest.Server
+	mu    sync.Mutex
+	calls int
+	srv   *httptest.Server
 }
 
 func m1StartLLM(t *testing.T, command string) *m1LLM {
@@ -148,17 +146,13 @@ func m1StartLLM(t *testing.T, command string) *m1LLM {
 		msgs, _ := req["messages"].([]any)
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
-			if s, _ := mm["content"].(string); strings.Contains(s, "phase=done") {
+			if s, _ := mm["content"].(string); strings.Contains(s, "命令执行完成") {
 				hasDone = true
 			}
 		}
 		l.mu.Lock()
 		l.calls++
 		n := l.calls
-		judge := hasDone && !l.judged
-		if judge {
-			l.judged = true
-		}
 		l.mu.Unlock()
 
 		toolCall := func(id, name, arguments string) map[string]any {
@@ -171,12 +165,15 @@ func m1StartLLM(t *testing.T, command string) *m1LLM {
 		switch {
 		case n == 1:
 			msg = toolCall("call_shell", "shell__run", string(args))
-		case !hasDone:
-			msg = toolCall("call_wait", "wait", `{}`)
-		case judge:
-			msg = toolCall("call_judge", "task_status", `{"status":"done"}`)
+		case hasDone:
+			// 判定 + 最终答复合一（无状态单步：只给判定会被停车）。
+			msg = map[string]any{"role": "assistant", "content": "M1 最终答复", "tool_calls": []any{map[string]any{
+				"id": "call_judge", "type": "function",
+				"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+			}}}
 		default:
-			msg = map[string]any{"role": "assistant", "content": "M1 最终答复"}
+			// 结果未送达：空响应停车，等下一次账本唤醒（不派工具、不交付）。
+			msg = map[string]any{"role": "assistant", "content": ""}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -765,7 +762,7 @@ func TestM1DirectReportChainConsistency(t *testing.T) {
 	// 一条不多（reasoner 不代写）、一条不少（直报不丢）。
 	m1AssertReceiptChain(t, m1Receipts(t, db, row.ID), "accepted", "approved", "done")
 	if n := m1Count(t, db, `SELECT COUNT(*) FROM calls WHERE work = ?`, work); n != 1 {
-		t.Fatalf("该 work 应只有 1 条调用账本（wait/task_status 是内置同步工具），实际 %d", n)
+		t.Fatalf("该 work 应只有 1 条调用账本（task_status 是内置工具，不开账），实际 %d", n)
 	}
 	msgs := m1ToolMessages(t, db, work, row.ID)
 	if len(msgs) != 3 {
