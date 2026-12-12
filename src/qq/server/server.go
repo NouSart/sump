@@ -371,7 +371,8 @@ func (s *Server) nativeDeliver(ctx context.Context, call *spv2.Call) error {
 	return call.Reply(out)
 }
 
-// authorizeDeliver 按 spec §6.5 校验交付来源：只有 work.agent+runtime 或 work.owner+owner。
+// authorizeDeliver 校验交付来源：只看连接身份与账本事实——身份是 work.agent（kind=agent）
+// 或 work.owner（kind=human）才放行，帧里自带的 authority 不参与判定（第四步 B4）。
 // 校验以 session 的 work 行为准（qq 是 work.entry，允许读自己那条 work）；查不到就 fail-closed。
 func (s *Server) authorizeDeliver(ctx context.Context, call *spv2.Call) error {
 	workID := call.Frame.Work
@@ -391,10 +392,11 @@ func (s *Server) authorizeDeliver(ctx context.Context, call *spv2.Call) error {
 	if err := protocol.DecodeRaw(data, &out); err != nil {
 		return &authzError{msg: "deliver 归属校验失败（work_get 回执无法解码）"}
 	}
-	if deliverAuthorized(out.Work, call.Frame.From) {
+	// 身份取骨架的连接身份（严格模式 = hello 验签得到的名字），不取帧里自报的 authority。
+	if deliverAuthorized(out.Work, call.Frame.From.Kind, s.Caller(call).ID) {
 		return nil
 	}
-	return &authzError{msg: fmt.Sprintf("deliver 来源无权限（from=%s:%s/%s）", call.Frame.From.Kind, call.Frame.From.ID, call.Frame.From.Authority)}
+	return &authzError{msg: fmt.Sprintf("deliver 来源无权限（from=%s:%s）", call.Frame.From.Kind, call.Frame.From.ID)}
 }
 
 // deliver 是 deliver 动作的业务实现：把任务结果发回原 QQ 会话。
@@ -832,14 +834,19 @@ func (s *Server) convLock(key string) *sync.Mutex {
 	return l
 }
 
-// deliverAuthorized 是 spec §6.5 的 deliver 归属判定（纯函数，便于单测）：
-// 只有 work.agent+runtime 或 work.owner+owner 可以交付。
-func deliverAuthorized(work spv2.Work, from spv2.Ref) bool {
-	if from.Kind == "agent" && from.Authority == spv2.AuthorityRuntime && from.ID == work.Agent.ID {
-		return true
+// deliverAuthorized 是 deliver 归属判定（纯函数，便于单测）：只看身份与账本事实——
+// kind=agent 且身份等于 work.agent，或 kind=human 且身份等于 work.owner。帧里自带的
+// authority 不参与判定（任何人填 runtime / owner 都不构成权限）。
+func deliverAuthorized(work spv2.Work, kind, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
 	}
-	if from.Kind == "human" && from.Authority == spv2.AuthorityOwner && from.ID == work.Owner.ID {
-		return true
+	switch kind {
+	case "agent":
+		return id == strings.TrimSpace(work.Agent.ID)
+	case "human":
+		return id == strings.TrimSpace(work.Owner.ID)
 	}
 	return false
 }

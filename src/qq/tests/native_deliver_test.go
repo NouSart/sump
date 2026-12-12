@@ -73,7 +73,49 @@ func TestNativeDeliver(t *testing.T) {
 	}
 }
 
-// spec §6.5：deliver 来源必须是 work.agent+runtime（或 owner+owner）；其余一律 permission_denied。
+// 第四步 B4：deliver 归属按账本事实判定——身份是 work.agent / work.owner 即可，
+// 帧里自带的 authority 不参与（自称 runtime / owner 都不带来权限）。
+func TestDeliverAcceptsLedgerIdentity(t *testing.T) {
+	sc := startStubCenter(t)
+	nc := startStubNapCat(t)
+	qq := startQQ(t, sc, nc, "2271917353")
+	nc.waitConn(t, 5*time.Second)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, err := spv2.Dial(ctx, qq.WsURL())
+	if err != nil {
+		t.Fatalf("连接 /spv2 失败: %v", err)
+	}
+	defer c.Close()
+
+	for _, tc := range []struct {
+		name string
+		from spv2.Ref
+	}{
+		{"work.agent 不带任何 authority", spv2.AgentRef("reasoner")},
+		{"work.agent 自称 runtime", spv2.AgentRef("reasoner").WithAuthority(spv2.AuthorityRuntime)},
+		{"work.owner 身份", spv2.HumanRef("owner")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, err := spv2.NewCall("trace-ledger-deliver", tc.from, spv2.ServiceRef("qq"), "deliver",
+				protocol.DeliverPayload{Text: "账本事实交付", ConversationID: "qq:private:2271917353"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Call(ctx, call); err != nil {
+				t.Fatalf("身份属于该 work 时应可 deliver: %v", err)
+			}
+			act := nc.waitAction(t, "send_msg", 5*time.Second)
+			params, _ := act["params"].(map[string]any)
+			if params["message"] != "账本事实交付" {
+				t.Fatalf("send_msg 参数不符: %+v", params)
+			}
+		})
+	}
+}
+
+// 第四步 B4：deliver 来源必须是该 work 的 agent / owner 身份；其余一律 permission_denied。
 func TestDeliverRejectsUnauthorizedSource(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
@@ -92,8 +134,10 @@ func TestDeliverRejectsUnauthorizedSource(t *testing.T) {
 		name string
 		from spv2.Ref
 	}{
-		{"agent 但 authority=none", spv2.AgentRef("reasoner")},
-		{"冒充 agent 的 runtime", spv2.AgentRef("intruder").WithAuthority(spv2.AuthorityRuntime)},
+		{"自称 runtime 但不是该 work 的 agent", spv2.AgentRef("intruder").WithAuthority(spv2.AuthorityRuntime)},
+		{"agent kind 但用 owner 的身份", spv2.AgentRef("owner")},
+		{"自称 owner 但不是该 work 的 owner", spv2.HumanRef("intruder")},
+		{"服务身份", spv2.ServiceRef("reasoner")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
