@@ -117,7 +117,7 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	defer cancel()
 
 	ownerCtx, ownerCancel := context.WithCancel(context.Background())
-	if !s.asyncImports.add("h-owner", "reasoner", ownerCancel) {
+	if !s.asyncImports.add("h-owner", &asyncImport{owner: "reasoner", cancel: ownerCancel}) {
 		t.Fatal("异步导入登记失败")
 	}
 	defer s.asyncImports.finish("h-owner")
@@ -135,7 +135,7 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	}
 
 	nativeCtx, nativeCancel := context.WithCancel(context.Background())
-	if !s.asyncImports.add("h-native", "reasoner", nativeCancel) {
+	if !s.asyncImports.add("h-native", &asyncImport{owner: "reasoner", cancel: nativeCancel}) {
 		t.Fatal("异步导入登记失败")
 	}
 	defer s.asyncImports.finish("h-native")

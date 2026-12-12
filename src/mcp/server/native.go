@@ -23,13 +23,15 @@ func (s *Server) registerNativeMethods() {
 		Description: "接收异步调用的补报（调用方按 trace 关联）",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "{item_id, phase, text?, data?, final?}——补报载荷：受理句柄与阶段",
+			"description": "{item_id, phase, text?, data?, final?, report_id?, report_seq?}——补报载荷：受理句柄与阶段；report_id / report_seq 是直报账本的可选加法字段（第三步 M1）",
 			"properties": map[string]any{
-				"item_id": map[string]any{"type": "string"},
-				"phase":   map[string]any{"type": "string"},
-				"text":    map[string]any{"type": "string"},
-				"data":    map[string]any{},
-				"final":   map[string]any{"type": "boolean"},
+				"item_id":    map[string]any{"type": "string"},
+				"phase":      map[string]any{"type": "string"},
+				"text":       map[string]any{"type": "string"},
+				"data":       map[string]any{},
+				"final":      map[string]any{"type": "boolean"},
+				"report_id":  map[string]any{"type": "string", "description": "直报账本的补报幂等键（重试间稳定）"},
+				"report_seq": map[string]any{"type": "integer", "description": "同一 call_id 内的补报序号，从 1 起单调"},
 			},
 			"required": []any{"item_id", "phase"},
 		},
@@ -65,9 +67,10 @@ func (s *Server) registerNativeMethods() {
 }
 
 // nativeImport 返回某个 import method 的原生 handler；method 已在注册时绑定。
+// 帧头 from / work 是归属与链路，call_id / report_to 决定补报路由（第三步 M1）。
 func (s *Server) nativeImport(action string) func(context.Context, *spv2.Call) error {
 	return func(ctx context.Context, call *spv2.Call) error {
-		out, err := s.importCall(ctx, action, call.Frame.Body, call.Frame.From.ID, call.Frame.Work)
+		out, err := s.importCallRouted(ctx, action, call.Frame.Body, importRouteOf(call))
 		if err != nil {
 			code, retryable := nativeImportError(err)
 			return call.ReplyError(code, err.Error(), retryable, nil)

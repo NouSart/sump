@@ -29,6 +29,11 @@ import (
 
 const importProtocolVersion = "2026-07-28"
 
+// importIdempotencyTTL 是异步 import 在名片上声明的派发幂等保留时长，与骨架的
+// SPv2 重放缓存同值（见 service.Config.IdempotencyTTL）：同一调用方用同一
+// idempotency_key 重复派发时只提交一次、回同一份受理回执。
+const importIdempotencyTTL = time.Hour
+
 // RemoteConfig names an administrator-selected destination. Credentials are
 // service secrets, never policy fields or arguments supplied by a caller.
 type RemoteConfig struct {
@@ -292,7 +297,7 @@ func (i *Imports) NativeMethods() []spv2.Method {
 		if description == "" {
 			description = "调用审查过的远端 MCP 工具 " + config.Tool
 		}
-		out = append(out, spv2.Method{
+		method := spv2.Method{
 			Name:        config.Action,
 			Tool:        true,
 			LongRunning: config.Async,
@@ -300,7 +305,16 @@ func (i *Imports) NativeMethods() []spv2.Method {
 			Description: description,
 			Input:       importInputSchema(config),
 			Output:      importOutputSchema(config.OutputSchema, outputDescription),
-		})
+		}
+		if config.Async {
+			// 异步 import 是受理类方法：受理即回执，随后由远端工具执行，有真实副作用。
+			// 同一调用方用同一 idempotency_key 重复派发时只提交一次、回同一份受理回执
+			// （重放由骨架的 SPv2 幂等缓存保证，保留时长与名片声明同值）。
+			// 同步 import 与 report_result / cancel_import 不声明：它们没有受理回执可重放。
+			method.Idempotent = true
+			method.IdempotencyTTLMS = importIdempotencyTTL.Milliseconds()
+		}
+		out = append(out, method)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
 	return out
