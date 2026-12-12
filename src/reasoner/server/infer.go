@@ -381,8 +381,8 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	return map[string]any{"status": "accepted"}, nil
 }
 
-// notifyEntryFailure 是「入口连任务都没开起来」时的失败通知（session 不在名册 / 记账失败）。
-// 任务**从未开启**（没有 work、没有 task_id、没有可重试的对象）——入口已经当场明确失败，
+// notifyEntryFailure 是「入口连任务都没开起来」时的失败通知（session 不在名册 / 记账失败 /
+// 发送方不是这条链路的入口）。任务**从未开启**（没有可重试的对象）——入口已经当场明确失败，
 // 这里只把「没有交付、原因是什么」直达结果归属方。单步内的模型失败由 stepFail 通知
 // （work 置 stalled，可经 retry 重跑），两者分工不同。
 // 参数直接给（boss / trace / cid / 原因）：这条路径发生时尚无账本状态可读。
@@ -391,7 +391,7 @@ func (s *Server) notifyEntryFailure(boss, trace, cid string, cause error) {
 	if boss == "" || boss == "self" {
 		return
 	}
-	text := fmt.Sprintf("⚠️ 本轮推理失败（未能开始）：会话服务（session）不可用：%v。请稍后重试。", cause)
+	text := fmt.Sprintf("⚠️ 本轮推理失败（未能开始）：%v。请稍后重试。", cause)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := s.CallWithRef(ctx, s.deliverRef(), boss, "deliver",

@@ -44,7 +44,7 @@ func TestMessageAgentWithTargetWorkQueues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.message(context.Background(), spv2.AgentRef("A"), "w-src", raw)
+	out, err := s.message(context.Background(), spv2.AgentRef("A"), "A", "w-src", raw)
 	if err != nil {
 		t.Fatalf("agent message 入队失败: %v", err)
 	}

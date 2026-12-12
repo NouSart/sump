@@ -266,6 +266,15 @@ func (m *stubMemory) setCallOpenError(msg string) {
 	m.callOpenErr = msg
 }
 
+// setWorkEntry 设定 work_get 回执里的入口（空串 = 默认 stub-boss）。
+// message 的来源判定按账本事实「work.entry == 发送方身份」核对，用例用它把发送方
+// 登记成入口（等价于 work_open 的 boss = 发送方）。
+func (m *stubMemory) setWorkEntry(entry string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workEntry = entry
+}
+
 // Injects 返回收到的 experience.inject 请求快照（按到达顺序）。
 func (m *stubMemory) Injects() []payloads.InjectPayload {
 	m.mu.Lock()

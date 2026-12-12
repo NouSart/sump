@@ -116,10 +116,10 @@ func (s *Server) registerNativeMethods() {
 		Tool:        true,
 		LongRunning: false,
 		Batchable:   false,
-		Description: "统一消息入口（human=authority owner / agent=authority none；agent 只能回复进行中的任务）",
+		Description: "统一消息入口（human/service 只能是该链路入口身份；agent 只能回复进行中的任务）",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "统一消息 {text, sender?, intent?, reply_to?, conversation?}（human=authority owner / agent=authority none）",
+			"description": "统一消息 {text, sender?, intent?, reply_to?, conversation?}（入口身份由连接认证给出，帧里的 authority 不参与判定）",
 			"properties": map[string]any{
 				"text": map[string]any{"type": "string"},
 				"sender": map[string]any{
@@ -323,7 +323,9 @@ func (s *Server) nativeMessage(ctx context.Context, call *spv2.Call) error {
 		// （出口标准「不在 M2 范围」）。如实回 not_supported，不假装受理。
 		return call.ReplyError(spv2.CodeNotSupported, "message: stream 流式答复暂不可用（无状态单步下待另行设计）", false, nil)
 	}
-	out, err := s.message(ctx, call.Frame.From, call.Frame.Work, call.Frame.Body)
+	// 调用方身份取骨架的 Caller（严格模式 = hello 验签得到的连接身份）；帧里的
+	// authority 不参与判定，kind 仍按协议既有的「代谁发言」规则读帧头。
+	out, err := s.message(ctx, call.Frame.From, s.Caller(call).ID, call.Frame.Work, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}

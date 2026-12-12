@@ -14,9 +14,14 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// TestHumanMessageRegistersAndWakesOnly：human 身份的 message 只做
+// work_open → store(wake:true) → 立即返回；不调 context、不调模型、不开黑板。
+// 第四步 B4 起来源按账本事实判定：这里的替身把该 work 的入口登记成发送方身份
+// （等价于 work_open 的 boss = 发送方）。
 func TestHumanMessageRegistersAndWakesOnly(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "好的"}}}
 	s, _, mem := startAttrEnv(t, fake)
+	mem.setWorkEntry("owner")
 	c := dialNative(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -57,6 +62,52 @@ func TestHumanMessageRegistersAndWakesOnly(t *testing.T) {
 	}
 	// 黑板零残留由 server 包同包断言覆盖（assertNoStepState）；这里以「无 recall / 无模型」
 	// 证明入口没有启动旧的黑板轮次。
+}
+
+// TestMessageRejectsNonEntrySender：来源不是该 work 的入口就拒绝（自称 owner / runtime 也不认），
+// 且零副作用——不建 work、不落消息、不唤醒。
+func TestMessageRejectsNonEntrySender(t *testing.T) {
+	fake := &llm.Fake{}
+	s, _, mem := startAttrEnv(t, fake)
+	// 该 work 的入口是 stub-boss（不是下面任何一个发送方身份）。
+	mem.setWorkEntry("stub-boss")
+	c := dialNative(t, s)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cases := []struct {
+		name string
+		from spv2.Ref
+		body protocol.MessagePayload
+	}{
+		{"human 自称 owner 但不是入口", spv2.HumanRef("owner"), protocol.MessagePayload{Text: "hi", Conversation: "c-x"}},
+		{"service 冒充入口", spv2.ServiceRef("mallory"), protocol.MessagePayload{
+			Text: "hi", Conversation: "c-x", Sender: &protocol.Sender{Channel: "private", Owner: true},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			call, err := spv2.NewCall("w-non-entry", tc.from, spv2.ServiceRef("reasoner"), "message", tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Call(ctx, call); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+				t.Fatalf("非入口来源的 message 应 permission_denied，实际: %v", err)
+			}
+		})
+	}
+	if n := len(mem.WorkOpens()); n != 0 {
+		t.Fatalf("被拒的 message 不得登记 work: %d", n)
+	}
+	if n := len(mem.Stores()); n != 0 {
+		t.Fatalf("被拒的 message 不得落消息: %d", n)
+	}
+	if n := len(mem.Wakes()); n != 0 {
+		t.Fatalf("被拒的 message 不得唤醒: %d", n)
+	}
+	if n := fake.CallCount(); n != 0 {
+		t.Fatalf("被拒的 message 不得调模型: %d", n)
+	}
 }
 
 // TestA2AMessageEnqueuesAndWakesTarget：agent 消息入队到目标 work，并 wake{kind:message}

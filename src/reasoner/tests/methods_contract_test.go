@@ -30,9 +30,11 @@ type legacyMethodSpec struct {
 
 var legacyReasonerMethods = []legacyMethodSpec{
 	{
-		Name:   "message",
-		Tool:   true,
-		Input:  "统一消息 {text, sender?, intent?, reply_to?, conversation?}（human=authority owner / agent=authority none）",
+		Name: "message",
+		Tool: true,
+		// 第四步 B4：来源判定改为「连接身份 + 账本事实」（发送方必须是该链路入口），
+		// 帧里的 authority 不再参与，散文随之改口——标志与输出散文不变。
+		Input:  "统一消息 {text, sender?, intent?, reply_to?, conversation?}（入口身份由连接认证给出，帧里的 authority 不参与判定）",
 		Output: "受理回执（最终结果由 deliver 另行送达）",
 	},
 	{
