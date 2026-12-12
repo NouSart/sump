@@ -9,12 +9,18 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
+
+// defaultIdempotencyTTL 是骨架幂等重放缓存的保留时长（Config.IdempotencyTTL 可覆盖）。
+// 重放门控在 SPv2 服务端（src/spv2/server.go runCall）：只有名片上声明 idempotent:true、
+// 且帧带 idempotency_key 的 call 才命中，命中回原回执、处理器不再执行。
+const defaultIdempotencyTTL = time.Hour
 
 func genericSchema() map[string]any {
 	return map[string]any{"type": "object"}
@@ -89,6 +95,9 @@ func (s *Service) buildSPv2() error {
 		spv2.WithMaxMessageBytes(maxBody),
 		spv2.WithLogger(s.logger),
 		spv2.WithHealthChecks(checks...),
+		// 幂等重放由骨架统一启用：声明了 idempotent:true 的 method 自动受益，
+		// 服务不再各自维护一份重放缓存。容量不另设上限（条目按 TTL 过期）。
+		spv2.WithIdempotency(spv2.NewIdempotencyCache(s.cfg.IdempotencyTTL)),
 	}
 	if s.cfg.MetricsExtra != nil {
 		opts = append(opts, spv2.WithMetricsExtra(s.cfg.MetricsExtra))

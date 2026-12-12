@@ -45,6 +45,10 @@ type Config struct {
 	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
 	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
 	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
+	// IdempotencyTTL 是 SPv2 幂等重放缓存的保留时长（默认 1h；<=0 用默认）。
+	// 只对名片上声明 idempotent:true 且帧带 idempotency_key 的 call 生效：
+	// 同一调用方用同一键重发时回原回执，处理器不再执行（见 spv2_bridge.go 的 buildSPv2）。
+	IdempotencyTTL time.Duration
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
 	SecretFile string
@@ -117,6 +121,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = filepath.Join("data", cfg.Name+"-secret.json")
+	}
+	if cfg.IdempotencyTTL <= 0 {
+		cfg.IdempotencyTTL = defaultIdempotencyTTL
 	}
 	po := poolDefaults(cfg)
 	cfg.PoolMaxPerTarget = po.maxPerTarget
