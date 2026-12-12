@@ -1,0 +1,1139 @@
+package server
+
+// stepRun（无状态单步处理器）的行为测试：真 reasoner 实例 + 真 WS 替身。
+//
+// 替身沿用 tests/memory_stub_test.go 的记忆服务桩形状，扩展出 step_open / step_commit /
+// wake / trigger_complete / report_result / work_get 等单步账本方法。测试放在本包
+// （而不是 tests 包）有两个原因：stepRun 暂不注册到名片（线上入口还没切换），
+// 且「处理完后 Server 上不存在任何会话表项」要用同包的黑板访问函数断言。
+//
+// 覆盖：正常一步（异步派发帧头 + 零内存状态）、同步工具执行与补报（含失败）、
+// 最终文本（交付幂等键 / 静默 / 缺判定停车）、deliver / redispatch 阶段不调模型、
+// 未认领与围栏冲突零副作用、experience 缺席降级、模型失败 stalled 不重试、
+// 实况唯一责任点（声明 progress 才推；异步结果不由 reasoner 推 tool_result）。
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
+	"github.com/NouSart/sump/spv2"
+)
+
+// ---------- 设置中心替身（最小：register / roster 广播 / report / heartbeat） ----------
+
+type stepCenter struct {
+	mu    sync.Mutex
+	cards map[string]protocol.ServiceCard
+	conns map[string]*spv2.Call
+	url   string
+}
+
+func startStepCenter(t *testing.T) *stepCenter {
+	t.Helper()
+	srv, err := spv2.NewServer(spv2.Card{
+		Protocol: spv2.ProtocolVersion, Name: "settings-center", Actor: spv2.ServiceRef("settings-center"),
+		Version: "stub/1",
+		Methods: []spv2.Method{
+			{Name: "register", Shape: spv2.ShapeCall},
+			{Name: "list_settings", Shape: spv2.ShapeCall},
+			{Name: "report", Shape: spv2.ShapeCall},
+			{Name: "report_setting", Shape: spv2.ShapeCall},
+			{Name: "heartbeat", Shape: spv2.ShapeEvent},
+		},
+		Limits: spv2.Limits{MaxBody: 1 << 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &stepCenter{cards: map[string]protocol.ServiceCard{}, conns: map[string]*spv2.Call{}}
+	srv.Handle("register", func(_ context.Context, call *spv2.Call) error {
+		var reg protocol.RegisterPayload
+		if err := call.Frame.DecodeBody(&reg); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		c.mu.Lock()
+		c.cards[reg.Name] = reg.Card()
+		c.conns[reg.Name] = call
+		roster := c.rosterLocked()
+		targets := make([]*spv2.Call, 0, len(c.conns))
+		for _, conn := range c.conns {
+			targets = append(targets, conn)
+		}
+		c.mu.Unlock()
+		if err := call.Reply(roster); err != nil {
+			return err
+		}
+		for _, conn := range targets {
+			_ = conn.SendEvent("roster", roster)
+		}
+		return nil
+	})
+	srv.Handle("list_settings", func(_ context.Context, call *spv2.Call) error {
+		return call.ReplyError(spv2.CodeNotFound, "unknown action: list_settings", false, nil)
+	})
+	srv.Handle("report", func(_ context.Context, call *spv2.Call) error {
+		return call.Reply(map[string]any{"status": "ok"})
+	})
+	srv.Handle("report_setting", func(_ context.Context, call *spv2.Call) error {
+		return call.Reply(map[string]any{"status": "ok"})
+	})
+	srv.Handle("heartbeat", func(context.Context, *spv2.Call) error { return nil })
+	http := httptest.NewServer(srv.Handler())
+	t.Cleanup(http.Close)
+	c.url = "ws" + strings.TrimPrefix(http.URL, "http") + "/spv2"
+	return c
+}
+
+func (c *stepCenter) rosterLocked() protocol.RosterPayload {
+	services := make([]protocol.ServiceCard, 0, len(c.cards))
+	for _, card := range c.cards {
+		services = append(services, card)
+	}
+	return protocol.RosterPayload{Services: services, Revision: 1}
+}
+
+// register 把一个替身端点注册进中心。
+func (c *stepCenter) register(t *testing.T, name, addr string, methods []spv2.Method) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := spv2.Dial(ctx, c.url)
+	if err != nil {
+		t.Fatalf("%s 注册拨号失败: %v", name, err)
+	}
+	defer conn.Close()
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 测试替身", Methods: methods})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster protocol.RosterPayload
+	if err := conn.CallDecode(ctx, call, &roster); err != nil {
+		t.Fatalf("%s 注册失败: %v", name, err)
+	}
+}
+
+// stepEndpoint 起一个最小 SPv2 服务端（Actor = 自己的名字）。
+func stepEndpoint(t *testing.T, name string, methods ...spv2.Method) (*spv2.Server, string) {
+	t.Helper()
+	srv, err := spv2.NewServer(spv2.Card{
+		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
+		Version: "stub/1", Methods: methods, Limits: spv2.Limits{MaxBody: 4 << 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	http := httptest.NewServer(srv.Handler())
+	t.Cleanup(http.Close)
+	return srv, "ws" + strings.TrimPrefix(http.URL, "http") + "/spv2"
+}
+
+// ---------- 会话服务替身（单步账本方法） ----------
+
+type stepSyncReport struct {
+	Payload protocol.AsyncResultPayload
+	CallID  string
+	From    spv2.Ref
+	Work    string
+}
+
+type stepSessionStub struct {
+	mu             sync.Mutex
+	openResp       protocol.StepOpenResponse
+	openErrCode    string // "conflict" → step_open 回 conflict
+	commitErrCode  string // "conflict" → step_commit 回 conflict
+	commitOverride *protocol.StepCommitResponse
+	entry          string // work_get 回执里的入口
+
+	opens     []protocol.StepOpenRequest
+	commits   []protocol.StepCommitRequest
+	stores    []protocol.StorePayload
+	completes []protocol.TriggerCompletePayload
+	wakes     []protocol.WakePayload
+	reports   []stepSyncReport
+	charges   []spv2.Charge
+	statuses  []string
+	finished  []protocol.TaskFinishPayload
+	renamed   []protocol.TaskRenamePayload
+	workGets  int
+}
+
+// stepSessionSnap 是替身收到的请求快照（不含锁，可安全按值传递）。
+type stepSessionSnap struct {
+	opens     []protocol.StepOpenRequest
+	commits   []protocol.StepCommitRequest
+	stores    []protocol.StorePayload
+	completes []protocol.TriggerCompletePayload
+	wakes     []protocol.WakePayload
+	reports   []stepSyncReport
+	charges   []spv2.Charge
+	statuses  []string
+	finished  []protocol.TaskFinishPayload
+	renamed   []protocol.TaskRenamePayload
+	workGets  int
+}
+
+func (m *stepSessionStub) snapshot() stepSessionSnap {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return stepSessionSnap{
+		opens:     append([]protocol.StepOpenRequest(nil), m.opens...),
+		commits:   append([]protocol.StepCommitRequest(nil), m.commits...),
+		stores:    append([]protocol.StorePayload(nil), m.stores...),
+		completes: append([]protocol.TriggerCompletePayload(nil), m.completes...),
+		wakes:     append([]protocol.WakePayload(nil), m.wakes...),
+		reports:   append([]stepSyncReport(nil), m.reports...),
+		charges:   append([]spv2.Charge(nil), m.charges...),
+		statuses:  append([]string(nil), m.statuses...),
+		finished:  append([]protocol.TaskFinishPayload(nil), m.finished...),
+		renamed:   append([]protocol.TaskRenamePayload(nil), m.renamed...),
+		workGets:  m.workGets,
+	}
+}
+
+func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSessionStub {
+	t.Helper()
+	m := &stepSessionStub{openResp: stepReasonOpen(), entry: entry}
+	methods := []spv2.Method{
+		{Name: "step_open", Shape: spv2.ShapeCall},
+		{Name: "step_commit", Shape: spv2.ShapeCall},
+		{Name: "store", Shape: spv2.ShapeCall},
+		{Name: "trigger_complete", Shape: spv2.ShapeCall},
+		{Name: "wake", Shape: spv2.ShapeCall},
+		{Name: "report_result", Shape: spv2.ShapeCall},
+		{Name: "lease_charge", Shape: spv2.ShapeCall},
+		{Name: "work_update", Shape: spv2.ShapeCall},
+		{Name: "work_get", Shape: spv2.ShapeCall},
+		{Name: "task_finish", Shape: spv2.ShapeCall},
+		{Name: "task_rename", Shape: spv2.ShapeCall},
+	}
+	srv, url := stepEndpoint(t, name, methods...)
+	srv.Handle("step_open", func(_ context.Context, call *spv2.Call) error {
+		var req protocol.StepOpenRequest
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.opens = append(m.opens, req)
+		resp, errCode := m.openResp, m.openErrCode
+		m.mu.Unlock()
+		if errCode != "" {
+			return call.ReplyError(errCode, "认领冲突（测试注入）", false, nil)
+		}
+		return call.Reply(resp)
+	})
+	srv.Handle("step_commit", func(_ context.Context, call *spv2.Call) error {
+		var req protocol.StepCommitRequest
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.commits = append(m.commits, req)
+		override, errCode := m.commitOverride, m.commitErrCode
+		m.mu.Unlock()
+		if errCode != "" {
+			return call.ReplyError(errCode, "围栏冲突（测试注入）", false, nil)
+		}
+		if override != nil {
+			return call.Reply(*override)
+		}
+		// 默认回执与真实 session 同形：calls 逐个开账（state=new）；final 非静默带交付意图。
+		resp := protocol.StepCommitResponse{}
+		if req.Outcome.Calls != nil {
+			for i := range req.Outcome.Calls.ToolCalls {
+				resp.Calls = append(resp.Calls, protocol.CallCommitItem{
+					Index: i, CallID: fmt.Sprintf("call-%d", i+1), State: "new",
+				})
+			}
+		}
+		if f := req.Outcome.Final; f != nil && !f.Silent {
+			resp.Deliver = &protocol.DeliveryIntent{
+				DeliverID: "dlv-" + req.Work,
+				Payload:   protocol.DeliverPayload{Text: f.Text, ConversationID: "c1", TaskID: "task-1"},
+			}
+		}
+		return call.Reply(resp)
+	})
+	srv.Handle("store", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.StorePayload
+		_ = call.Frame.DecodeBody(&p)
+		m.mu.Lock()
+		m.stores = append(m.stores, p)
+		n := len(m.stores)
+		m.mu.Unlock()
+		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
+	})
+	srv.Handle("trigger_complete", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.TriggerCompletePayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.completes = append(m.completes, p)
+		m.mu.Unlock()
+		return call.Reply(protocol.TriggerCompleteResult{Completed: true})
+	})
+	srv.Handle("wake", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.WakePayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.wakes = append(m.wakes, p)
+		m.mu.Unlock()
+		return call.Reply(protocol.WakeResult{Queued: true})
+	})
+	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.AsyncResultPayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.reports = append(m.reports, stepSyncReport{Payload: p, CallID: call.Frame.CallID, From: call.Frame.From, Work: call.Frame.Work})
+		n := len(m.reports)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{
+			"status": "recorded", "item_id": fmt.Sprintf("rmsg-%d", n), "seq": int64(100 + n), "ledgered": true,
+		})
+	})
+	srv.Handle("lease_charge", func(_ context.Context, call *spv2.Call) error {
+		var req struct {
+			Work  string      `msgpack:"work"`
+			Delta spv2.Charge `msgpack:"delta"`
+		}
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.charges = append(m.charges, req.Delta)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
+	})
+	srv.Handle("work_update", func(_ context.Context, call *spv2.Call) error {
+		var req struct {
+			Work   string `msgpack:"work"`
+			Status string `msgpack:"status"`
+		}
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.mu.Lock()
+		m.statuses = append(m.statuses, req.Status)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{"status": req.Status})
+	})
+	srv.Handle("work_get", func(_ context.Context, call *spv2.Call) error {
+		var req struct {
+			Work string `msgpack:"work"`
+		}
+		_ = call.Frame.DecodeBody(&req)
+		m.mu.Lock()
+		m.workGets++
+		entry := m.entry
+		m.mu.Unlock()
+		return call.Reply(map[string]any{
+			"work": spv2.Work{
+				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: spv2.WorkRunning,
+				Owner: spv2.ServiceRef(entry), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
+			},
+			"remaining": spv2.Remaining{ToolCalls: 49},
+		})
+	})
+	srv.Handle("task_finish", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.TaskFinishPayload
+		_ = call.Frame.DecodeBody(&p)
+		m.mu.Lock()
+		m.finished = append(m.finished, p)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{"ok": true})
+	})
+	srv.Handle("task_rename", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.TaskRenamePayload
+		_ = call.Frame.DecodeBody(&p)
+		m.mu.Lock()
+		m.renamed = append(m.renamed, p)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{"ok": true})
+	})
+	c.register(t, name, url, srv.Card().Methods)
+	return m
+}
+
+// stepReasonOpen 是默认 step_open 回执：认领成功、phase=reason、带基座上下文。
+func stepReasonOpen() protocol.StepOpenResponse {
+	return protocol.StepOpenResponse{
+		Claimed: true, ClaimID: "claim-1", LeaseUntil: "2099-01-01T00:00:00Z",
+		Phase: "reason", Scope: "task",
+		Context: &protocol.ContextResponse{
+			Schema: "context/2",
+			Messages: []protocol.LLMMessage{
+				{Role: "system", Content: "当前任务：《测试任务》（id=task-1）。"},
+				{Role: "user", Content: "跑个命令"},
+			},
+			Task: protocol.Task{ID: "task-1", Name: "测试任务", ConversationID: "c1", Status: "active"},
+			Work: protocol.WorkView{ID: "w-step", Task: "task-1", Status: "running", Agent: "reasoner", Entry: "portal"},
+		},
+	}
+}
+
+// ---------- 入口替身（deliver / progress） ----------
+
+type stepDeliverRec struct {
+	Payload protocol.DeliverPayload
+	IdemKey string
+	From    spv2.Ref
+}
+
+type stepPortalStub struct {
+	mu       sync.Mutex
+	delivers []stepDeliverRec
+	progress []payloads.ProgressPayload
+}
+
+func (p *stepPortalStub) snapshot() ([]stepDeliverRec, []payloads.ProgressPayload) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]stepDeliverRec(nil), p.delivers...), append([]payloads.ProgressPayload(nil), p.progress...)
+}
+
+func startStepPortal(t *testing.T, c *stepCenter, declaresProgress bool) *stepPortalStub {
+	t.Helper()
+	p := &stepPortalStub{}
+	methods := []spv2.Method{{Name: "deliver", Shape: spv2.ShapeCall}}
+	if declaresProgress {
+		methods = append(methods, spv2.Method{Name: "progress", Shape: spv2.ShapeCall})
+	}
+	srv, url := stepEndpoint(t, "portal", methods...)
+	srv.Handle("deliver", func(_ context.Context, call *spv2.Call) error {
+		var dp protocol.DeliverPayload
+		_ = call.Frame.DecodeBody(&dp)
+		p.mu.Lock()
+		p.delivers = append(p.delivers, stepDeliverRec{Payload: dp, IdemKey: call.Frame.IdempotencyKey, From: call.Frame.From})
+		p.mu.Unlock()
+		return call.Reply(map[string]any{"ok": true})
+	})
+	// progress handler 始终挂着：名片不声明时 reasoner 不该来打（来了会被记录，断言可见）。
+	srv.Handle("progress", func(_ context.Context, call *spv2.Call) error {
+		var pp payloads.ProgressPayload
+		_ = call.Frame.DecodeBody(&pp)
+		p.mu.Lock()
+		p.progress = append(p.progress, pp)
+		p.mu.Unlock()
+		return call.Reply(map[string]any{"ok": true})
+	})
+	c.register(t, "portal", url, srv.Card().Methods)
+	return p
+}
+
+// ---------- 工具替身 ----------
+
+type stepToolStub struct {
+	mu     sync.Mutex
+	frames []spv2.Frame
+	errMsg string
+}
+
+func (ts *stepToolStub) framesSnapshot() []spv2.Frame {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return append([]spv2.Frame(nil), ts.frames...)
+}
+
+func (ts *stepToolStub) setError(msg string) {
+	ts.mu.Lock()
+	ts.errMsg = msg
+	ts.mu.Unlock()
+}
+
+// startStepAsyncTool 是「受理即回执」的异步工具（long_running）。
+func startStepAsyncTool(t *testing.T, c *stepCenter) *stepToolStub {
+	t.Helper()
+	ts := &stepToolStub{}
+	srv, url := stepEndpoint(t, "worker", spv2.Method{
+		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
+		Input: map[string]any{"type": "object", "description": "{command}"},
+	})
+	srv.Handle("run", func(_ context.Context, call *spv2.Call) error {
+		ts.mu.Lock()
+		ts.frames = append(ts.frames, call.Frame)
+		ts.mu.Unlock()
+		return call.Reply(map[string]any{"item_id": "job-1", "phase": "queued"})
+	})
+	c.register(t, "worker", url, srv.Card().Methods)
+	return ts
+}
+
+// startStepSyncTool 是同步工具（未声明 long_running）。
+func startStepSyncTool(t *testing.T, c *stepCenter) *stepToolStub {
+	t.Helper()
+	ts := &stepToolStub{}
+	srv, url := stepEndpoint(t, "files", spv2.Method{
+		Name: "save", Shape: spv2.ShapeCall, Tool: true,
+		Input: map[string]any{"type": "object", "description": "{path, content}"},
+	})
+	srv.Handle("save", func(_ context.Context, call *spv2.Call) error {
+		ts.mu.Lock()
+		ts.frames = append(ts.frames, call.Frame)
+		errMsg := ts.errMsg
+		ts.mu.Unlock()
+		if errMsg != "" {
+			return call.ReplyError(spv2.CodeInternal, errMsg, false, nil)
+		}
+		return call.Reply(map[string]any{"ok": true, "path": "a.txt"})
+	})
+	c.register(t, "files", url, srv.Card().Methods)
+	return ts
+}
+
+// ---------- 环境 ----------
+
+type stepEnv struct {
+	s      *Server
+	fake   *llm.Fake
+	sess   *stepSessionStub
+	portal *stepPortalStub
+	worker *stepToolStub
+	files  *stepToolStub
+}
+
+type stepEnvOpts struct {
+	client       llm.Client // 非 nil 时替代 Fake（模型失败注入）
+	sessionName  string     // 空 = session
+	noExperience bool       // 不注册 experience（软依赖缺席）
+	noProgress   bool       // 入口名片不声明 progress
+	reflect      bool
+}
+
+func startStepEnv(t *testing.T, opts stepEnvOpts) *stepEnv {
+	t.Helper()
+	c := startStepCenter(t)
+	sessionName := opts.sessionName
+	if sessionName == "" {
+		sessionName = "session"
+	}
+	env := &stepEnv{fake: &llm.Fake{}}
+	env.sess = startStepSession(t, c, sessionName, "portal")
+	env.portal = startStepPortal(t, c, !opts.noProgress)
+	env.worker = startStepAsyncTool(t, c)
+	env.files = startStepSyncTool(t, c)
+	if !opts.noExperience {
+		srv, url := stepEndpoint(t, "experience", spv2.Method{Name: "inject", Shape: spv2.ShapeCall})
+		srv.Handle("inject", func(_ context.Context, call *spv2.Call) error {
+			return call.Reply(payloads.InjectResult{Core: []string{"固定核心记忆"}})
+		})
+		c.register(t, "experience", url, srv.Card().Methods)
+	}
+	var client llm.Client = env.fake
+	if opts.client != nil {
+		client = opts.client
+	}
+	env.s = New(Config{
+		Name: "reasoner", Listen: "127.0.0.1:0", Center: c.url,
+		HeartbeatInterval: 100 * time.Millisecond, Session: sessionName,
+		LLM: client, SecretFile: "-", Reflect: opts.reflect,
+	}, log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	if err := env.s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(env.s.Shutdown)
+	return env
+}
+
+// runStep 驱动一次单步（内部入口；resume 切换前测试直接打这里）。
+func runStep(t *testing.T, s *Server) (map[string]any, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return s.stepRun(ctx, "w-step", protocol.Trigger{Kind: "user", Item: "msg-1"})
+}
+
+// assertNoStepState 断言处理完后 Server 上没有任何跨请求会话表项（黑板 / 异步登记 /
+// 停手 / 会话信号量全空）——无状态单步不保留内存上下文。
+func assertNoStepState(t *testing.T, s *Server) {
+	t.Helper()
+	s.boardMu.Lock()
+	board := len(s.board)
+	s.boardMu.Unlock()
+	s.asyncMu.Lock()
+	jobs, pending, early, done := len(s.asyncJobs), len(s.asyncPending), len(s.asyncEarly), len(s.asyncDone)
+	s.asyncMu.Unlock()
+	s.holdMu.Lock()
+	holds := len(s.holds)
+	s.holdMu.Unlock()
+	s.semsMu.Lock()
+	sems := len(s.sems)
+	s.semsMu.Unlock()
+	if board != 0 || jobs != 0 || pending != 0 || early != 0 || done != 0 || holds != 0 || sems != 0 {
+		t.Fatalf("单步处理后残留内存状态: board=%d jobs=%d pending=%d early=%d done=%d holds=%d sems=%d",
+			board, jobs, pending, early, done, holds, sems)
+	}
+	if st := s.boardGet("c1"); st != nil {
+		t.Fatal("boardGet(c1) 应为空")
+	}
+}
+
+// waitFor 轮询等待条件成立（Fire 是异步的，状态推进 / 实况要有确定性锚点）。
+func waitFor(t *testing.T, msg string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", msg)
+}
+
+func hasStatus(statuses []string, want string) bool {
+	for _, st := range statuses {
+		if st == want {
+			return true
+		}
+	}
+	return false
+}
+
+func progressKinds(list []payloads.ProgressPayload) map[string]int {
+	out := map[string]int{}
+	for _, p := range list {
+		out[p.Kind]++
+	}
+	return out
+}
+
+func stepToolCall(name, args string) llm.ToolCall {
+	return llm.ToolCall{ID: "tc-" + name, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: args}}
+}
+
+// ---------- 用例 ----------
+
+// TestStepRunAsyncDispatchAndStateless：正常一步（异步工具）——step_open → 模型 →
+// step_commit(calls) → 派发帧带正确帧头；reasoner 零内存会话状态、零 tool_result 实况。
+func TestStepRunAsyncDispatchAndStateless(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Reasoning: "先跑个命令",
+		ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("单步应提交 calls: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.opens) != 1 || snap.opens[0].Work != "w-step" || snap.opens[0].Trigger.Kind != "user" || snap.opens[0].Trigger.Item != "msg-1" {
+		t.Fatalf("step_open 请求不符: %+v", snap.opens)
+	}
+	if len(snap.commits) != 1 || snap.commits[0].ClaimID != "claim-1" || snap.commits[0].Outcome.Calls == nil {
+		t.Fatalf("step_commit 请求不符: %+v", snap.commits)
+	}
+	tc := snap.commits[0].Outcome.Calls.ToolCalls[0]
+	if tc.Name != "worker__run" || tc.Wake != "each" || tc.Sync || len(tc.Input) == 0 {
+		t.Fatalf("工具调用项不符（wake/sync/input）: %+v", tc)
+	}
+	frames := env.worker.framesSnapshot()
+	if len(frames) != 1 {
+		t.Fatalf("异步工具应被派发一次: %d", len(frames))
+	}
+	f := frames[0]
+	if f.CallID != "call-1" || f.IdempotencyKey != "call-1" || f.ReportTo == nil || f.ReportTo.ID != "session" || f.Work != "w-step" {
+		t.Fatalf("派发帧头不符: call_id=%q idem=%q report_to=%+v work=%q", f.CallID, f.IdempotencyKey, f.ReportTo, f.Work)
+	}
+	var run protocol.ShellRunPayload
+	if err := f.DecodeBody(&run); err != nil || run.Command != "echo hi" {
+		t.Fatalf("派发载荷未透传: %+v err=%v", run, err)
+	}
+	// 思考落账：确定性幂等键 (work, trigger, 序号)。
+	foundReasoning := false
+	for _, sp := range snap.stores {
+		if sp.Kind == "reasoning" && sp.Content == "先跑个命令" {
+			foundReasoning = true
+			if sp.ClientItemID != "step:w-step:user:msg-1:0" {
+				t.Fatalf("思考幂等键不符: %q", sp.ClientItemID)
+			}
+		}
+		if sp.Kind == "tool_result" {
+			t.Fatalf("异步调用不得由 reasoner 落 tool_result: %+v", sp)
+		}
+	}
+	if !foundReasoning {
+		t.Fatal("思考轨迹未落账")
+	}
+	if len(snap.reports) != 0 {
+		t.Fatalf("异步调用不由 reasoner 补报: %+v", snap.reports)
+	}
+	if len(snap.charges) != 1 || snap.charges[0].ToolCalls != 1 {
+		t.Fatalf("执行前应扣一次工具租约: %+v", snap.charges)
+	}
+	waitFor(t, "work 记 waiting", func() bool { return hasStatus(env.sess.snapshot().statuses, "waiting") })
+	// 实况：reasoning 与 tool_call 经唯一责任点；异步结果不由 reasoner 推 tool_result。
+	waitFor(t, "实况到达", func() bool {
+		_, prog := env.portal.snapshot()
+		k := progressKinds(prog)
+		return k["reasoning"] >= 1 && k["tool_call"] >= 1
+	})
+	_, prog := env.portal.snapshot()
+	if progressKinds(prog)["tool_result"] != 0 {
+		t.Fatalf("异步工具结果不得由 reasoner 推实况: %+v", prog)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunSyncToolExecutesAndReports：同步工具在本步内执行，用同一个 report_result
+// 入账（帧头带 call_id、来源 reasoner、final=true、report_seq=1）；tool_result 实况经唯一责任点。
+func TestStepRunSyncToolExecutesAndReports(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("files__save", `{"path":"a.txt","content":"x"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("单步应提交 calls: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if tc := snap.commits[0].Outcome.Calls.ToolCalls[0]; !tc.Sync {
+		t.Fatalf("名册未声明 long_running 的工具应标 sync: %+v", tc)
+	}
+	if len(env.files.framesSnapshot()) != 1 {
+		t.Fatal("同步工具应在本步内被执行")
+	}
+	if len(snap.reports) != 1 {
+		t.Fatalf("同步结果应经 report_result 入账一次: %+v", snap.reports)
+	}
+	r := snap.reports[0]
+	if r.CallID != "call-1" || r.From.ID != "reasoner" || r.Work != "w-step" {
+		t.Fatalf("补报帧头不符: %+v", r)
+	}
+	if !r.Payload.Final || r.Payload.Phase != "done" || r.Payload.ReportSeq != 1 || r.Payload.ReportID == "" {
+		t.Fatalf("补报应为终态 done（report_id 一次、seq 从 1）: %+v", r.Payload)
+	}
+	if r.Payload.ItemID != "call-1" || !strings.Contains(r.Payload.Text, "a.txt") {
+		t.Fatalf("补报句柄 / 文本不符: %+v", r.Payload)
+	}
+	// 全部同步：没有在途异步调用，不记 waiting。
+	if hasStatus(snap.statuses, "waiting") {
+		t.Fatalf("同步调用不应记 waiting: %v", snap.statuses)
+	}
+	waitFor(t, "tool_result 实况", func() bool {
+		_, prog := env.portal.snapshot()
+		return progressKinds(prog)["tool_result"] >= 1
+	})
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunSyncToolFailureReportsFailed：同步工具出错也要补报 failed（不让调用悬挂）。
+func TestStepRunSyncToolFailureReportsFailed(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.files.setError("磁盘满了")
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("files__save", `{"path":"a.txt"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("单步应提交 calls: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.reports) != 1 {
+		t.Fatalf("出错也必须补报: %+v", snap.reports)
+	}
+	r := snap.reports[0]
+	if !r.Payload.Final || r.Payload.Phase != "failed" || !strings.Contains(r.Payload.Text, "磁盘满了") {
+		t.Fatalf("失败补报不符: %+v", r.Payload)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunFinalDeliversAndCloses：最终文本 + 判定 → step_commit(final) → 入口 deliver
+// （幂等键 = deliver_id）→ trigger_complete → task_finish / work done → wake reflect。
+func TestStepRunFinalDeliversAndCloses(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{reflect: true})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Content: "最终答复",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done","title":"新标题"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "final" {
+		t.Fatalf("单步应提交 final: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	f := snap.commits[0].Outcome.Final
+	if f == nil || f.Text != "最终答复" || f.Judgement == nil || f.Judgement.Status != "done" || f.Silent {
+		t.Fatalf("final 提交不符: %+v", snap.commits[0].Outcome)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 1 {
+		t.Fatalf("入口应收到一份交付: %d", len(delivers))
+	}
+	d := delivers[0]
+	if d.IdemKey != "dlv-w-step" || d.Payload.Text != "最终答复" {
+		t.Fatalf("交付幂等键 / 文本不符: %+v", d)
+	}
+	if d.From.Kind != "agent" || d.From.Authority != spv2.AuthorityRuntime || d.From.ID != "reasoner" {
+		t.Fatalf("交付帧头应为 agent+runtime: %+v", d.From)
+	}
+	if len(snap.completes) != 1 || snap.completes[0].Trigger.Item != "msg-1" {
+		t.Fatalf("交付成功后应 trigger_complete: %+v", snap.completes)
+	}
+	waitFor(t, "任务收尾与 work done", func() bool {
+		s := env.sess.snapshot()
+		return len(s.finished) == 1 && s.finished[0].TaskID == "task-1" && s.finished[0].Name == "新标题" && hasStatus(s.statuses, "done")
+	})
+	waitFor(t, "复盘唤醒", func() bool {
+		s := env.sess.snapshot()
+		return len(s.wakes) == 1 && s.wakes[0].Work == "w-step" && s.wakes[0].Trigger.Kind == "reflect" && s.wakes[0].Trigger.Item == "msg-1"
+	})
+	if n := env.fake.CallCount(); n != 1 {
+		t.Fatalf("单步只调一次模型: %d", n)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunFinalSilentSkipsDeliver：静默收尾不 deliver、不 trigger_complete、不复盘。
+func TestStepRunFinalSilentSkipsDeliver(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{reflect: true})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Content: "群里不该插话",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done","silent":true}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "final" {
+		t.Fatalf("静默也应提交 final: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if f := snap.commits[0].Outcome.Final; f == nil || !f.Silent {
+		t.Fatalf("final 应标 silent: %+v", snap.commits[0].Outcome)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 0 {
+		t.Fatalf("静默收尾不交付: %+v", delivers)
+	}
+	if len(snap.completes) != 0 || len(snap.wakes) != 0 {
+		t.Fatalf("静默由 session 直接收口，不 trigger_complete / 不复盘: completes=%+v wakes=%+v", snap.completes, snap.wakes)
+	}
+	waitFor(t, "静默也做任务收尾", func() bool {
+		s := env.sess.snapshot()
+		return len(s.finished) == 1 && hasStatus(s.statuses, "done")
+	})
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunParkedWithoutJudgement：缺判定 → step_commit(parked)，不交付。
+func TestStepRunParkedWithoutJudgement(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{Role: "assistant", Content: "阶段性结果"}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "parked" {
+		t.Fatalf("缺判定应停车: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	p := snap.commits[0].Outcome.Parked
+	if p == nil || p.Text != "阶段性结果" || p.Reason != "missing_judgement" {
+		t.Fatalf("parked 提交不符: %+v", snap.commits[0].Outcome)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 0 {
+		t.Fatalf("停车不交付: %+v", delivers)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunDeliverPhaseResends：phase=deliver 只重发交付并收口，不调用模型；
+// 入口取 work_get 的 entry（回执不带上下文）。
+func TestStepRunDeliverPhaseResends(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.openResp = protocol.StepOpenResponse{
+		Claimed: true, ClaimID: "claim-2", Phase: "deliver",
+		Deliver: &protocol.DeliveryIntent{
+			DeliverID: "dlv-orig",
+			Payload:   protocol.DeliverPayload{Text: "原答复", ConversationID: "c1", TaskID: "task-1"},
+		},
+	}
+	env.sess.mu.Unlock()
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "final" {
+		t.Fatalf("deliver 阶段应重发并收口: out=%v err=%v", out, err)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 1 || delivers[0].IdemKey != "dlv-orig" || delivers[0].Payload.Text != "原答复" {
+		t.Fatalf("重发交付不符（同一 deliver_id）: %+v", delivers)
+	}
+	snap := env.sess.snapshot()
+	if snap.workGets == 0 {
+		t.Fatal("deliver 阶段应经 work_get 取入口")
+	}
+	if len(snap.completes) != 1 {
+		t.Fatalf("重发成功后应 trigger_complete: %+v", snap.completes)
+	}
+	if n := env.fake.CallCount(); n != 0 {
+		t.Fatalf("deliver 阶段不调用模型: %d", n)
+	}
+	if len(snap.commits) != 0 {
+		t.Fatalf("deliver 阶段不做 step_commit: %+v", snap.commits)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunRedispatchResendsOriginal：phase=redispatch 按原 call_id / 原 input 重发
+// 派发帧，不调用模型、不重复扣租约。
+func TestStepRunRedispatchResendsOriginal(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	input, err := protocol.EncodePayload(protocol.ShellRunPayload{Command: "echo again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.sess.mu.Lock()
+	env.sess.openResp = protocol.StepOpenResponse{
+		Claimed: true, ClaimID: "claim-3", Phase: "redispatch",
+		Context: stepReasonOpen().Context,
+		Redispatch: []protocol.RedispatchItem{
+			{CallID: "call-9", Service: "worker", Action: "run", Input: input},
+		},
+	}
+	env.sess.mu.Unlock()
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("redispatch 阶段应补派发: out=%v err=%v", out, err)
+	}
+	frames := env.worker.framesSnapshot()
+	if len(frames) != 1 {
+		t.Fatalf("应重发一帧: %d", len(frames))
+	}
+	f := frames[0]
+	if f.CallID != "call-9" || f.IdempotencyKey != "call-9" || f.ReportTo == nil || f.ReportTo.ID != "session" {
+		t.Fatalf("补派发帧头必须与首次派发相同: %+v", f)
+	}
+	var run protocol.ShellRunPayload
+	if err := f.DecodeBody(&run); err != nil || run.Command != "echo again" {
+		t.Fatalf("补派发必须用原 input: %+v err=%v", run, err)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.completes) != 1 {
+		t.Fatalf("补派发后应 trigger_complete: %+v", snap.completes)
+	}
+	if n := env.fake.CallCount(); n != 0 {
+		t.Fatalf("redispatch 不调用模型: %d", n)
+	}
+	if len(snap.charges) != 0 {
+		t.Fatalf("补派发不重复扣租约: %+v", snap.charges)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunNotClaimedNoop：Claimed=false（触发已完成或他人持有）→ 无任何动作。
+func TestStepRunNotClaimedNoop(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.openResp = protocol.StepOpenResponse{Claimed: false, CompletedAck: true, Phase: "step"}
+	env.sess.mu.Unlock()
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "skipped" {
+		t.Fatalf("未认领应直接返回: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.commits)+len(snap.stores)+len(snap.completes)+len(snap.wakes)+len(snap.reports) != 0 {
+		t.Fatalf("未认领不得有任何账本动作: %+v", snap)
+	}
+	if n := env.fake.CallCount(); n != 0 {
+		t.Fatalf("未认领不调用模型: %d", n)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 0 {
+		t.Fatalf("未认领不交付: %+v", delivers)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunClaimConflictSilent：认领冲突（conflict）→ 静默返回，零副作用。
+func TestStepRunClaimConflictSilent(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.openErrCode = spv2.CodeConflict
+	env.sess.mu.Unlock()
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "conflict" {
+		t.Fatalf("认领冲突应静默让位: out=%v err=%v", out, err)
+	}
+	if n := env.fake.CallCount(); n != 0 {
+		t.Fatalf("冲突不调用模型: %d", n)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.commits)+len(snap.stores) != 0 {
+		t.Fatalf("冲突零副作用: %+v", snap)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunExperienceAbsentDegrades：experience 缺席照常完成一步，
+// 上下文带「长期记忆本次不可用」标注。
+func TestStepRunExperienceAbsentDegrades(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{noExperience: true})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Content: "最终答复",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "final" {
+		t.Fatalf("experience 缺席不应阻断单步: out=%v err=%v", out, err)
+	}
+	last := env.fake.LastRequest()
+	if last == nil {
+		t.Fatal("模型应被调用")
+	}
+	found := false
+	for _, m := range last.Messages {
+		if strings.Contains(m.Content, MemoryDegradedNotice) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("上下文应带降级标注: %+v", last.Messages)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// stepFailLLM 是必失败的模型客户端（Fake 不支持错误注入）。
+type stepFailLLM struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *stepFailLLM) Chat(context.Context, llm.ChatRequest) (llm.ChatResult, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return llm.ChatResult{}, errors.New("模型接口炸了")
+}
+
+func (f *stepFailLLM) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// TestStepRunModelFailureStalls：模型失败 → 入口收到失败说明、work 置 stalled、
+// 失败原文落账；不自动重试。
+func TestStepRunModelFailureStalls(t *testing.T) {
+	bad := &stepFailLLM{}
+	env := startStepEnv(t, stepEnvOpts{client: bad})
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "stalled" {
+		t.Fatalf("模型失败应记 stalled: out=%v err=%v", out, err)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 1 || !strings.Contains(delivers[0].Payload.Text, "本轮推理失败") || !strings.Contains(delivers[0].Payload.Text, "模型接口炸了") {
+		t.Fatalf("入口应收到失败说明: %+v", delivers)
+	}
+	waitFor(t, "work 置 stalled", func() bool { return hasStatus(env.sess.snapshot().statuses, "stalled") })
+	snap := env.sess.snapshot()
+	foundFailure := false
+	for _, sp := range snap.stores {
+		if strings.Contains(sp.Content, "模型接口炸了") {
+			foundFailure = true
+			if sp.ClientItemID != "step:w-step:user:msg-1:1" {
+				t.Fatalf("失败原文幂等键不符: %q", sp.ClientItemID)
+			}
+		}
+	}
+	if !foundFailure {
+		t.Fatal("失败原文应落账")
+	}
+	if len(snap.commits) != 0 {
+		t.Fatalf("模型失败不做 step_commit: %+v", snap.commits)
+	}
+	if n := bad.count(); n != 1 {
+		t.Fatalf("不自动重试: 模型被调 %d 次", n)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunProgressRequiresDeclaration：入口名片未声明 progress → 三类实况都不推。
+func TestStepRunProgressRequiresDeclaration(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{noProgress: true})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Reasoning: "想一下",
+		ToolCalls: []llm.ToolCall{stepToolCall("files__save", `{"path":"a.txt"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("单步应完成: out=%v err=%v", out, err)
+	}
+	// 同步补报已入账（确定性锚点）之后仍不得有任何实况。
+	waitFor(t, "同步补报入账", func() bool { return len(env.sess.snapshot().reports) == 1 })
+	_, prog := env.portal.snapshot()
+	if len(prog) != 0 {
+		t.Fatalf("未声明 progress 的入口不应收到实况: %+v", prog)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunCommitConflictNoDispatch：提交围栏冲突 → 静默返回，不派发任何调用。
+func TestStepRunCommitConflictNoDispatch(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.commitErrCode = spv2.CodeConflict
+	env.sess.mu.Unlock()
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "conflict" {
+		t.Fatalf("提交冲突应静默让位: out=%v err=%v", out, err)
+	}
+	if len(env.worker.framesSnapshot()) != 0 {
+		t.Fatal("围栏冲突不得派发")
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunReplayExistsNoDispatch：同触发重放（state=exists）不重复派发。
+func TestStepRunReplayExistsNoDispatch(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.commitOverride = &protocol.StepCommitResponse{
+		Calls: []protocol.CallCommitItem{{Index: 0, CallID: "call-1", State: "exists"}},
+	}
+	env.sess.mu.Unlock()
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("重放应正常返回: out=%v err=%v", out, err)
+	}
+	if len(env.worker.framesSnapshot()) != 0 {
+		t.Fatal("exists 的调用不得重复派发")
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunUsesConfiguredSessionName：会话服务名取配置（不硬编码 "session"）：
+// 自定义名字下整步照常完成，派发帧头 report_to 指向配置的名字。
+func TestStepRunUsesConfiguredSessionName(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{sessionName: "ledger-x"})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "calls" {
+		t.Fatalf("自定义会话服务名下应完成单步: out=%v err=%v", out, err)
+	}
+	frames := env.worker.framesSnapshot()
+	if len(frames) != 1 || frames[0].ReportTo == nil || frames[0].ReportTo.ID != "ledger-x" {
+		t.Fatalf("report_to 应取配置的会话服务名: %+v", frames)
+	}
+	assertNoStepState(t, env.s)
+}
