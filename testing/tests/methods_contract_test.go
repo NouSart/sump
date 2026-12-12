@@ -7,7 +7,8 @@ package tests
 // 调用方——起真正的服务进程（接入真实的设置中心），连上去发 hello 取名片，再比对。
 //
 // 两组断言：
-//  1. session 名片的外部 method 与迁移前 session 手写清单逐条一致（19 条，全部不是工具/长任务/批量动作）
+//  1. session 名片的外部 method 与迁移前 session 手写清单逐条一致（19 条 + M1 确认新增的
+//     report_result 共 20 条，全部不是工具/长任务/批量动作）
 //  2. experience 名片的外部 method 与迁移前 experience 手写清单逐条一致（10 条，dig/remember/shared_sessions 是工具）
 //
 // （第三组「门面 memory 名片」随门面整模块删除一起删除：被测对象已不存在。）
@@ -53,6 +54,9 @@ var legacySessionMethods = []legacyMethod{
 	{Name: "call_control"},
 	{Name: "call_status"},
 	{Name: "resident_list"},
+	// 第三步 M1 经确认的新增方法（2026-12-11 出口标准第 3 条）：工具直报补报入账。
+	// 不是迁移前清单的一部分，是只增不改的加法；非工具 / 非长任务 / 非批量。
+	{Name: "report_result"},
 }
 
 // legacyExperienceMethods 是从 d80fe83 的经验实现里抄出的手写清单。

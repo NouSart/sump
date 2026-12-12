@@ -262,6 +262,12 @@ type AsyncResultPayload struct {
 	Text   string             `msgpack:"text,omitempty"`
 	Data   msgpack.RawMessage `msgpack:"data,omitempty"`
 	Final  bool               `msgpack:"final,omitempty"`
+	// ReportID / ReportSeq 是直报账本（第三步 M1）的可选加法字段：工具直报 session 的
+	// report_result 时由工具生成——report_id 在重试间保持稳定，report_seq 在同一 call_id
+	// 内单调（从 1 开始）。call_id 走帧头（spv2.Frame.CallID），不在载荷里重复。
+	// 旧调用方（补报发回原调用方）不填，线上形状不变。
+	ReportID  string `msgpack:"report_id,omitempty" json:"report_id,omitempty"`
+	ReportSeq int    `msgpack:"report_seq,omitempty" json:"report_seq,omitempty"`
 }
 
 // ---------- 单步推理（llm 服务的裸入口） ----------

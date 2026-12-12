@@ -273,13 +273,15 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	}
 
 	want := []string{
-		// 对外 method（迁移前手写清单里的 19 个）
+		// 对外 method（迁移前手写清单里的 19 个 + M1 确认新增的 report_result）
 		"store", "history", "conversation_list", "conversation_rename",
 		"conversation_open", "conversation_archive",
 		"task_current", "task_open", "task_finish", "task_resume", "task_rename", "task_list",
 		"work_open", "trigger_complete", "transcript",
 		// v2 调用账本与常驻目录（R-023 P3）
 		"call_open", "call_control", "call_status", "resident_list",
+		// 第三步 M1 经确认的新增：工具直报补报入账（非工具）
+		"report_result",
 		// 内部 method（注册进名片，但不暴露给模型）
 		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",

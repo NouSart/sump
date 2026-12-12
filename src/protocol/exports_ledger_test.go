@@ -29,6 +29,9 @@ var exportsLedger = map[string]bool{
 	"ResidentItem":           true,
 	"ResidentListPayload":    true,
 	"ResidentListResult":     true,
+	// session → agent 的补报唤醒（第三步 M1，M1/M2 共用）
+	"ResumePayload": true,
+	"ResumeReport":  true,
 	// A2A 消息与 actor 引用（无引用类型，归入账本一族，等 WP-3.1 搬迁；原在 payloads_unused.go）
 	"A2AMessage": true,
 	"ActorRef":   true,

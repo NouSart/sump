@@ -42,6 +42,15 @@ func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResu
 	if _, err := s.authorizeTargetWork(context.Background(), work, c.work, "store", c.from); err != nil {
 		return protocol.StoreResult{}, err
 	}
+	return s.recordStoreV2(p)
+}
+
+// recordStoreV2 是 store 的入账部分（task 派生 / hash / 幂等 / 原子事务 / 派生记账）。
+// 调用方必须已完成自己的授权：store 入口按 work 归属（authorizeTargetWork），
+// report_result 入口按 call 归属（只有受理该调用的工具能补报，见 report_result.go）。
+// 两个入口共享这一份入账逻辑，不复制第二份。
+func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, error) {
+	work := strings.TrimSpace(p.Work)
 	// task_id 可由 work 派生：work_open 已把 work 挂到唯一任务（works.task），
 	// 调用方只带 work 时不必再查一次任务 id（消息仍归属同一个任务，history 不会漏）。
 	taskID := strings.TrimSpace(p.TaskID)

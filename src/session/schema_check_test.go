@@ -75,6 +75,7 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		{name: "call_control", payload: protocol.CallControlPayload{}, result: protocol.CallControlResult{}},
 		{name: "call_status", payload: protocol.CallStatusPayload{}, result: protocol.CallStatusResult{}},
 		{name: "resident_list", payload: residentListRequest{}, result: protocol.ResidentListResult{}},
+		{name: "report_result", payload: protocol.AsyncResultPayload{}, result: reportResultReceipt{}},
 	}
 
 	for _, tc := range tests {
@@ -670,6 +671,18 @@ func workOpenMethodDecl() spv2Method {
 		Output: objectSchema(map[string]any{
 			"task_id": stringSchema(),
 		}, "task_id"),
+	}
+}
+
+// ---------- report_result ----------
+
+func TestReportResultSchemaMatchesPayload(t *testing.T) {
+	m := reportResultMethod()
+	if err := schemacheck.Check(protocol.AsyncResultPayload{}, m.Input); err != nil {
+		t.Fatalf("report_result.input 与实际载荷不符: %v", err)
+	}
+	if err := schemacheck.Check(reportResultReceipt{}, m.Output); err != nil {
+		t.Fatalf("report_result.output 与实际回执不符: %v", err)
 	}
 }
 

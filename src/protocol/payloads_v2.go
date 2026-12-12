@@ -63,7 +63,8 @@ type WorkOpenResult struct {
 // ---------- context 组装（S-001 §3.1 / §3.1.1） ----------
 
 // Trigger 是一次 context 组装的触发源（S-001 §3.1）。
-// Kind 取 user / tool_result / timer / resume / spawn；Item 是已落库的触发条目 id。
+// Kind 取 user / tool_result / timer / resume / spawn / report（report 是第三步 M1
+// 新增的补报唤醒触发，见 ResumePayload）；Item 是已落库的触发条目 id。
 type Trigger struct {
 	Kind string `msgpack:"kind" json:"kind"`
 	Item string `msgpack:"item" json:"item"`
@@ -327,6 +328,32 @@ type ResidentListPayload struct {
 type ResidentListResult struct {
 	Items []ResidentItem `msgpack:"items" json:"items"`
 	Next  string         `msgpack:"next,omitempty" json:"next,omitempty"`
+}
+
+// ---------- session → agent 的补报唤醒（第三步 M1；M1 与 M2 共用同一份线协议） ----------
+
+// ResumePayload 是 session 在一条非重复补报入账后发给 work.agent 的 resume 帧载荷：
+// 通知 agent「有新结果入账，该继续推进了」。Trigger.Kind 固定 "report"，
+// Trigger.Item 是刚落库的账本消息 id（agent 据此经 context / history 取权威记录，
+// 通知本身不是第二份真相）。Work 是执行单元 id（与帧头 work 一致）。
+type ResumePayload struct {
+	Work    string        `msgpack:"work" json:"work"`
+	Trigger Trigger       `msgpack:"trigger" json:"trigger"`
+	Report  *ResumeReport `msgpack:"report,omitempty" json:"report,omitempty"`
+}
+
+// ResumeReport 是唤醒帧携带的补报摘要（与 report_receipts 落库的那条一致）：
+// Phase 用账本词汇（accepted / approved / done / failed / timeout / cancelled），
+// Final 标记终态；Data 是 owner 自定结构化补充解出的对象（解不出对象时省略，
+// 权威字节仍在 report_receipts.data）。RemoteItemID 是 owner 的受理句柄（可空）。
+type ResumeReport struct {
+	SourceService string         `msgpack:"source_service" json:"source_service"`
+	RemoteItemID  string         `msgpack:"remote_item_id,omitempty" json:"remote_item_id,omitempty"`
+	CallID        string         `msgpack:"call_id" json:"call_id"`
+	Phase         string         `msgpack:"phase" json:"phase"`
+	Text          string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	Data          map[string]any `msgpack:"data,omitempty" json:"data,omitempty"`
+	Final         bool           `msgpack:"final,omitempty" json:"final,omitempty"`
 }
 
 // ---------- A2A 消息（待 WP-3.1 账本契约定稿后随 C 类搬迁） ----------

@@ -37,6 +37,8 @@ func (s *Server) registerCallsV2() {
 	s.HandleNative(callControlMethod(), s.nativeCallControl)
 	s.HandleNative(callStatusMethod(), s.nativeCallStatus)
 	s.HandleNative(residentListMethod(), s.nativeResidentList)
+	// 工具直报补报入账（第三步 M1；实现在 report_result.go）。
+	s.HandleNative(reportResultMethod(), s.nativeReportResult)
 }
 
 // callOpenMethod 是 call_open 的服务卡声明。
