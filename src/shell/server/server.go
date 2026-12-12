@@ -42,6 +42,10 @@ const (
 	defaultMaxRunning   = 64               // 同时在跑的命令上限（熔断，不是调度策略）
 	defaultApprovalWait = 60 * time.Second // 第二层要等用户裁决；必须与 approval 的 -review-ttl 默认值一致
 	maxPendingApprovals = 1024
+	// defaultIdempotencyTTL 是 run 在名片上声明的派发幂等保留时长：一次派发及其回执
+	// 在 1 小时内保持可重放。重放本身由服务骨架的 SPv2 幂等缓存执行（见 service 的
+	// spv2_bridge.go）；同一值也交给骨架当缓存保留时长，声明与实现不会对不上。
+	defaultIdempotencyTTL = time.Hour
 )
 
 var serviceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -81,10 +85,6 @@ type Server struct {
 	runMu            sync.Mutex // 名额锁：running 只在此锁下读写
 	running          int
 	pendingApprovals chan struct{}
-
-	// dispatch 是 run 的派发重放缓存：帧头幂等键相同的重复派发只受理一次
-	// （见 dispatch_idempotency.go；名片上的 idempotent 声明说的就是这件事）。
-	dispatch *dispatchIdempotency
 
 	// 控制面账本（owner_status）：受理句柄 → 执行维 + 取消句柄。只记账，不参与调度——
 	// shell 仍然没有队列。终态记保留窗口见 owner_control.go；取消句柄见 job_control.go。
@@ -174,7 +174,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		pendingApprovals: make(chan struct{}, maxPendingApprovals),
 		tracked:          map[string]trackedJob{},
 		cancelWait:       cancelSettleTimeout,
-		dispatch:         newDispatchIdempotency(defaultIdempotencyTTL),
 	}
 	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
 	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
@@ -188,6 +187,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		ActionTimeout:     15 * time.Second, // 受理/校验是短动作（执行不在请求路径上，不占这里的超时）
 		Description:       "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
 		Logger:            logger,
+		// 幂等重放由骨架统一做（run 名片上声明了 idempotent:true）；保留时长与名片声明同值。
+		IdempotencyTTL: defaultIdempotencyTTL,
 	})
 	// owner 侧控制面（R-029）：owner_status 能给出受理句柄的执行维；cancel 有真实
 	// 终止路径（见 job_control.go）；pause / resume 回 not_supported（见 owner_control.go）。
@@ -290,8 +291,10 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 这是 method 的唯一声明：名册条目的 methods 就是它（契约测试见 tests/methods_contract_test.go）。
 	s.HandleNative(spv2.Method{
 		Name: "run", Tool: true, LongRunning: true,
-		// 派发幂等：同一调用方用同一 idempotency_key 重复派发时只执行一次命令、回同一份受理回执
-		// （实现在 dispatch_idempotency.go；保留时长见 defaultIdempotencyTTL）。
+		// 派发幂等：同一调用方用同一 idempotency_key 重复派发时只执行一次命令、回同一份受理回执。
+		// 重放由服务骨架的 SPv2 幂等缓存统一执行（service 的 spv2_bridge.go 接
+		// spv2.WithIdempotency），shell 不再自己维护一份；保留时长见 defaultIdempotencyTTL，
+		// 同时通过 service.Config.IdempotencyTTL 交给骨架，声明与实现同值。
 		Idempotent:       true,
 		IdempotencyTTLMS: defaultIdempotencyTTL.Milliseconds(),
 		Description:      "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
@@ -331,7 +334,7 @@ func (s *Server) RunningCount() int {
 
 // ---------- 受理 ----------
 
-// acceptRequest 是一次 run 受理里与补报/幂等相关的入站元数据（全部取自帧头与帧 body）。
+// acceptRequest 是一次 run 受理里与补报相关的入站元数据（全部取自帧头与帧 body）。
 type acceptRequest struct {
 	reportTo spv2.Ref // 补报目标：帧头 report_to 优先，否则是原调用方 from（见 service.ReportTarget）
 	callID   string   // 帧头 call_id（调用账本标识）
@@ -341,56 +344,22 @@ type acceptRequest struct {
 }
 
 // nativeRun 是 run 的原生入口：body 直接就是 ShellRunPayload，元数据取自帧
-// （from.id = 调用方、work = 链路 id、call_id / report_to / idempotency_key = 账本帧头）。
+// （from.id = 调用方、work = 链路 id、call_id / report_to = 账本帧头）。
 // 帧没有 boss 字段：结果归属按 from 记（与 timer 的约定一致）。
-func (s *Server) nativeRun(ctx context.Context, call *spv2.Call) error {
-	res, err := s.acceptDispatched(ctx, call)
-	if err != nil {
-		// 等同一幂等键的在途派发等到超时：这不是「请求不合法」，如实回 deadline。
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return call.ReplyError(spv2.CodeDeadlineExceeded, "同一幂等键的派发仍在处理中，未在期限内返回", true, nil)
-		}
-		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
-	}
-	return call.Reply(res)
-}
-
-// acceptDispatched 把「派发幂等」包在受理路径外：帧头带幂等键时，同一键只有第一帧走
-// s.run（执行一次命令），后续帧直接拿回同一份受理回执（见 dispatch_idempotency.go）。
-// 没有幂等键的帧（旧调用方、网页终端直调）逐字走原路径。
-func (s *Server) acceptDispatched(ctx context.Context, call *spv2.Call) (protocol.ShellRunResult, error) {
-	req := acceptRequest{
+// 帧头幂等键的去重由服务骨架的 SPv2 幂等缓存完成（run 声明 idempotent:true）：
+// 同键的重复帧到不了这里，直接拿回原受理回执。
+func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
+	res, err := s.run(acceptRequest{
 		reportTo: service.ReportTarget(call),
 		callID:   call.Frame.CallID,
 		ledger:   hasReportTo(call.Frame),
 		trace:    call.Frame.Work,
 		body:     call.Frame.Body,
+	})
+	if err != nil {
+		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
-	key := dispatchKeyOf(call.Frame)
-	if key == "" {
-		return s.run(req)
-	}
-	for {
-		e, leader := s.dispatch.begin(key)
-		if leader {
-			res, err := s.run(req)
-			if err != nil {
-				s.dispatch.abandon(key, e) // 未受理 = 没有副作用：不缓存，重复帧可再试
-				return protocol.ShellRunResult{}, err
-			}
-			s.dispatch.complete(e, res)
-			return res, nil
-		}
-		select {
-		case <-e.ready:
-		case <-ctx.Done():
-			return protocol.ShellRunResult{}, ctx.Err()
-		}
-		if e.ok {
-			return e.res, nil
-		}
-		// 领跑者没受理（它的帧与这一帧同键同载荷，结论也一样）：本帧重新竞争一次。
-	}
+	return call.Reply(res)
 }
 
 // hasReportTo 判断这次入站调用是否走账本：帧头带 report_to（补报目标非空）。
