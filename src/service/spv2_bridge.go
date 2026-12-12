@@ -118,6 +118,12 @@ func (s *Service) dialPeer(ctx context.Context, target string) (*spv2.Client, er
 // 的失败才自动重拨——拨号失败、hello 握手没完成；一旦握手完成，帧就可能已经送达对端，
 // 之后的失败一律如实返回（unavailable、retryable=true），绝不自动重发。
 func (s *Service) callSPv2From(ctx context.Context, from spv2.Ref, name, addr, action string, raw msgpack.RawMessage, trace string) (msgpack.RawMessage, error) {
+	return s.callSPv2Framed(ctx, from, name, addr, action, raw, trace, CallHeader{})
+}
+
+// callSPv2Framed 是 callSPv2From 的带帧头版本：同一条连接池路径，只是多填账本帧头
+// （CallWithHeader 用；零值 hdr 与旧路径完全一致）。
+func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name, addr, action string, raw msgpack.RawMessage, trace string, hdr CallHeader) (msgpack.RawMessage, error) {
 	target := spv2Addr(addr)
 	work := trace
 	if work == "" {
@@ -125,6 +131,9 @@ func (s *Service) callSPv2From(ctx context.Context, from spv2.Ref, name, addr, a
 	}
 	f, err := spv2.NewCall(work, from, spv2.ServiceRef(name), action, []byte(raw))
 	if err != nil {
+		return nil, err
+	}
+	if err := applyCallHeader(&f, hdr); err != nil {
 		return nil, err
 	}
 	attempts := s.pool.opts.dialAttempts
