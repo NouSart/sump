@@ -99,6 +99,28 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 	return TriggerClaim{State: nextState, ClaimID: claimID, LeaseUntil: until}, nil
 }
 
+// EnsureTriggerPending 把触发持久化为待处理（M2 S1b 的 wake 持久化半边）：
+// 不存在时建为 pending（无认领、无租约）；已存在则原样保留——completed 不重新打开，
+// running / completing 的既有围栏也不动。返回触发的当前状态（调用方据此决定要不要通知）。
+func (s *Store) EnsureTriggerPending(ctx context.Context, work, kind, item string, now time.Time) (string, error) {
+	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
+		return "", errors.New("EnsureTriggerPending: work / kind / item 必填")
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
+		 VALUES(?,?,?,'pending',NULL,NULL,'','',?,?)
+		 ON CONFLICT(work, trigger_kind, trigger_item) DO NOTHING`,
+		work, kind, item, stamp, stamp); err != nil {
+		return "", fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	state, _, err := s.GetTriggerState(ctx, work, kind, item)
+	if err != nil {
+		return "", err
+	}
+	return state, nil
+}
+
 // TriggerLease 读触发的认领围栏（claim_id / lease_until；无记录时全空）。只读。
 func (s *Store) TriggerLease(ctx context.Context, work, kind, item string) (claimID, leaseUntil string, err error) {
 	err = s.db.QueryRowContext(ctx,
@@ -149,6 +171,10 @@ type StepCallInput struct {
 	Name      string
 	Arguments string
 	Trace     string
+	// M2 S1b：派发选项，开账时随 calls 行落库（wake 空 = each）。
+	Wake  string
+	Sync  bool
+	Input []byte
 }
 
 // StepJudgementInput 是判定（protocol.StepJudgement 的持久化形态；meta 里按 snake_case 落）。
@@ -338,7 +364,8 @@ func (s *Store) commitCalls(ctx context.Context, tx *sql.Tx, in StepCommitInput,
 		if !errors.Is(err, sql.ErrNoRows) {
 			return out, fmt.Errorf("查开账去重键: %w", err)
 		}
-		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, false, 0, 0)
+		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, false, 0, 0,
+			CallOptions{Wake: c.Wake, Sync: c.Sync, Input: c.Input})
 		if err != nil {
 			return out, fmt.Errorf("为工具调用 %d 开账: %w", i, err)
 		}

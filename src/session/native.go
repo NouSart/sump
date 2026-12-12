@@ -34,6 +34,7 @@ func (s *Server) registerNative() {
 			"task_name":       stringSchema(),
 			"client_item_id":  stringSchema(),
 			"visibility":      stringSchema(),
+			"wake":            booleanSchema(),
 			"report": objectSchema(map[string]any{
 				"source_service": stringSchema(),
 				"report_id":      stringSchema(),
@@ -44,7 +45,7 @@ func (s *Server) registerNative() {
 				"data":           map[string]any{"type": "object"},
 				"remote_item_id": stringSchema(),
 			}, "source_service", "report_id", "report_seq", "call_id"),
-		}, "work"), "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径）"),
+		}, "work"), "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, wake?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径；wake=true 且 kind=user 时落库后创建 user 触发并唤醒）"),
 		Output: withDesc(objectSchema(map[string]any{
 			"item_id": stringSchema(),
 			"seq":     integerSchema(),

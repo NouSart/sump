@@ -108,15 +108,31 @@ func (s *Store) PostWorkMessage(ctx context.Context, workID string, from, to spv
 // 没有可领的消息回 not_found，不返回空壳。
 func (s *Store) ClaimWorkMessage(ctx context.Context, workID, actorKind, actorID string, lease time.Duration) (WorkMessage, error) {
 	now := time.Now().UTC()
-	ts := now.Format(time.RFC3339Nano)
-	deadline := now.Add(lease).Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return WorkMessage{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	m, err := claimWorkMessageVia(ctx, tx, workID, actorID, now, lease)
+	if err != nil {
+		return WorkMessage{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return WorkMessage{}, err
+	}
+	_ = actorKind
+	return s.GetWorkMessage(ctx, m.ID)
+}
+
+// claimWorkMessageVia 是领取规则的唯一实现（ex 为事务句柄）：
+// pending 或租约已过期的 claimed、to 为空或指向 actor，按入队顺序取一条。
+// message_claim 与 step_open 的 A2A 并入触发（ClaimA2AForStep）共用这一份规则，
+// 不复制第二套可见性过滤。
+func claimWorkMessageVia(ctx context.Context, tx *sql.Tx, workID, actorID string, now time.Time, lease time.Duration) (WorkMessage, error) {
+	ts := now.UTC().Format(time.RFC3339Nano)
+	deadline := now.UTC().Add(lease).Format(time.RFC3339Nano)
 	var m WorkMessage
-	err = tx.QueryRowContext(ctx, `SELECT wm.id, wm.work_id, wm.from_kind, wm.from_id, wm.to_kind, wm.to_id,
+	err := tx.QueryRowContext(ctx, `SELECT wm.id, wm.work_id, wm.from_kind, wm.from_id, wm.to_kind, wm.to_id,
 			wm.method, wm.body_ref, wm.state, wm.lease_until, wm.attempts, wm.last_error, wm.created_at, m.content
 		FROM work_messages wm JOIN messages m ON m.id = wm.body_ref
 		WHERE wm.work_id = ? AND (wm.state = ? OR (wm.state = ? AND wm.lease_until != "" AND wm.lease_until < ?))
@@ -139,11 +155,7 @@ func (s *Store) ClaimWorkMessage(ctx context.Context, workID, actorKind, actorID
 	if n, _ := res.RowsAffected(); n == 0 {
 		return WorkMessage{}, spv2.ErrCode(spv2.CodeConflict, "消息已被其它 worker 领走", false, nil)
 	}
-	if err := tx.Commit(); err != nil {
-		return WorkMessage{}, err
-	}
-	_ = actorKind
-	return s.GetWorkMessage(ctx, m.ID)
+	return m, nil
 }
 
 // AckWorkMessage 把 claimed 消息标 delivered（终态）。

@@ -139,6 +139,7 @@ func storeMethod() spv2Method {
 			"task_name":       stringSchema(),
 			"client_item_id":  stringSchema(),
 			"visibility":      stringSchema(),
+			"wake":            booleanSchema(),
 			"report": objectSchema(map[string]any{
 				"source_service": stringSchema(),
 				"report_id":      stringSchema(),
@@ -558,6 +559,9 @@ func callOpenMethodDecl() spv2Method {
 			"pausable":         booleanSchema(),
 			"ttl_ms":           integerSchema(),
 			"exec_deadline_ms": integerSchema(),
+			"wake":             stringSchema(),
+			"sync":             booleanSchema(),
+			"input":            map[string]any{},
 		}, "work", "service"),
 		Output: objectSchema(map[string]any{"call_id": stringSchema()}, "call_id"),
 	}

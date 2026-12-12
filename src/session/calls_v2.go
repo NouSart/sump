@@ -54,7 +54,12 @@ func callOpenMethod() spv2.Method {
 			"pausable":         booleanSchema(),
 			"ttl_ms":           integerSchema(),
 			"exec_deadline_ms": integerSchema(),
-		}, "work", "service"), "{work, service, action?, mode?, pausable?, ttl_ms?, exec_deadline_ms?}（派发前分配 call_id；本地意图 observe=waiting / exec=created）"),
+			"wake":             stringSchema(),
+			"sync":             booleanSchema(),
+			// input 是派发载荷原样（msgpack 透传字节），不限定形状——
+			// 与 report_result 的 data 声明同口径（空 Schema = 任意类型）。
+			"input": map[string]any{},
+		}, "work", "service"), "{work, service, action?, mode?, pausable?, ttl_ms?, exec_deadline_ms?, wake?, sync?, input?}（派发前分配 call_id；本地意图 observe=waiting / exec=created；wake=each|batch 缺省 each，input 原样保存供补派发）"),
 		Output: withDesc(objectSchema(map[string]any{"call_id": stringSchema()}, "call_id"), "{call_id}（不暴露给模型）"),
 	}
 }
@@ -202,14 +207,20 @@ func (s *Server) openCall(ctx context.Context, body []byte, c caller) (protocol.
 		return protocol.CallOpenResult{}, callsError(spv2.CodeInvalidArgument,
 			fmt.Sprintf("call_open: mode %q 非法（once|resident）", mode))
 	}
+	wake := strings.TrimSpace(req.Wake)
+	if wake != "" && wake != store.CallWakeEach && wake != store.CallWakeBatch {
+		return protocol.CallOpenResult{}, callsError(spv2.CodeInvalidArgument,
+			fmt.Sprintf("call_open: wake %q 非法（each|batch）", req.Wake))
+	}
 
 	// 授权先于落库：跨 work / 匿名请求不产生 call 行。
 	if _, err := s.authorizeTargetWork(ctx, work, c.work, "call_open", c.from); err != nil {
 		return protocol.CallOpenResult{}, err
 	}
 
-	callID, err := s.cfg.Store.CreateCall(ctx, work, service, strings.TrimSpace(req.Action),
-		mode, req.Pausable, req.TTLMS, req.ExecDeadlineMS)
+	callID, err := s.cfg.Store.CreateCallWithOptions(ctx, work, service, strings.TrimSpace(req.Action),
+		mode, req.Pausable, req.TTLMS, req.ExecDeadlineMS,
+		store.CallOptions{Wake: wake, Sync: req.Sync, Input: req.Input})
 	if err != nil {
 		return protocol.CallOpenResult{}, mapCallError(err)
 	}

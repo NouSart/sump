@@ -53,6 +53,11 @@ const (
 
 	CallModeOnce     = "once"
 	CallModeResident = "resident"
+
+	// 补报唤醒策略（M2 S1b）：each = 每条非重复补报即唤醒；
+	// batch = 该 work 的在途调用全部终态才唤醒。空值按 each 处理。
+	CallWakeEach  = "each"
+	CallWakeBatch = "batch"
 )
 
 // 调用账本的哨兵错误。非法状态转移一律用 ErrCallConflict 包裹（%w）。
@@ -89,8 +94,22 @@ type CallRow struct {
 	ResultRef         string
 	RemoteMayContinue bool
 
+	// M2 S1b 的派发选项（call_open / step_commit 开账时写入，之后只读）：
+	// Wake 是补报唤醒策略（each/batch）；Sync 标记同步调用；
+	// Input 是派发载荷原样（msgpack 字节，供对账补派发；nil = 未保存）。
+	Wake  string
+	Sync  bool
+	Input []byte
+
 	CreatedAt string
 	UpdatedAt string
+}
+
+// CallOptions 是开账时的派发选项（M2 S1b）。零值 = each / 非同步 / 不保存派发载荷。
+type CallOptions struct {
+	Wake  string // each / batch（空 = each）
+	Sync  bool
+	Input []byte // 派发载荷原样（msgpack 字节，不改写）
 }
 
 // ControlRow 是 call_controls 表的一行（control_id 幂等记录）。
@@ -206,14 +225,21 @@ func canExec(from, to string) bool {
 // 联表解析，不需要调用方声明，也就不存在「调用方声明与账本不一致」这个可撒谎的入口。
 func (s *Store) CreateCall(ctx context.Context, work, service, action, mode string,
 	pausable bool, ttlMS, execDeadlineMS int64) (string, error) {
-	return createCallVia(ctx, s.db, work, service, action, mode, pausable, ttlMS, execDeadlineMS)
+	return createCallVia(ctx, s.db, work, service, action, mode, pausable, ttlMS, execDeadlineMS, CallOptions{})
+}
+
+// CreateCallWithOptions 是带派发选项的开账入口（M2 S1b）：wake / sync / input
+// 随 calls 行落库。CreateCall 是它的零选项便捷形态（旧调用方行为不变）。
+func (s *Store) CreateCallWithOptions(ctx context.Context, work, service, action, mode string,
+	pausable bool, ttlMS, execDeadlineMS int64, opts CallOptions) (string, error) {
+	return createCallVia(ctx, s.db, work, service, action, mode, pausable, ttlMS, execDeadlineMS, opts)
 }
 
 // createCallVia 是 CreateCall 的实现，ex 可以是库句柄或事务句柄：
 // step_commit（M2 S1a）在单事务里为每个工具调用开账，必须与消息 / 触发状态同进同退，
-// 不能复制第二份开账逻辑。
+// 不能复制第二份开账逻辑。opts 是 M2 S1b 的派发选项（wake/sync/input）。
 func createCallVia(ctx context.Context, ex execer, work, service, action, mode string,
-	pausable bool, ttlMS, execDeadlineMS int64) (string, error) {
+	pausable bool, ttlMS, execDeadlineMS int64, opts CallOptions) (string, error) {
 	work = strings.TrimSpace(work)
 	service = strings.TrimSpace(service)
 	action = strings.TrimSpace(action)
@@ -232,6 +258,13 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 	if mode != CallModeOnce && mode != CallModeResident {
 		return "", fmt.Errorf("call_open: mode %q 非法（once|resident）", mode)
 	}
+	wake := strings.TrimSpace(opts.Wake)
+	if wake == "" {
+		wake = CallWakeEach
+	}
+	if wake != CallWakeEach && wake != CallWakeBatch {
+		return "", fmt.Errorf("call_open: wake %q 非法（each|batch）", opts.Wake)
+	}
 
 	// calls 没有外键：不查 work 就会留下无主调用（= 第二份真相）。
 	var n int
@@ -244,12 +277,16 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 
 	now := callTimestamp()
 	id := spv2.NewID()
+	var inputArg any // nil → SQL NULL（未保存派发载荷）
+	if len(opts.Input) > 0 {
+		inputArg = opts.Input
+	}
 	if _, err := ex.ExecContext(ctx, `INSERT INTO calls
 		(id, work, service, action, mode, pausable, ttl_ms, exec_deadline_ms, remote_item_id,
-		 observe_state, exec_state, phase, reason, result_ref, remote_may_continue, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,NULL,?,?,NULL,'','',0,?,?)`,
+		 observe_state, exec_state, phase, reason, result_ref, remote_may_continue, wake, sync, input, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,NULL,?,?,NULL,'','',0,?,?,?,?,?)`,
 		id, work, service, action, mode, btoi(pausable), ttlMS, execDeadlineMS,
-		CallObserveWaiting, CallExecCreated, now, now); err != nil {
+		CallObserveWaiting, CallExecCreated, wake, btoi(opts.Sync), inputArg, now, now); err != nil {
 		return "", fmt.Errorf("创建 call %s: %w", id, err)
 	}
 	return id, nil
@@ -259,7 +296,8 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 // tasks 走 LEFT JOIN：work 没挂 task 或任务行缺失时 conversation_id 为空，不报错。
 const selectCallSQL = `SELECT c.id, c.work, c.service, c.action, c.mode, c.pausable,
 	c.ttl_ms, c.exec_deadline_ms, COALESCE(c.remote_item_id, ''), c.observe_state, c.exec_state,
-	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.created_at, c.updated_at,
+	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.wake, c.sync, c.input,
+	c.created_at, c.updated_at,
 	COALESCE(w.owner_id, ''), COALESCE(w.task, ''), COALESCE(t.conversation_id, '')
 	FROM calls c
 	LEFT JOIN works w ON w.id = c.work
@@ -271,15 +309,17 @@ type rowScanner interface {
 
 func scanCallRow(r rowScanner) (CallRow, error) {
 	var out CallRow
-	var pausable, remoteMayContinue int
+	var pausable, remoteMayContinue, sync int
 	if err := r.Scan(&out.ID, &out.Work, &out.Service, &out.Action, &out.Mode, &pausable,
 		&out.TTLMS, &out.ExecDeadlineMS, &out.RemoteItemID, &out.Observe, &out.Exec,
-		&out.Phase, &out.Reason, &out.ResultRef, &remoteMayContinue, &out.CreatedAt, &out.UpdatedAt,
+		&out.Phase, &out.Reason, &out.ResultRef, &remoteMayContinue, &out.Wake, &sync, &out.Input,
+		&out.CreatedAt, &out.UpdatedAt,
 		&out.Owner, &out.Task, &out.ConversationID); err != nil {
 		return CallRow{}, err
 	}
 	out.Pausable = pausable != 0
 	out.RemoteMayContinue = remoteMayContinue != 0
+	out.Sync = sync != 0
 	return out, nil
 }
 
@@ -608,6 +648,23 @@ func (s *Store) ListCallsForReconcile(ctx context.Context) ([]CallRow, error) {
 		WHERE c.observe_state != ? AND c.exec_state NOT IN (?, ?, ?)
 		ORDER BY c.created_at ASC, c.id ASC`,
 		CallObserveClosed, CallExecDone, CallExecFailed, CallExecCancelled)
+}
+
+// CountInFlightCalls 统计某 work 的在途调用数（M2 S1b 的 batch 唤醒判据）：
+// 已开账、执行维未到终态（done / failed / cancelled 之外，含 created / running /
+// paused / unknown）。只读；batch 策略仅当该计数为 0 时才唤醒。
+func (s *Store) CountInFlightCalls(ctx context.Context, work string) (int, error) {
+	work = strings.TrimSpace(work)
+	if work == "" {
+		return 0, errors.New("CountInFlightCalls: work 必填")
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM calls WHERE work = ? AND exec_state NOT IN (?, ?, ?)`,
+		work, CallExecDone, CallExecFailed, CallExecCancelled).Scan(&n); err != nil {
+		return 0, fmt.Errorf("统计 work %s 的在途调用: %w", work, err)
+	}
+	return n, nil
 }
 
 func (s *Store) queryCalls(ctx context.Context, query string, args ...any) ([]CallRow, error) {

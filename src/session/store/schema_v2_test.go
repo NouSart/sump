@@ -30,6 +30,8 @@ var v2TableNames = []string{
 	// M2 S1a：交付意图与开账去重键（经确认的新增）
 	"deliveries",
 	"step_calls",
+	// M2 S1b：A2A 并入触发的领取记录（经确认的新增）
+	"step_a2a",
 }
 
 // openV2Store 在临时目录开一个新库（避免与其它测试文件里的 helper 重名）。
@@ -137,7 +139,8 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "created_at", "updated_at"},
 		"deliveries":        {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
 		"step_calls":        {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
-		"calls":             {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "created_at", "updated_at"},
+		"step_a2a":          {"work", "trigger_kind", "trigger_item", "message_id", "created_at"},
+		"calls":             {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "wake", "sync", "input", "created_at", "updated_at"},
 		"call_controls":     {"control_id", "call_id", "work", "op", "ttl_ms", "observe", "exec", "reason", "created_at", "updated_at"},
 		"seq_counters":      {"conversation_id", "last_seq"},
 	}

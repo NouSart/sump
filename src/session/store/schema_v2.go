@@ -236,6 +236,14 @@ CREATE TABLE IF NOT EXISTS step_calls (
   created_at   TEXT NOT NULL,
   PRIMARY KEY (work, trigger_kind, trigger_item, call_index)
 );
+CREATE TABLE IF NOT EXISTS step_a2a (
+  work         TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL,
+  trigger_item TEXT NOT NULL,
+  message_id   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (work, trigger_kind, trigger_item, message_id)
+);
 CREATE TABLE IF NOT EXISTS calls (
   id                  TEXT PRIMARY KEY,
   work                TEXT NOT NULL,
@@ -252,6 +260,9 @@ CREATE TABLE IF NOT EXISTS calls (
   reason              TEXT NOT NULL DEFAULT '',
   result_ref          TEXT NOT NULL DEFAULT '',
   remote_may_continue INTEGER NOT NULL DEFAULT 0,
+  wake                TEXT NOT NULL DEFAULT 'each',
+  sync                INTEGER NOT NULL DEFAULT 0,
+  input               BLOB,
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
 );

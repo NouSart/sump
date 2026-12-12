@@ -231,6 +231,10 @@ var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	// M2 S1a：触发认领围栏（老库 trigger_states 已存在，CREATE IF NOT EXISTS 不会补列）。
 	{"trigger_states", "claim_id", `ALTER TABLE trigger_states ADD COLUMN claim_id TEXT NOT NULL DEFAULT ''`},
 	{"trigger_states", "lease_until", `ALTER TABLE trigger_states ADD COLUMN lease_until TEXT NOT NULL DEFAULT ''`},
+	// M2 S1b：派发选项（wake 缺省 each = 旧行为；sync 缺省 0；input 缺省 NULL = 未保存）。
+	{"calls", "wake", `ALTER TABLE calls ADD COLUMN wake TEXT NOT NULL DEFAULT 'each'`},
+	{"calls", "sync", `ALTER TABLE calls ADD COLUMN sync INTEGER NOT NULL DEFAULT 0`},
+	{"calls", "input", `ALTER TABLE calls ADD COLUMN input BLOB`},
 }
 
 // tableColumns 返回一张表已有的列名集合（PRAGMA table_info）。
