@@ -167,12 +167,11 @@ func TestContextAuthorityAndTerminal(t *testing.T) {
 		t.Fatalf("越权 context 应 permission_denied: %v", err)
 	}
 
-	// 普通服务 cancel 被拒。
-	if err := callService(t, st.sessionURL, "reasoner", "session", work, "work_cancel", map[string]any{"work": work}, nil); err == nil {
-		t.Fatal("普通服务 cancel 应被拒")
+	// 陌生服务（不是该 work 的 agent / owner / 入口）cancel：permission_denied。
+	if err := callService(t, st.sessionURL, "intruder", "session", work, "work_cancel", map[string]any{"work": work}, nil); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("陌生服务 cancel 应 permission_denied: %v", err)
 	}
 
-	// runtime 可把 work 置终态。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := spv2.Dial(ctx, st.sessionURL)
@@ -180,14 +179,29 @@ func TestContextAuthorityAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	cancelCall, err := spv2.NewCall(work,
-		spv2.Ref{Kind: "agent", ID: "runtime", Authority: spv2.AuthorityRuntime},
+
+	// 自称 runtime 的陌生方不能把 work 置终态：帧里的 authority 不再被采信。
+	claimed, err := spv2.NewCall(work,
+		spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime),
 		spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": work})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Call(ctx, cancelCall); err != nil {
-		t.Fatalf("runtime cancel 失败: %v", err)
+	if _, err := conn.Call(ctx, claimed); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("自称 runtime 的陌生方 cancel 应 permission_denied: %v", err)
+	}
+
+	// 被拒之后 work 仍可读（零副作用），随后由账本事实（该 work 的 agent）把它置终态。
+	if err := callService(t, st.sessionURL, "reasoner", "session", work, "context", req, nil); err != nil {
+		t.Fatalf("被拒的 cancel 不应影响 work（agent 仍能取 context）: %v", err)
+	}
+	agentCall, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"),
+		spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": work})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Call(ctx, agentCall); err != nil {
+		t.Fatalf("该 work 的 agent cancel 应成功: %v", err)
 	}
 	if err := callService(t, st.sessionURL, "reasoner", "session", work, "context", req, nil); !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("终态 work 的 context 应 conflict: %v", err)

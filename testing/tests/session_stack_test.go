@@ -83,6 +83,68 @@ func startSessionStackProcs(t *testing.T, centerURL string, dbFile, sharedFile s
 	return sessionURL, experienceURL, sessCmd, expCmd
 }
 
+// ---------- 严格模式（第四步 B）：同样的两进程栈，服务用助手的登记身份启动 ----------
+
+// startStrictSessionStack 在严格模式（-auth-mode strict + 注册令牌 + 独立密钥文件）下起
+// session + experience 两进程（临时库）并返回各自的 WS URL。
+// 名字 "session" / "experience" 必须已由 h.Enroll 登记、h.Bootstrap 生成过引导材料。
+func startStrictSessionStack(t *testing.T, h *authHarness, centerURL string) (sessionURL, experienceURL string) {
+	t.Helper()
+	dir := t.TempDir()
+	s, e, _, _ := startStrictSessionStackProcs(t, h, centerURL,
+		filepath.Join(dir, "memory.db"), filepath.Join(dir, "experience.db"))
+	return s, e
+}
+
+// startStrictSessionStackAt 与 startStrictSessionStack 相同，但由调用方指定两份库路径。
+func startStrictSessionStackAt(t *testing.T, h *authHarness, centerURL, dbFile, sharedFile string) (sessionURL, experienceURL string) {
+	t.Helper()
+	s, e, _, _ := startStrictSessionStackProcs(t, h, centerURL, dbFile, sharedFile)
+	return s, e
+}
+
+// startStrictSessionStackProcs 同 startStrictSessionStackAt，但额外返回两个子进程句柄
+// （供需要主动杀进程的用例使用）。
+func startStrictSessionStackProcs(t *testing.T, h *authHarness, centerURL, dbFile, sharedFile string) (
+	sessionURL, experienceURL string,
+	sessCmd, expCmd *exec.Cmd,
+) {
+	t.Helper()
+	sessBin := buildService(t, "github.com/NouSart/sump/session/cmd/session")
+	expBin := buildService(t, "github.com/NouSart/sump/experience/cmd/experience")
+
+	sessPort := freePort(t)
+	expPort := freePort(t)
+	sessionURL = spv2URL(sessPort)
+	experienceURL = spv2URL(expPort)
+
+	// 1. 起 session（严格模式：注册令牌 + 自己的签名密钥）
+	sessCmd = startProc(t, sessBin, append(h.Args("session"),
+		"-name", "session",
+		"-addr", fmt.Sprintf("127.0.0.1:%d", sessPort),
+		"-center", centerURL,
+		"-db", dbFile,
+		"-history", "12",
+	)...)
+	waitWSReady(t, sessionURL, 60*time.Second)
+
+	// 2. 起 experience
+	expCmd = startProc(t, expBin, append(h.Args("experience"),
+		"-name", "experience",
+		"-addr", fmt.Sprintf("127.0.0.1:%d", expPort),
+		"-center", centerURL,
+		"-db", dbFile,
+		"-shared-db", sharedFile,
+	)...)
+	waitWSReady(t, experienceURL, 60*time.Second)
+
+	// 3. 等 session 与 experience 都注册到名册（strict 观察者口径）
+	h.WaitRosterHas(t, "session", 30*time.Second)
+	h.WaitRosterHas(t, "experience", 30*time.Second)
+
+	return sessionURL, experienceURL, sessCmd, expCmd
+}
+
 // callService 向指定服务发一次原生调用并解回执（to 必须是目标服务本名）。
 // 与 stubCaller.callTo 的区别只在 from 可指定。
 func callService(t *testing.T, url, from, to, work, method string, in, out any) error {

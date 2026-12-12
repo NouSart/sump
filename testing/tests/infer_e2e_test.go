@@ -136,6 +136,7 @@ func (f *fakeDeepSeek) Requests() []map[string]any {
 // failNext 可注入若干次交付失败，用来验证 reasoner 的失败处理。
 type e2eBoss struct {
 	srv       *httptest.Server
+	stub      *spv2.Server
 	delivered chan string
 	attempts  chan string
 
@@ -173,6 +174,7 @@ func startE2EBoss(t *testing.T) *e2eBoss {
 		}
 		return call.Reply(map[string]any{"ok": true})
 	})
+	b.stub = srv
 	b.srv = serveStub(t, srv)
 	return b
 }
@@ -186,7 +188,7 @@ func (b *e2eBoss) failNext(n int) {
 
 func (b *e2eBoss) URL() string { return wsURL(b.srv) }
 
-// register 把 boss 名片注册进真设置中心（保持连接，接收 roster）。
+// register 在关闭认证（过渡期）的栈里把 boss 名片注册进真设置中心（保持连接，接收 roster）。
 func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 	t.Helper()
 	c := dialSPV2(t, centerURL)
@@ -209,6 +211,12 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 	return c
 }
 
+// registerStrict 在严格模式的栈里登记 boss：签名 hello + 该名字的注册令牌 + 验签公钥。
+func (b *e2eBoss) registerStrict(t *testing.T, h *authHarness) {
+	t.Helper()
+	h.RegisterStub(t, b.stub, b.URL())
+}
+
 // TestInferChainE2E 真进程版全链（M2 S2-2 无状态单步）：message → work_open + store(wake)
 // → session 唤醒 → step_open → 模型派工具（echo 被闸门拒绝、experience__remember 同步执行）
 // → report_result 入账 → session 再唤醒 → step_open → 模型判定+交付 → deliver；
@@ -217,6 +225,11 @@ func TestInferChainE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
+
+	// 严格模式：先把本用例用到的全部名字登记，再生成引导材料，最后才起中心。
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "timer", "e2e-boss", "e2e-tools-probe")
+	h.Bootstrap(t)
 
 	fakeLLM := startFakeDeepSeek(t, true)
 	boss := startE2EBoss(t)
@@ -228,26 +241,26 @@ func TestInferChainE2E(t *testing.T) {
 	reasonerURL := spv2URL(alPort)
 	timerURL := spv2URL(timerPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
+
+	// boss 先进名册（严格模式：签名 hello + 注册令牌 + 公钥），session 启动时拿到的名册快照里就有它。
+	boss.registerStrict(t, h)
 
 	// session / experience 先启动（reasoner 需要从名册解析到它们）。
-	sessionURL, _ := startSessionStack(t, centerURL)
-
-	// boss 先进名册，再启动 reasoner。
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	sessionURL, _ := startStrictSessionStack(t, h, centerURL)
 
 	// timer 也先进名册：本用例要用**真实服务的 hello 卡**核对它自己的 Schema
 	// 是否原样传到了模型（工具参数不再是空对象）。
-	startProc(t, timerBin,
+	startProc(t, timerBin, append(h.Args("timer"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
 		"-center", centerURL,
 		"-portal", "", // 本用例不验快照推送
-	)
+	)...)
 	waitWSReady(t, timerURL, 60*time.Second)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
@@ -255,19 +268,20 @@ func TestInferChainE2E(t *testing.T) {
 		"-llm-model", "fake-model",
 		"-reflect=false",        // 复盘会多花一次模型调用；这条用例只验推理链与工具派发
 		"-tool-notify", "batch", // 两个同步工具攒批唤醒：结果到齐后一步判定+交付（确定时序）
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
 	// 等名册齐全。
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "timer", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "timer", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
 
 	// 同一测试里从 timer 的 hello 卡读它自己声明的 Schema——这是比对基准，不是另抄一份。
+	// 探针身份必须登记过（strict 下连接身份来自 hello 验签）。
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	timerCard, err := dialSPV2(t, timerURL).Hello(probeCtx, spv2.ServiceRef("e2e-tools-probe"), spv2.ServiceRef("timer"))
+	timerCard, err := h.DialAs(t, "e2e-tools-probe", timerURL).Hello(probeCtx, spv2.ServiceRef("e2e-tools-probe"), spv2.ServiceRef("timer"))
 	probeCancel()
 	if err != nil {
 		t.Fatalf("timer hello 取卡失败: %v", err)
@@ -279,7 +293,8 @@ func TestInferChainE2E(t *testing.T) {
 
 	// 预置会话历史（上一轮的对话）——验证 context 基座会把它带进 LLM 请求。
 	// 历史属于链路的 work（e2e-work-lease）：先 work_open 登记，再按 work 落库。
-	mc := dialSPV2(t, sessionURL)
+	// 身份必须与账本一致：work 的 agent 是 reasoner，预置写入以 reasoner 身份进行。
+	mc := h.DialAs(t, "reasoner", sessionURL)
 	ctx0, cancel0 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel0()
 	openRP := callWorkFrom(t, mc, "e2e-work-lease", "reasoner", "session", "work_open", protocol.WorkOpenPayload{
@@ -305,8 +320,8 @@ func TestInferChainE2E(t *testing.T) {
 		}
 	}
 
-	// 发起链：from 就是结果归属方，所以用 e2e-boss 身份发起。
-	ac := dialSPV2(t, reasonerURL)
+	// 发起链：from 就是结果归属方，所以以 e2e-boss 身份连接发起。
+	ac := h.DialAs(t, "e2e-boss", reasonerURL)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -336,7 +351,7 @@ func TestInferChainE2E(t *testing.T) {
 	}
 	ledgerOK := false
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		rp := callJumpFrom(t, mc, "e2e-boss", "session", "work_get", map[string]any{"work": "e2e-work-lease"}, ctx)
+		rp := callJumpFrom(t, mc, "reasoner", "session", "work_get", map[string]any{"work": "e2e-work-lease"}, ctx)
 		if rp.OK {
 			if err := protocol.DecodeRaw(rp.Data, &ledger); err != nil {
 				t.Fatal(err)

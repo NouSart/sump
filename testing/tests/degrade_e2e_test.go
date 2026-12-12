@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/spv2"
 )
 
 // TestExperienceAbsentSoftDegradeE2E：名册里没有 experience（也没起 memory 门面）时，
@@ -34,6 +33,11 @@ func TestExperienceAbsentSoftDegradeE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	sessBin := buildService(t, "github.com/NouSart/sump/session/cmd/session")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
+
+	// 严格模式：先登记本用例用到的全部名字，再生成引导材料，最后才起中心。
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "e2e-boss", "reasoner")
+	h.Bootstrap(t)
 
 	// 纯文本剧本（M2 S2-2 无状态单步）：一步内判定+最终答复合一即交付。
 	fakeLLM := startFakeDeepSeek(t, false)
@@ -46,24 +50,25 @@ func TestExperienceAbsentSoftDegradeE2E(t *testing.T) {
 	sessionURL := spv2URL(sessPort)
 	reasonerURL := spv2URL(alPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// 只起 session：experience 与 memory 门面在本用例里**有意缺席**。
-	startProc(t, sessBin,
+	startProc(t, sessBin, append(h.Args("session"),
 		"-name", "session",
 		"-addr", fmt.Sprintf("127.0.0.1:%d", sessPort),
 		"-center", centerURL,
 		"-db", filepath.Join(t.TempDir(), "memory.db"),
 		"-history", "12",
-	)
+	)...)
 	waitWSReady(t, sessionURL, 60*time.Second)
 
-	// 假门户先进名册：交付目标必须能解析到地址，否则失败只能落在日志里。
-	portalClient := portal.register(t, centerURL)
-	t.Cleanup(func() { _ = portalClient.Close() })
+	// 假门户先进名册（严格模式：签名 hello + 注册令牌 + 公钥）：交付目标必须能解析到地址，
+	// 否则失败只能落在日志里。
+	portal.registerStrict(t, h)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
@@ -71,24 +76,23 @@ func TestExperienceAbsentSoftDegradeE2E(t *testing.T) {
 		"-llm-model", "fake-model",
 		"-reflect=false", // 复盘会多花一次模型调用，且会去找 experience；这里只验软降级
 		"-secret-file", filepath.Join(t.TempDir(), "reasoner-secret.json"),
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "session", 30*time.Second)
-	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 30*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
 
 	// 先确认缺席是事实：名册里有 experience / memory 的话，下面验的就不是降级了。
-	names := rosterNames(t, obs)
+	names := h.RosterNames(t)
 	for _, absent := range []string{"experience", "memory"} {
 		if names[absent] {
 			t.Fatalf("本用例要验 experience 缺席，名册里却出现了 %q: %v", absent, names)
 		}
 	}
 
-	// 假门户发起一轮对话（from 就是结果归属方）。
-	rc := dialSPV2(t, reasonerURL)
+	// 假门户以自己登记的身份连接 reasoner 发起一轮对话（from 就是结果归属方）。
+	rc := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	ack := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
@@ -143,6 +147,10 @@ func TestSessionAbsentHardFailE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "e2e-boss", "reasoner")
+	h.Bootstrap(t)
+
 	fakeLLM := startFakeDeepSeek(t, false)
 	portal := startE2EBoss(t)
 
@@ -151,15 +159,15 @@ func TestSessionAbsentHardFailE2E(t *testing.T) {
 	centerURL := spv2URL(scPort)
 	reasonerURL := spv2URL(alPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
-	// 假门户先进名册：失败告知要送达它，地址必须能解析到。
-	portalClient := portal.register(t, centerURL)
-	t.Cleanup(func() { _ = portalClient.Close() })
+	// 假门户先进名册（严格模式）：失败告知要送达它，地址必须能解析到。
+	portal.registerStrict(t, h)
 
 	// 本用例**不起** session。
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
@@ -167,22 +175,21 @@ func TestSessionAbsentHardFailE2E(t *testing.T) {
 		"-llm-model", "fake-model",
 		"-reflect=false",
 		"-secret-file", filepath.Join(t.TempDir(), "reasoner-secret.json"),
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
 
 	// 先确认缺席是事实：名册里有 session 的话，验的就不是「session 缺席」了。
-	names := rosterNames(t, obs)
+	names := h.RosterNames(t)
 	for _, absent := range []string{"session", "experience", "memory"} {
 		if names[absent] {
 			t.Fatalf("本用例要验 session 缺席，名册里却出现了 %q: %v", absent, names)
 		}
 	}
 
-	rc := dialSPV2(t, reasonerURL)
+	rc := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ack := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
@@ -225,24 +232,4 @@ func TestSessionAbsentHardFailE2E(t *testing.T) {
 		t.Fatalf("入口失败时不该调用假 LLM，实际调用 %d 次", n)
 	}
 	t.Logf("session 缺席：入口错误=%q，已收到「未能开始」告知，模型零调用", ack.Error)
-}
-
-// rosterNames 拉一次名册并摊平成名字集合（缺席断言只能用「不包含」，waitRosterHas 不适用）。
-func rosterNames(t *testing.T, obs *spv2.Client) map[string]bool {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	rp := callJump(t, obs, "settings-center", "roster", nil, ctx)
-	if !rp.OK {
-		t.Fatalf("取名册失败: %s", rp.Error)
-	}
-	var roster protocol.RosterPayload
-	if err := protocol.DecodeRaw(rp.Data, &roster); err != nil {
-		t.Fatalf("名册回执无法解码: %v", err)
-	}
-	names := make(map[string]bool, len(roster.Services))
-	for _, s := range roster.Services {
-		names[s.Name] = true
-	}
-	return names
 }

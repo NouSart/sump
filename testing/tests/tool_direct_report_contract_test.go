@@ -52,7 +52,14 @@ func m1Bash(t *testing.T) string {
 	return exe
 }
 
+// m1Enroll 登记严格模式起栈要用的名字（设置中心 / session / experience / shell / 假审批），
+// 再补上用例自己的名字（假门户 / 老板 / 调用方身份）。必须在 Bootstrap 之前调用。
+func m1Enroll(h *authHarness, extra ...string) {
+	h.Enroll(append([]string{"settings-center", "session", "experience", "shell", "e2e-approval"}, extra...)...)
+}
+
 // m1Center 起 settings-center（-settings "" 不落盘到仓库 data/）。
+// 这是关闭认证的过渡模式，供本文件之外还没迁移的用例使用；本文件的用例用 m1StrictCenter。
 func m1Center(t *testing.T) string {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/settings-center")
@@ -63,7 +70,8 @@ func m1Center(t *testing.T) string {
 	return url
 }
 
-// m1Register 把替身注册进真中心（连接保持到测试结束，中心据此维持在线状态）。
+// m1Register 把替身注册进真中心（关闭认证的过渡模式；连接保持到测试结束，
+// 中心据此维持在线状态）。
 func m1Register(t *testing.T, centerURL, name, addr, desc string, methods []spv2.Method) {
 	t.Helper()
 	c := dialSPV2(t, centerURL)
@@ -80,9 +88,10 @@ func m1Register(t *testing.T, centerURL, name, addr, desc string, methods []spv2
 	}
 }
 
-// m1Approval 起假审批服务：对任何执行计划回 allow（契约字段齐全，过 shell 的
+// m1ApprovalStub 构造假审批替身：对任何执行计划回 allow（契约字段齐全，过 shell 的
 // ValidateFor 校验）。shell 默认 FailClosed，没有它命令不会真执行。
-func m1Approval(t *testing.T, centerURL string) {
+// 返回替身与其 httptest 地址，登记方式由调用方决定（off / strict）。
+func m1ApprovalStub(t *testing.T) (*spv2.Server, *httptest.Server) {
 	t.Helper()
 	srv := newStubServer(t, "e2e-approval", "M1 契约测试假审批", spv2.Method{Name: protocol.ApprovalAction, Shape: spv2.ShapeCall})
 	srv.Handle(protocol.ApprovalAction, func(_ context.Context, call *spv2.Call) error {
@@ -98,12 +107,19 @@ func m1Approval(t *testing.T, centerURL string) {
 			Feedback: protocol.ModelFeedback{Summary: "契约测试放行"},
 		})
 	})
-	h := serveStub(t, srv)
-	m1Register(t, centerURL, "e2e-approval", wsURL(h), "M1 契约测试假审批",
+	return srv, serveStub(t, srv)
+}
+
+// m1Approval 起假审批服务（关闭认证的过渡模式，供未迁移用例使用）。
+func m1Approval(t *testing.T, centerURL string) {
+	t.Helper()
+	_, hs := m1ApprovalStub(t)
+	m1Register(t, centerURL, "e2e-approval", wsURL(hs), "M1 契约测试假审批",
 		[]spv2.Method{{Name: protocol.ApprovalAction, Shape: spv2.ShapeCall}})
 }
 
 // m1StartShell 起 shell（钉住 bash 解释器、接假审批），返回 WS URL。
+// 这是关闭认证的过渡模式，供本文件之外还没迁移的用例使用。
 func m1StartShell(t *testing.T, centerURL, root, bash string) string {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/shell")
@@ -116,6 +132,45 @@ func m1StartShell(t *testing.T, centerURL, root, bash string) string {
 		"-shell", bash,
 		"-approval", "e2e-approval",
 	)
+	waitWSReady(t, url, 60*time.Second)
+	return url
+}
+
+// ---------- 严格模式变体（本文件已迁移的用例用） ----------
+
+// m1StrictCenter 起严格模式的 settings-center（-auth-mode strict + 引导密钥），返回 WS 地址。
+func m1StrictCenter(t *testing.T, h *authHarness) string {
+	t.Helper()
+	bin := h.CenterBinary(t)
+	port := freePort(t)
+	url := spv2URL(port)
+	startProc(t, bin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port), "-settings", "")...)
+	waitWSReady(t, url, 60*time.Second)
+	h.AttachCenter(t, url)
+	return url
+}
+
+// m1StrictApproval 起假审批并以严格口径登记（签名 hello + 注册令牌 + 公钥）。
+func m1StrictApproval(t *testing.T, h *authHarness) {
+	t.Helper()
+	srv, hs := m1ApprovalStub(t)
+	h.RegisterStub(t, srv, wsURL(hs))
+}
+
+// m1StrictStartShell 起严格模式的 shell（-enroll / -key / -auth-mode strict）。
+func m1StrictStartShell(t *testing.T, h *authHarness, centerURL, root, bash string) string {
+	t.Helper()
+	bin := buildService(t, "github.com/NouSart/sump/shell")
+	port := freePort(t)
+	url := spv2URL(port)
+	startProc(t, bin, append(h.Args("shell"),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", centerURL,
+		"-root", root,
+		"-shell", bash,
+		"-approval", "e2e-approval",
+	)...)
 	waitWSReady(t, url, 60*time.Second)
 	return url
 }
@@ -185,6 +240,7 @@ func m1StartLLM(t *testing.T, command string) *m1LLM {
 func (l *m1LLM) URL() string { return l.srv.URL }
 
 // m1StartReasoner 起 reasoner（接假 LLM，不复盘、秘密不落盘），返回 URL 与进程句柄。
+// 这是关闭认证的过渡模式，供本文件之外还没迁移的用例使用。
 func m1StartReasoner(t *testing.T, centerURL, llmURL string) (string, *exec.Cmd) {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/reasoner")
@@ -203,6 +259,25 @@ func m1StartReasoner(t *testing.T, centerURL, llmURL string) (string, *exec.Cmd)
 	return url, cmd
 }
 
+// m1StrictStartReasoner 起严格模式的 reasoner（-enroll / -key / -auth-mode strict）。
+func m1StrictStartReasoner(t *testing.T, h *authHarness, centerURL, llmURL string) (string, *exec.Cmd) {
+	t.Helper()
+	bin := buildService(t, "github.com/NouSart/sump/reasoner")
+	port := freePort(t)
+	url := spv2URL(port)
+	cmd := startProc(t, bin, append(h.Args("reasoner"),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", centerURL,
+		"-llm-base", llmURL,
+		"-llm-key", "test-key",
+		"-llm-model", "fake-model",
+		"-secret-file", "-",
+		"-reflect=false",
+	)...)
+	waitWSReady(t, url, 60*time.Second)
+	return url, cmd
+}
+
 // m1Report 是假门户收到的一条补报（载荷 + 帧头 call_id）。
 type m1Report struct {
 	payload protocol.AsyncResultPayload
@@ -214,7 +289,8 @@ type m1Portal struct {
 	reports chan m1Report
 }
 
-func m1StartPortal(t *testing.T, centerURL, name string) *m1Portal {
+// m1PortalStub 构造假门户替身（注册 report_result 并收集补报）。
+func m1PortalStub(t *testing.T, name string) (*m1Portal, *spv2.Server, *httptest.Server) {
 	t.Helper()
 	p := &m1Portal{reports: make(chan m1Report, 16)}
 	srv := newStubServer(t, name, "M1 契约测试假门户", spv2.Method{Name: "report_result", Shape: spv2.ShapeCall})
@@ -229,9 +305,23 @@ func m1StartPortal(t *testing.T, centerURL, name string) *m1Portal {
 		}
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
-	h := serveStub(t, srv)
-	m1Register(t, centerURL, name, wsURL(h), "M1 契约测试假门户",
+	return p, srv, serveStub(t, srv)
+}
+
+// m1StartPortal 起假门户（关闭认证的过渡模式，供未迁移用例使用）。
+func m1StartPortal(t *testing.T, centerURL, name string) *m1Portal {
+	t.Helper()
+	p, _, hs := m1PortalStub(t, name)
+	m1Register(t, centerURL, name, wsURL(hs), "M1 契约测试假门户",
 		[]spv2.Method{{Name: "report_result", Shape: spv2.ShapeCall}})
+	return p
+}
+
+// m1StrictStartPortal 起假门户并以严格口径登记（签名 hello + 注册令牌 + 公钥）。
+func m1StrictStartPortal(t *testing.T, h *authHarness, name string) *m1Portal {
+	t.Helper()
+	p, srv, hs := m1PortalStub(t, name)
+	h.RegisterStub(t, srv, wsURL(hs))
 	return p
 }
 
@@ -270,13 +360,14 @@ func (p *m1Portal) assertQuiet(t *testing.T, window time.Duration) {
 // ---------- 账本读取与派发 ----------
 
 // m1OpenCall 走正规流程拿真实 call_id：work_open 登记 work（调用方即 agent/entry），
-// 再 call_open 开一条 shell.run 的调用账本。
-func m1OpenCall(t *testing.T, sessURL, work, from string) string {
+// 再 call_open 开一条 shell.run 的调用账本。严格模式下调用方是登记过的连接身份。
+func m1OpenCall(t *testing.T, h *authHarness, sessURL, work, from string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	c := h.DialAs(t, from, sessURL)
 	var opened protocol.WorkOpenResult
-	rp := callWorkFrom(t, dialSPV2(t, sessURL), work, from, "session", "work_open", protocol.WorkOpenPayload{
+	rp := callWorkFrom(t, c, work, from, "session", "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: "conv-" + work, TaskName: "M1 契约测试",
 	}, ctx)
 	if !rp.OK {
@@ -286,7 +377,7 @@ func m1OpenCall(t *testing.T, sessURL, work, from string) string {
 		t.Fatalf("work_open 回执不符: %+v err=%v", opened, err)
 	}
 	var call protocol.CallOpenResult
-	rp = callWorkFrom(t, dialSPV2(t, sessURL), work, from, "session", "call_open", protocol.CallOpenPayload{
+	rp = callWorkFrom(t, c, work, from, "session", "call_open", protocol.CallOpenPayload{
 		Work: work, Service: "shell", Action: "run", Mode: "once", Pausable: true,
 	}, ctx)
 	if !rp.OK {
@@ -501,24 +592,26 @@ func m1CountLines(path string) int {
 // 只执行一次——两次回执相同、副作用文件恰好一行、账本只有一条终态。
 func TestM1DuplicateDispatchExecutesOnce(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := m1Center(t)
+	h := newAuthHarness(t)
+	m1Enroll(h, "e2e-contract")
+	h.Bootstrap(t)
+	centerURL := m1StrictCenter(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	sessURL, _ := startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	shellURL := m1StartShell(t, centerURL, dir, bash)
+	sessURL, _ := startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	shellURL := m1StrictStartShell(t, h, centerURL, dir, bash)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "shell", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
+	h.WaitRosterHas(t, "shell", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
 
 	const work = "w-m1-idem"
-	callID := m1OpenCall(t, sessURL, work, "e2e-contract")
+	callID := m1OpenCall(t, h, sessURL, work, "e2e-contract")
 	marker := filepath.Join(dir, "runs.txt")
 	command := fmt.Sprintf("printf 'x\\n' >> '%s'", filepath.ToSlash(marker))
 	reportTo := spv2.ServiceRef("session")
 
-	caller := dialSPV2(t, shellURL)
+	caller := h.DialAs(t, "e2e-contract", shellURL)
 	first := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command))
 	// 重试帧：新帧、新帧 id，同样的幂等键与内容（真实重试就是这样）。
 	second := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command))
@@ -555,7 +648,7 @@ func TestM1DuplicateDispatchExecutesOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var status protocol.CallStatusResult
-	rp := callWorkFrom(t, dialSPV2(t, sessURL), work, "e2e-contract", "session", "call_status",
+	rp := callWorkFrom(t, h.DialAs(t, "e2e-contract", sessURL), work, "e2e-contract", "session", "call_status",
 		protocol.CallStatusPayload{IDs: []string{callID}}, ctx)
 	if !rp.OK {
 		t.Fatalf("call_status 失败: %s", rp.Error)
@@ -574,26 +667,28 @@ func TestM1DuplicateDispatchExecutesOnce(t *testing.T) {
 // 不存在旧实现「内存表找不到任务回 ignored」的静默丢弃。
 func TestM1ReasonerRestartKeepsInflightResult(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := m1Center(t)
+	h := newAuthHarness(t)
+	m1Enroll(h, "reasoner", "e2e-boss")
+	h.Bootstrap(t)
+	centerURL := m1StrictCenter(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	_, _ = startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	_, _ = startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
 	boss := startE2EBoss(t)
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	boss.registerStrict(t, h)
 
 	// sleep 4 留出「执行中杀 reasoner」的窗口；echo 留下可在会话记录里核对的标记。
 	llm := m1StartLLM(t, "sleep 4 && echo m1-restart-ok")
-	reasonerURL, rsCmd := m1StartReasoner(t, centerURL, llm.URL())
+	reasonerURL, rsCmd := m1StrictStartReasoner(t, h, centerURL, llm.URL())
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
 
 	const work = "w-m1-restart"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -606,7 +701,7 @@ func TestM1ReasonerRestartKeepsInflightResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dialSPV2(t, reasonerURL).Call(ctx, msg); err != nil {
+	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 
@@ -658,21 +753,24 @@ func TestM1ReasonerRestartKeepsInflightResult(t *testing.T) {
 // 场景）——补报回原调用方，不发 accepted、不带账本标识，session 账本零记录。
 func TestM1NoReportToFallsBackToCaller(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := m1Center(t)
+	h := newAuthHarness(t)
+	m1Enroll(h, "e2e-portal")
+	h.Bootstrap(t)
+	centerURL := m1StrictCenter(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	_, _ = startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	shellURL := m1StartShell(t, centerURL, dir, bash)
-	portal := m1StartPortal(t, centerURL, "e2e-portal")
+	_, _ = startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	shellURL := m1StrictStartShell(t, h, centerURL, dir, bash)
+	portal := m1StrictStartPortal(t, h, "e2e-portal")
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "shell", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
+	h.WaitRosterHas(t, "shell", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-portal", 10*time.Second)
 
 	const work = "w-m1-fallback"
-	// 假门户以自己的服务名直调 shell：不带 report_to、不带 call_id（旧调用方形状）。
-	res := m1Dispatch(t, dialSPV2(t, shellURL), m1RunFrame(t, work, "e2e-portal", "", nil, "echo m1-fallback-ok"))
+	// 假门户以自己登记的身份直调 shell：不带 report_to、不带 call_id（旧调用方形状）。
+	res := m1Dispatch(t, h.DialAs(t, "e2e-portal", shellURL), m1RunFrame(t, work, "e2e-portal", "", nil, "echo m1-fallback-ok"))
 
 	approved := portal.waitPhase(t, "approved", 30*time.Second)
 	if approved.payload.ItemID != res.ItemID || approved.payload.Final {
@@ -709,25 +807,27 @@ func TestM1NoReportToFallsBackToCaller(t *testing.T) {
 // 补报条数（shell 发 accepted + approved + done 三条），没有 reasoner 代写的重复。
 func TestM1DirectReportChainConsistency(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := m1Center(t)
+	h := newAuthHarness(t)
+	m1Enroll(h, "reasoner", "e2e-boss")
+	h.Bootstrap(t)
+	centerURL := m1StrictCenter(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	_, _ = startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
+	_, _ = startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
 
 	boss := startE2EBoss(t)
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	boss.registerStrict(t, h)
 
 	llm := m1StartLLM(t, "echo m1-chain-ok")
-	reasonerURL, _ := m1StartReasoner(t, centerURL, llm.URL())
+	reasonerURL, _ := m1StrictStartReasoner(t, h, centerURL, llm.URL())
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
 
 	const work = "w-m1-chain"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -740,7 +840,7 @@ func TestM1DirectReportChainConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dialSPV2(t, reasonerURL).Call(ctx, msg); err != nil {
+	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 

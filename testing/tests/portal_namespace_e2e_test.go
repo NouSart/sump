@@ -62,8 +62,9 @@ func TestPortalDefaultConversationFreshDBE2E(t *testing.T) {
 		t.Fatalf("旧命名空间应以 permission_denied 拒绝，实际: %v", err)
 	}
 
-	// 零副作用：以 owner 身份看全量会话，只有刚建的那一条（被拒的 web: 没有建行）。
-	listCall, err := spv2.NewCall("trace-portal-list", spv2.HumanRef("owner"), spv2.ServiceRef("session"),
+	// 零副作用：以建会话的入口身份看会话列表，只有刚建的那一条（被拒的 web: 没有建行）。
+	// 第四步 B4 之后 owner 不再有「看全部会话」的旁路：这里用会话的 entry（frontend）列。
+	listCall, err := spv2.NewCall("trace-portal-list", spv2.ServiceRef("frontend"), spv2.ServiceRef("session"),
 		"conversation_list", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
