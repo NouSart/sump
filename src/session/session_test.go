@@ -327,7 +327,7 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 设置键按注册顺序钉住（M2 S1c-2 新增对账周期与受理期限，经确认的新增非放宽）。
-	wantKeys := []string{"context.history_limit", "step.lease_ms", "reconcile.interval_ms", "call.accept_timeout_ms", "call.exec_timeout_ms", "db"}
+	wantKeys := []string{"context.history_limit", "step.lease_ms", "reconcile.interval_ms", "call.accept_timeout_ms", "call.exec_timeout_ms", "deliver.retry_ms", "db"}
 	if len(settings) != len(wantKeys) {
 		t.Fatalf("设置项应只声明本域 %d 个键（%v）: %+v", len(wantKeys), wantKeys, settings)
 	}
@@ -339,11 +339,11 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	if settings[1].Default != "180000" {
 		t.Fatalf("step.lease_ms 默认应为 180000: %+v", settings[1])
 	}
-	if settings[2].Default != "30000" || settings[3].Default != "60000" || settings[4].Default != "3600000" {
-		t.Fatalf("reconcile.interval_ms / call.accept_timeout_ms / call.exec_timeout_ms 默认应为 30000 / 60000 / 3600000: %+v", settings)
+	if settings[2].Default != "30000" || settings[3].Default != "60000" || settings[4].Default != "3600000" || settings[5].Default != "15000" {
+		t.Fatalf("reconcile.interval_ms / call.accept_timeout_ms / call.exec_timeout_ms / deliver.retry_ms 默认应为 30000 / 60000 / 3600000 / 15000: %+v", settings)
 	}
-	if !settings[5].ReadOnly {
-		t.Fatalf("db 必须是只读项: %+v", settings[5])
+	if !settings[6].ReadOnly {
+		t.Fatalf("db 必须是只读项: %+v", settings[6])
 	}
 }
 

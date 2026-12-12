@@ -24,7 +24,8 @@ package session
 //	b. 超期未终态的在途调用（已受理 running）→ timeout 终态报告并评估唤醒；
 //	   paused 不判（状态机禁止 paused→failed，暂停的收口归 owner / cancel）。
 //	c. 无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）。
-//	d. completing 的交付超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒。
+//	d. completing 的交付超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒
+//	   （持有活租约 = 正有人重发，不打扰；session 自己不投递任何交付）。
 //	e. 闲置 work（running、无在途调用、无存活租约、任务未收口）→ 建 continue 触发并唤醒；
 //	   stalled（等人工重试）与终态 work 不自动唤醒。
 //
@@ -55,6 +56,10 @@ const (
 	// defaultCallAcceptTimeoutMS 是调用开账后的受理期限默认值：工具受理后应立即
 	// 直报 accepted（M1 契约），60s 仍未受理按丢失处理。
 	defaultCallAcceptTimeoutMS = 60000
+	// defaultDeliverRetryMS 是交付落账后等待入口确认的默认时长（15s）：超过仍未
+	// 收口（trigger_complete）的 completing 触发以 deliver 阶段唤醒，reasoner 用
+	// 同一 deliver_id 重发，入口按幂等键去重（精确一次由入口侧保证）。
+	defaultDeliverRetryMS = 15000
 	// defaultCallExecTimeoutMS 是已受理调用的执行期限兜底默认值（1 小时）：
 	// 覆盖调用的整个生命周期，比业务工具自身的执行超时宽裕得多——只有工具
 	// 永不回报（进程消失 / 补报丢失）才会触到它，任务不会无限挂起。
@@ -118,6 +123,43 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 			continue
 		}
 		s.notifyReconcileWake(w, tr, "reason", woken, metrics)
+	}
+	// d：completing 的交付落账后超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒。
+	// reasoner 经 step_open（phase=deliver）取同一 deliver_id 重发；session 不投递交付。
+	// 持有活租约的 completing 触发说明正有人在重发，不打扰。
+	for _, tr := range triggers {
+		if tr.State != store.TriggerStateCompleting || triggerLeaseActive(tr, now) {
+			continue
+		}
+		if woken[triggerKey(tr.Work, tr.TriggerKind, tr.TriggerItem)] {
+			continue
+		}
+		w, ok := s.workForReconcile(ctx, tr.Work)
+		if !ok {
+			continue
+		}
+		row, err := s.cfg.Store.GetDelivery(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Printf("账本对账: completing 触发（%s/%s/%s）读不到交付意图（不改写，留日志）: %v",
+					tr.Work, tr.TriggerKind, tr.TriggerItem, err)
+			}
+			continue
+		}
+		if row.State == store.DeliveryStateSent {
+			continue // 已送达待收口的竞态：trigger_complete 会收口，不重发
+		}
+		updated, err := time.Parse(time.RFC3339Nano, row.UpdatedAt)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Printf("账本对账: 交付意图 %s 的 updated_at 无法解析，跳过重发判定: %v", row.DeliverID, err)
+			}
+			continue
+		}
+		if now.Sub(updated) <= time.Duration(s.currentDeliverRetryMS())*time.Millisecond {
+			continue
+		}
+		s.notifyReconcileWake(w, tr, "deliver", woken, metrics)
 	}
 }
 

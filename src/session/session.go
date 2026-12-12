@@ -54,6 +54,7 @@ type Server struct {
 	reconcileIntervalMS int        // 账本对账周期（毫秒；M2 S1c-2）
 	callAcceptTimeoutMS int        // 调用开账后的受理期限（毫秒；M2 S1c-2）
 	callExecTimeoutMS   int        // 无期限字段调用的执行期限兜底（毫秒；M2 S1c-2）
+	deliverRetryMS      int        // completing 交付的重发等待（毫秒；M2 S1c-2）
 
 	// nowFn 是账本对账的可注入时钟（nil = time.Now）；测试用它推进「当前时间」。
 	nowFn func() time.Time
@@ -155,6 +156,19 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("已受理调用未声明 exec_deadline_ms 时的执行期限（毫秒）；超过仍无终态的对账会生成可见的超时终态"),
 		service.As("number"),
 		service.Unit("ms"))
+	s.HandleSetting("deliver.retry_ms", strconv.Itoa(defaultDeliverRetryMS), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("需要 >0 的整数（毫秒），收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.deliverRetryMS = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("交付重发等待"),
+		service.Hint("交付落账后等待入口确认的时长（毫秒）；超过仍未收口的对账会以 deliver 阶段唤醒 agent 重发同一 deliver_id"),
+		service.As("number"),
+		service.Unit("ms"))
 	s.HandleReadOnly("db", cfg.DBPath)
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
@@ -231,6 +245,16 @@ func (s *Server) currentCallExecTimeoutMS() int {
 		return defaultCallExecTimeoutMS
 	}
 	return s.callExecTimeoutMS
+}
+
+// currentDeliverRetryMS 返回当前生效的交付重发等待（锁内读；裸构造未设值用默认）。
+func (s *Server) currentDeliverRetryMS() int {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.deliverRetryMS <= 0 {
+		return defaultDeliverRetryMS
+	}
+	return s.deliverRetryMS
 }
 
 // now 是对账用的「当前时间」（nowFn 可注入，测试用它推进时间）。

@@ -77,12 +77,12 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 	t.Cleanup(env.agent.Shutdown)
 	waitRosterName(t, srv, "agent-r")
 
-	for _, name := range []string{"shell", "files", "mcp", "timer", "batch"} {
+	for _, name := range []string{"shell", "files", "mcp", "timer", "batch", "frontend"} {
 		tool := service.New(service.Config{
 			Name: name, Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
 			Logger: log.New(io.Discard, "", 0),
 		})
-		for _, action := range []string{"run", "read", "write", "list", "call", "sleep"} {
+		for _, action := range []string{"run", "read", "write", "list", "call", "sleep", "deliver", "progress"} {
 			tool.HandleNative(spv2.Method{
 				Name: action, Input: map[string]any{"type": "object"},
 			}, func(_ context.Context, call *spv2.Call) error {
@@ -659,6 +659,95 @@ func TestReconcilePendingTriggerTerminalOrStalledNotWoken(t *testing.T) {
 		}
 	}
 	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+	assertNoBusinessCalls(t, env)
+}
+
+// reconcileStepCommitFinal 以 agent-r 身份提交 final（交付落账，触发 completing）。
+func reconcileStepCommitFinal(t *testing.T, env *reconcileEnv, work, kind, item, claim, text string) protocol.StepCommitResponse {
+	t.Helper()
+	body, err := protocol.EncodePayload(protocol.StepCommitRequest{
+		Work: work, Trigger: protocol.Trigger{Kind: kind, Item: item}, ClaimID: claim,
+		Outcome: protocol.StepOutcome{Final: &protocol.StepFinal{Text: text}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := env.srv.stepCommit(context.Background(), body, caller{work: work, from: spv2.AgentRef("agent-r")})
+	if err != nil {
+		t.Fatalf("step_commit(final): %v", err)
+	}
+	return out.(protocol.StepCommitResponse)
+}
+
+// 规则 d：completing 的交付超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒
+// （同一触发；step_open 返回 phase=deliver 与同一 deliver_id）；等待期内不唤醒；
+// session 不向入口投递交付（零业务出站）。
+func TestReconcileCompletingDeliverRewake(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-d1"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	open, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := reconcileStepCommitFinal(t, env, work, "user", item, open.ClaimID, "最终答复")
+	if resp.Deliver == nil {
+		t.Fatalf("final 应落交付意图: %+v", resp)
+	}
+
+	// 等待期内（10s < 15s）：不唤醒。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(10 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+
+	// 超过等待：以 deliver 阶段唤醒同一触发；账本不改写（仍 completing、交付仍 pending）。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(16 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	got := waitReconcileResume(t, env)
+	if got.Work != work || got.Trigger.Kind != "user" || got.Trigger.Item != item || got.Phase != "deliver" {
+		t.Fatalf("应以 deliver 阶段唤醒同一触发: %+v", got)
+	}
+	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleting {
+		t.Fatalf("对账不得改写 completing: %+v", row)
+	}
+	dlv, err := env.st.GetDelivery(ctx, work, "user", item)
+	if err != nil || dlv.State != "pending" || dlv.DeliverID != resp.Deliver.DeliverID {
+		t.Fatalf("交付意图应保持 pending、同一 deliver_id: %+v err=%v", dlv, err)
+	}
+	assertNoBusinessCalls(t, env)
+
+	// reasoner 经 step_open 取同一 deliver_id 重发（phase=deliver）。
+	again, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil || again.Phase != "deliver" || again.Deliver == nil || again.Deliver.DeliverID != resp.Deliver.DeliverID {
+		t.Fatalf("step_open 应返回 deliver 与同一 deliver_id: %+v err=%v", again, err)
+	}
+	assertNoBusinessCalls(t, env)
+
+	// 持有活租约（刚被认领去重发）：即使超过等待也不打扰。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(40 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 d：终态 work 的 completing 触发不唤醒。
+func TestReconcileCompletingTerminalWorkNotWoken(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-d2"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	open, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcileStepCommitFinal(t, env, work, "user", item, open.ClaimID, "最终答复")
+	if err := env.st.UpdateStatus(ctx, work, spv2.WorkDone); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Minute) }
 	env.srv.reconcileLedger(ctx)
 	assertNoReconcileResume(t, env)
 	assertNoBusinessCalls(t, env)
