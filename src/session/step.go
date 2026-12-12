@@ -15,7 +15,8 @@ package session
 // 单步推理是 agent 的职责，入口只投递输入与接收交付。授权先于任何读写。
 //
 // M2 S1b 接入：outcome.calls 的工具调用项可带 wake / sync / input 派发选项，
-// 开账时随 calls 行落库（store 层已具备）。
+// 开账时随 calls 行落库（store 层已具备）；step_open 认领时原子领取 A2A 消息进上下文
+// （step_a2a 记录），trigger_complete 时 ack，租约过期由对账回队（releaseA2AForTrigger）。
 // 本小块不做（下一小块）：对账、补派发（Redispatch 只定义类型）。
 
 import (
@@ -23,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -198,7 +200,16 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		return resp, nil
 	}
 
-	ctxResp, scope, err := s.assembleStepContext(ctx, w, work, kind, item, now)
+	// A2A 并入触发（M2 S1b）：认领成功后原子领取该 work 可领的 A2A 消息进上下文，
+	// 领取记录写 step_a2a；消息租约与单步租约同长。trigger_complete 时 ack，
+	// 租约过期由对账经 releaseA2AForTrigger 回队。领取失败不改已认领的触发
+	// （租约到期后对账兜底），显式报错不静默丢消息。
+	claimed, err := s.cfg.Store.ClaimA2AForStep(ctx, work, kind, item, strings.TrimSpace(w.Agent.ID), lease, now)
+	if err != nil {
+		return nil, v2Error(spv2.CodeInternal, "step_open: A2A 领取失败: %v", err)
+	}
+
+	ctxResp, scope, err := s.assembleStepContext(ctx, w, work, kind, item, now, a2aStepRecords(work, claimed))
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +218,37 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 	return resp, nil
 }
 
+// a2aStepRecords 把本次领取的 A2A 消息投影成组装输入：按用户输入渲染（role=user，
+// kind=a2a），归属本 work（默认可见），Seq 用正文消息的会话内序号参与稳定排序。
+// 正文只在 messages 存一份（BodyRef 指向它），这里不复制第二份真相。
+func a2aStepRecords(work string, msgs []store.StepA2AMessage) []assemble.Record {
+	var out []assemble.Record
+	for _, m := range msgs {
+		out = append(out, assemble.Record{
+			ItemID:     strconv.FormatInt(m.BodyRef, 10),
+			Role:       "user",
+			Kind:       "a2a",
+			Content:    m.Body,
+			WorkID:     work,
+			Visibility: "work",
+			Seq:        m.Seq,
+		})
+	}
+	return out
+}
+
+// releaseA2AForTrigger 供对账在单步租约过期时把本次领取的 A2A 消息回队
+// （claimed → pending，清租约与领取记录；只回队租约已过期的 claimed，不抢别人的在途消息）。
+// 对账循环在下一小块接入；这里先提供与 ClaimA2AForStep / AckA2AForTrigger 同口径的入口。
+func (s *Server) releaseA2AForTrigger(ctx context.Context, work string, trigger protocol.Trigger) (int, error) {
+	return s.cfg.Store.ReleaseA2AForTrigger(ctx, work, trigger.Kind, trigger.Item, time.Now())
+}
+
 // assembleStepContext 按范围组装本步上下文：入口根 work（无父 work）按任务
 // （跨该任务的全部 work，经 assemble 的显式授权通道放行跨 work 记录）；
 // 子 work 仍按 work。预算与截断沿用 context 的同一套 assemble 规则。
 // 不落快照：这是认领时的活组装，重复认领（租约过期后）会重新组装最新事实。
-func (s *Server) assembleStepContext(ctx context.Context, w spv2.Work, work, kind, item string, now time.Time) (protocol.ContextResponse, string, error) {
+func (s *Server) assembleStepContext(ctx context.Context, w spv2.Work, work, kind, item string, now time.Time, a2a []assemble.Record) (protocol.ContextResponse, string, error) {
 	taskID, err := s.cfg.Store.TaskIDOfWork(ctx, work)
 	if errors.Is(err, store.ErrWorkNotFound) {
 		return protocol.ContextResponse{}, "", v2Error(spv2.CodeNotFound, "step_open: work %s 不存在", work)
@@ -259,6 +296,8 @@ func (s *Server) assembleStepContext(ctx context.Context, w spv2.Work, work, kin
 		}
 	}
 	history, toolCalls, toolResults := recordsFromMessageRows(rows)
+	// 本次领取的 A2A 消息是本步的新输入，不受 history_limit 约束（0 = 不带历史也要带上它们）。
+	history = append(history, a2a...)
 	out, err := assemble.Assemble(assemble.Input{
 		WorkID:         work,
 		TaskID:         task.ID,

@@ -391,6 +391,13 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "trigger_complete: %v", err)
 	}
+	// A2A 并入触发（M2 S1b）：收口时把本次单步认领领取的消息 ack（claimed → delivered）
+	// 并清领取记录；没有领取记录时是 no-op（旧 context 路径行为不变）。
+	// ack 失败显式报错：触发已 completed，本方法幂等，调用方重试即可补 ack。
+	if _, err := s.cfg.Store.AckA2AForTrigger(ctx, work, kind, item); err != nil {
+		return nil, v2Error(spv2.CodeInternal,
+			"trigger_complete: 触发已完成但 A2A ack 失败（重试本方法补 ack）: %v", err)
+	}
 	return protocol.TriggerCompleteResult{Completed: true}, nil
 }
 
