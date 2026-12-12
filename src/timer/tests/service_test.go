@@ -147,8 +147,9 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 // ---------- 调用方替身：接补报 ----------
 
 type arrived struct {
-	p  protocol.AsyncResultPayload
-	at time.Time
+	p      protocol.AsyncResultPayload
+	callID string // 补报帧头回传的 call_id（第三步 M1；旧调用方为空）
+	at     time.Time
 }
 
 type caller struct {
@@ -174,7 +175,7 @@ func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err == nil {
 			select {
-			case c.got <- arrived{p: p, at: time.Now()}:
+			case c.got <- arrived{p: p, callID: call.Frame.CallID, at: time.Now()}:
 			default:
 			}
 		}
