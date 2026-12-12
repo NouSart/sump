@@ -356,6 +356,124 @@ type ResumeReport struct {
 	Final         bool           `msgpack:"final,omitempty" json:"final,omitempty"`
 }
 
+// ---------- 单步认领与提交（第三步 M2 S1a：step_open / step_commit） ----------
+
+// StepOpenRequest 是 step_open 的入参：agent 认领一次触发并按范围取上下文。
+// 触发不存在时由 session 按 kind 建为待处理；completed 只回 ACK；
+// 他人持有未过期租约回 conflict。
+type StepOpenRequest struct {
+	Work    string  `msgpack:"work" json:"work"`
+	Trigger Trigger `msgpack:"trigger" json:"trigger"`
+}
+
+// StepOpenResponse 是 step_open 的回执。
+//   - Claimed=true：本次原子认领成功，ClaimID 是提交围栏（step_commit 必须原样带回），
+//     LeaseUntil 是租约到期时间（RFC3339Nano）；
+//   - Scope：上下文组装范围——入口根 work（无父 work）按任务（task），子 work 仍按 work；
+//     Context 与 context 方法回执同类型（ContextResponse），来源范围说明在其 warnings 里；
+//   - Phase：本步该做什么——step（正常单步推理）/ deliver（触发处于 completing，
+//     重发同一 deliver_id 的交付，Deliver 带原交付意图）；
+//   - CompletedAck=true：触发已 completed，只补 ACK，不重新组装（Claimed=false）；
+//   - Redispatch：已开账未受理、需要按原幂等键补派发的调用（S1a 只定义类型，
+//     补派发逻辑在下一小块接入）。
+type StepOpenResponse struct {
+	Claimed      bool             `msgpack:"claimed" json:"claimed"`
+	ClaimID      string           `msgpack:"claim_id,omitempty" json:"claim_id,omitempty"`
+	LeaseUntil   string           `msgpack:"lease_until,omitempty" json:"lease_until,omitempty"`
+	Scope        string           `msgpack:"scope,omitempty" json:"scope,omitempty"`
+	Context      *ContextResponse `msgpack:"context,omitempty" json:"context,omitempty"`
+	Phase        string           `msgpack:"phase" json:"phase"`
+	Redispatch   []RedispatchItem `msgpack:"redispatch,omitempty" json:"redispatch,omitempty"`
+	CompletedAck bool             `msgpack:"completed_ack,omitempty" json:"completed_ack,omitempty"`
+	Deliver      *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
+	Warnings     []string         `msgpack:"warnings,omitempty" json:"warnings,omitempty"`
+}
+
+// RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），
+// Input 是 call_open 时保存的派发载荷原样（S1a 只定义类型，写入方在下一小块）。
+type RedispatchItem struct {
+	CallID  string             `msgpack:"call_id" json:"call_id"`
+	Service string             `msgpack:"service" json:"service"`
+	Action  string             `msgpack:"action,omitempty" json:"action,omitempty"`
+	Input   msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
+}
+
+// StepCommitRequest 是 step_commit 的入参：单事务落账本步结果并释放认领。
+// ClaimID 必须等于该触发当前存活租约的 claim_id，否则 conflict 且零副作用。
+// Reasoning 是模型的思考文本（可选，落为 reasoning 消息）；Outcome 三选一。
+type StepCommitRequest struct {
+	Work      string      `msgpack:"work" json:"work"`
+	Trigger   Trigger     `msgpack:"trigger" json:"trigger"`
+	ClaimID   string      `msgpack:"claim_id" json:"claim_id"`
+	Reasoning *LLMMessage `msgpack:"reasoning,omitempty" json:"reasoning,omitempty"`
+	Outcome   StepOutcome `msgpack:"outcome" json:"outcome"`
+}
+
+// StepOutcome 是本步结果，三选一（恰好一个非空，多填 / 全空都非法）：
+// calls（还要派工具）/ final（最终交付）/ parked（停车，等后续事件）。
+type StepOutcome struct {
+	Calls  *StepCalls  `msgpack:"calls,omitempty" json:"calls,omitempty"`
+	Final  *StepFinal  `msgpack:"final,omitempty" json:"final,omitempty"`
+	Parked *StepParked `msgpack:"parked,omitempty" json:"parked,omitempty"`
+}
+
+// StepCalls：assistant 消息 + 工具调用轨迹 + calls 行；触发置 completed，
+// 后续由补报唤醒下一步。ToolCalls 里的 ID 由调用方给（模型侧配对位），
+// 账本 call_id 由 session 在落账时分配并随回执返回。
+type StepCalls struct {
+	Text      string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	ToolCalls []LLMToolCall  `msgpack:"tool_calls" json:"tool_calls"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+}
+
+// StepFinal：assistant 消息 + 交付意图行（deliver_id 由 (work, trigger) 确定），
+// 触发置 completing 等入口确认；Silent=true 时不建交付意图，直接收口（completed）。
+type StepFinal struct {
+	Text      string         `msgpack:"text" json:"text"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+	Silent    bool           `msgpack:"silent,omitempty" json:"silent,omitempty"`
+}
+
+// StepParked：文本落为 reasoning 消息；缺判定时 session 登记催办触发
+// （kind=reminder，同一 work 最多两次，超过后按「继续」记账）；触发置 completed。
+type StepParked struct {
+	Text      string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	Reason    string         `msgpack:"reason" json:"reason"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+}
+
+// StepJudgement 是模型对任务完成情况的判定（并入 outcome；形状参照 reasoner
+// 现有 task_status 的参数：status 取 done / continue，title / note / silent 可选）。
+type StepJudgement struct {
+	Status string `msgpack:"status" json:"status"`
+	Title  string `msgpack:"title,omitempty" json:"title,omitempty"`
+	Note   string `msgpack:"note,omitempty" json:"note,omitempty"`
+	Silent bool   `msgpack:"silent,omitempty" json:"silent,omitempty"`
+}
+
+// StepCommitResponse 是 step_commit 的回执：
+// Calls 逐个工具调用给出账本 call_id 与状态（new=本次开账 / exists=同触发重放命中既有行）；
+// Deliver 只在 final 且非静默时出现（reasoner 据此向入口 deliver，幂等键 = deliver_id）。
+type StepCommitResponse struct {
+	Calls   []CallCommitItem `msgpack:"calls,omitempty" json:"calls,omitempty"`
+	Deliver *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
+}
+
+// CallCommitItem 是一次工具调用的开账回执。Index 对应请求里 tool_calls 的下标；
+// State 取 new / exists（去重键 (work, trigger, index)，同触发重放不重复开账）。
+type CallCommitItem struct {
+	Index  int    `msgpack:"index" json:"index"`
+	CallID string `msgpack:"call_id" json:"call_id"`
+	State  string `msgpack:"state" json:"state"`
+}
+
+// DeliveryIntent 是交付意图（deliveries 表的一行投影）：DeliverID 由
+// (work, trigger) 确定，重发同一触发永远是同一个 id；Payload 是 deliver 的载荷。
+type DeliveryIntent struct {
+	DeliverID string         `msgpack:"deliver_id" json:"deliver_id"`
+	Payload   DeliverPayload `msgpack:"payload" json:"payload"`
+}
+
 // ---------- A2A 消息（待 WP-3.1 账本契约定稿后随 C 类搬迁） ----------
 
 // A2AMessage 是 memory work_messages 的一行（读取视图，正文来自 messages 表）。

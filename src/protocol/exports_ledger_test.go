@@ -32,6 +32,19 @@ var exportsLedger = map[string]bool{
 	// session → agent 的补报唤醒（第三步 M1，M1/M2 共用）
 	"ResumePayload": true,
 	"ResumeReport":  true,
+	// 单步认领与提交（第三步 M2 S1a，经确认的新增）
+	"StepOpenRequest":    true,
+	"StepOpenResponse":   true,
+	"RedispatchItem":     true,
+	"StepCommitRequest":  true,
+	"StepOutcome":        true,
+	"StepCalls":          true,
+	"StepFinal":          true,
+	"StepParked":         true,
+	"StepJudgement":      true,
+	"StepCommitResponse": true,
+	"CallCommitItem":     true,
+	"DeliveryIntent":     true,
 	// A2A 消息与 actor 引用（无引用类型，归入账本一族，等 WP-3.1 搬迁；原在 payloads_unused.go）
 	"A2AMessage": true,
 	"ActorRef":   true,
