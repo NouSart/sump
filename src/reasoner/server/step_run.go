@@ -130,12 +130,30 @@ func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protoco
 
 // ---------- phase = redispatch：按原幂等键补派发 ----------
 
-// stepRedispatch 对回执里的每个未受理调用重发派发帧：服务、动作、原 input，
-// 帧头带原 call_id / report_to / idempotency_key = call_id（与首次派发完全相同，
-// 工具侧按幂等键只执行一次）。随后 trigger_complete 收口。不调用模型。
-// 不重复扣租约：首次派发前已扣过，补派发是同一次调用的重发（幂等键不变）。
+// stepRedispatch 推进回执里的每个未受理调用，随后 trigger_complete 收口。不调用模型。
+//   - 异步调用（sync=false）：重发派发帧——服务、动作、原 input，帧头带原 call_id /
+//     report_to / idempotency_key = call_id（与首次派发完全相同，工具侧按幂等键只执行一次）。
+//     不重复扣租约：首次派发前已扣过，补派发是同一次调用的重发（幂等键不变）。
+//   - 同步调用（sync=true，M2 S2-2）：没有远端受理方，重发帧无人补报——改为在本步内
+//     直接执行并用 report_result 入账（与首次派发时同步工具的做法完全一致：执行前扣租约、
+//     出错也补报 failed）。同步调用崩溃在「开账后、执行前」时租约尚未扣，这里补扣补执行。
 func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse) (map[string]any, error) {
 	for _, item := range open.Redispatch {
+		if item.Sync {
+			p := stepCallPlan{
+				call: llm.ToolCall{
+					ID:   item.CallID,
+					Type: "function",
+					Function: llm.FunctionCall{
+						Name:      item.Service + "__" + item.Action,
+						Arguments: rawToJSONText(item.Input),
+					},
+				},
+				svc: item.Service, action: item.Action, rawIn: item.Input, sync: true,
+			}
+			s.stepRunSync(ctx, work, open.Context, p, item.CallID, nil)
+			continue
+		}
 		cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 		_, err := s.CallWithHeader(cctx, item.Service, item.Action, item.Input, work, s.stepDispatchHeader(item.CallID))
 		cancel()
@@ -482,7 +500,10 @@ func (s *Server) stepReportSync(ctx context.Context, work string, base *protocol
 	if rawMeta, err := json.Marshal(meta); err == nil {
 		metaJSON = string(rawMeta)
 	}
-	s.pushProgress(base.Work.Entry, cidOf(base), base.Task.ID, receipt.Seq, kindToolResult, clamped, metaJSON, work)
+	// 补派发阶段回执理论上必带上下文；缺上下文时仍入账，只是不推实况（不 panic）。
+	if base != nil {
+		s.pushProgress(base.Work.Entry, cidOf(base), base.Task.ID, receipt.Seq, kindToolResult, clamped, metaJSON, work)
+	}
 	if execErr != nil {
 		s.logger.Printf("stepRun: 同步工具 %s 失败（已补报 failed）: %v", p.call.Function.Name, execErr)
 	}

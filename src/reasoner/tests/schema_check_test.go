@@ -83,15 +83,16 @@ func TestReasonerSchemaMatchesPayloads(t *testing.T) {
 	}
 
 	// 回复是内联 map 的 method：Schema 的 properties 必须正好是回复里出现的键。
-	// （产出这些键的地方：message.go / infer.go 的 status、queued；async.go 与 resume.go 的
-	// status、delivery；hold.go 的 status、level；server.go 的 echo 的 who、echo。）
+	// （产出这些键的地方：message.go / infer.go 的 status、queued；async.go 的
+	// status、delivery；resume.go 无状态单步只回 status；hold.go 的 status、level；
+	// server.go 的 echo 的 who、echo。）
 	receipts := []struct {
 		method string
 		keys   []string
 	}{
 		{"message", []string{"status", "queued"}},
 		{"report_result", []string{"status", "delivery"}},
-		{"resume", []string{"status", "delivery"}},
+		{"resume", []string{"status"}},
 		{"user_hold", []string{"status", "level"}},
 		{"echo", []string{"who", "echo"}},
 		{"debug_call", nil}, // 回执是目标服务的原始响应，形状不由本服务决定

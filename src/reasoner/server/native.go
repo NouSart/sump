@@ -186,30 +186,31 @@ func (s *Server) registerNativeMethods() {
 			},
 		},
 	}, s.nativeReportResult)
-	// resume：第三步 M1 经确认的新增方法（出口标准第 3 条「M1 的架构约定」）。
-	// session 直报入账后的账本唤醒；只认会话服务来源，不暴露给模型。
+	// resume：session 的账本唤醒（第三步 M1 新增；M2 S2-2 切换为无状态单步）。
+	// 只认会话服务来源，不暴露给模型。收到后走 stepRun：step_open 认领 → 单步推理 →
+	// step_commit → 派发 / 交付。trigger.kind 不限于 report（user/retry/reflect/reminder…）。
 	s.HandleNative(spv2.Method{
 		Name:        "resume",
 		Tool:        false,
 		LongRunning: false,
 		Batchable:   false,
-		Description: "账本唤醒：session 补报入账后通知继续推进（只认会话服务来源；不写账本）",
+		Description: "账本唤醒：session 通知继续推进，走无状态单步（只认会话服务来源；上下文经 step_open 从账本组装）",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "账本唤醒 {work, trigger:{kind:\"report\", item}, report:{source_service, remote_item_id, call_id, phase, text?, data?, final?}}（帧头 work 须与载荷一致；accepted 通知无事可做）",
+			"description": "账本唤醒 {work, trigger:{kind, item}, report?, phase?}（帧头 work 须与载荷一致；report/phase 仅为提示，权威上下文与阶段由 step_open 回执给出）",
 			"properties": map[string]any{
 				"work": map[string]any{"type": "string", "description": "执行单元 id（与帧头 work 一致）"},
 				"trigger": map[string]any{
 					"type":        "object",
-					"description": "触发源（kind=report；item=刚落库的账本消息 id）",
+					"description": "触发源（kind=report/user/retry/reflect/reminder/continue…；item=已落库的账本消息 id）",
 					"properties": map[string]any{
-						"kind": map[string]any{"type": "string", "description": "恒为 report"},
+						"kind": map[string]any{"type": "string", "description": "触发词汇（report=补报入账；user=用户消息；retry=重试…）"},
 						"item": map[string]any{"type": "string", "description": "账本消息 id"},
 					},
 				},
 				"report": map[string]any{
 					"type":        "object",
-					"description": "补报摘要（与 report_receipts 落库的那条一致）",
+					"description": "补报摘要（可选提示；无状态单步不消费它，上下文由 step_open 组装）",
 					"properties": map[string]any{
 						"source_service": map[string]any{"type": "string", "description": "补报的工具服务名"},
 						"remote_item_id": map[string]any{"type": "string", "description": "owner 的受理句柄"},
@@ -222,16 +223,15 @@ func (s *Server) registerNativeMethods() {
 				},
 				// M2 S1b 协议加法字段（protocol.ResumePayload.Phase）：本帧通知 agent 去做什么。
 				// Schema 随协议同步补齐（schemacheck 门禁要求覆盖 handler 解码的载荷）。
-				"phase": map[string]any{"type": "string", "description": "本帧通知 agent 去做什么（reason=单步推理；省略=M1 补报通知语义）"},
+				"phase": map[string]any{"type": "string", "description": "本帧通知 agent 去做什么（reason=单步推理；提示性，权威阶段由 step_open 回执给出）"},
 			},
-			"required": []any{"work", "trigger", "report"},
+			"required": []any{"work", "trigger"},
 		},
 		Output: map[string]any{
 			"type":        "object",
-			"description": "回执 {status, delivery}：accepted 通知无事可做（无 delivery）；对不上在途任务时 status=ignored",
+			"description": "回执 {status}：本步的可观察结局（calls/final/parked/stalled/deliver_failed/skipped/conflict）",
 			"properties": map[string]any{
-				"status":   map[string]any{"type": "string", "description": "accepted / buffered / ignored / duplicate"},
-				"delivery": map[string]any{"type": "string", "description": "已交付时补报被送去了哪里（如 injected / new_task）"},
+				"status": map[string]any{"type": "string", "description": "calls / final / parked / stalled / deliver_failed / skipped / conflict"},
 			},
 		},
 	}, s.nativeResume)
@@ -335,8 +335,8 @@ func (s *Server) nativeReportResult(_ context.Context, call *spv2.Call) error {
 	return call.Reply(out)
 }
 
-func (s *Server) nativeResume(_ context.Context, call *spv2.Call) error {
-	out, err := s.resumeReport(call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
+func (s *Server) nativeResume(ctx context.Context, call *spv2.Call) error {
+	out, err := s.resumeStep(ctx, call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}

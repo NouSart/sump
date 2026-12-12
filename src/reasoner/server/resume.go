@@ -1,26 +1,24 @@
 package server
 
-// resume：session 直报入账后的账本唤醒（第三步 M1，protocol.ResumePayload）。
+// resume：session 的账本唤醒（第三步 M2 S2-2 起切换为无状态单步）。
 //
-// session 在每一条非重复补报入账后，向该 work 的 agent 发一帧 resume：
-// 载荷 {work, trigger:{kind:"report", item}, report:{source_service, remote_item_id,
-// call_id, phase, text, data, final}}。本处理器据此把结果衔接进现有黑板——
-// 与入站 report_result 完全相同的衔接动作（共用 ingestReport / deliverAsyncLocked）：
-// 非终态进展注入黑板并唤醒、按现有规则推实况；终态注入并唤醒，任务已收尾时
-// 按现有规则开补报轮或直接交付给结果归属方。
+// session 在「新输入入账」或「在途调用到达终态 / 到期超时」时向 work.agent 发一帧
+// resume（载荷 {work, trigger:{kind,item}, phase?, report?}）。本处理器据此走无状态
+// 单步 stepRun：step_open 认领 → 按回执 phase 分派 →（reason 时）调一次模型 →
+// step_commit 落账 → 派发 / 交付 → 返回。处理完一步即释放全部上下文，不读写黑板。
 //
-// 与入站处理器的差别只有两条：
-//   - 不写账本：session 已经写过（deliverAsyncLocked 按 job 有 call_id 走新路径，
-//     不 relay、不向 session 发任何 store）；
-//   - phase=accepted 的通知无事可做：受理回执已经通过同步回执登记，直接返回不注入。
+// M1 的 report 摘要不再注入内存黑板：上下文一律由 step_open 从账本活组装，通知本身
+// 不是第二份真相。trigger.kind 不限于 report——user / retry / reflect / reminder /
+// continue 等账本触发词汇都经同一条无状态路径推进。
 //
-// 鉴权：来源必须是会话服务（from.ID == s.sessionName()），其它来源一律
-// permission_denied；帧头 work 必须等于载荷 Work。
+// 鉴权口径保持 M1：来源必须是会话服务（from.ID == s.sessionName()），其它来源一律
+// permission_denied；帧头 work 必须等于载荷 Work。授权先于任何动作。
 //
-// 找不到对应任务（例如 reasoner 刚重启过）：记日志与低基数指标，回 {status:"ignored"}。
-// M1 不解决重启续跑（那是 M2 的出口标准）；这里只保证不崩溃、不写错数据。
+// 旧的 M1 黑板衔接实现保留为 resumeReportLegacy（暂不删除，已无生产调用方，
+// 供下一小块删除清单核对）。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,12 +26,36 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
+// resumeStep 是无状态单步的 resume 共享实现（原生入口与单测都打这里）。
+// from / frameWork 取自帧头：from.ID 与 work。
+func (s *Server) resumeStep(ctx context.Context, from, frameWork string, body []byte) (any, error) {
+	// 鉴权先于解码与任何动作：只有会话服务能发账本唤醒（身份取自帧头，不信载荷自报）。
+	if from != s.sessionName() {
+		return nil, &permissionError{msg: fmt.Sprintf("resume: 只有会话服务（%s）可以发送账本唤醒，收到来自 %q 的请求", s.sessionName(), from)}
+	}
+	var p protocol.ResumePayload
+	if err := protocol.DecodeRaw(body, &p); err != nil {
+		return nil, fmt.Errorf("resume: 载荷无效: %w", err)
+	}
+	if p.Work == "" || p.Work != frameWork {
+		return nil, errors.New("resume: 帧头 work 必须与载荷 work 一致")
+	}
+	if strings.TrimSpace(p.Trigger.Kind) == "" || strings.TrimSpace(p.Trigger.Item) == "" {
+		return nil, errors.New("resume: trigger.kind / trigger.item 必填")
+	}
+	// report 摘要 / phase 提示都不在这里消费：step_open 回执才是权威（上下文与 phase）。
+	return s.stepRun(ctx, p.Work, p.Trigger)
+}
+
+// ---------- 旧 M1 黑板衔接实现（暂不删除，已无生产调用方） ----------
+
 // resumeUnmatchedMetric 统计「resume 通知对不上任何在途任务」的次数（低基数：不带标签）。
 const resumeUnmatchedMetric = "sump_resume_unmatched_total"
 
-// resumeReport 是 resume 的共享实现（原生入口与单测都打这里）。
-// from / frameWork 取自帧头：from.ID 与 work。
-func (s *Server) resumeReport(from, frameWork string, body []byte) (any, error) {
+// resumeReportLegacy 是 M1 的 resume 实现：把 session 直报的结果衔接进内存黑板。
+// S2-2 起原生入口已切换到 resumeStep（无状态单步），本函数不再被任何生产路径调用，
+// 保留供下一小块删除清单核对（见 s3-m2.md「S2-2」）。
+func (s *Server) resumeReportLegacy(from, frameWork string, body []byte) (any, error) {
 	// 鉴权先于解码与任何动作：只有会话服务能发账本唤醒（身份取自帧头，不信载荷自报）。
 	if from != s.sessionName() {
 		return nil, &permissionError{msg: fmt.Sprintf("resume: 只有会话服务（%s）可以发送账本唤醒，收到来自 %q 的请求", s.sessionName(), from)}

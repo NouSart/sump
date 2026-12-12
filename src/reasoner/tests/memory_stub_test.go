@@ -65,6 +65,90 @@ type stubMemory struct {
 	injects     []payloads.InjectPayload
 	injectDelay time.Duration
 	injectErr   string
+
+	// M2 S2-2 无状态单步账本方法替身：step_open / step_commit / wake / report_result / work_get。
+	stepOpens    []protocol.StepOpenRequest
+	stepCommits  []protocol.StepCommitRequest
+	wakes        []protocol.WakePayload
+	syncReports  []protocol.AsyncResultPayload
+	stepOpenResp *protocol.StepOpenResponse // 非空时 step_open 直接回它（覆盖默认 reason 回执）
+	stepOpenErr  string                     // 非空时 step_open 回该错误码（如 conflict）
+	workEntry    string                     // work_get 回执里的入口（默认 stub-boss）
+}
+
+// StepOpens 返回收到的 step_open 请求快照。
+func (m *stubMemory) StepOpens() []protocol.StepOpenRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.StepOpenRequest(nil), m.stepOpens...)
+}
+
+// StepCommits 返回收到的 step_commit 请求快照。
+func (m *stubMemory) StepCommits() []protocol.StepCommitRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.StepCommitRequest(nil), m.stepCommits...)
+}
+
+// Wakes 返回收到的 wake 请求快照。
+func (m *stubMemory) Wakes() []protocol.WakePayload {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.WakePayload(nil), m.wakes...)
+}
+
+// SyncReports 返回收到的 report_result（同步调用补报）载荷快照。
+func (m *stubMemory) SyncReports() []protocol.AsyncResultPayload {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]protocol.AsyncResultPayload(nil), m.syncReports...)
+}
+
+// setStepOpenResp 覆盖 step_open 回执（nil = 默认 reason 回执）。
+func (m *stubMemory) setStepOpenResp(resp *protocol.StepOpenResponse) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stepOpenResp = resp
+}
+
+// defaultStepOpenResp 是默认 step_open 回执：认领成功、phase=reason、带基座上下文。
+func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) protocol.StepOpenResponse {
+	m.mu.Lock()
+	task := m.task
+	entry := m.workEntry
+	var user *protocol.StorePayload
+	for i := len(m.stores) - 1; i >= 0; i-- {
+		if m.stores[i].Work == work && m.stores[i].Role == "user" {
+			sp := m.stores[i]
+			user = &sp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if entry == "" {
+		entry = "stub-boss"
+	}
+	resp := protocol.StepOpenResponse{
+		Claimed: true, ClaimID: "claim-" + work, LeaseUntil: "2099-01-01T00:00:00Z",
+		Phase: "reason", Scope: "task",
+		Context: &protocol.ContextResponse{
+			Schema: "context/2", TriggerState: "running",
+			Work: protocol.WorkView{ID: work, Status: "running", Agent: "reasoner", Entry: entry},
+		},
+	}
+	if task != nil && task.ID != "" {
+		resp.Context.Task = *task
+		resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
+			Role: "system", Content: fmt.Sprintf("当前任务：《%s》（id=%s）。", task.Name, task.ID),
+		})
+	}
+	if user != nil {
+		resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: "user", Content: user.Content})
+	}
+	if len(resp.Context.Messages) == 0 {
+		resp.Context.Messages = []protocol.LLMMessage{{Role: "user", Content: "（空上下文）"}}
+	}
+	return resp
 }
 
 // CallOpens 返回收到的 call_open 请求快照（按到达顺序）。
@@ -177,6 +261,12 @@ func stubSessionMethods() []spv2.Method {
 		{Name: "message_post", Shape: spv2.ShapeCall},
 		{Name: "message_claim", Shape: spv2.ShapeCall},
 		{Name: "message_ack", Shape: spv2.ShapeCall},
+		// M2 S2-2 无状态单步账本方法。
+		{Name: "step_open", Shape: spv2.ShapeCall},
+		{Name: "step_commit", Shape: spv2.ShapeCall},
+		{Name: "wake", Shape: spv2.ShapeCall},
+		{Name: "report_result", Shape: spv2.ShapeCall},
+		{Name: "work_get", Shape: spv2.ShapeCall},
 	}
 }
 
@@ -512,6 +602,95 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		return call.Reply(map[string]any{"ok": true})
 	})
 
+	// ---------- M2 S2-2 无状态单步账本方法 ----------
+	e.handle("step_open", func(_ context.Context, call *spv2.Call) error {
+		var req protocol.StepOpenRequest
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.noteWork("step_open", call.Frame.Work)
+		m.mu.Lock()
+		m.stepOpens = append(m.stepOpens, req)
+		override, errCode := m.stepOpenResp, m.stepOpenErr
+		m.mu.Unlock()
+		if errCode != "" {
+			return call.ReplyError(errCode, "认领冲突（测试注入）", false, nil)
+		}
+		if override != nil {
+			return call.Reply(*override)
+		}
+		return call.Reply(m.defaultStepOpenResp(req.Work, req.Trigger))
+	})
+	e.handle("step_commit", func(_ context.Context, call *spv2.Call) error {
+		var req protocol.StepCommitRequest
+		if err := call.Frame.DecodeBody(&req); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.noteWork("step_commit", call.Frame.Work)
+		m.mu.Lock()
+		m.stepCommits = append(m.stepCommits, req)
+		m.mu.Unlock()
+		resp := protocol.StepCommitResponse{}
+		if req.Outcome.Calls != nil {
+			for i := range req.Outcome.Calls.ToolCalls {
+				resp.Calls = append(resp.Calls, protocol.CallCommitItem{
+					Index: i, CallID: fmt.Sprintf("call-%d", i+1), State: "new",
+				})
+			}
+		}
+		if f := req.Outcome.Final; f != nil && !f.Silent {
+			resp.Deliver = &protocol.DeliveryIntent{
+				DeliverID: "dlv-" + req.Work,
+				Payload:   protocol.DeliverPayload{Text: f.Text, ConversationID: "default", TaskID: "task-1"},
+			}
+		}
+		return call.Reply(resp)
+	})
+	e.handle("wake", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.WakePayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.noteWork("wake", call.Frame.Work)
+		m.mu.Lock()
+		m.wakes = append(m.wakes, p)
+		m.mu.Unlock()
+		return call.Reply(protocol.WakeResult{Queued: true})
+	})
+	e.handle("report_result", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.AsyncResultPayload
+		if err := call.Frame.DecodeBody(&p); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		m.noteWork("report_result", call.Frame.Work)
+		m.mu.Lock()
+		m.syncReports = append(m.syncReports, p)
+		n := len(m.syncReports)
+		m.mu.Unlock()
+		return call.Reply(map[string]any{
+			"status": "recorded", "item_id": fmt.Sprintf("rmsg-%d", n), "seq": int64(100 + n), "ledgered": true,
+		})
+	})
+	e.handle("work_get", func(_ context.Context, call *spv2.Call) error {
+		var req struct {
+			Work string `msgpack:"work"`
+		}
+		_ = call.Frame.DecodeBody(&req)
+		m.noteWork("work_get", call.Frame.Work)
+		m.mu.Lock()
+		entry := m.workEntry
+		m.mu.Unlock()
+		if entry == "" {
+			entry = "stub-boss"
+		}
+		return call.Reply(map[string]any{
+			"work": spv2.Work{
+				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: spv2.WorkRunning,
+				Owner: spv2.ServiceRef(entry), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
+			},
+			"remaining": spv2.Remaining{ToolCalls: 49},
+		})
+	})
 }
 
 func (m *stubMemory) URL() string { return m.url }

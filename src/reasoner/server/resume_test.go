@@ -1,8 +1,9 @@
 package server
 
-// resume 处理器的纯逻辑测试：来源鉴权、帧头 work 一致性、accepted 无事可做、
-// 对不上任务时 ignored + 低基数指标、call_id 交叉核对、交付时不分配代写幂等键。
-// 真 WS 的衔接交付（注入 / 唤醒 / 零 store）由 tests/resume_test.go 端到端覆盖。
+// 旧 M1 resume 处理器（resumeReportLegacy）的纯逻辑测试：来源鉴权、帧头 work 一致性、
+// accepted 无事可做、对不上任务时 ignored + 低基数指标、call_id 交叉核对、交付时不分配
+// 代写幂等键。S2-2 起原生入口已切换到无状态单步 resumeStep（新路径测试见
+// step_resume_test.go）；本文件保留对旧实现的覆盖，供下一小块删除清单核对。
 
 import (
 	"errors"
@@ -43,7 +44,7 @@ func TestResumeRejectsNonSession(t *testing.T) {
 	}
 	body := resumeBody(t, resumePayload("w", "item", "call-1", "done", true))
 	for _, from := range []string{"worker", "frontend", "intruder", ""} {
-		out, err := s.resumeReport(from, "w", body)
+		out, err := s.resumeReportLegacy(from, "w", body)
 		var perm *permissionError
 		if out != nil || !errors.As(err, &perm) {
 			t.Fatalf("来源 %q 应回 permission_denied: out=%v err=%v", from, out, err)
@@ -58,17 +59,17 @@ func TestResumeRejectsNonSession(t *testing.T) {
 func TestResumeValidatesShape(t *testing.T) {
 	s := asyncTestServer()
 	good := resumePayload("w", "item", "call-1", "done", true)
-	if _, err := s.resumeReport("session", "other-work", resumeBody(t, good)); err == nil {
+	if _, err := s.resumeReportLegacy("session", "other-work", resumeBody(t, good)); err == nil {
 		t.Fatal("帧头 work 与载荷不一致应报错")
 	}
 	noReport := good
 	noReport.Report = nil
-	if _, err := s.resumeReport("session", "w", resumeBody(t, noReport)); err == nil {
+	if _, err := s.resumeReportLegacy("session", "w", resumeBody(t, noReport)); err == nil {
 		t.Fatal("缺 report 摘要应报错")
 	}
 	wrongKind := good
 	wrongKind.Trigger.Kind = "user"
-	if _, err := s.resumeReport("session", "w", resumeBody(t, wrongKind)); err == nil {
+	if _, err := s.resumeReportLegacy("session", "w", resumeBody(t, wrongKind)); err == nil {
 		t.Fatal("非 report 触发应报错（M1 只接受补报唤醒）")
 	}
 }
@@ -82,7 +83,7 @@ func TestResumeAcceptedIsNoop(t *testing.T) {
 	if err := s.finishAsync(j, "item", ""); err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.resumeReport("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "accepted", false)))
+	out, err := s.resumeReportLegacy("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "accepted", false)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func TestResumeAcceptedIsNoop(t *testing.T) {
 // 低基数指标 +1 的断言在 tests/resume_test.go（指标注册表要服务 Start 后才存在）。
 func TestResumeUnmatchedIgnored(t *testing.T) {
 	s := asyncTestServer()
-	out, err := s.resumeReport("session", "w", resumeBody(t, resumePayload("w", "no-such-item", "call-1", "done", true)))
+	out, err := s.resumeReportLegacy("session", "w", resumeBody(t, resumePayload("w", "no-such-item", "call-1", "done", true)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +124,7 @@ func TestResumeCallIDMismatchIgnored(t *testing.T) {
 	if err := s.finishAsync(j, "item", ""); err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.resumeReport("session", "w", resumeBody(t, resumePayload("w", "item", "call-other", "done", true)))
+	out, err := s.resumeReportLegacy("session", "w", resumeBody(t, resumePayload("w", "item", "call-other", "done", true)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestResumeDeliversWithoutRelayKeys(t *testing.T) {
 	if err := s.finishAsync(j, "item", ""); err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.resumeReport("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "done", true)))
+	out, err := s.resumeReportLegacy("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "done", true)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +164,7 @@ func TestResumeDeliversWithoutRelayKeys(t *testing.T) {
 		t.Fatal("终态通知应标记任务终态")
 	}
 	// 终态重放：duplicate，不再注入。
-	out, err = s.resumeReport("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "done", true)))
+	out, err = s.resumeReportLegacy("session", "w", resumeBody(t, resumePayload("w", "item", "call-1", "done", true)))
 	if err != nil || out.(map[string]any)["status"] != "duplicate" {
 		t.Fatalf("终态重放应回 duplicate: %+v err=%v", out, err)
 	}
