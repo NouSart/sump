@@ -287,7 +287,7 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		// 第三步 M2 S1b 经确认的新增：唤醒（非工具）
 		"wake",
 		// 内部 method（注册进名片，但不暴露给模型）
-		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
+		"work_get", "work_latest", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",
 		"context", "staged_pending", "staged_mark", "staged_retry", "settings_schema",
 		// 骨架自带

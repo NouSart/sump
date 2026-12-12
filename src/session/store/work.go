@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/NouSart/sump/spv2"
@@ -288,4 +289,31 @@ func (s *Store) SweepExpired(ctx context.Context, now time.Time) (int, error) {
 		return 0, err
 	}
 	return int(n), nil
+}
+
+// LatestWorkByConversation 返回会话里最近更新的 work 及其最近一条消息 id（M2 S2-2）。
+// 门户的 retry / user_hold 只带 conversation_id，reasoner 经此解析出目标 work 与一个
+// 已落库的 trigger.item。work 沿 works.task → tasks.conversation_id 归属；item 取该 work
+// 最近一条消息（messages.work_id）。没有 work 时 ok=false；work 没有消息时 item 为空。
+func (s *Store) LatestWorkByConversation(ctx context.Context, conversationID string) (work string, item string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT w.id FROM works w JOIN tasks t ON t.id = w.task
+		 WHERE t.conversation_id = ? ORDER BY w.updated_at DESC, w.id DESC LIMIT 1`,
+		conversationID).Scan(&work)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("按会话查最近 work: %w", err)
+	}
+	var id int64
+	err = s.db.QueryRowContext(ctx,
+		`SELECT id FROM messages WHERE work_id = ? ORDER BY seq DESC, id DESC LIMIT 1`, work).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return work, "", true, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("查 work %s 最近消息: %w", work, err)
+	}
+	return work, strconv.FormatInt(id, 10), true, nil
 }

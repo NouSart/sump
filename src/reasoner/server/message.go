@@ -23,10 +23,6 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, trace string, body 
 	if strings.TrimSpace(p.Text) == "" {
 		return nil, errors.New("message: text 必填")
 	}
-	cid := p.Conversation
-	if cid == "" {
-		cid = "default"
-	}
 	switch from.Kind {
 	case "human":
 		if from.Authority != spv2.AuthorityOwner {
@@ -48,14 +44,18 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, trace string, body 
 		if from.Authority != spv2.AuthorityNone {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "agent 的 message 永远 authority=none")}
 		}
-		// A2A：显式带目标 work 的消息经 session 队列入队，等该 work 下次开任务时注入。
-		if p.Work != "" && p.Work != trace {
-			if err := s.postA2AMessage(ctx, p.Work, p.Text, trace); err != nil {
-				return nil, err
-			}
-			return map[string]any{"status": "accepted", "queued": true}, nil
+		// A2A（M2 S2-2）：经 session 队列入队，并 wake{kind:message} 唤醒目标 work
+		// （原来只在开任务时领取、从不唤醒）。目标 work 为空时落到当前链路的 work。
+		target := p.Work
+		if target == "" {
+			target = trace
 		}
-		return s.injectAgentMessage(from, p, cid)
+		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace)
+		if err != nil {
+			return nil, err
+		}
+		s.wakeA2A(ctx, target, bodyRef)
+		return map[string]any{"status": "accepted", "queued": true}, nil
 	default:
 		return nil, &permissionError{msg: fmtMessageDenied(from, "message 只接受 human/service/agent")}
 	}

@@ -190,7 +190,7 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 	llmMsgs := make([]llm.Message, 0, len(msgs)+1)
 	llmMsgs = append(llmMsgs, llm.Message{Role: "system", Content: stepSystemPrompt})
 	for _, m := range msgs {
-		lm := llm.Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		lm := llm.Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, ImageIDs: m.ImageIDs}
 		for _, tc := range m.ToolCalls {
 			lm.ToolCalls = append(lm.ToolCalls, llm.ToolCall{
 				ID: tc.ID, Type: "function",

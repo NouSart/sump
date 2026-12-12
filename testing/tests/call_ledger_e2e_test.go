@@ -28,7 +28,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ledgerLLM 是 OpenAI 兼容的假模型：定时器剧本（sleep → wait → task_status → 文本）。
+// ledgerLLM 是 OpenAI 兼容的假模型（M2 S2-2 无状态单步剧本）：第 1 步派 timer.sleep；
+// 计时器到点补报入账后被唤醒，第 2 步判定+最终答复合一交付。无 wait（结果在后续步骤送达）。
 type ledgerLLM struct {
 	mu    sync.Mutex
 	calls int
@@ -48,24 +49,20 @@ func startLedgerLLM(t *testing.T) *ledgerLLM {
 		l.mu.Unlock()
 
 		var msg map[string]any
-		switch n {
-		case 1:
+		if n == 1 {
 			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
 				"id": "call_timer", "type": "function",
 				"function": map[string]any{"name": "timer__sleep", "arguments": `{"ms":300,"note":"e2e 账本"}`},
 			}}}
-		case 2:
-			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
-				"id": "call_wait", "type": "function",
-				"function": map[string]any{"name": "wait", "arguments": `{}`},
-			}}}
-		case 3:
-			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
-				"id": "call_judge", "type": "function",
-				"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
-			}}}
-		default:
-			msg = map[string]any{"role": "assistant", "content": "E2E 计时器已送达"}
+		} else {
+			msg = map[string]any{
+				"role":    "assistant",
+				"content": "E2E 计时器已送达",
+				"tool_calls": []any{map[string]any{
+					"id": "call_judge", "type": "function",
+					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+				}},
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -157,6 +154,7 @@ func TestCallLedgerE2E(t *testing.T) {
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false",
+		"-tool-notify", "batch", // 异步 timer 到点终态后攒批唤醒一步判定+交付（accepted 进展不唤醒）
 	)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 

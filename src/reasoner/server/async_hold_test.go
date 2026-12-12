@@ -11,6 +11,51 @@ import (
 	"github.com/NouSart/sump/reasoner/llm"
 )
 
+// hold 是旧内存停手语义的测试装配器（M2 S2-2 起 user_hold 已改语义为「停手落到账本」，
+// 不再维护内存表；旧异步补报 + 停手门禁的覆盖仍需要直接置内存停手状态）。
+// 复刻旧 user_hold 的内存效果：一级优先不降级、暂停句柄、附注上限、none/次级兜底解除。
+func hold(t *testing.T, s *Server, p protocol.UserHoldPayload) map[string]any {
+	t.Helper()
+	cid := p.ConversationID
+	level := p.Hold
+	if level == "" {
+		level = protocol.UserHoldNone
+	}
+	s.holdMu.Lock()
+	h := s.holds[cid]
+	if h == nil {
+		h = &holdState{paused: map[string]bool{}}
+		s.holds[cid] = h
+	}
+	wasHeld := h.level != protocol.UserHoldNone && h.level != ""
+	switch {
+	case level == protocol.UserHoldNone:
+		h.level = protocol.UserHoldNone
+	case level == protocol.UserHoldPrimary:
+		h.level = protocol.UserHoldPrimary
+	case h.level != protocol.UserHoldPrimary:
+		h.level = level
+	}
+	for _, id := range p.PausedItems {
+		if id != "" {
+			h.paused[id] = true
+		}
+	}
+	h.notes = append(h.notes, p.Notes...)
+	if len(h.notes) > maxPendingNotes {
+		h.notes = h.notes[len(h.notes)-maxPendingNotes:]
+	}
+	cur := h.level
+	s.holdMu.Unlock()
+	if level == protocol.UserHoldNone && wasHeld {
+		s.releaseHold(cid, "用户恢复了任务")
+	}
+	if cur == protocol.UserHoldSecondary && !s.hasExecutableAsync(cid) {
+		s.releaseHold(cid, "没有其他可执行任务")
+	}
+	return map[string]any{"status": "accepted", "level": cur}
+}
+
 func asyncHeldTask(t *testing.T) (*Server, *taskState, *llm.Fake) {
 	t.Helper()
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant"}}}

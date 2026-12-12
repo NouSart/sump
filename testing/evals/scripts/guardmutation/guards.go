@@ -491,12 +491,12 @@ var guards = []guard{
 		old:  `		return msgs[i].Content`,
 		new:  `		return ""`,
 	},
-	// ---------- A2A 最小闭环（src/reasoner · spec §6.8）----------
+	// ---------- A2A 最小闭环（src/reasoner · spec §6.8；M2 S2-2 入队+唤醒）----------
 	{
 		name: "agent 带目标 work 的消息不入队",
 		file: "src/reasoner/server/message.go",
-		old:  `	if p.Work != "" && p.Work != trace {`,
-		new:  `	if false && p.Work != "" && p.Work != trace {`,
+		old:  `		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace)`,
+		new:  `		bodyRef, err := int64(0), error(nil) // 异变：跳过入队`,
 	},
 	{
 		name: "开任务时不注入 A2A 队列",

@@ -87,7 +87,7 @@ var wantModelTools = map[string]bool{"dig": true, "remember": true, "shared_sess
 // sessionInternalMethods 是 session 的域内 method：它们也进名片，但从未出现在
 // 迁移前的对外清单里，契约比对时按名单排除。
 var sessionInternalMethods = map[string]bool{
-	"work_get": true, "lease_charge": true, "lease_release": true,
+	"work_get": true, "work_latest": true, "lease_charge": true, "lease_release": true,
 	"work_update": true, "work_sweep": true, "work_cancel": true, "work_renew": true,
 	"message_post": true, "message_claim": true, "message_ack": true, "message_nack": true,
 	"context": true, "staged_pending": true, "staged_mark": true, "staged_retry": true,

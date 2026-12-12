@@ -203,6 +203,18 @@ func (s *Server) registerNative() {
 		Output: objectSchema(nil),
 	}, s.nativeWorkGet)
 	s.HandleNative(spv2.Method{
+		Name:        "work_latest",
+		Description: "按会话解析最近更新的 work 与其最近一条消息 id（内部；retry/user_hold 用）",
+		Input: withDesc(objectSchema(map[string]any{
+			"conversation_id": stringSchema(),
+		}, "conversation_id"), "{conversation_id}"),
+		Output: withDesc(objectSchema(map[string]any{
+			"work": stringSchema(),
+			"item": stringSchema(),
+		}, "work"), "{work, item}（item 为该 work 最近一条消息 id，可作触发条目；无消息时为空）"),
+		Tool: false,
+	}, s.nativeWorkLatest)
+	s.HandleNative(spv2.Method{
 		Name:        "lease_charge",
 		Description: "原子扣减 work 租约（内部；预算不足/过期/已 stalled 分别回 §8 错误码）",
 		Input: objectSchema(map[string]any{

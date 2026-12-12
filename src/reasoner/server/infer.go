@@ -565,7 +565,12 @@ func (s *Server) startTaskWithStream(tc protocol.TaskContext, boss, trace string
 	return map[string]any{"status": "accepted"}
 }
 
-// humanMessage 是链入口的共享实现：boss 是结果归属方（SPv2 的帧头 from），trace 是链路 id。
+// humanMessage 是链入口的共享实现（M2 S2-2 无状态入口）：boss 是结果归属方（SPv2 的帧头
+// from），trace 是链路 id。只做三件事——work_open（登记 work + 任务）→ store 用户消息
+// （载荷带 wake:true，由会话服务创建 user 触发并唤醒 work.agent）→ 立即返回。
+// 不再调 fetchContext、不再开黑板、不再起任何后台协程：后续单步推理完全由账本唤醒驱动
+// （session 的 resume → stepRun）。失败通知口径保持：任务没开起来 / 消息没落库时，先把
+// 原因直达结果归属方，再把错误回给入口。
 func (s *Server) humanMessage(parent context.Context, boss, trace string, p protocol.MessagePayload) (any, error) {
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("message: text 与 images 至少必填其一")
@@ -580,61 +585,35 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	// 标注与正文同一行：任务名取第一行，不能取到标签。
 	text := withSender(p.Sender, p.Text)
 	taskName := taskNameOf(p.Text, p.Images, p.Files)
+	// 入口随消息带来的附注拼成前缀块（用户的话与系统附注在数据层是分开的）。
+	if len(p.Notes) > 0 {
+		text = renderNotes(p.Notes) + "\n" + text
+	}
 
-	// spec §7.2 的同步链（R-026 P2c）：
-	//   work_open（登记 work + 任务）→ store（用户消息，拿 trigger.item）→ context（基座）。
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	opened, err := s.openWork(ctx, boss, trace, cid, taskName)
 	if err != nil {
-		// 任务没开起来就没有黑板状态：先把原因直达结果归属方，再照旧把错误回给入口。
+		// 任务没开起来：先把原因直达结果归属方，再照旧把错误回给入口。
 		s.notifyEntryFailure(boss, trace, cid, err)
 		return nil, err
 	}
-	// 记一条用户消息（同步；失败就不启动本轮，否则 context 的 trigger.item 不存在）。
-	// 任务名显式给：正文可能带着来源标注前缀，记忆侧从第一行推会推出一串标签。
+	// 记一条用户消息（同步；失败就不启动本轮）。wake:true 让会话服务落库后创建 user
+	// 触发并唤醒 agent——入口到此返回，推理在后续被唤醒的单步里进行。
 	// 结构化来源与附件 id 一并落库：与 qq「只记录」路径同一个形状（protocol.MessageMeta）。
-	itemID, err := s.recordTask(cid, boss, trace, opened.TaskID, "user", "user", text,
-		protocol.MessageMeta(p.Sender, p.Images, p.Files))
+	itemID, err := s.recordNamedWake(cid, boss, trace, opened.TaskID, "user", "user", text,
+		protocol.MessageMeta(p.Sender, p.Images, p.Files), true)
 	if err != nil {
 		cause := fmt.Errorf("记录用户消息失败（本轮不启动）: %w", err)
 		s.notifyEntryFailure(boss, trace, cid, cause)
 		return nil, cause
 	}
 	if itemID == "" {
-		cause := errors.New("store 未返回 item_id（context 的 trigger.item 无法确定）")
+		cause := errors.New("store 未返回 item_id（user 触发无法确定）")
 		s.notifyEntryFailure(boss, trace, cid, cause)
 		return nil, cause
 	}
-
-	// 用户说话了：解除停手，并把附注拼成前缀块（用户的话与系统附注在数据层是分开的）。
-	s.clearHold(cid)
-	if notes := s.mergedNotes(cid, p.Notes); len(notes) > 0 {
-		text = renderNotes(notes) + "\n" + text
-	}
-
-	trigger := protocol.Trigger{Kind: "user", Item: itemID}
-	fetched, err := s.fetchContext(ctx, boss, trace, cid, trigger)
-	if err != nil {
-		s.notifyEntryFailure(boss, trace, cid, err)
-		return nil, err
-	}
-	// context/2 的消息只承载模型输入字段（LLMMessage 没有 image_ids）；本轮用户刚发的图片
-	// 由 reasoner 自己挂回最后一条 user 消息，resolveImages 才能照旧 fetch_full 内联。
-	// image_index 未搬（R-026-D5）：这是入口事实，不是记忆投影。
-	if len(p.Images) > 0 {
-		for i := len(fetched.tc.Messages) - 1; i >= 0; i-- {
-			if fetched.tc.Messages[i].Role == "user" {
-				fetched.tc.Messages[i].ImageIDs = p.Images
-				break
-			}
-		}
-	}
-	var sink *streamSink
-	if p.Stream {
-		sink = newStreamSink()
-	}
-	return s.startTaskWithStream(fetched.tc, boss, trace, sink, fetched.trigger), nil
+	return map[string]any{"status": "accepted"}, nil
 }
 
 // openWork 在 session 里登记 work 与它所属的任务（建链前唯一登记点）。

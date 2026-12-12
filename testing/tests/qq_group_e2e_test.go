@@ -22,7 +22,8 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
-// groupFakeLLM：第一轮判 done（群里这条消息不需要追问），之后给最终答复。
+// groupFakeLLM（M2 S2-2 无状态单步）：一步内判 done + 最终答复合一即交付
+// （群里这条消息不需要追问）。只给判定会被停车，故判定与答复同条给出。
 type groupFakeLLM struct {
 	mu    sync.Mutex
 	calls int
@@ -40,24 +41,19 @@ func startGroupFakeLLM(t *testing.T) *groupFakeLLM {
 		_, _ = io.Copy(io.Discard, r.Body)
 		f.mu.Lock()
 		f.calls++
-		call := f.calls
 		f.mu.Unlock()
 
-		var msg map[string]any
-		if call == 1 {
-			msg = map[string]any{
-				"role": "assistant",
-				"tool_calls": []any{map[string]any{
-					"id":   "call_status",
-					"type": "function",
-					"function": map[string]any{
-						"name":      "task_status",
-						"arguments": `{"status":"done","title":"群里问的会"}`,
-					},
-				}},
-			}
-		} else {
-			msg = map[string]any{"role": "assistant", "content": "群里收到的答复"}
+		msg := map[string]any{
+			"role":    "assistant",
+			"content": "群里收到的答复",
+			"tool_calls": []any{map[string]any{
+				"id":   "call_status",
+				"type": "function",
+				"function": map[string]any{
+					"name":      "task_status",
+					"arguments": `{"status":"done","title":"群里问的会"}`,
+				},
+			}},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})

@@ -81,9 +81,13 @@ func (s *Store) PostWorkMessage(ctx context.Context, workID string, from, to spv
 		return WorkMessage{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `INSERT INTO messages(conversation_id, role, content, kind, meta, seq, created_at, task_id)
-		VALUES(?,?,?,?,?, (SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE conversation_id=?), ?, "")`,
-		workID, from.Kind+":"+from.ID, body, "a2a", method, workID, now)
+	// M2 S2-2：正文行带上 work_id，使 body_ref 可作为 wake{kind:message} 的 trigger.item
+	// （TriggerItemExists 按 messages.work_id 判归属）。正文行的 role 是「from.Kind:from.ID」
+	// 原始形态，常规组装按 role 不可渲染会排除它；A2A 进上下文仍由 ClaimA2AForStep 以
+	// user 角色单独注入，不会重复。task_id 保持空：不混入按任务组装的历史。
+	res, err := tx.ExecContext(ctx, `INSERT INTO messages(conversation_id, role, content, kind, meta, seq, created_at, task_id, work_id)
+		VALUES(?,?,?,?,?, (SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE conversation_id=?), ?, "", ?)`,
+		workID, from.Kind+":"+from.ID, body, "a2a", method, workID, now, workID)
 	if err != nil {
 		return WorkMessage{}, fmt.Errorf("A2A 正文落库: %w", err)
 	}

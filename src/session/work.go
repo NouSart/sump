@@ -6,6 +6,7 @@ package session
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/NouSart/sump/spv2"
@@ -81,6 +82,37 @@ func (s *Server) nativeWorkGet(_ context.Context, call *spv2.Call) error {
 		return replyWorkError(call, err)
 	}
 	return call.Reply(map[string]any{"work": w, "remaining": rem})
+}
+
+// workLatestRequest 是 work_latest 的入参（M2 S2-2）：按会话解析最近 work 与一个触发条目。
+type workLatestRequest struct {
+	ConversationID string `msgpack:"conversation_id" json:"conversation_id"`
+}
+
+// nativeWorkLatest 按 conversation_id 返回最近更新的 work 及其最近一条消息 id（内部）。
+// 门户的 retry / user_hold 只带会话号，reasoner 经此解析目标 work 后再经 work_get 鉴权。
+// 归属：authorizeConversationAccess（入口隔离 / work 绑定），越权零副作用。
+func (s *Server) nativeWorkLatest(ctx context.Context, call *spv2.Call) error {
+	var req workLatestRequest
+	if err := call.Frame.DecodeBody(&req); err != nil {
+		return call.ReplyError(spv2.CodeInvalidArgument, "work_latest body 无效: "+err.Error(), false, nil)
+	}
+	cid := strings.TrimSpace(req.ConversationID)
+	if cid == "" {
+		return call.ReplyError(spv2.CodeInvalidArgument, "work_latest: conversation_id 必填", false, nil)
+	}
+	c := callerOf(call)
+	if err := s.authorizeConversationAccess(ctx, cid, "work_latest", c); err != nil {
+		return replyWorkError(call, err)
+	}
+	work, item, ok, err := s.cfg.Store.LatestWorkByConversation(ctx, cid)
+	if err != nil {
+		return replyWorkError(call, err)
+	}
+	if !ok {
+		return call.ReplyError(spv2.CodeNotFound, "work_latest: 会话 "+cid+" 没有登记过 work", false, nil)
+	}
+	return call.Reply(map[string]any{"work": work, "item": item})
 }
 
 // nativeWorkUpdate 按 §6.3 状态机推进 work 状态（生产里由 reasoner 在轮次边界调用）。

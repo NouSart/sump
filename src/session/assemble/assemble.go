@@ -213,6 +213,7 @@ func (b *builder) appendHistory(history []Record) {
 				continue
 			}
 			idx := b.msg(role, r.Content)
+			b.out.Messages[idx].ImageIDs = r.ImageIDs
 			b.prov(idx, "history", r.ItemID)
 		case role == "system":
 			b.warnf("历史记录 %s 是 system，已排除（系统提示只能由 memory 组装）", itemRef(r.ItemID))

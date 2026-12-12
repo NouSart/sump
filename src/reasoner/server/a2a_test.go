@@ -20,9 +20,9 @@ func TestA2APostClaimAckHooks(t *testing.T) {
 	acked := ""
 	claimed := 0
 	s.a2a = &a2aHooks{
-		post: func(_ context.Context, work, text, trace string) error {
+		post: func(_ context.Context, work, text, trace string) (int64, error) {
 			postedWork, postedText = work, text
-			return nil
+			return 0, nil
 		},
 		claim: func(_ context.Context, work string) (payloads.A2AClaimResult, error) {
 			claimed += 1
@@ -40,7 +40,7 @@ func TestA2APostClaimAckHooks(t *testing.T) {
 		},
 	}
 	ctx := context.Background()
-	if err := s.postA2AMessage(ctx, "w1", "hi", "t1"); err != nil {
+	if _, err := s.postA2AMessage(ctx, "w1", "hi", "t1"); err != nil {
 		t.Fatal(err)
 	}
 	if postedWork != "w1" || postedText != "hi" {
@@ -62,9 +62,9 @@ func TestA2APostClaimAckHooks(t *testing.T) {
 func TestMessageAgentWithTargetWorkQueues(t *testing.T) {
 	s := New(Config{Name: "reasoner"}, log.New(io.Discard, "", 0))
 	posted := ""
-	s.a2a = &a2aHooks{post: func(_ context.Context, work, text, trace string) error {
+	s.a2a = &a2aHooks{post: func(_ context.Context, work, text, trace string) (int64, error) {
 		posted = work + "|" + text
-		return nil
+		return 0, nil
 	}}
 	raw, err := protocol.EncodePayload(protocol.MessagePayload{Text: "进展？", Work: "w-target"})
 	if err != nil {

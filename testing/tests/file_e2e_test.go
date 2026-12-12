@@ -19,8 +19,9 @@ import (
 
 // ---------- 文件链专用假 LLM ----------
 
-// fileFakeLLM：第 1 轮从用户消息的占位文本（[文件: 名, id=xxx]）提取 id 并调
-// files__read；其后轮次直接回最终答复（[工具结果] 由通知模式唤醒注入）。
+// fileFakeLLM（M2 S2-2 无状态单步）：第 1 步从用户消息的占位文本（[文件: 名, id=xxx]）
+// 提取 id 并调 files__read（同步执行、report_result 入账）；工具结果入账后被唤醒，
+// 第 2 步判定+最终答复合一交付。
 type fileFakeLLM struct {
 	mu       sync.Mutex
 	calls    int
@@ -68,7 +69,19 @@ func startFileFakeLLM(t *testing.T) *fileFakeLLM {
 			}
 		}
 		if msg == nil {
-			msg = map[string]any{"role": "assistant", "content": "E2E 最终答复"}
+			// 判定 + 最终答复合一（无状态单步据此 step_commit(final) 交付）。
+			msg = map[string]any{
+				"role":    "assistant",
+				"content": "E2E 最终答复",
+				"tool_calls": []any{map[string]any{
+					"id":   "call_judge",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "task_status",
+						"arguments": `{"status":"done"}`,
+					},
+				}},
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -211,8 +224,9 @@ func TestQQFileE2E(t *testing.T) {
 		t.Fatal("占位文本未携带文件 id（假 LLM 未能提取）")
 	}
 
-	// 工具结果应注入后续某一轮请求（受理轮与结果轮不必相邻——中间可能有回执轮），
-	// 扫描全部请求而非固定下标。
+	// 工具结果应注入后续某一轮请求（无状态单步：同步执行 + report_result 入账后唤醒），
+	// 扫描全部请求而非固定下标。M2 S2-2 起工具结果以配对的 tool 消息回灌（不再是黑板
+	// 的「[工具结果] …」user 消息）：断言 files__read 调用与文件内容都进了模型上下文。
 	reqs := fakeLLM.Requests()
 	if len(reqs) < 2 {
 		t.Fatalf("假 LLM 调用轮次 = %d, want >= 2", len(reqs))
@@ -221,7 +235,7 @@ func TestQQFileE2E(t *testing.T) {
 	foundContent := false
 	for _, r := range reqs {
 		b, _ := json.Marshal(r)
-		if strings.Contains(string(b), "[工具结果] files__read") {
+		if strings.Contains(string(b), "files__read") {
 			foundToolResult = true
 		}
 		if strings.Contains(string(b), "季度营收上涨") {

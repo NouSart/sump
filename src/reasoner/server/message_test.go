@@ -1,7 +1,8 @@
 package server
 
 // message 的权限矩阵（spec §6.5/§7.1）：human 必须 owner，agent 必须 none，
-// runtime/owner 不能冒充 agent；agent 没有进行中的任务时必须拒绝。
+// runtime/owner 不能冒充 agent。M2 S2-2 起 agent 消息走 A2A 入队+唤醒（不再查黑板
+// 「有没有进行中的任务」），该旧拒绝路径的覆盖随 injectAgentMessage 保留在下方单测。
 
 import (
 	"context"
@@ -33,7 +34,6 @@ func TestMessageAuthorityMatrix(t *testing.T) {
 		{"human 必须 owner", spv2.Ref{Kind: "human", ID: "owner"}, "authority=owner"},
 		{"agent 不能带 runtime", spv2.AgentRef("a").WithAuthority(spv2.AuthorityRuntime), "authority=none"},
 		{"service 不能发 message", spv2.ServiceRef("x"), "sender"},
-		{"agent 没有任务", spv2.AgentRef("a"), "没有进行中的任务"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

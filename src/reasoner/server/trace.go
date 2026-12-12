@@ -73,6 +73,12 @@ func (s *Server) recordTask(cid, boss, trace, taskID, kind, role, content string
 }
 
 func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
+	return s.recordNamedWake(cid, boss, trace, taskID, kind, role, content, meta, false)
+}
+
+// recordNamedWake 与 recordNamed 相同，wake=true 时 store 载荷带 Wake：会话服务落库
+// kind=user 消息后创建 user 触发并唤醒 work.agent（M2 S2-2 入口只登记+唤醒，由账本驱动后续步骤）。
+func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content string, meta map[string]any, wake bool) (string, error) {
 	if strings.TrimSpace(content) == "" {
 		return "", nil
 	}
@@ -98,7 +104,7 @@ func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content strin
 	data, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid, Work: trace, TaskID: taskID, Boss: boss, Role: role,
 		Content: clamped, Kind: kind, Meta: metaJSON, Seq: seq,
-		ClientItemID: s.clientItemID(boss, kind),
+		ClientItemID: s.clientItemID(boss, kind), Wake: wake,
 	}, trace)
 	if err != nil {
 		s.logger.Printf("会话 %s：store(%s/%s) 失败: %v", cid, kind, role, err)

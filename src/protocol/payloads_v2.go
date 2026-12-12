@@ -101,12 +101,15 @@ type LLMToolCall struct {
 
 // LLMMessage 是 context 响应里的模型消息（S-001 §3.1）：只承载模型输入所需字段。
 // Role 取 system / user / assistant / tool；ToolCalls 仅 assistant 用；ToolCallID 仅 tool 用，指回对应调用。
+// ImageIDs 是 M2 S2-2 的加法字段：用户消息随附的图片 id（来自落库 meta.images），
+// 供 agent 取原图内联给模型；省略 = 无图。
 type LLMMessage struct {
 	Role       string        `msgpack:"role" json:"role"`
 	Content    string        `msgpack:"content,omitempty" json:"content,omitempty"`
 	ToolCalls  []LLMToolCall `msgpack:"tool_calls,omitempty" json:"tool_calls,omitempty"`
 	ToolCallID string        `msgpack:"tool_call_id,omitempty" json:"tool_call_id,omitempty"`
 	Name       string        `msgpack:"name,omitempty" json:"name,omitempty"`
+	ImageIDs   []string      `msgpack:"image_ids,omitempty" json:"image_ids,omitempty"`
 }
 
 // WorkView 是 context 响应里当前 work 的投影（S-001 §2.1 / §3.1 / §3.9）。

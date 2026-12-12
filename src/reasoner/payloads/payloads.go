@@ -23,9 +23,12 @@ type ProgressPayload struct {
 	At             string `msgpack:"at,omitempty"`
 }
 
-// RetryPayload 是 reasoner.retry 的 payload：只带会话号，任务由黑板里那个进行中的实例决定。
+// RetryPayload 是 reasoner.retry 的 payload（M2 S2-2 账本事实版）：带会话号，可选直接指定
+// work。目标 work 由账本解析（work_latest / 显式 work），来源校验按 work_get 的 entry/owner，
+// 通过后向会话服务发 wake{kind:retry}；上一轮失败原文已在 stalled 时落账，由后续单步读取。
 type RetryPayload struct {
 	ConversationID string `msgpack:"conversation_id"`
+	Work           string `msgpack:"work,omitempty"`
 }
 
 // RetryResult 是重试被受理的回执。真正是否跑起来由后续 progress/deliver 体现。

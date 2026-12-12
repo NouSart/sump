@@ -364,7 +364,9 @@ func (s *Store) commitCalls(ctx context.Context, tx *sql.Tx, in StepCommitInput,
 		if !errors.Is(err, sql.ErrNoRows) {
 			return out, fmt.Errorf("查开账去重键: %w", err)
 		}
-		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, false, 0, 0,
+		// 异步调用（sync=false，对应名册 long_running）可暂停，与 call_open 的
+		// pausable=long_running 同口径；同步调用由 agent 本步执行，不可暂停。
+		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, !c.Sync, 0, 0,
 			CallOptions{Wake: c.Wake, Sync: c.Sync, Input: c.Input})
 		if err != nil {
 			return out, fmt.Errorf("为工具调用 %d 开账: %w", i, err)

@@ -12,11 +12,15 @@ package server
 // 它是入口服务用的控制面。它随 method 声明出现在名册里，是「零暗门」的预期结果。
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/spv2"
 )
 
 // maxPendingNotes 是随消息一起送出的附注上限（超出保留最新的）。
@@ -41,8 +45,14 @@ func (s *Server) holdFor(cid string) *holdState {
 	return h
 }
 
-// userHold 承接入口服务的“用户停手”（原生入口直接解 body）。
-func (s *Server) userHold(body []byte) (any, error) {
+// userHold 承接入口服务的“用户停手”（M2 S2-2 改语义为「停手落到账本」）。
+//
+// 保留 method（协议只增不改；下线属破坏性变更），但不再维护内存停手表：停手经会话服务
+// 落到账本——对 paused_items 逐个 call_control{op:cancel}，并把 work 状态推进到 cancelled。
+// 后续单步由账本状态驱动（cancelled 的 work 不再被唤醒派发）。hold=none 表示解除停手，
+// 只回受理（账本侧的恢复由 work_renew / 新消息承担）。本 method 无生产调用方（门户暂停/继续
+// 目前是前端本地状态），这里只保证协议侧停手可落账。
+func (s *Server) userHold(ctx context.Context, body []byte) (any, error) {
 	var p protocol.UserHoldPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
@@ -59,48 +69,53 @@ func (s *Server) userHold(body []byte) (any, error) {
 	default:
 		return nil, errors.New("user_hold: hold 只能是 none / secondary / primary")
 	}
+	if level == protocol.UserHoldNone {
+		return map[string]any{"status": "accepted", "level": level}, nil
+	}
 
-	s.holdMu.Lock()
-	h := s.holds[cid]
-	if h == nil {
-		h = &holdState{paused: map[string]bool{}}
-		s.holds[cid] = h
+	// 解析目标 work（按会话经 work_latest）。
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	data, err := s.Call(cctx, s.sessionName(), "work_latest", map[string]any{"conversation_id": cid}, cid)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("user_hold: 解析会话 %s 的 work 失败: %w", cid, err)
 	}
-	wasHeld := h.level != protocol.UserHoldNone && h.level != ""
-	// 一级优先：已经 primary 时不被 secondary 降级；但 `none` 是显式解除，必须能生效
-	//（否则用户恢复全部任务后，停手永远解不掉）。
-	switch {
-	case level == protocol.UserHoldNone:
-		h.level = protocol.UserHoldNone
-	case level == protocol.UserHoldPrimary:
-		h.level = protocol.UserHoldPrimary
-	case h.level != protocol.UserHoldPrimary:
-		h.level = level
+	var res struct {
+		Work string `msgpack:"work"`
 	}
+	if err := protocol.DecodeRaw(data, &res); err != nil {
+		return nil, fmt.Errorf("user_hold: work_latest 回执无法解码: %w", err)
+	}
+	if res.Work == "" {
+		return nil, errors.New("user_hold: 这个会话没有可停手的 work")
+	}
+	work := res.Work
+
+	// 逐个取消被停手的调用（paused_items 是账本 call_id）；单个失败不阻断其余。
 	for _, id := range p.PausedItems {
-		if id = strings.TrimSpace(id); id != "" {
-			h.paused[id] = true
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		ictx, icancel := context.WithTimeout(ctx, 10*time.Second)
+		_, cerr := s.Call(ictx, s.sessionName(), "call_control", protocol.CallControlPayload{
+			ID: id, ControlID: spv2.NewID(), Op: protocol.OwnerOpCancel,
+		}, work)
+		icancel()
+		if cerr != nil {
+			s.logger.Printf("user_hold: 取消调用 %s 失败（继续其余）: work=%s: %v", id, work, cerr)
 		}
 	}
-	h.notes = append(h.notes, p.Notes...)
-	if len(h.notes) > maxPendingNotes {
-		h.notes = h.notes[len(h.notes)-maxPendingNotes:]
+	// work 状态推进到 cancelled（停手落到账本）。
+	wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer wcancel()
+	if _, err := s.Call(wctx, s.sessionName(), "work_update", map[string]any{
+		"work": work, "status": "cancelled",
+	}, work); err != nil {
+		return nil, fmt.Errorf("user_hold: work 状态更新失败: %w", err)
 	}
-	pending := len(h.notes)
-	cur := h.level
-	s.holdMu.Unlock()
-
-	s.logger.Printf("会话 %s：用户停手 level=%s，暂停句柄 %d 个，待投递附注 %d 条", cid, cur, len(p.PausedItems), pending)
-
-	if level == protocol.UserHoldNone && wasHeld {
-		// Explicit resume also consumes reports queued while the user held the task.
-		s.releaseHold(cid, "用户恢复了任务")
-	}
-	if cur == protocol.UserHoldSecondary && !s.hasExecutableAsync(cid) {
-		// 没有别的可执行任务了：兜底条件当场成立，立刻唤醒（把附注送出去）。
-		s.releaseHold(cid, "没有其他可执行任务")
-	}
-	return map[string]any{"status": "accepted", "level": cur}, nil
+	s.logger.Printf("会话 %s：用户停手落账 level=%s，取消调用 %d 个，work=%s cancelled", cid, level, len(p.PausedItems), work)
+	return map[string]any{"status": "accepted", "level": level}, nil
 }
 
 // hasExecutableAsync 判断某会话还有没有"可执行"的异步任务（非暂停、非常驻）。

@@ -112,18 +112,13 @@ func (m *stubMemory) setStepOpenResp(resp *protocol.StepOpenResponse) {
 }
 
 // defaultStepOpenResp 是默认 step_open 回执：认领成功、phase=reason、带基座上下文。
+// 上下文从该 work 已落库的消息组装（模拟真实 session 的活组装）：user/assistant 渲染为
+// 对话消息，tool_call 渲染为 assistant 工具调用，tool_result 渲染为 tool 消息。
 func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) protocol.StepOpenResponse {
 	m.mu.Lock()
 	task := m.task
 	entry := m.workEntry
-	var user *protocol.StorePayload
-	for i := len(m.stores) - 1; i >= 0; i-- {
-		if m.stores[i].Work == work && m.stores[i].Role == "user" {
-			sp := m.stores[i]
-			user = &sp
-			break
-		}
-	}
+	stores := append([]protocol.StorePayload(nil), m.stores...)
 	m.mu.Unlock()
 	if entry == "" {
 		entry = "stub-boss"
@@ -142,8 +137,27 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 			Role: "system", Content: fmt.Sprintf("当前任务：《%s》（id=%s）。", task.Name, task.ID),
 		})
 	}
-	if user != nil {
-		resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: "user", Content: user.Content})
+	for _, sp := range stores {
+		if sp.Work != work {
+			continue
+		}
+		switch sp.Kind {
+		case "tool_call":
+			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
+				Role: "assistant", Content: sp.Content,
+				ToolCalls: []protocol.LLMToolCall{{ID: "tc-" + sp.Content, Name: sp.Content, Arguments: "{}"}},
+			})
+		case "tool_result":
+			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: "tool", Content: sp.Content})
+		case "reasoning":
+			// 思考不回灌（与真实组装一致）。
+		default:
+			role := sp.Role
+			if role != "user" && role != "assistant" {
+				role = "user"
+			}
+			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: role, Content: sp.Content})
+		}
 	}
 	if len(resp.Context.Messages) == 0 {
 		resp.Context.Messages = []protocol.LLMMessage{{Role: "user", Content: "（空上下文）"}}
@@ -395,7 +409,13 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if noItem {
 			return call.Reply(protocol.StoreResult{Seq: int64(n)})
 		}
-		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
+		itemID := fmt.Sprintf("item-%d", n)
+		// M2 S2-2：模拟真实 session 的 store(wake:true)——kind=user 且 wake 时落库后
+		// 创建 user 触发并异步唤醒 agent（resume）。异步发：避免与 reasoner 等 store 回执互锁。
+		if p.Wake && (p.Kind == "user" || (p.Kind == "" && p.Role == "user")) {
+			m.notifyResume(call.Frame.Work, "user", itemID)
+		}
+		return call.Reply(protocol.StoreResult{ItemID: itemID, Seq: int64(n)})
 	})
 	e.handle("context", func(_ context.Context, call *spv2.Call) error {
 		var req protocol.ContextRequest
@@ -489,8 +509,11 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		msg := protocol.A2AMessage{ID: "a2a-" + call.Frame.ID, WorkID: req.Work, From: protocol.ActorRef{Kind: "agent", ID: call.Frame.From.ID}, Body: req.Body}
 		m.mu.Lock()
 		m.a2aQueue[req.Work] = append(m.a2aQueue[req.Work], msg)
+		bodyRef := int64(len(m.a2aQueue[req.Work])) // 替身用队列长度模拟正文落库 id（wake 的 trigger.item）
 		m.mu.Unlock()
-		return call.Reply(map[string]any{"message": msg})
+		return call.Reply(map[string]any{"message": map[string]any{
+			"id": msg.ID, "work_id": req.Work, "body_ref": bodyRef, "body": req.Body,
+		}})
 	})
 	e.handle("message_claim", func(_ context.Context, call *spv2.Call) error {
 		var req struct {
@@ -629,6 +652,31 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.noteWork("step_commit", call.Frame.Work)
 		m.mu.Lock()
 		m.stepCommits = append(m.stepCommits, req)
+		// 模拟真实 session 落账：assistant 文本 + 工具调用轨迹进 messages，供后续 step_open 组装。
+		cid, taskID := "default", "task-1"
+		if m.task != nil {
+			cid, taskID = m.task.ConversationID, m.task.ID
+			if cid == "" {
+				cid = "default"
+			}
+		}
+		appendStore := func(role, kind, content, meta string) {
+			m.stores = append(m.stores, protocol.StorePayload{
+				ConversationID: cid, Work: req.Work, TaskID: taskID, Role: role, Kind: kind, Content: content, Meta: meta,
+			})
+		}
+		if oc := req.Outcome.Calls; oc != nil {
+			if oc.Text != "" {
+				appendStore("assistant", "assistant", oc.Text, "")
+			}
+			for i := range oc.ToolCalls {
+				appendStore("assistant", "tool_call", oc.ToolCalls[i].Name+" "+oc.ToolCalls[i].Arguments,
+					fmt.Sprintf(`{"tool":%q,"call_id":"call-%d"}`, oc.ToolCalls[i].Name, i+1))
+			}
+		}
+		if f := req.Outcome.Final; f != nil && !f.Silent {
+			appendStore("assistant", "assistant", f.Text, "")
+		}
 		m.mu.Unlock()
 		resp := protocol.StepCommitResponse{}
 		if req.Outcome.Calls != nil {
@@ -641,7 +689,7 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if f := req.Outcome.Final; f != nil && !f.Silent {
 			resp.Deliver = &protocol.DeliveryIntent{
 				DeliverID: "dlv-" + req.Work,
-				Payload:   protocol.DeliverPayload{Text: f.Text, ConversationID: "default", TaskID: "task-1"},
+				Payload:   protocol.DeliverPayload{Text: f.Text, ConversationID: cid, TaskID: taskID},
 			}
 		}
 		return call.Reply(resp)
@@ -667,8 +715,13 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.syncReports = append(m.syncReports, p)
 		n := len(m.syncReports)
 		m.mu.Unlock()
+		itemID := fmt.Sprintf("rmsg-%d", n)
+		// 模拟真实 session：终态补报入账后按 each 策略唤醒 agent 推进下一步。
+		if p.Final {
+			m.notifyResume(call.Frame.Work, "report", itemID)
+		}
 		return call.Reply(map[string]any{
-			"status": "recorded", "item_id": fmt.Sprintf("rmsg-%d", n), "seq": int64(100 + n), "ledgered": true,
+			"status": "recorded", "item_id": itemID, "seq": int64(100 + n), "ledgered": true,
 		})
 	})
 	e.handle("work_get", func(_ context.Context, call *spv2.Call) error {
@@ -699,6 +752,32 @@ func (m *stubMemory) setReasonerURL(u string) {
 	m.mu.Lock()
 	m.reasonerURL = u
 	m.mu.Unlock()
+}
+
+// notifyResume 模拟真实 session 的唤醒：异步向 reasoner 发一帧 resume（best-effort）。
+// 异步发送避免与「reasoner 正在等本替身的回执」互锁；失败只忽略（对账兜底语义）。
+func (m *stubMemory) notifyResume(work, kind, item string) {
+	m.mu.Lock()
+	url := m.reasonerURL
+	m.mu.Unlock()
+	if url == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c, err := spv2.Dial(ctx, url)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		call, err := spv2.NewCall(work, spv2.ServiceRef("session"), spv2.ServiceRef("reasoner"), "resume",
+			protocol.ResumePayload{Work: work, Trigger: protocol.Trigger{Kind: kind, Item: item}, Phase: "reason"})
+		if err != nil {
+			return
+		}
+		_, _ = c.Call(ctx, call)
+	}()
 }
 
 // setContextOverride 让 context 直接回这组消息（nil = 走默认注入逻辑）。

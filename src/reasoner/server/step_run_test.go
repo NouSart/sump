@@ -155,6 +155,9 @@ type stepSessionStub struct {
 	commitErrCode  string // "conflict" → step_commit 回 conflict
 	commitOverride *protocol.StepCommitResponse
 	entry          string // work_get 回执里的入口
+	owner          string // work_get 回执里的归属方（空 = 同 entry）
+	latestWork     string // work_latest 回执的 work（空 = w-step）
+	latestItem     string // work_latest 回执的 item（空 = msg-1）
 
 	opens     []protocol.StepOpenRequest
 	commits   []protocol.StepCommitRequest
@@ -166,6 +169,7 @@ type stepSessionStub struct {
 	statuses  []string
 	finished  []protocol.TaskFinishPayload
 	renamed   []protocol.TaskRenamePayload
+	controls  []protocol.CallControlPayload
 	workGets  int
 }
 
@@ -181,6 +185,7 @@ type stepSessionSnap struct {
 	statuses  []string
 	finished  []protocol.TaskFinishPayload
 	renamed   []protocol.TaskRenamePayload
+	controls  []protocol.CallControlPayload
 	workGets  int
 }
 
@@ -198,6 +203,7 @@ func (m *stepSessionStub) snapshot() stepSessionSnap {
 		statuses:  append([]string(nil), m.statuses...),
 		finished:  append([]protocol.TaskFinishPayload(nil), m.finished...),
 		renamed:   append([]protocol.TaskRenamePayload(nil), m.renamed...),
+		controls:  append([]protocol.CallControlPayload(nil), m.controls...),
 		workGets:  m.workGets,
 	}
 }
@@ -215,6 +221,8 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		{Name: "lease_charge", Shape: spv2.ShapeCall},
 		{Name: "work_update", Shape: spv2.ShapeCall},
 		{Name: "work_get", Shape: spv2.ShapeCall},
+		{Name: "work_latest", Shape: spv2.ShapeCall},
+		{Name: "call_control", Shape: spv2.ShapeCall},
 		{Name: "task_finish", Shape: spv2.ShapeCall},
 		{Name: "task_rename", Shape: spv2.ShapeCall},
 	}
@@ -340,15 +348,38 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		_ = call.Frame.DecodeBody(&req)
 		m.mu.Lock()
 		m.workGets++
-		entry := m.entry
+		entry, owner := m.entry, m.owner
 		m.mu.Unlock()
+		if owner == "" {
+			owner = entry
+		}
 		return call.Reply(map[string]any{
 			"work": spv2.Work{
 				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: spv2.WorkRunning,
-				Owner: spv2.ServiceRef(entry), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
+				Owner: spv2.ServiceRef(owner), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
 			},
 			"remaining": spv2.Remaining{ToolCalls: 49},
 		})
+	})
+	srv.Handle("work_latest", func(_ context.Context, call *spv2.Call) error {
+		m.mu.Lock()
+		work, item := m.latestWork, m.latestItem
+		m.mu.Unlock()
+		if work == "" {
+			work = "w-step"
+		}
+		if item == "" {
+			item = "msg-1"
+		}
+		return call.Reply(map[string]any{"work": work, "item": item})
+	})
+	srv.Handle("call_control", func(_ context.Context, call *spv2.Call) error {
+		var p protocol.CallControlPayload
+		_ = call.Frame.DecodeBody(&p)
+		m.mu.Lock()
+		m.controls = append(m.controls, p)
+		m.mu.Unlock()
+		return call.Reply(protocol.CallControlResult{ID: p.ID, ControlID: p.ControlID, Observe: "closed", Exec: "cancelled"})
 	})
 	srv.Handle("task_finish", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.TaskFinishPayload

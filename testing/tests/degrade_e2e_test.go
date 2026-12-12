@@ -35,7 +35,7 @@ func TestExperienceAbsentSoftDegradeE2E(t *testing.T) {
 	sessBin := buildService(t, "github.com/NouSart/sump/session/cmd/session")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
-	// 纯文本剧本：奇数次调用先判任务（收尾门禁要求交付前有判定），偶数次回文本。
+	// 纯文本剧本（M2 S2-2 无状态单步）：一步内判定+最终答复合一即交付。
 	fakeLLM := startFakeDeepSeek(t, false)
 	portal := startE2EBoss(t)
 

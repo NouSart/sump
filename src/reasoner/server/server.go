@@ -66,8 +66,6 @@ type Server struct {
 	holdMu       sync.Mutex // user hold state; see hold.go
 	holds        map[string]*holdState
 
-	retryFrom func(string) bool // 测试注入：retry 的来源校验（名册在 service 包里，测试拿不到 setter）
-
 	// 测试注入（生产不设置）：租约扣减 / work 状态推进的同包断言用。
 	a2a *a2aHooks // A2A 最小闭环的测试注入点（生产 nil）
 

@@ -51,6 +51,7 @@ type Message struct {
 	Content    string
 	ToolCalls  []ToolCall
 	ToolCallID string
+	ImageIDs   []string // 用户消息随附图片 id（M2 S2-2，供 agent 内联原图）
 }
 
 // Record 是快照里的一条会话记录（messages 表一行的投影）。
@@ -70,6 +71,8 @@ type Record struct {
 
 	Name      string // 仅 kind=tool_call：工具名（如 shell__run）
 	Arguments string // 仅 kind=tool_call：JSON 参数原文
+
+	ImageIDs []string // 仅 kind=user：随附图片 id（来自 meta.images，M2 S2-2）
 }
 
 // Inflight 是一次已发出、尚未拿到结果的调用（memory 的 tool_inflight 投影）。

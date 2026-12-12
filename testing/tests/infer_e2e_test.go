@@ -22,9 +22,11 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// fakeDeepSeek 是 OpenAI 兼容的假 LLM（异步工具版剧本）：
-// toolFirst=true 时：第 1 轮回 tool_call（echo——未提供，会被执行侧闸门拒绝；另一个 experience__remember 正常）、第 2 轮回 tool_call（wait）、其后回文本；
-// toolFirst=false 时始终回文本。
+// fakeDeepSeek 是 OpenAI 兼容的假 LLM（M2 S2-2 无状态单步剧本）：
+// toolFirst=true 时：第 1 步回 tool_call（echo——未提供，会被执行侧闸门拒绝；另一个
+// experience__remember 正常）；其后每一轮回「task_status 判定 + 最终文本」合一的答复。
+// toolFirst=false 时：每一轮直接回「判定 + 文本」合一的答复。
+// 无状态单步没有 wait（结果在后续步骤送达）；判定与最终答复须同条给出（只给判定会被停车）。
 type fakeDeepSeek struct {
 	mu       sync.Mutex
 	calls    int
@@ -53,7 +55,7 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 		var msg map[string]any
 		switch {
 		case toolFirst && call == 1:
-			// 第 1 轮并发派发两个调用：echo（未提供——验证执行侧闸门拒绝）与 experience__remember
+			// 第 1 步并发派发两个调用：echo（未提供——验证执行侧闸门拒绝）与 experience__remember
 			//（后者验证 experience 名册 method 上的 tool 声明自动变成 LLM 工具、reasoner 零改动）。
 			msg = map[string]any{
 				"role": "assistant",
@@ -76,26 +78,25 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 					},
 				},
 			}
-		case toolFirst && call == 2:
-			// 异步工具：第 2 轮调 wait，阻塞到两个工具的结果都入账。
+		case finalAlreadyAnswered(req):
+			// 同一轮已有最终答复（多条补报各自唤醒一步）：静默收尾，不重复交付。
 			msg = map[string]any{
 				"role": "assistant",
 				"tool_calls": []any{map[string]any{
-					"id":   "call_wait",
+					"id":   "call_judge_silent",
 					"type": "function",
 					"function": map[string]any{
-						"name":      "wait",
-						"arguments": `{}`,
+						"name":      "task_status",
+						"arguments": `{"status":"done","silent":true}`,
 					},
 				}},
 			}
-		case toolFirst && call == 3, toolFirst && call >= 5 && call%2 == 1, !toolFirst && call%2 == 1:
-			// 收尾门禁要求交付前用 task_status 判定任务：脚本化的模型也照规矩来一次，
-			// 否则 reasoner 会补两轮提醒（那是 reasoner 单测的事，这里只走正路）。
-			// 工具模式下第 1 轮先跑工具（第 1、2 次调用），第 3 次判定；之后每轮都是"判定 + 答复"两跳。
-			// 纯文本模式下每轮也是"判定 + 答复"两跳（奇数次判定，偶数次答复）。
+		default:
+			// 判定 + 最终答复合一（M2 S2-2 无状态单步）：工具结果已在后续步骤送达，
+			// 模型不必 wait；判定与答复同条给出，step_commit(final) 据此交付。
 			msg = map[string]any{
-				"role": "assistant",
+				"role":    "assistant",
+				"content": "E2E 最终答复",
 				"tool_calls": []any{
 					map[string]any{
 						"id":   "call_judge",
@@ -107,8 +108,6 @@ func startFakeDeepSeek(t *testing.T, toolFirst bool) *fakeDeepSeek {
 					},
 				},
 			}
-		default:
-			msg = map[string]any{"role": "assistant", "content": "E2E 最终答复"}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -210,8 +209,9 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 	return c
 }
 
-// TestInferChainE2E 真进程版全链（完全启动）：message → 记忆往返（recall → resume）
-// → 工具派发（异步受理回执；echo 被闸门拒绝、experience__remember 成功）→ 开轮 → wait 等到结果 → 收尾轮 → deliver；
+// TestInferChainE2E 真进程版全链（M2 S2-2 无状态单步）：message → work_open + store(wake)
+// → session 唤醒 → step_open → 模型派工具（echo 被闸门拒绝、experience__remember 同步执行）
+// → report_result 入账 → session 再唤醒 → step_open → 模型判定+交付 → deliver；
 // 以预置会话历史验证记忆注入，并以第二轮对话验证长期记忆召回（remember 写入的条目被注入）。
 func TestInferChainE2E(t *testing.T) {
 	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
@@ -254,6 +254,7 @@ func TestInferChainE2E(t *testing.T) {
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false", // 复盘会多花一次模型调用；这条用例只验推理链与工具派发
+		"-tool-notify", "batch", // 两个同步工具攒批唤醒：结果到齐后一步判定+交付（确定时序）
 	)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
@@ -328,7 +329,7 @@ func TestInferChainE2E(t *testing.T) {
 	}
 
 	// §6.4/§6.3 生产证据：session 账本里这条 work 必须存在、租约被扣过、终态为 done。
-	// 只跑了一个远端工具（experience__remember）；被闸门拒绝的 echo 与内置 wait/task_status 不扣。
+	// 只跑了一个远端工具（experience__remember，同步执行扣一次）；被闸门拒绝的 echo 与内置 task_status 不扣。
 	var ledger struct {
 		Work      spv2.Work      `msgpack:"work"`
 		Remaining spv2.Remaining `msgpack:"remaining"`
@@ -357,8 +358,10 @@ func TestInferChainE2E(t *testing.T) {
 		t.Fatalf("work 租约 tool_calls = %d, want 49（一次远端工具）", ledger.Remaining.ToolCalls)
 	}
 
-	if fakeLLM.Calls() != 4 {
-		t.Fatalf("假 DeepSeek 调用次数 = %d, want 4", fakeLLM.Calls())
+	// 无状态单步：第 1 步派工具（1 次模型），工具结果入账后的第 2 步判定+交付（1 次模型）。
+	// 另一条补报唤醒到达时 work 已终态，step_open 回 conflict，不再调模型。
+	if fakeLLM.Calls() != 2 {
+		t.Fatalf("假 DeepSeek 调用次数 = %d, want 2", fakeLLM.Calls())
 	}
 	reqs := fakeLLM.Requests()
 
@@ -376,8 +379,12 @@ func TestInferChainE2E(t *testing.T) {
 	if !toolNames["experience__remember"] {
 		t.Fatalf("工具列表应含 experience__remember（显式声明自动暴露）: %+v", tools1)
 	}
-	if !toolNames["wait"] {
-		t.Fatalf("工具列表应含内置 wait: %+v", tools1)
+	// 无状态单步不在进程内等待：内置 wait 不再暴露给模型（结果在后续步骤送达）。
+	if toolNames["wait"] {
+		t.Fatalf("无状态单步工具列表不应含内置 wait: %+v", tools1)
+	}
+	if !toolNames["task_status"] {
+		t.Fatalf("工具列表应含内置 task_status（交付前判定）: %+v", tools1)
 	}
 	for _, forbidden := range []string{
 		"settings-center__ping", "settings-center__roster", // 未声明 tool
@@ -430,42 +437,22 @@ func TestInferChainE2E(t *testing.T) {
 		t.Fatalf("第一轮 LLM 请求应含注入的会话历史: %+v", msgs1)
 	}
 
-	// 第二轮请求：两个调用都已受理——回执（tool 消息）占住 tool_calls 的配对位。
+	// 第 2 步请求（工具结果入账后被唤醒）：两个同步调用都已在本步内执行并经 report_result
+	// 入账——echo 被拒（“不可用”错误），remember 成功（created）。结果作为工具消息回到上下文。
 	msgs2, _ := reqs[1]["messages"].([]any)
-	foundAck, foundAckRemember := false, false
+	foundResult, foundRememberResult := false, false
 	for _, m := range msgs2 {
 		mm, _ := m.(map[string]any)
-		if mm["role"] == "tool" {
-			s, _ := mm["content"].(string)
-			if strings.Contains(s, "已受理") && strings.Contains(s, "call_e2e") {
-				foundAck = true
-			}
-			if strings.Contains(s, "已受理") && strings.Contains(s, "call_remember") {
-				foundAckRemember = true
-			}
+		s, _ := mm["content"].(string)
+		if strings.Contains(s, "不可用") && strings.Contains(s, "reasoner__echo") {
+			foundResult = true
 		}
-	}
-	if !foundAck || !foundAckRemember {
-		t.Fatalf("第二次 LLM 请求应包含两个调用的受理回执: %+v", msgs2)
-	}
-
-	// 第三轮请求（wait 返回后）：两个调用都已入账——echo 被拒（“不可用”错误），remember 成功（created）。
-	msgs3, _ := reqs[2]["messages"].([]any)
-	foundResult, foundRememberResult := false, false
-	for _, m := range msgs3 {
-		mm, _ := m.(map[string]any)
-		if mm["role"] == "user" {
-			s, _ := mm["content"].(string)
-			if strings.Contains(s, "[工具结果]") && strings.Contains(s, "不可用") && strings.Contains(s, "reasoner__echo") {
-				foundResult = true
-			}
-			if strings.Contains(s, "[工具结果]") && strings.Contains(s, "experience__remember") && strings.Contains(s, "created") {
-				foundRememberResult = true
-			}
+		if strings.Contains(s, "created") {
+			foundRememberResult = true
 		}
 	}
 	if !foundResult || !foundRememberResult {
-		t.Fatalf("第三次 LLM 请求应含 echo 的拒绝（“不可用”）与 remember 的成功结果: %+v", msgs3)
+		t.Fatalf("第 2 步 LLM 请求应含 echo 的拒绝（“不可用”）与 remember 的成功结果: %+v", msgs2)
 	}
 
 	// ---------- 第二轮对话：长期记忆召回（remember 的条目应被注入） ----------
@@ -482,25 +469,13 @@ func TestInferChainE2E(t *testing.T) {
 		t.Fatal("超时：boss 未收到第二轮 deliver")
 	}
 
-	// 判定轮之后（总第 4 次）：task_status 的结果已作为工具消息回到上下文。
-	msgsJudge, _ := reqs[3]["messages"].([]any)
-	foundJudge := false
-	for _, m := range msgsJudge {
-		mm, _ := m.(map[string]any)
-		if mm["role"] == "tool" && mm["tool_call_id"] == "call_judge" {
-			foundJudge = true
-		}
-	}
-	if !foundJudge {
-		t.Fatalf("判定轮的请求应含 task_status 的工具结果（tool_call_id=call_judge）: %+v", msgsJudge)
-	}
-
-	// 第二轮的第一轮请求（总第 5 次）：记忆块应含「相关记忆」与 remember 写入的内容。
-	if fakeLLM.Calls() != 6 {
-		t.Fatalf("假 DeepSeek 调用次数 = %d, want 6", fakeLLM.Calls())
+	// 第二轮对话只有一步（总第 3 次模型调用）：直接判定+交付。记忆块应含「相关记忆」
+	// 与 remember 写入的内容（experience 软注入随单步上下文组装）。
+	if fakeLLM.Calls() != 3 {
+		t.Fatalf("假 DeepSeek 调用次数 = %d, want 3", fakeLLM.Calls())
 	}
 	reqs = fakeLLM.Requests()
-	msgs4, _ := reqs[4]["messages"].([]any)
+	msgs4, _ := reqs[2]["messages"].([]any)
 	foundRelevant := false
 	for _, m := range msgs4 {
 		mm, _ := m.(map[string]any)
@@ -511,6 +486,28 @@ func TestInferChainE2E(t *testing.T) {
 	if !foundRelevant {
 		t.Fatalf("第二轮请求应含长期记忆召回（相关记忆节）: %+v", msgs4)
 	}
+}
+
+// finalAlreadyAnswered 判断上下文里「最后一条用户消息之后」是否已有最终答复。
+// 无状态单步下多条补报可能各自唤醒一步；同一轮已经答过就静默收尾，不重复交付。
+func finalAlreadyAnswered(req map[string]any) bool {
+	msgs, _ := req["messages"].([]any)
+	lastUser := -1
+	for i, m := range msgs {
+		mm, _ := m.(map[string]any)
+		if mm["role"] == "user" {
+			lastUser = i
+		}
+	}
+	for i := lastUser + 1; i < len(msgs); i++ {
+		mm, _ := msgs[i].(map[string]any)
+		if mm["role"] == "assistant" {
+			if s, _ := mm["content"].(string); s == "E2E 最终答复" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // findTool 在假 LLM 收到的 tools 数组里按名取工具定义（不存在即失败）。

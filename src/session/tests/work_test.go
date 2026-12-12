@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,39 @@ func TestWorkLedgerViaRecall(t *testing.T) {
 	}
 	if _, err := c.Call(ctx, f); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("越权 lease_charge err = %v, want permission_denied", err)
+	}
+}
+
+// TestWorkLatestByConversation（M2 S2-2）：按会话解析最近 work 与其最近一条消息 id，
+// 供 reasoner 的 retry / user_hold 构造账本触发；没有 work 的会话回 not_found。
+func TestWorkLatestByConversation(t *testing.T) {
+	sc := startStubCenter(t)
+	srv := startSession(t, sc.URL(), 12)
+	caller := startStubCaller(t, sc.URL())
+
+	opened := caller.openWork(t, srv.WsURL(), "w-latest", "conv-latest", "最近的工作")
+	caller.storeV2(t, srv.WsURL(), "w-latest", "conv-latest", opened.TaskID, "user", "第一条", "stub-boss:latest-1")
+
+	rp := caller.callAsWork(t, srv.WsURL(), "w-latest", "work_latest", map[string]any{"conversation_id": "conv-latest"})
+	if !rp.OK {
+		t.Fatalf("work_latest 失败: %s", rp.Error)
+	}
+	var got struct {
+		Work string `msgpack:"work"`
+		Item string `msgpack:"item"`
+	}
+	if err := protocol.DecodeRaw(rp.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Work != "w-latest" || got.Item == "" {
+		t.Fatalf("work_latest 应返回最近 work 与消息 id: %+v", got)
+	}
+
+	// 没有登记过 work 的会话 → not_found（owner 视角绕过会话归属）。
+	rp = caller.callAsRef(t, srv.WsURL(), "w-latest", spv2.HumanRef("owner").WithAuthority(spv2.AuthorityOwner),
+		"work_latest", map[string]any{"conversation_id": "conv-empty"})
+	if rp.OK || !strings.Contains(rp.Error, "没有登记过 work") {
+		t.Fatalf("空会话应回 not_found: ok=%v err=%s", rp.OK, rp.Error)
 	}
 }
 

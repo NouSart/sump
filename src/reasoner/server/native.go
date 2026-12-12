@@ -266,12 +266,13 @@ func (s *Server) registerNativeMethods() {
 		Tool:        false,
 		LongRunning: false,
 		Batchable:   false,
-		Description: "重试：门户对上一轮失败、任务还开着的会话再跑一轮",
+		Description: "重试：入口对上一轮失败、任务还开着的 work 再跑一轮（来源按账本 entry/owner 校验，经 wake{kind:retry} 唤醒）",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "{conversation_id}（门户专用：对上一轮失败、任务还开着的会话再跑一轮）",
+			"description": "{conversation_id, work?}（对上一轮失败、任务还开着的 work 再跑一轮；work 省略时按会话经 work_latest 解析）",
 			"properties": map[string]any{
 				"conversation_id": map[string]any{"type": "string"},
+				"work":            map[string]any{"type": "string", "description": "可选：直接指定目标 work（省略时按 conversation_id 解析）"},
 			},
 			"required": []any{"conversation_id"},
 		},
@@ -343,16 +344,16 @@ func (s *Server) nativeResume(ctx context.Context, call *spv2.Call) error {
 	return call.Reply(out)
 }
 
-func (s *Server) nativeUserHold(_ context.Context, call *spv2.Call) error {
-	out, err := s.userHold(call.Frame.Body)
+func (s *Server) nativeUserHold(ctx context.Context, call *spv2.Call) error {
+	out, err := s.userHold(ctx, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}
 	return call.Reply(out)
 }
 
-func (s *Server) nativeRetry(_ context.Context, call *spv2.Call) error {
-	out, err := s.retry(call.Frame.From.ID, call.Frame.Body)
+func (s *Server) nativeRetry(ctx context.Context, call *spv2.Call) error {
+	out, err := s.retry(ctx, call.Frame.From.ID, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}

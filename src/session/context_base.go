@@ -449,6 +449,10 @@ func recordsFromMessageRows(rows []store.MessageRow) (history, toolCalls, toolRe
 			rec.CallID = messageMetaString(row.Meta, "call_id")
 			toolResults = append(toolResults, rec)
 		default:
+			// 用户消息随附的图片 id（meta.images）带给 agent 内联原图（M2 S2-2）。
+			if kind == "user" {
+				rec.ImageIDs = messageMetaStrings(row.Meta, "images")
+			}
 			history = append(history, rec)
 		}
 	}
@@ -510,11 +514,33 @@ func messageMetaString(meta, key string) string {
 	return fmt.Sprint(v)
 }
 
+// messageMetaStrings 从 meta JSON 里取一个字符串数组字段（如 images）；非数组/缺失返回 nil。
+func messageMetaStrings(meta, key string) []string {
+	if strings.TrimSpace(meta) == "" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(meta), &m); err != nil {
+		return nil
+	}
+	arr, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, v := range arr {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // toProtocolMessages 把 assemble.Message 映射为线载荷里的 LLMMessage（字段名与协议一致）。
 func toProtocolMessages(msgs []assemble.Message) []protocol.LLMMessage {
 	out := make([]protocol.LLMMessage, 0, len(msgs))
 	for _, m := range msgs {
-		lm := protocol.LLMMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		lm := protocol.LLMMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, ImageIDs: m.ImageIDs}
 		for _, tc := range m.ToolCalls {
 			lm.ToolCalls = append(lm.ToolCalls, protocol.LLMToolCall{
 				ID: tc.ID, Name: tc.Name, Arguments: tc.Arguments,
