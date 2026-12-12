@@ -1,6 +1,6 @@
 # 记忆域：session 与 experience
 
-> **读者**：改会话记录、长期记忆、上下文拼装与记忆域鉴权的人 ｜ **读完能做**：判断一份数据 / 一个动作该归 session 还是 experience，知道拼装与降级发生在哪 ｜ **状态**：有效（与实现一致） ｜ **最后校验**：2026-12-11
+> **读者**：改会话记录、长期记忆、上下文拼装与记忆域鉴权的人 ｜ **读完能做**：判断一份数据 / 一个动作该归 session 还是 experience，知道拼装与降级发生在哪 ｜ **状态**：有效（与实现一致） ｜ **最后校验**：2026-12-12
 
 记忆域由**两个独立服务**组成，没有门面、没有拼装服务：`session` 管会话私有数据并提供上下文基座，`experience` 管跨会话的共享经验并提供注入块，`reasoner` 在自己的进程里把两者拼成上下文。
 
@@ -22,7 +22,7 @@ settings-center
 | --- | --- | --- |
 | `session` | 会话私有库：`conversations` / `messages` / `tasks` / `works` / `work_participants` / `work_messages` / `calls` / `call_controls` / `context_snapshots` / `trigger_states` / `store_receipts` / `report_receipts` / `seq_counters` / `memory_staging`；`store` / `history` / `conversation_*` / `task_*` / `work_*` / `call_*` / `context` / `trigger_complete` 等入口 | 不存长期记忆与经验网，不 import experience 的任何实现 |
 | `experience` | 共享经验库：`memories`、经验网（`mem_nodes` / `mem_entries` / `mem_links`）、会话目录（`shared_sessions` / `shared_tasks` / `shared_meta`）；`remember` / `forget` / `consolidate` / `note` / `dig` / `lineheads` / `prune` / `publish_session` / `shared_sessions` / `shared_forget` / `inject` | 不存对话原文、任务、work、整理池；不 import session 的任何实现 |
-| `reasoner` | 无持久数据；黑板在进程内 | 不读写任一记忆库；只经 SPv2 取数并在本地拼装 |
+| `reasoner` | 无持久数据；单步上下文随认领组装、用完即释放（不驻留进程内状态） | 不读写任一记忆库；只经 SPv2 取数并在本地拼装 |
 
 - 跨域只有 SPv2 协议：整理池（`memory_staging`）在 session，experience 的 `consolidate` 通过 `session.staged_pending` / `staged_mark` / `staged_retry` 读写，不直接打开会话库。
 - 没有跨库事务：跨服务失败用明确错误码与幂等入口表达。
@@ -33,10 +33,10 @@ settings-center
 入口 `message` 到达后：
 
 1. `session.work_open`：登记 work（会话号、任务名、入口服务）并解析当前任务；
-2. `session.store`：落下这条用户消息；
-3. `session.context`：按 `work + 触发源` 取会话基座（`messages` / `task` / `work`，带 `snapshot_id` 与四态）；同一触发复用同一快照，`completed` 只补 ACK、不重读；
+2. `session.store`：落下这条用户消息（带 `wake:true`），由会话服务建触发并**唤醒**该 work；
+3. `session.step_open`：认领触发并按范围**活组装**会话基座（`messages` / `task` / `work`，入口根 work 按任务、子 work 按 work；不落快照）；
 4. `experience.inject`：带 `viewer`（结果归属方）/ `origin`（会话号）/ `query`（基座最后一条 user 消息）取四节记忆（核心 / 相关 / 线头 / 其他会话）；
-5. 本地拼装：四节记忆插到第一条 system 之后，再开黑板、调 LLM。
+5. 本地拼装：四节记忆插到第一条 system 之后，调一次 LLM。
 
 失败语义是两侧不同的，别混：
 
@@ -45,7 +45,7 @@ settings-center
 | `session` | **硬依赖** | 取不到基座就回错误、不调 LLM，并把失败原因 deliver 给结果归属方 |
 | `experience` | **软依赖** | 名册里没有 / 调用出错 / 超过 `experience.timeout_ms`（默认 2s）→ 四节整段跳过，在第一条 system 之后插「（长期记忆本次不可用）」；这一轮照常推理 |
 
-快照只冻结基座（messages / task / work），不冻结 experience——记忆每次现取现拼。任务内的后续轮次由黑板延续，不再重复取上下文。
+`context` 的快照只冻结基座（messages / task / work），不冻结 experience——记忆每次现取现拼；主链单步在 `step_open` 认领时活组装、不落快照。任务内的后续轮次由账本逐次唤醒，每步重新认领、活组装。
 
 ## 3. 鉴权口径
 

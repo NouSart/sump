@@ -1,10 +1,10 @@
 # 架构：为什么是「服务的互联网」
 
-> **读者**：想理解这套设计为什么长成这样、而不是一个大单体的人 ｜ **读完能做**：判断一个改动是否在架构方向上、找到该改哪个服务 ｜ **最后校验**：2026-12-11
+> **读者**：想理解这套设计为什么长成这样、而不是一个大单体的人 ｜ **读完能做**：判断一个改动是否在架构方向上、找到该改哪个服务 ｜ **最后校验**：2026-12-12
 
 ## 1. 一句话
 
-SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库、按地址可达的 WS 端点；**智能体循环不存在于任何服务内部**，而是 LLM 服务在网络上的自我跳转链。
+SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库、按地址可达的 WS 端点；**智能体循环不存在于任何服务内部**，而是会话账本逐次唤醒、在网络跳转中完成的一串单步推理。
 
 ## 2. 世界里只有两样基础设施
 
@@ -38,7 +38,7 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 | 服务 | 语言 | 一句话职责 |
 | --- | --- | --- |
 | settings-center | Go | 维护「服务名 → 名片」注册表；注册返回名册、新注册广播名册；保管设置并提供存取动作 |
-| reasoner | Go | 单步推理器：收到入口 `message` 先同步向 session 取会话基座（`context`）、向 experience 取经验注入（`inject`），在本地拼装成上下文，拿到才开黑板调 LLM；工具异步派发（即时回执 → 结果注入 → 唤醒），收尾门禁保护，结果 deliver 直达结果归属方（帧头 `from`） |
+| reasoner | Go | 无状态单步推理器：入口 `message` 只 `work_open` + `store`（带 `wake`）即返回；session 唤醒后经 `step_open` 认领触发、活组装会话基座，取 experience 注入块后本地拼装并**调一次模型**，`step_commit` 落账再派发工具 / 交付（收尾门禁保护）；工具结果由补报入账后唤醒下一步，结果 deliver 直达结果归属方（帧头 `from`） |
 | session | Go | 会话消息的唯一保管者：`store` / `history` / `conversation_*` / `task_*` / `context`（最近历史 + 任务基座）与 work / 调用账本；会话库私有，读接口按会话 `entry` 归属鉴权 |
 | experience | Go | 共享经验服务：长期记忆（`remember` / `forget`，语义召回 + bigram 兜底）、经验网（`note` / `dig` / `lineheads` / `prune`）、会话目录（`publish_session` / `shared_sessions`）与注入（`inject`）；不持有会话库 |
 | images | Go | save（URL/base64 落盘）返回 id；fetch（id → base64） |
@@ -54,7 +54,7 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 
 三个 Go **库**（不是服务）：`src/protocol/`（跨服务业务载荷 DTO 与 codec）、`src/service/`（服务骨架：注册 / 心跳 / 名册 / 重连 / 告别 / 设置接收 / 原生 method 注册）、`src/spv2/`（SPv2.1 帧、卡片、校验与 WS client/server 参考实现）。`testing/tests/` 是跨服务真进程端到端，不属于任何服务。
 
-现行记忆域：`session` 与 `experience` 是各自独立模块与进程、直接向设置中心注册；`context` 由 session 提供，reasoner 取会话基座与 experience 注入块后**在本地拼装**（experience 缺席 / 出错 / 超时按软降级跳过）。职责与边界见 [memory-target.md](memory-target.md)。
+现行记忆域：`session` 与 `experience` 是各自独立模块与进程、直接向设置中心注册；会话基座由 session 提供（`step_open` 回执），reasoner 取它与 experience 注入块后**在本地拼装**（experience 缺席 / 出错 / 超时按软降级跳过）。职责与边界见 [memory-target.md](memory-target.md)。
 
 端口一览见 [../quickstart.md](../quickstart.md)。
 
@@ -62,39 +62,41 @@ SUMP 是「服务的互联网」：每个服务是独立进程、独立数据库
 
 ```text
 门户/QQ ──message(call, from=自己)──▶ reasoner
-reasoner ──context──▶ session      （同步取会话基座：消息 + 任务）
-reasoner ──inject──▶ experience         （取长期记忆注入块；缺席即降级，不阻断）
-reasoner ──本地拼装──▶ 黑板            （基座 + 注入拼成上下文才开黑板、调模型；session 失败直接回错误）
+reasoner ──work_open / store──▶ session   （登记 work、落消息；store 带 wake）
+session ──resume──▶ reasoner               （账本唤醒：该 work 的下一步）
+reasoner ──step_open──▶ session            （认领触发 + 活组装会话基座）
+reasoner ──inject──▶ experience            （取长期记忆注入块；缺席即降级，不阻断）
+reasoner ──step_commit──▶ session          （落账本步结果：调用账 / 交付意图 / 停车）
 reasoner ──call──▶ 工具服务（shell / files / images / timer / batch / …）
-工具服务 ──report_result──▶ 补报目标（帧头 report_to，缺省 = 调用方） （长耗时的都走异步补报）
-session ──resume──▶ reasoner              （补报入账后把结果衔接回现有轮次）
-reasoner ──deliver──▶ from（结果归属方） （终点直达，不沿链逆向回传）
+工具服务 ──report_result──▶ session        （长耗时的都走异步补报，直报账本）
+reasoner ──deliver──▶ from（结果归属方）   （终点直达，不沿链逆向回传）
 ```
 
 三条容易记错的点：
 
 - **结果归属不可丢**：SPv2 没有 `boss` 字段，结果归属就是帧头 `from`；入口服务必须把 `from` 设成自己，否则回答照样生成但**回不来**（reasoner 只按 `from` 交付）。
 - **会话记录是真相**：`progress` 只是「别等最后才看见」，丢一条不影响历史。
-- **发出即完**：一步 = 收到 → 处理 → 发出下一跳 → 结束；`wait` 是唯一的阻塞点。
+- **发出即完**：一步 = 收到唤醒 → 认领 → 处理 → 发出下一跳 → 结束；本步不等工具结果，等结果发生在账本里。
 
 运行时语义（工具异步、会话记录、任务、经验网、复盘）见 [agent-loop.md](agent-loop.md)。
 
 ```mermaid
 flowchart LR
-    B["结果归属方（帧头 from）"] -->|"message（from=自己）"| L["LLM 服务<br/>单步推理 + 任务黑板"]
-    L <-->|"工具调用 + [工具结果] 注入（异步）"| T[工具服务]
+    B["结果归属方（帧头 from）"] -->|"message（from=自己）"| L["LLM 服务<br/>无状态单步推理"]
+    L -->|"work_open / step_open / step_commit"| S["会话服务（账本）"]
+    S -.->|"resume 唤醒下一步"| L
+    L <-->|"工具调用（异步）+ 补报入账"| T[工具服务]
     L <-->|审批| P[审批服务]
-    L -.->|"自我调用：下一轮（会话号）"| L
     L -->|"结束：deliver 直达"| B
 ```
 
-### 4.1 上下文获取：同步启动
+### 4.1 上下文获取：认领时活组装
 
-LLM 服务不自己持有记忆——**每次新任务启动前，都要先向 session / experience 要上下文并本地拼装**：
+LLM 服务不自己持有记忆——**每一步都由会话账本唤醒，认领时现取基座并本地拼装**：
 
-- 收到入口 `message` 时先同步调 session `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息，最后按 work + 触发源取基座（`context`），并取 experience 的注入块——**等到拼装好的 messages/task 才开黑板**；session 失败直接回错误、不调 LLM，experience 缺席按软降级处理。
-- session 只按 `work_open` 已登记的 work 读基座；长期记忆与经验由 experience 单独注入——**两者的结果在 reasoner 侧拼装**（reasoner 负责把拼装结果交给 LLM API）。
-- 任务内的后续轮次由黑板延续，不再重复取上下文；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
+- 收到入口 `message` 时先调 session `work_open`：把 work、会话号、任务名、入口服务（结果归属方）交过去，由会话服务解析或新建任务（`EnsureTask` 在 `src/session/work_open.go`，`context` 不再建任务）；再 `store` 落这条用户消息（带 `wake:true`），随即返回——入账后 session 建触发并唤醒该 work。
+- 每一步：session 发 `resume`，reasoner 用 `step_open` 认领触发并拿到活组装的基座（入口根 work 按任务、子 work 按 work），再向 experience 取注入块——**基座与注入在 reasoner 侧拼装后调一次模型**；基座取不到直接回错误、不调 LLM，experience 缺席按软降级处理。
+- 任务内的后续轮次同样由账本唤醒，每步重新认领、活组装（能看到最新事实），不沿用任何进程内上下文；agent 的消息注入同一进行中任务（`message` 的 agent 路径）。
 - 结果归属：SPv2 没有 `boss` 字段，归属方就是帧头 `from`——入口服务把 `from` 设成自己，交付时 reasoner 沿它 deliver。
 
 ```mermaid
@@ -105,19 +107,20 @@ sequenceDiagram
     participant X as 经验服务（experience）
     B->>L: message（from=归属方）
     L->>M: work_open（work + 会话 + 任务名）
-    L->>M: context（work + 触发源）
+    L->>M: store（wake:true）
+    M-->>L: resume（账本唤醒下一步）
+    L->>M: step_open（work + trigger）
+    M->>L: reply(messages + task)（认领即活组装）
     L->>X: inject（work + 触发源）
-    Note over M: 读已登记的 work/task 历史
-    M->>L: reply(messages + task)
     X->>L: reply(注入块)（缺席 = 降级，不阻断）
-    Note over L: 拿到上下文后开黑板、调 LLM API
-    L-->>B: （工具异步派发 / 自调推进；结束 deliver 直达）
+    Note over L: 本地拼装后调一次 LLM API
+    L-->>B: （step_commit 落账后派发 / 交付；结束 deliver 直达）
 ```
 
 ### 4.2 图片链路（qq → images → llm）
 
 - qq 收到图片：把 URL 交给 images 保存（`save` → `{id}`），`message` 携带图片 id。
-- LLM 在「完全启动」后、调 API 前：对**最近一条带图消息**的 id 逐个 `images.fetch_full`（原图 base64），组装为 OpenAI 多模态内容内联；更早的图片转文本占位 `[图片]`。模型自己查看图片时用的是 `images.fetch`（缩略图 / 矩形窗口），拿不到原图。
+- 调模型前：对**最近一条带图消息**的 id 逐个 `images.fetch_full`（原图 base64），组装为 OpenAI 多模态内容内联；更早的图片转文本占位 `[图片]`。模型自己查看图片时用的是 `images.fetch`（缩略图 / 矩形窗口），拿不到原图。
 - images 独立库（SQLite 元数据 + 文件目录），单图上限 32MiB（对齐 DeepSeek 图片限制）。
 
 ### 4.3 文件链路（qq → files → llm 凭 id 自取）
@@ -133,7 +136,7 @@ sequenceDiagram
 
 - 服务间 WS **按目标地址复用连接**：`src/service` 的出站连接池对同一目标只握手一次、后续调用复用，空闲到期（默认 60s）与名册变化时回收；只有「帧可证明未发出」的失败（拨号、hello 握手、取用已关闭连接）才自动重拨，帧写出后的失败如实报错、不自动重发。**按访问频率自适应连接时长（热保留 / 冷回落）与按服务下发连接时长设置项尚未实现**（见 [TODO.md](../../TODO.md)）。
 - **流式直通**：LLM token 流从 reasoner 一路透传到 QQ / 浏览器，中间不攒批——**尚未实现**：当前 `ChatRequest` 没有 stream 字段，LLM 返回的是完整响应，SSE 只推 `deliver` / `progress` 这类整块事件。
-- **并行跳转**：一轮内多个跳转并行发出（goroutine），汇合后继续推理。
+- **并行工具**：单步内的多个工具调用并发执行 / 派发；结果各自入账，按调用行的唤醒策略进入下一步。
 
 ## 5. 数据归属
 

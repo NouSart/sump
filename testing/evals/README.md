@@ -1,6 +1,6 @@
-﻿# evals —— 评测 harness 本身
+# evals —— 评测 harness 本身
 
-> **读者**：要回答「这次改动让编排层变好还是变坏、贵了多少、稳不稳」的人 ｜ **读完能做**：跑一次评测、加一条任务、看懂报告、判断结论能不能信 ｜ **状态**：可用（首版，6 个任务集 15 条任务）｜ **最后校验**：2026-11-01
+> **读者**：要回答「这次改动让编排层变好还是变坏、贵了多少、稳不稳」的人 ｜ **读完能做**：跑一次评测、加一条任务、看懂报告、判断结论能不能信 ｜ **状态**：可用（首版，6 个任务集 15 条任务）｜ **最后校验**：2026-12-12
 
 ## 1. 这里评的不是模型
 
@@ -49,7 +49,7 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
 | --- | --- | --- |
 | `smoke` | 设置中心 / session / experience / reasoner | 经验工具闭环（`experience__remember`）；**负向对照**（只说不做必须被判失败） |
 | `gate` | 同上 | 收尾门禁（没判定就催）、工具暴露闸门（未声明的动作调不动） |
-| `orchestration` | 同上 | 并行工具、`wait` 工具、结果注入后的下一跳 |
+| `orchestration` | 同上 | 并行工具、工具结果注入后的下一跳 |
 | `shell` | + approval + shell | 真命令写文件、审批拒绝时文件不变、只读命令 |
 | `fault` | 设置中心 / session / experience / reasoner | LLM 故障：500 / 429 / 空 choices / 截断 JSON / 非 JSON / 慢响应 |
 | `nodep` | **故意不起 session** | 依赖缺席：链停在入口，入口方应收到明确失败通知（见 §7） |

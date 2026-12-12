@@ -520,7 +520,7 @@ body: {
 ```
 
 - session 负责查历史、返回会话基座（work 由 `work_open` 先登记；长期记忆与经验由 reasoner 另向 experience 取）。
-- reasoner 拿到结果后才开黑板、调 LLM；session 失败 → 不调 LLM。
+- reasoner 拿到结果后本地拼装并调一次 LLM；session 失败 → 不调 LLM。
 - 没有「先受理、再回调」的两步链：`context` 一次同步返回基座。
 - 返回体有上限；超限截断/分页，并在 `warnings` 里说明。
 

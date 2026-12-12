@@ -61,7 +61,7 @@
 ### P3 生产接入（v2-only 已完成；本参考模型未替换生产内部实现）
 
 - 生产 memory / reasoner / frontend / qq / tools / settings-center 已全部只暴露 `/spv2` 原生 method；
-- 本模块的 work/lease/authority 模型仍只用于参考链路，未替换生产 memory 的会话库与 reasoner 的黑板。
+- 本模块的 work/lease/authority 模型仍只用于参考链路，未替换生产 memory 的会话库；reasoner 已改为账本驱动的无状态单步，没有进程内黑板可替换。
 
 ## 4. 验证
 
