@@ -1,11 +1,12 @@
 # shell：命令执行服务
 
-> **读者**：要跑命令、或改执行护栏与审批接缝的人 ｜ **读完能做**：发起命令、读懂并行/串行归谁决定、知道护栏在哪 ｜ **最后校验**：2026-11-25
+> **读者**：要跑命令、或改执行护栏与审批接缝的人 ｜ **读完能做**：发起命令、读懂并行/串行归谁决定、知道护栏在哪 ｜ **最后校验**：2026-12-11
 
 代客执行命令的“代理商”：谁下单执行谁，自己不设判断（判断外包给审批），**受理即回执**，结果另行补报。
 
 ```text
 run 受理（立即回执 {item_id, phase:"queued"}）
+  → 账本调用（帧头带 report_to）先补一条 accepted
   → 审批（接缝；未通过 → 补报 rejected，不执行）
   → 执行（立刻跑；只有"同时在跑已达上限"时才拒绝）
   → 补报 report_result（approved → done / failed / cancelled）
@@ -106,14 +107,26 @@ Git Bash 绝对路径 → `bash` → `pwsh` → `powershell` → `cmd`（Linux/m
 
 | phase | 含义 | final |
 | ---- | ---- | ---- |
+| `accepted` | 已受理（只在帧头带 `report_to` 的账本调用上发，旧调用方不会收到） | 否 |
 | `approved` | 审批通过，开始执行 | 否 |
 | `rejected` | 未执行（审批未通过 / 名额已满 / 内部异常） | 是 |
 | `done` | 执行结束（含超时：看 `timed_out` / `exit_code` / `error`——超时且终止失败时 `error` 写明原因） | 是 |
 | `failed` | 没能跑起来 / 没能跑完（如解释器缺失、进程启动失败、取消后未能确认终止） | 是 |
 | `cancelled` | 被 owner 侧 `owner_control cancel` 取消（审批阶段取消则未执行；执行中取消是进程已确认停下） | 是 |
 
-补报发往**发起跳转时的 `from`**（调用方）；调用方离线时记日志并上报投递故障，不做持久队列。只有明确 ignored 的早到补报在 3 秒窗口内重试，网络错误不盲目重发。
+**补报目标由帧头决定**（第三步 M1）：帧头带 `report_to`（调用账本派发的调用）→ 全部补报发给它，
+帧头回传 `call_id`，载荷带 `report_id`（只生成一次、重试复用）与 `report_seq`（同一 `call_id` 内
+从 1 单调，`accepted` 占 1）；帧头没有 `report_to`（网页终端这类直调）→ 不发 `accepted`，
+补报照旧回发起跳转时的 `from`。**每次补报只发往一个目标，不双发。**
+调用方离线时记日志并上报投递故障，不做持久队列。只有明确 ignored 的早到补报在 3 秒窗口内重试，网络错误不盲目重发。
 `data` 字段带结构化结果（`command` / `work_dir` / `exit_code` / `stdout` / `stderr` / `stdout_bytes` / `stderr_bytes` / `timed_out` / `truncated` / `duration_ms` / `error`）。
+
+## 派发幂等
+
+帧头带 `idempotency_key` 的重复派发只受理一次：命令只执行一次，重复帧拿回**同一份受理回执**
+（同句柄、同 `phase`）。`run` 在名片上声明 `idempotent: true` 与 `idempotency_ttl_ms`（1 小时），
+实现见 [`dispatch_idempotency.go`](./server/dispatch_idempotency.go)——键 = `from.kind + from.id +
+method + idempotency_key`（与 SPv2 服务端重放缓存同形）。没带幂等键的帧（旧调用方）不走这层缓存。
 
 ## 设置项一览
 
@@ -135,7 +148,9 @@ cd shell; go test ./... -count=1
 
 - 服务内（`shell/tests/`）：最小中心替身 + 真 shell 实例；**命令用真实子进程执行**——
   覆盖受理回执、fail-closed 拒绝（且确认真的没执行）、审批通过后的 `approved`/`done`、
-  工作目录边界、**并发全跑起来 / 名额满即拒 / 等补报再发即串行**、超时终止、输出截断、设置项校验与“改完即生效”。
+  工作目录边界、**并发全跑起来 / 名额满即拒 / 等补报再发即串行**、超时终止、输出截断、设置项校验与“改完即生效”、
+  **补报按帧头 `report_to` 路由（`accepted` 的 `report_seq=1`、终态 seq 更大、不双发）；
+  无 `report_to` 时不发 `accepted` 且补报回原调用方；同一幂等键的重复派发只执行一次**。
 - 文案分支由包内测试钉住（`shell/server/exec_test.go`）：超时终止与**终止失败**的文本不得互换
   （后者不能宣称“被终止”——这条路径在真实测试里难以稳定触发，字面直接断言）。
 - 根 `tests/shell_e2e_test.go`：真进程跨服务——名册里的 `long_running` 声明、受理回执不等执行、

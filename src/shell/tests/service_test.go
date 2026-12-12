@@ -136,16 +136,23 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 
 // ---------- 调用方替身：收补报 ----------
 
+// observedReport 是一条收到的补报：载荷 + 帧头里与账本相关的字段。
+// call_id 单独留一份：第三步 M1 起补报要回传调用账本标识（帧头 call_id）。
+type observedReport struct {
+	payload protocol.AsyncResultPayload
+	callID  string // 补报帧头 call_id（未走账本时为空）
+}
+
 type caller struct {
 	srv     *spv2.Server
 	http    *httptest.Server
-	reports chan protocol.AsyncResultPayload
-	seen    []protocol.AsyncResultPayload // 已到但当前断言还用不上的补报（不能丢，见 waitReportItem）
+	reports chan observedReport
+	seen    []observedReport // 已到但当前断言还用不上的补报（不能丢，见 waitReportItem）
 }
 
 func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
 	t.Helper()
-	c := &caller{reports: make(chan protocol.AsyncResultPayload, 16)}
+	c := &caller{reports: make(chan observedReport, 16)}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
 		Version: "stub/1", Methods: []spv2.Method{{Name: "report_result", Shape: spv2.ShapeCall}},
@@ -159,7 +166,7 @@ func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err == nil {
 			select {
-			case c.reports <- p:
+			case c.reports <- observedReport{payload: p, callID: call.Frame.CallID}:
 			default:
 			}
 		}
@@ -180,6 +187,12 @@ func (c *caller) URL() string {
 // 只有一条命令在跑时用它；并存多条命令时必须用 waitReportItem 认句柄。
 func waitReport(t *testing.T, c *caller, phase string) protocol.AsyncResultPayload {
 	t.Helper()
+	return takeReport(t, c, phase, "").payload
+}
+
+// waitObserved 取一条指定阶段的补报，连同它的帧头 call_id 一起返回（账本用例认帧头）。
+func waitObserved(t *testing.T, c *caller, phase string) observedReport {
+	t.Helper()
 	return takeReport(t, c, phase, "")
 }
 
@@ -191,15 +204,42 @@ func waitReport(t *testing.T, c *caller, phase string) protocol.AsyncResultPaylo
 //   - 断言认句柄，不认「第几条到」。
 func waitReportItem(t *testing.T, c *caller, phase, itemID string) protocol.AsyncResultPayload {
 	t.Helper()
-	return takeReport(t, c, phase, itemID)
+	return takeReport(t, c, phase, itemID).payload
 }
 
-func takeReport(t *testing.T, c *caller, phase, itemID string) protocol.AsyncResultPayload {
+// assertNoReports 在一个观察窗口内确认这个调用方一条补报都没收到。
+// 「补报只发单一目标、不双发」与「旧调用方不该收到 accepted」两条都靠它取证。
+func assertNoReports(t *testing.T, c *caller, window time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	for time.Now().Before(deadline) {
+		drainReports(c)
+		time.Sleep(20 * time.Millisecond)
+	}
+	drainReports(c)
+	if len(c.seen) > 0 {
+		t.Fatalf("不该收到的补报却到了（%d 条）: %v", len(c.seen), phasesOf(c.seen))
+	}
+}
+
+// drainReports 把渠道里已经到达的补报全部搬进 seen（不消费、不丢弃）。
+func drainReports(c *caller) {
+	for {
+		select {
+		case p := <-c.reports:
+			c.seen = append(c.seen, p)
+		default:
+			return
+		}
+	}
+}
+
+func takeReport(t *testing.T, c *caller, phase, itemID string) observedReport {
 	t.Helper()
 	deadline := time.After(15 * time.Second)
 	for {
 		for i, p := range c.seen {
-			if p.Phase == phase && (itemID == "" || p.ItemID == itemID) {
+			if p.payload.Phase == phase && (itemID == "" || p.payload.ItemID == itemID) {
 				c.seen = append(c.seen[:i], c.seen[i+1:]...)
 				return p
 			}
@@ -214,10 +254,10 @@ func takeReport(t *testing.T, c *caller, phase, itemID string) protocol.AsyncRes
 }
 
 // phasesOf 列出已到的补报，超时时一眼看出是谁先到了。
-func phasesOf(ps []protocol.AsyncResultPayload) []string {
+func phasesOf(ps []observedReport) []string {
 	out := make([]string, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, fmt.Sprintf("%s/%s", p.Phase, p.ItemID))
+		out = append(out, fmt.Sprintf("%s/%s", p.payload.Phase, p.payload.ItemID))
 	}
 	return out
 }
@@ -225,10 +265,10 @@ func phasesOf(ps []protocol.AsyncResultPayload) []string {
 // TestWaitReportItemIgnoresArrivalOrder：补报按**倒序**到达（CI 上真实发生过），
 // 三条仍应各自认领得到——旧写法（不匹配即丢）在这里会丢掉 a 的"被拒"，然后卡在等待。
 func TestWaitReportItemIgnoresArrivalOrder(t *testing.T) {
-	c := &caller{reports: make(chan protocol.AsyncResultPayload, 8)}
-	c.reports <- protocol.AsyncResultPayload{ItemID: "c", Phase: "rejected", Text: "队列已满"}
-	c.reports <- protocol.AsyncResultPayload{ItemID: "b", Phase: "approved", Text: "已排队"}
-	c.reports <- protocol.AsyncResultPayload{ItemID: "a", Phase: "approved", Text: "开始执行"}
+	c := &caller{reports: make(chan observedReport, 8)}
+	c.reports <- observedReport{payload: protocol.AsyncResultPayload{ItemID: "c", Phase: "rejected", Text: "队列已满"}}
+	c.reports <- observedReport{payload: protocol.AsyncResultPayload{ItemID: "b", Phase: "approved", Text: "已排队"}}
+	c.reports <- observedReport{payload: protocol.AsyncResultPayload{ItemID: "a", Phase: "approved", Text: "开始执行"}}
 
 	for _, tc := range []struct{ item, phase, text string }{
 		{"a", "approved", "开始执行"},

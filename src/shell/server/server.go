@@ -82,6 +82,10 @@ type Server struct {
 	running          int
 	pendingApprovals chan struct{}
 
+	// dispatch 是 run 的派发重放缓存：帧头幂等键相同的重复派发只受理一次
+	// （见 dispatch_idempotency.go；名片上的 idempotent 声明说的就是这件事）。
+	dispatch *dispatchIdempotency
+
 	// 控制面账本（owner_status）：受理句柄 → 执行维 + 取消句柄。只记账，不参与调度——
 	// shell 仍然没有队列。终态记保留窗口见 owner_control.go；取消句柄见 job_control.go。
 	trackMu    sync.Mutex
@@ -92,9 +96,11 @@ type Server struct {
 
 // job 是一条已受理的命令：审批 → 执行，全程带着补报所需的信息。
 type job struct {
-	item          string // 受理句柄（补报原样带回）
-	caller        string // 受理时的调用方（补报目标）
-	trace         string // 链路 id（原样沿用）
+	item          string   // 受理句柄（补报原样带回）
+	callID        string   // 帧头 call_id（调用账本标识；空 = 非账本调用）
+	reportTo      spv2.Ref // 补报目标：帧头 report_to，未设置时是受理时的调用方 from
+	ledgerCall    bool     // 帧头带 report_to（走账本）：受理后先补一条 accepted，补报带 report_id/report_seq
+	trace         string   // 链路 id（原样沿用）
 	command       string
 	workDir       string
 	plan          *protocol.ExecutionPlan
@@ -105,6 +111,19 @@ type job struct {
 	progressOnce  sync.Once
 	terminalOnce  sync.Once   // 终态只写一次（补报阶段 panic 的兜底不得改写已确认的终态）
 	ctl           *jobControl // 取消句柄（受理时登记；白盒测试直接构造的 job 为 nil）
+
+	// 补报序号：同一 call_id 内单调（accepted 占 1，之后从 2 起）。report 可能被
+	// process、panic 兜底与取消路径分别调用，所以用锁而不是「调用顺序」保证单调。
+	reportMu  sync.Mutex
+	reportSeq int
+}
+
+// nextReportSeq 取本调用的下一个补报序号（从 1 起单调递增）。
+func (j *job) nextReportSeq() int {
+	j.reportMu.Lock()
+	defer j.reportMu.Unlock()
+	j.reportSeq++
+	return j.reportSeq
 }
 
 func (j *job) finishProgress() {
@@ -155,6 +174,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		pendingApprovals: make(chan struct{}, maxPendingApprovals),
 		tracked:          map[string]trackedJob{},
 		cancelWait:       cancelSettleTimeout,
+		dispatch:         newDispatchIdempotency(defaultIdempotencyTTL),
 	}
 	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
 	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
@@ -270,7 +290,11 @@ func New(cfg Config, logger *log.Logger) *Server {
 	// 这是 method 的唯一声明：名册条目的 methods 就是它（契约测试见 tests/methods_contract_test.go）。
 	s.HandleNative(spv2.Method{
 		Name: "run", Tool: true, LongRunning: true,
-		Description: "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
+		// 派发幂等：同一调用方用同一 idempotency_key 重复派发时只执行一次命令、回同一份受理回执
+		// （实现在 dispatch_idempotency.go；保留时长见 defaultIdempotencyTTL）。
+		Idempotent:       true,
+		IdempotencyTTLMS: defaultIdempotencyTTL.Milliseconds(),
+		Description:      "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
 		Input: map[string]any{
 			"type":        "object",
 			"description": "{command: 要执行的命令行（交给服务的 shell 解释）; work_dir?: 工作目录（须在服务根目录内，可省略）}",
@@ -307,15 +331,72 @@ func (s *Server) RunningCount() int {
 
 // ---------- 受理 ----------
 
+// acceptRequest 是一次 run 受理里与补报/幂等相关的入站元数据（全部取自帧头与帧 body）。
+type acceptRequest struct {
+	reportTo spv2.Ref // 补报目标：帧头 report_to 优先，否则是原调用方 from（见 service.ReportTarget）
+	callID   string   // 帧头 call_id（调用账本标识）
+	ledger   bool     // 帧头带 report_to（走账本）：受理后补一条 accepted，补报带 report_id/report_seq
+	trace    string   // 链路 id（帧头 work）
+	body     []byte   // run 的 body（ShellRunPayload）
+}
+
 // nativeRun 是 run 的原生入口：body 直接就是 ShellRunPayload，元数据取自帧
-// （from.id = 调用方、work = 链路 id）。
+// （from.id = 调用方、work = 链路 id、call_id / report_to / idempotency_key = 账本帧头）。
 // 帧没有 boss 字段：结果归属按 from 记（与 timer 的约定一致）。
-func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
-	out, err := s.run(call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
+func (s *Server) nativeRun(ctx context.Context, call *spv2.Call) error {
+	res, err := s.acceptDispatched(ctx, call)
 	if err != nil {
+		// 等同一幂等键的在途派发等到超时：这不是「请求不合法」，如实回 deadline。
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return call.ReplyError(spv2.CodeDeadlineExceeded, "同一幂等键的派发仍在处理中，未在期限内返回", true, nil)
+		}
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
-	return call.Reply(out)
+	return call.Reply(res)
+}
+
+// acceptDispatched 把「派发幂等」包在受理路径外：帧头带幂等键时，同一键只有第一帧走
+// s.run（执行一次命令），后续帧直接拿回同一份受理回执（见 dispatch_idempotency.go）。
+// 没有幂等键的帧（旧调用方、网页终端直调）逐字走原路径。
+func (s *Server) acceptDispatched(ctx context.Context, call *spv2.Call) (protocol.ShellRunResult, error) {
+	req := acceptRequest{
+		reportTo: service.ReportTarget(call),
+		callID:   call.Frame.CallID,
+		ledger:   hasReportTo(call.Frame),
+		trace:    call.Frame.Work,
+		body:     call.Frame.Body,
+	}
+	key := dispatchKeyOf(call.Frame)
+	if key == "" {
+		return s.run(req)
+	}
+	for {
+		e, leader := s.dispatch.begin(key)
+		if leader {
+			res, err := s.run(req)
+			if err != nil {
+				s.dispatch.abandon(key, e) // 未受理 = 没有副作用：不缓存，重复帧可再试
+				return protocol.ShellRunResult{}, err
+			}
+			s.dispatch.complete(e, res)
+			return res, nil
+		}
+		select {
+		case <-e.ready:
+		case <-ctx.Done():
+			return protocol.ShellRunResult{}, ctx.Err()
+		}
+		if e.ok {
+			return e.res, nil
+		}
+		// 领跑者没受理（它的帧与这一帧同键同载荷，结论也一样）：本帧重新竞争一次。
+	}
+}
+
+// hasReportTo 判断这次入站调用是否走账本：帧头带 report_to（补报目标非空）。
+// 补报目标为空 = 旧调用方（如网页终端直调），既不回 accepted 也不带补报标识。
+func hasReportTo(f spv2.Frame) bool {
+	return f.ReportTo != nil && strings.TrimSpace(f.ReportTo.ID) != ""
 }
 
 // run 受理一条命令：立即回执（不等审批、不等执行，后续由 report_result 补报）。
@@ -326,45 +407,47 @@ func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
 //
 // 并行还是串行由调用方决定（一次派发几条）。服务不维护窗口、不排队、不做顺序承诺——
 // 那是调度，属于调用方；执行器只负责执行。要串行就等上一条的补报再发下一条。
-func (s *Server) run(caller, trace string, body []byte) (any, error) {
-	if len(body) > 64<<10 {
-		return nil, errors.New("run: 请求超过 64 KiB")
+func (s *Server) run(req acceptRequest) (protocol.ShellRunResult, error) {
+	if len(req.body) > 64<<10 {
+		return protocol.ShellRunResult{}, errors.New("run: 请求超过 64 KiB")
 	}
 	var p protocol.ShellRunPayload
-	if err := protocol.DecodeRaw(body, &p); err != nil {
-		return nil, err
+	if err := protocol.DecodeRaw(req.body, &p); err != nil {
+		return protocol.ShellRunResult{}, err
 	}
 	if strings.TrimSpace(p.Command) == "" {
-		return nil, errors.New("run: command 必填")
+		return protocol.ShellRunResult{}, errors.New("run: command 必填")
 	}
 	if len(p.Command) > 16<<10 {
-		return nil, errors.New("run: 命令超过 16 KiB")
+		return protocol.ShellRunResult{}, errors.New("run: 命令超过 16 KiB")
 	}
 	dir, err := s.resolveWorkDir(p.WorkDir)
 	if err != nil {
-		return nil, err
+		return protocol.ShellRunResult{}, err
 	}
 	// 先占名额（同步）：占不到就当场拒绝，不留"等别人跑完"的悬念。
 	if err := s.acquire(); err != nil {
-		return nil, err
+		return protocol.ShellRunResult{}, err
 	}
 	select {
 	case s.pendingApprovals <- struct{}{}:
 	default:
 		s.release()
-		return nil, errors.New("run: 同时待审批的命令太多，请稍后重试")
+		return protocol.ShellRunResult{}, errors.New("run: 同时待审批的命令太多，请稍后重试")
 	}
 	item := protocol.NewID()
 	j := &job{
 		item:          item,
-		caller:        caller,
-		trace:         trace,
+		callID:        req.callID,
+		reportTo:      req.reportTo,
+		ledgerCall:    req.ledger,
+		trace:         req.trace,
 		command:       p.Command,
 		workDir:       dir,
 		progressReady: make(chan struct{}),
 		ctl:           newJobControl(),
 	}
-	s.logger.Printf("受理命令 %s（来自 %s，命令 %d 字节）", j.item, j.caller, len(j.command))
+	s.logger.Printf("受理命令 %s（补报 → %s，call_id=%q，命令 %d 字节）", j.item, j.reportTo.ID, j.callID, len(j.command))
 	// 受理与挂取消句柄在同一把锁内完成：控制面不会看到「受理了但没有句柄」的中间态。
 	s.trackWith(j.item, protocol.OwnerExecCreated, j.ctl)
 	go s.process(j)
@@ -411,6 +494,12 @@ func (s *Server) process(j *job) {
 				payloads.ShellEventData{Command: j.command, WorkDir: j.workDir, Error: "internal error"})
 		}
 	}()
+	// 走账本的调用（帧头带 report_to）：受理后先补一条 accepted，账本据此把这次调用
+	// 推进为「已受理」并回填句柄。没有 report_to 的旧调用方不期望这条，也不发。
+	if j.ledgerCall {
+		s.report(j, "accepted", fmt.Sprintf("已受理，等待审批\n$ %s", j.command),
+			payloads.ShellEventData{Command: j.command, WorkDir: j.workDir})
+	}
 	svc := s.approvalServiceNow()
 	// 审批也用命令的生命周期 ctx：取消要能中断等待裁决，而不是等满 approvalWait。
 	actx, cancel := context.WithTimeout(j.lifecycleCtx(), s.approvalWaitNow())
@@ -513,11 +602,11 @@ func (s *Server) reportAfterProgress(j *job, phase, text string, data payloads.S
 
 // ---------- 补报 ----------
 
-// report 向调用方补报一条进展（受理回执已带走 item 句柄，这里只送后续消息）。
-// approved 不是终态（其后还跟着执行结果），其余阶段都是终态。
+// report 向补报目标（帧头决定的那个服务）补报一条进展，受理回执已带走 item 句柄。
+// 非终态：accepted（刚受理）、approved（开始执行）；其余阶段都是终态。
 func (s *Server) report(j *job, phase, text string, data payloads.ShellEventData) {
-	if j.caller == "" {
-		s.logger.Printf("命令 %s 无调用方，补报丢弃（phase=%s）", j.item, phase)
+	if strings.TrimSpace(j.reportTo.ID) == "" {
+		s.logger.Printf("命令 %s 无补报目标，补报丢弃（phase=%s）", j.item, phase)
 		return
 	}
 	data.Approval = j.approval
@@ -530,13 +619,19 @@ func (s *Server) report(j *job, phase, text string, data payloads.ShellEventData
 			text += "\n未覆盖结构：" + strings.Join(j.approval.Feedback.Unknowns, ", ")
 		}
 	}
-	p := protocol.AsyncResultPayload{ItemID: j.item, Phase: phase, Text: text, Final: phase != "approved"}
+	p := protocol.AsyncResultPayload{ItemID: j.item, Phase: phase, Text: text, Final: isFinalPhase(phase)}
+	if j.ledgerCall {
+		// 直报账本：每条补报一个只生成一次、重试复用的 report_id，以及同一 call_id 内
+		// 单调的 report_seq（accepted 占 1，之后从 2 起）。非账本调用不带这两个标识。
+		p.ReportID = protocol.NewID()
+		p.ReportSeq = j.nextReportSeq()
+	}
 	if raw, err := protocol.EncodePayload(data); err == nil {
 		p.Data = raw
 	} else {
 		s.logger.Printf("补报载荷编码失败（结构化补充丢弃）: %v", err)
 	}
-	s.logger.Printf("补报 %s（phase=%s, final=%v）→ %s", j.item, phase, p.Final, j.caller)
+	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d）→ %s", j.item, phase, p.Final, p.ReportSeq, j.reportTo.ID)
 	// 在当前后台 job 内顺序投递，避免 done 抢在 approved 之前抵达并终结模型记账。
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -546,12 +641,20 @@ func (s *Server) report(j *job, phase, text string, data payloads.ShellEventData
 	}
 }
 
+// isFinalPhase 判断一条补报是不是终态：只有 accepted / approved 后面还有话要说。
+func isFinalPhase(phase string) bool {
+	return phase != "accepted" && phase != "approved"
+}
+
 // 受理回执与后台补报走不同连接，补报可能先到。只有明确 ignored
 // （对端尚未登记 item）才短暂重试；网络状态不明时不重发，避免重复启动模型轮次。
+// 补报只发往一个目标（帧头 report_to，未设置时是原调用方），绝不双发；
+// 帧头回传 call_id（未走账本时为空，不上线），账本据此把补报配回那次调用。
 func (s *Server) deliverReport(ctx context.Context, j *job, p protocol.AsyncResultPayload) error {
 	delay := 50 * time.Millisecond
+	hdr := service.CallHeader{CallID: j.callID}
 	for {
-		raw, err := s.Call(ctx, j.caller, "report_result", p, j.trace)
+		raw, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace, hdr)
 		if err != nil {
 			return err
 		}

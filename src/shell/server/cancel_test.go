@@ -68,11 +68,11 @@ func TestOwnerControlCancelUnconfirmedWhenKillFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.run("", "w-cancel-unconfirmed", body)
+	out, err := s.run(acceptRequest{trace: "w-cancel-unconfirmed", body: body})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := out.(protocol.ShellRunResult)
+	res := out
 	waitTrackedExec(t, s, res.ItemID, protocol.OwnerExecRunning, 5*time.Second)
 
 	gotExec, reason, err := s.OwnerControl(context.Background(), res.ItemID, protocol.OwnerOpCancel, 0)
@@ -116,11 +116,11 @@ func TestOwnerControlCancelTimeoutKeepsLedgerTruthful(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.run("", "w-cancel-timeout", body)
+	out, err := s.run(acceptRequest{trace: "w-cancel-timeout", body: body})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := out.(protocol.ShellRunResult)
+	res := out
 	waitTrackedExec(t, s, res.ItemID, protocol.OwnerExecRunning, 5*time.Second)
 
 	gotExec, reason, err := s.OwnerControl(context.Background(), res.ItemID, protocol.OwnerOpCancel, 0)
