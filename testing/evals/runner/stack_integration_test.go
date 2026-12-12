@@ -29,12 +29,13 @@ func TestStackRoundTrip(t *testing.T) {
 		t.Fatalf("编译服务失败: %v", err)
 	}
 
+	// M2 S2-2 无状态单步：判定+最终答复合一即交付（无工具，一步完成）。
 	fake, err := fakeopenai.New(fakeopenai.Script{
 		Steps: []fakeopenai.Step{
-			{Name: "judge", When: fakeopenai.When{CallAtMost: 1}, Reply: fakeopenai.Reply{
+			{Name: "answer", When: fakeopenai.When{CallAtMost: 1}, Reply: fakeopenai.Reply{
+				Content:   "自检完成",
 				ToolCalls: []fakeopenai.ToolCall{{ID: "cj", Name: "task_status", Arguments: `{"status":"done","title":"自检"}`}},
 			}},
-			{Name: "answer", When: fakeopenai.When{Contains: "判定为"}, Reply: fakeopenai.Reply{Content: "自检完成"}},
 		},
 	}, nil)
 	if err != nil {

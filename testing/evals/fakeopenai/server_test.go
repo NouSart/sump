@@ -36,6 +36,7 @@ func user(text string) map[string]any { return map[string]any{"role": "user", "c
 func assistant(text string) map[string]any {
 	return map[string]any{"role": "assistant", "content": text}
 }
+func tool(text string) map[string]any { return map[string]any{"role": "tool", "content": text} }
 
 func newServer(t *testing.T, sc Script) *Server {
 	t.Helper()
@@ -69,13 +70,14 @@ func TestMatchesByCallNumber(t *testing.T) {
 	}
 }
 
-// TestMatchesByToolResults：按"[工具结果]"条数命中——这是"看到结果再决定下一步"的关键能力，
-// 按调用序号写剧本做不到（工具完成时机不确定）。
+// TestMatchesByToolResults：按工具结果（role=tool）条数命中——这是"看到结果再决定下一步"
+// 的关键能力，按调用序号写剧本做不到（工具完成时机不确定）。M2 S2-2 起工具结果以
+// 配对的 role=tool 消息回灌（不再是黑板的「[工具结果]」user 消息）。
 func TestMatchesByToolResults(t *testing.T) {
 	s := newServer(t, Script{Steps: []Step{
 		{Name: "after-result", When: When{ToolResultsAtLeast: 1}, Reply: Reply{Content: "看到结果了"}},
 	}})
-	_, body := post(t, s, []map[string]any{user("任务"), assistant("已受理"), user("[工具结果] x（job=c1）：\nok")}, nil)
+	_, body := post(t, s, []map[string]any{user("任务"), assistant("已受理"), tool("ok")}, nil)
 	if !strings.Contains(body, "看到结果了") {
 		t.Fatalf("应命中按结果数的步骤，实际 %s", body)
 	}

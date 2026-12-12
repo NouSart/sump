@@ -428,6 +428,13 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 		}
 		resp.Deliver = &intent
 	}
+	// M2 S2-2：缺判定停车登记的催办触发立即唤醒（不等 30s 对账周期），模型据此补判定。
+	// best-effort：通知失败（含服务未启动的直调测试）不影响已落账的催办触发。
+	if receipt.ReminderItem != "" && !receipt.Replayed {
+		if w, werr := s.cfg.Store.GetWork(ctx, work); werr == nil && !spv2.IsTerminal(w.Status) {
+			s.safeNotifyAgentWake(w, work, "reminder", receipt.ReminderItem)
+		}
+	}
 	if s.logger != nil {
 		s.logger.Printf("step_commit: %s/%s/%s outcome=%s replayed=%v calls=%d deliver=%s",
 			work, kind, item, in.OutcomeKind, receipt.Replayed, len(receipt.Calls), receipt.DeliverID)

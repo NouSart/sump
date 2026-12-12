@@ -199,6 +199,10 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 		}
 		llmMsgs = append(llmMsgs, lm)
 	}
+	// 催办触发（缺判定停车后 session 登记）：把「先判定」提醒注入本步，模型据此补判定。
+	if trigger.Kind == "reminder" {
+		llmMsgs = append(llmMsgs, llm.Message{Role: "user", Content: taskJudgeReminder})
+	}
 	req := llm.ChatRequest{
 		Messages: llmMsgs,
 		Tools:    s.stepTools(),

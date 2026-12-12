@@ -117,6 +117,19 @@ func (s *Server) notifyAgentWake(w spv2.Work, work, kind, item string) {
 	s.notifyAgentPhase(w, work, kind, item, "reason")
 }
 
+// safeNotifyAgentWake 与 notifyAgentWake 相同，但对「服务骨架未启动」的直调场景容错
+// （共享实现单测不起骨架，s.Call 会 panic）：通知是 best-effort，绝不能反过来打断落账。
+func (s *Server) safeNotifyAgentWake(w spv2.Work, work, kind, item string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if s.logger != nil {
+				s.logger.Printf("wake: 通知 agent 跳过（服务未就绪）: work=%s trigger=%s/%s: %v", work, kind, item, r)
+			}
+		}
+	}()
+	s.notifyAgentWake(w, work, kind, item)
+}
+
 // notifyAgentPhase 是带 phase 的同一帧通知（M2 S1c-2）：reason = 单步推理
 // （step_open 回执的 phase 决定 reason / redispatch）；deliver = 交付重发
 // （对账对 completing 超时的触发用，reasoner 经 step_open 取同一 deliver_id）。
