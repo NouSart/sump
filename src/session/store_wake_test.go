@@ -20,7 +20,7 @@ func doStoreWake(t *testing.T, env *reportEnv, p protocol.StorePayload) (protoco
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := env.srv.store(body, caller{work: p.Work, from: spv2.ServiceRef("frontend")})
+	out, err := env.srv.store(body, testCaller(p.Work, spv2.ServiceRef("frontend")))
 	if err != nil {
 		return protocol.StoreResult{}, err
 	}

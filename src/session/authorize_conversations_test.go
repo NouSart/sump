@@ -25,20 +25,22 @@ import (
 
 // convAuthzFixture 是归属测试的最小世界：两个入口各一个会话 + 任务 + 已登记 work，
 // 外加一个无 entry 的旧会话。
+// 第四步 B4：权限只来自账本事实——alice 是两条 work 的 owner；自称 runtime / owner 的
+// 陌生身份（runtimeC / intruderAg）没有任何权限。
 type convAuthzFixture struct {
 	taskWeb string
 	taskQQ  string
 }
 
 var (
-	portalWeb  = caller{work: "trace-web", from: spv2.ServiceRef("frontend")}
-	portalQQ   = caller{work: "trace-qq", from: spv2.ServiceRef("qq")}
-	agentWeb   = caller{work: "w-web", from: spv2.AgentRef("reasoner-web")}
-	agentQQ    = caller{work: "w-qq", from: spv2.AgentRef("reasoner-qq")}
-	anonConv   = caller{work: "trace-web", from: spv2.Ref{Kind: "service"}}
-	ownerConv  = caller{work: "trace-owner", from: spv2.HumanRef("alice")}
-	runtimeC   = caller{work: "trace-rt", from: spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime)}
-	intruderAg = caller{work: "w-web", from: spv2.AgentRef("mallory")}
+	portalWeb  = testCaller("trace-web", spv2.ServiceRef("frontend"))
+	portalQQ   = testCaller("trace-qq", spv2.ServiceRef("qq"))
+	agentWeb   = testCaller("w-web", spv2.AgentRef("reasoner-web"))
+	agentQQ    = testCaller("w-qq", spv2.AgentRef("reasoner-qq"))
+	anonConv   = testCaller("trace-web", spv2.Ref{Kind: "service"})
+	ownerConv  = testCaller("trace-owner", spv2.HumanRef("alice"))
+	runtimeC   = testCaller("trace-rt", spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime))
+	intruderAg = testCaller("w-web", spv2.AgentRef("mallory"))
 )
 
 func newConvAuthzServer(t *testing.T) (*Server, *store.Store, convAuthzFixture) {
@@ -132,8 +134,8 @@ func TestConvAuthzHistory(t *testing.T) {
 	s, st, fx := newConvAuthzServer(t)
 	body := entryPayload(t, payloads.HistoryPayload{ConversationID: "conv-web", AllTasks: true})
 
-	// 允许：本入口门户、绑定 work 的 agent、owner、runtime。
-	for _, c := range []caller{portalWeb, agentWeb, ownerConv, runtimeC} {
+	// 允许：本入口门户、绑定 work 的 agent、work 的账本 owner（alice）。
+	for _, c := range []caller{portalWeb, agentWeb, ownerConv} {
 		out, err := s.history(body, c)
 		if err != nil {
 			t.Fatalf("有权身份读 history 失败（%+v）: %v", c.from, err)
@@ -156,6 +158,7 @@ func TestConvAuthzHistory(t *testing.T) {
 		{"匿名", anonConv, "conv-web"},
 		{"无 entry 旧会话", portalWeb, "conv-legacy"},
 		{"冒充 work 参与者", intruderAg, "conv-web"},
+		{"自称 runtime 的陌生身份", runtimeC, "conv-web"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := entryPayload(t, payloads.HistoryPayload{ConversationID: tc.cid, AllTasks: true})
@@ -184,7 +187,8 @@ func TestConvAuthzHistory(t *testing.T) {
 	}
 }
 
-// TestConvAuthzList：conversation_list 按入口过滤；owner 看全部；匿名拒绝。
+// TestConvAuthzList：conversation_list 只列账本事实允许的会话
+// （本入口的会话，或自己是其中某条 work 的 agent / owner / entry）；匿名拒绝。
 func TestConvAuthzList(t *testing.T) {
 	s, _, _ := newConvAuthzServer(t)
 	body := entryPayload(t, payloads.ConversationListPayload{IncludeArchived: true})
@@ -195,8 +199,10 @@ func TestConvAuthzList(t *testing.T) {
 	}{
 		{portalWeb, []string{"conv-web"}},
 		{portalQQ, []string{"conv-qq"}},
-		{ownerConv, []string{"conv-web", "conv-qq", "conv-legacy"}},
-		{runtimeC, []string{"conv-web", "conv-qq", "conv-legacy"}},
+		// alice 是两条 work 的 owner：看得到它们的会话；无 entry 的旧会话没有账本依据，看不到。
+		{ownerConv, []string{"conv-web", "conv-qq"}},
+		// 自称 runtime 的陌生身份看不到任何会话（不再有「runtime 可看全部」）。
+		{runtimeC, nil},
 	} {
 		out, err := s.conversationList(body, tc.c)
 		if err != nil {
@@ -297,6 +303,8 @@ func TestConvAuthzOpen(t *testing.T) {
 		{"跨入口打开已有会话", portalQQ, protocol.ConversationOpenPayload{ID: "conv-web"}},
 		{"改写已有入口", portalWeb, protocol.ConversationOpenPayload{ID: "conv-web", Entry: "qq"}},
 		{"work 与会话不匹配", agentWeb, protocol.ConversationOpenPayload{ID: "conv-qq"}},
+		// 第四步 B4：任何身份都不能替别的入口建会话（不再有 owner 代建通道）。
+		{"owner 替入口建会话", ownerConv, protocol.ConversationOpenPayload{ID: "qq:owner-made", Entry: "qq"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			beforeM, beforeK, beforeC := convAuthzCounts(t, st)
@@ -316,12 +324,12 @@ func TestConvAuthzOpen(t *testing.T) {
 	if conv, _ := st.ConversationByID("conv-web"); conv.Entry != "frontend" {
 		t.Fatalf("幂等打开不得改 entry: %+v", conv)
 	}
-	// owner 替入口建会话：沿用载荷 entry。
-	if _, err := s.conversationOpen(entryPayload(t, protocol.ConversationOpenPayload{ID: "qq:owner-made", Entry: "qq"}), ownerConv); err != nil {
-		t.Fatalf("owner 建会话应成功: %v", err)
+	// 替别的入口建会话一律拒绝，且零建行（第四步 B4：只看账本事实）。
+	if _, err := s.conversationOpen(entryPayload(t, protocol.ConversationOpenPayload{ID: "qq:owner-made", Entry: "qq"}), ownerConv); err == nil {
+		t.Fatal("owner 也不能替别的入口建会话")
 	}
-	if conv, _ := st.ConversationByID("qq:owner-made"); conv.Entry != "qq" {
-		t.Fatalf("owner 建会话 entry 应沿用载荷: %+v", conv)
+	if _, err := st.ConversationByID("qq:owner-made"); err == nil {
+		t.Fatal("被拒的建会话不得留下会话行")
 	}
 	// 绑定 work 的 agent 打开自己的会话：放行。
 	if _, err := s.conversationOpen(entryPayload(t, protocol.ConversationOpenPayload{ID: "conv-web"}), agentWeb); err != nil {
@@ -487,12 +495,12 @@ func TestConvAuthzMessageAckNack(t *testing.T) {
 			}
 		})
 	}
-	// owner/runtime 通道保留。
+	// 账本 owner 通道保留（alice 是 w-qq 的 owner）；自称 runtime 的陌生身份不放行。
 	if err := s.authorizeMessageAckNack(ctx, msg.ID, "message_nack", ownerConv); err != nil {
-		t.Fatalf("owner 应可 nack: %v", err)
+		t.Fatalf("work 的账本 owner 应可 nack: %v", err)
 	}
-	if err := s.authorizeMessageAckNack(ctx, msg.ID, "message_nack", runtimeC); err != nil {
-		t.Fatalf("runtime 应可 nack: %v", err)
+	if err := s.authorizeMessageAckNack(ctx, msg.ID, "message_nack", runtimeC); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("自称 runtime 但不是该 work 的 agent / owner / 入口应拒绝: %v", err)
 	}
 	// 未知消息：not_found。
 	if err := s.authorizeMessageAckNack(ctx, "ghost-msg", "message_ack", agentQQ); !spv2.IsCode(err, spv2.CodeNotFound) {
@@ -500,34 +508,38 @@ func TestConvAuthzMessageAckNack(t *testing.T) {
 	}
 }
 
-// TestConvAuthzInternalPrimitives：内部面原语——匿名拒绝；普通调用方必须是服务身份；
+// TestConvAuthzInternalPrimitives：内部面原语——匿名拒绝；只有服务身份可用
+// （帧里自称 owner / runtime 都不构成权限，第四步 B4）；
 // 名册闸门的服务级验证在 tests/authz_internal_test.go（真名册）。
 func TestConvAuthzInternalPrimitives(t *testing.T) {
 	s, _, _ := newConvAuthzServer(t)
 	for _, op := range []string{"staged_pending", "staged_mark", "staged_retry", "work_sweep"} {
-		if err := s.authorizeInternal(op, spv2.Ref{Kind: "service"}); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		if err := s.authorizeInternal(op, "service", ""); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 			t.Fatalf("%s 匿名应 permission_denied: %v", op, err)
 		}
-		if err := s.authorizeInternal(op, spv2.ServiceRef("experience")); err != nil {
+		if err := s.authorizeInternal(op, "service", "experience"); err != nil {
 			t.Fatalf("%s 无名册（裸 Server）服务身份应放行: %v", op, err)
 		}
-		if err := s.authorizeInternal(op, spv2.AgentRef("reasoner")); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		if err := s.authorizeInternal(op, "agent", "reasoner"); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 			t.Fatalf("%s 非服务身份应拒绝: %v", op, err)
 		}
-		if err := s.authorizeInternal(op, spv2.HumanRef("alice")); err != nil {
-			t.Fatalf("%s owner 应放行: %v", op, err)
+		if err := s.authorizeInternal(op, "human", "alice"); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+			t.Fatalf("%s 人类身份应拒绝（内部面只对服务开放）: %v", op, err)
 		}
-		if err := s.authorizeInternal(op, spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime)); err != nil {
-			t.Fatalf("%s runtime 应放行: %v", op, err)
+		if err := s.authorizeInternal(op, "agent", "ops"); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+			t.Fatalf("%s 自称 runtime 的 agent 应拒绝: %v", op, err)
 		}
 	}
-	if err := s.authorizeSettingsSchema("settings_schema", spv2.Ref{Kind: "service"}); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if err := s.authorizeSettingsSchema("settings_schema", "service", ""); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("settings_schema 匿名应拒绝: %v", err)
 	}
-	if err := s.authorizeSettingsSchema("settings_schema", spv2.ServiceRef("memory")); err != nil {
+	if err := s.authorizeSettingsSchema("settings_schema", "service", "memory"); err != nil {
 		t.Fatalf("settings_schema 服务身份应放行: %v", err)
 	}
-	if err := s.authorizeSettingsSchema("settings_schema", spv2.AgentRef("reasoner")); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if err := s.authorizeSettingsSchema("settings_schema", "agent", "reasoner"); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("settings_schema 非服务身份应拒绝: %v", err)
+	}
+	if err := s.authorizeSettingsSchema("settings_schema", "human", "owner"); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("settings_schema 人类身份应拒绝: %v", err)
 	}
 }

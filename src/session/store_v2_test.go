@@ -98,7 +98,7 @@ func storeV2(t *testing.T, s *Server, body []byte) (protocol.StoreResult, error)
 	if work != "" {
 		ensureStoreV2Work(t, s.cfg.Store, work, "reasoner")
 	}
-	out, err := s.store(body, caller{work: work, from: spv2.AgentRef("reasoner")})
+	out, err := s.store(body, testCaller(work, spv2.AgentRef("reasoner")))
 	if err != nil {
 		return protocol.StoreResult{}, err
 	}

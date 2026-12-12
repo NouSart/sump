@@ -65,7 +65,7 @@ func transcriptMethod() spv2.Method {
 
 // nativeTranscript 是原生入口：只做「解码 body → 共享实现 → 错误码」。
 func (s *Server) nativeTranscript(ctx context.Context, call *spv2.Call) error {
-	out, err := s.transcript(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.transcript(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -91,7 +91,7 @@ func (s *Server) transcript(ctx context.Context, body []byte, c caller) (any, er
 			"transcript: budget.max_chars 不能为负（收到 %d）", req.Budget.MaxChars)
 	}
 	// 授权在读快照之前：越权请求不能借「快照在不在」的差异探测别人的 work。
-	if _, err := s.authorizeTargetWork(ctx, work, c.work, "transcript", c.from); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "transcript"); err != nil {
 		return nil, err
 	}
 	_, payload, _, err := s.cfg.Store.LoadSnapshotByID(ctx, work, snapshotID)

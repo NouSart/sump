@@ -40,7 +40,7 @@ func callWakeAs(t *testing.T, s *Server, req protocol.WakePayload, c caller) (pr
 // callWake 以「本 work 的 agent」调 wake（生产链路口径）。
 func callWake(t *testing.T, s *Server, req protocol.WakePayload) (protocol.WakeResult, error) {
 	t.Helper()
-	return callWakeAs(t, s, req, caller{work: req.Work, from: spv2.AgentRef("agent-r")})
+	return callWakeAs(t, s, req, testCaller(req.Work, spv2.AgentRef("agent-r")))
 }
 
 // seedWakeMessage 给 work 落一条可作 trigger.item 的用户消息。
@@ -162,9 +162,9 @@ func TestWakeAuthRejectsZeroSideEffects(t *testing.T) {
 		name string
 		c    caller
 	}{
-		{"匿名", caller{work: "w-wake4", from: spv2.Ref{}}},
-		{"无关服务", caller{work: "w-wake4", from: spv2.ServiceRef("unrelated")}},
-		{"跨 work 的 agent", caller{work: "w-other", from: spv2.AgentRef("agent-r")}},
+		{"匿名", testCaller("w-wake4", spv2.Ref{})},
+		{"无关服务", testCaller("w-wake4", spv2.ServiceRef("unrelated"))},
+		{"跨 work 的 agent", testCaller("w-other", spv2.AgentRef("agent-r"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := callWakeAs(t, env.srv, req, tc.c); !spv2.IsCode(err, spv2.CodePermissionDenied) {
@@ -177,13 +177,13 @@ func TestWakeAuthRejectsZeroSideEffects(t *testing.T) {
 		})
 	}
 	// 入口服务放行。
-	res, err := callWakeAs(t, env.srv, req, caller{work: "w-wake4", from: spv2.ServiceRef("frontend")})
+	res, err := callWakeAs(t, env.srv, req, testCaller("w-wake4", spv2.ServiceRef("frontend")))
 	if err != nil || !res.Pending {
 		t.Fatalf("入口应可 wake: %+v err=%v", res, err)
 	}
 	waitResume(t, env)
 	// owner（与 works.owner 精确匹配）放行。
-	res, err = callWakeAs(t, env.srv, req, caller{work: "w-别的", from: spv2.HumanRef("owner")})
+	res, err = callWakeAs(t, env.srv, req, testCaller("w-别的", spv2.HumanRef("owner")))
 	if err != nil || !res.Pending {
 		t.Fatalf("owner 应可 wake: %+v err=%v", res, err)
 	}
@@ -199,7 +199,7 @@ func TestWakeNotifyFailureKeepsPending(t *testing.T) {
 
 	res, err := callWakeAs(t, env.srv, protocol.WakePayload{
 		Work: "w-wake5", Trigger: protocol.Trigger{Kind: "user", Item: item},
-	}, caller{work: "w-wake5", from: spv2.AgentRef("ghost-agent")})
+	}, testCaller("w-wake5", spv2.AgentRef("ghost-agent")))
 	if err != nil || !res.Pending {
 		t.Fatalf("通知失败不得影响 wake 回执: %+v err=%v", res, err)
 	}
@@ -257,7 +257,7 @@ func TestWakeInvalidRequests(t *testing.T) {
 		{"item 未落库", protocol.WakePayload{Work: "w-wake7", Trigger: protocol.Trigger{Kind: "user", Item: "99999"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := caller{work: tc.req.Work, from: spv2.AgentRef("agent-r")}
+			c := testCaller(tc.req.Work, spv2.AgentRef("agent-r"))
 			if tc.req.Work == "" {
 				c.work = "w-wake7"
 			}

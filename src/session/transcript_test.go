@@ -35,7 +35,7 @@ func callTranscript(t *testing.T, s *Server, req protocol.TranscriptPayload) (pr
 		t.Fatal(err)
 	}
 	out, err := s.transcript(context.Background(), body,
-		caller{work: req.Work, from: spv2.AgentRef("reasoner")})
+		testCaller(req.Work, spv2.AgentRef("reasoner")))
 	if err != nil {
 		return protocol.TranscriptResult{}, err
 	}
@@ -280,11 +280,11 @@ func TestTranscriptRejectsForeignSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.transcript(context.Background(), body,
-		caller{work: ownWork, from: spv2.AgentRef("reasoner")}); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		testCaller(ownWork, spv2.AgentRef("reasoner"))); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("跨 work 应 permission_denied，实际: %v", err)
 	}
 	// 匿名一律拒绝（先于快照读取）。
-	if _, err := s.transcript(context.Background(), body, caller{work: otherWork, from: spv2.Ref{}}); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if _, err := s.transcript(context.Background(), body, testCaller(otherWork, spv2.Ref{})); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("匿名应 permission_denied，实际: %v", err)
 	}
 
@@ -341,7 +341,7 @@ func TestTranscriptRejectsBadRequest(t *testing.T) {
 	const workID = "w-transcript-bad"
 	s, st, _ := newContextBaseTestServer(t, workID)
 	ctx := context.Background()
-	good := caller{work: workID, from: spv2.AgentRef("reasoner")}
+	good := testCaller(workID, spv2.AgentRef("reasoner"))
 
 	if _, err := s.transcript(ctx, []byte{0xc1}, good); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("坏 body 应 invalid_argument，实际: %v", err)

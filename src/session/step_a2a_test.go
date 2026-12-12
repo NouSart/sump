@@ -54,7 +54,7 @@ func TestStepOpenClaimsA2AIntoContext(t *testing.T) {
 	others := postStepA2A(t, st, workID, "someone-else", "给别人的消息")
 
 	// 越权认领（入口服务不是 agent）：拒绝且消息不被领走、不写领取记录。
-	if _, err := callStepOpenAs(t, s, req, caller{work: workID, from: spv2.ServiceRef("frontend")}); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if _, err := callStepOpenAs(t, s, req, testCaller(workID, spv2.ServiceRef("frontend"))); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("入口服务 step_open 应 permission_denied，实际: %v", err)
 	}
 	if state := workMsgState(t, st, mine.ID); state != store.WorkMsgPending {

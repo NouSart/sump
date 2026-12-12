@@ -100,7 +100,7 @@ func triggerCompleteMethod() spv2.Method {
 // ---------- 原生入口 ----------
 
 func (s *Server) nativeContextBase(ctx context.Context, call *spv2.Call) error {
-	out, err := s.contextBase(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.contextBase(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -108,7 +108,7 @@ func (s *Server) nativeContextBase(ctx context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTriggerComplete(ctx context.Context, call *spv2.Call) error {
-	out, err := s.triggerComplete(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.triggerComplete(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -168,7 +168,7 @@ func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, e
 			"context: 不支持的 schema %q（只支持 %s）", req.Schema, contextBaseSchema)
 	}
 	// 授权在触发存在性 / 快照读取之前：越权请求不能借状态差异探测别人的 work。
-	w, err := s.authorizeTargetWork(ctx, work, c.work, "context", c.from)
+	w, err := s.authorizeTargetWork(ctx, work, c, "context")
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if work == "" || kind == "" || item == "" {
 		return nil, v2Error(spv2.CodeInvalidArgument, "trigger_complete: work / trigger.kind / trigger.item 必填")
 	}
-	if _, err := s.authorizeTargetWork(ctx, work, c.work, "trigger_complete", c.from); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete"); err != nil {
 		return nil, err
 	}
 	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)

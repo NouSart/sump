@@ -1,8 +1,9 @@
 package session
 
-// 授权原语的包内测试（R-023 P4）：不启 WS，直接构造 Server + 真 SQLite。
-// 这里只证明判定本身；「四个入口是否真的先授权再落库」由入口测试与
-// testing/tests 的三进程红队用例证明。
+// 授权原语的包内测试（R-023 P4；第四步 B4）：不启 WS，直接构造 Server + 真 SQLite。
+// 判定只看「连接身份 + 账本事实」——caller{from} 只作记录，caller{id} 才是身份：
+// 这里既能表达「帧头自称 owner/runtime」，也能表达「帧头自称与连接身份不一致」。
+// 「四个入口是否真的先授权再落库」由入口测试与 testing/tests 的三进程红队用例证明。
 
 import (
 	"context"
@@ -44,13 +45,12 @@ func newAuthorizeTestServer(t *testing.T) (*Server, *store.Store) {
 }
 
 // TestAuthorizeTargetWork 覆盖 authorizeTargetWork 的全部分支：
-// 空 work / work 不存在 / 匿名 / runtime / owner 精确匹配 / 帧头与载荷不一致 /
-// 身份不属于目标 work。
+// 空 work / work 不存在 / 匿名 / 账本 owner 跨 work / owner 精确匹配 / 帧头与载荷不一致 /
+// 身份不属于目标 work / 自称 runtime 的陌生身份被拒。
 func TestAuthorizeTargetWork(t *testing.T) {
 	s, _ := newAuthorizeTestServer(t)
 	ctx := context.Background()
 
-	runtimeRef := spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime)
 	ownerAlice := spv2.HumanRef("alice")
 	reasonerA := spv2.AgentRef("reasoner-a")
 	reasonerB := spv2.AgentRef("reasoner-b")
@@ -59,27 +59,35 @@ func TestAuthorizeTargetWork(t *testing.T) {
 	cases := []struct {
 		name       string
 		targetWork string
-		callerWork string
-		from       spv2.Ref
+		c          caller
 		code       string
 		wantID     string
 	}{
-		{"载荷 work 为空", "  ", "w-alice", reasonerA, spv2.CodeInvalidArgument, ""},
-		{"目标 work 不存在", "w-ghost", "w-ghost", reasonerA, spv2.CodeNotFound, ""},
-		{"匿名（service）", "w-alice", "w-alice", spv2.Ref{Kind: "service"}, spv2.CodePermissionDenied, ""},
-		{"匿名（runtime 也不放行）", "w-bob", "w-bob", spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime), spv2.CodePermissionDenied, ""},
-		{"runtime 跨 work", "w-bob", "w-alice", runtimeRef, "", "w-bob"},
-		{"owner 精确匹配", "w-alice", "", ownerAlice, "", "w-alice"},
-		{"owner 跨 work 不匹配", "w-bob", "w-bob", ownerAlice, spv2.CodePermissionDenied, ""},
-		{"帧头 work 与载荷 work 不一致", "w-bob", "w-alice", reasonerB, spv2.CodePermissionDenied, ""},
-		{"身份不属于目标 work", "w-bob", "w-bob", reasonerA, spv2.CodePermissionDenied, ""},
-		{"目标 work 的 agent", "w-bob", "w-bob", reasonerB, "", "w-bob"},
-		{"目标 work 的 entry", "w-bob", "w-bob", frontend, "", "w-bob"},
-		{"普通身份用 owner id 匹配", "w-alice", "w-alice", spv2.ServiceRef("alice"), "", "w-alice"},
+		{"载荷 work 为空", "  ", testCaller("w-alice", reasonerA), spv2.CodeInvalidArgument, ""},
+		{"目标 work 不存在", "w-ghost", testCaller("w-ghost", reasonerA), spv2.CodeNotFound, ""},
+		{"匿名（service）", "w-alice", testCaller("w-alice", spv2.Ref{Kind: "service"}), spv2.CodePermissionDenied, ""},
+		{"匿名（自称 runtime 也不放行）", "w-bob",
+			caller{work: "w-bob", from: spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime)}, spv2.CodePermissionDenied, ""},
+		{"账本 owner 可以跨 work", "w-bob", testCaller("w-alice", spv2.HumanRef("bob")), "", "w-bob"},
+		{"owner 精确匹配", "w-alice", testCaller("", ownerAlice), "", "w-alice"},
+		{"owner 跨 work 不匹配", "w-bob", testCaller("w-bob", ownerAlice), spv2.CodePermissionDenied, ""},
+		{"帧头 work 与载荷 work 不一致", "w-bob", testCaller("w-alice", reasonerB), spv2.CodePermissionDenied, ""},
+		{"身份不属于目标 work", "w-bob", testCaller("w-bob", reasonerA), spv2.CodePermissionDenied, ""},
+		{"目标 work 的 agent", "w-bob", testCaller("w-bob", reasonerB), "", "w-bob"},
+		{"目标 work 的 entry", "w-bob", testCaller("w-bob", frontend), "", "w-bob"},
+		{"普通身份用 owner id 匹配", "w-alice", testCaller("w-alice", spv2.ServiceRef("alice")), "", "w-alice"},
+		// 红队：自称 runtime / owner 的陌生身份不能借 authority 跨 work。
+		{"自称 runtime 的陌生身份", "w-bob",
+			testCaller("w-bob", spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime)), spv2.CodePermissionDenied, ""},
+		{"自称 owner 的陌生身份", "w-alice",
+			testCaller("w-alice", spv2.HumanRef("mallory")), spv2.CodePermissionDenied, ""},
+		// 帧头自称 alice（账本 owner），但连接身份是 mallory：判定只认连接身份。
+		{"帧头自称与连接身份不一致", "w-alice",
+			caller{work: "w-alice", from: ownerAlice, id: "mallory"}, spv2.CodePermissionDenied, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w, err := s.authorizeTargetWork(ctx, tc.targetWork, tc.callerWork, "context", tc.from)
+			w, err := s.authorizeTargetWork(ctx, tc.targetWork, tc.c, "context")
 			if tc.code != "" {
 				if !spv2.IsCode(err, tc.code) {
 					t.Fatalf("期望 %s，实际 %v", tc.code, err)
@@ -96,7 +104,7 @@ func TestAuthorizeTargetWork(t *testing.T) {
 	}
 
 	// 越权拒绝不得把目标 work 的归属当探测接口回显。
-	_, err := s.authorizeTargetWork(ctx, "w-bob", "w-alice", "store", reasonerA)
+	_, err := s.authorizeTargetWork(ctx, "w-bob", testCaller("w-alice", reasonerA), "store")
 	if err == nil {
 		t.Fatal("跨 work 必须拒绝")
 	}
@@ -108,34 +116,36 @@ func TestAuthorizeTargetWork(t *testing.T) {
 }
 
 // TestAuthorizeCallOp 覆盖按目标 call 的 work 归属判定：匿名 / work 行缺失 /
-// runtime 跨 work / owner 精确匹配 / 普通调用方必须同 work 且身份属于该 work。
+// 账本 owner 跨 work / owner 精确匹配 / 陌生身份（含自称 runtime）必须同 work 且属于该 work。
 func TestAuthorizeCallOp(t *testing.T) {
 	s, _ := newAuthorizeTestServer(t)
 	ctx := context.Background()
 	rowBob := store.CallRow{ID: "call-bob", Work: "w-bob", Service: "shell"}
 
-	runtimeRef := spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime)
 	cases := []struct {
-		name       string
-		row        store.CallRow
-		callerWork string
-		from       spv2.Ref
-		code       string
+		name string
+		row  store.CallRow
+		c    caller
+		code string
 	}{
-		{"匿名", rowBob, "w-bob", spv2.Ref{Kind: "service"}, spv2.CodePermissionDenied},
-		{"匿名（runtime）", rowBob, "w-bob", spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime), spv2.CodePermissionDenied},
-		{"目标 work 行缺失（fail-closed）", store.CallRow{ID: "call-x", Work: "w-ghost"}, "w-ghost", spv2.AgentRef("reasoner-a"), spv2.CodePermissionDenied},
-		{"runtime 跨 work", rowBob, "w-alice", runtimeRef, ""},
-		{"owner 精确匹配", rowBob, "w-alice", spv2.HumanRef("bob"), ""},
-		{"owner 跨 work 不匹配", rowBob, "w-bob", spv2.HumanRef("alice"), spv2.CodePermissionDenied},
-		{"普通调用方跨 work", rowBob, "w-alice", spv2.AgentRef("reasoner-a"), spv2.CodePermissionDenied},
-		{"同 work 但身份不属于", rowBob, "w-bob", spv2.AgentRef("reasoner-a"), spv2.CodePermissionDenied},
-		{"同 work 的 agent", rowBob, "w-bob", spv2.AgentRef("reasoner-b"), ""},
-		{"同 work 的 entry", rowBob, "w-bob", spv2.ServiceRef("frontend"), ""},
+		{"匿名", rowBob, testCaller("w-bob", spv2.Ref{Kind: "service"}), spv2.CodePermissionDenied},
+		{"匿名（自称 runtime）", rowBob,
+			caller{work: "w-bob", from: spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime)}, spv2.CodePermissionDenied},
+		{"目标 work 行缺失（fail-closed）", store.CallRow{ID: "call-x", Work: "w-ghost"},
+			testCaller("w-ghost", spv2.AgentRef("reasoner-a")), spv2.CodePermissionDenied},
+		{"账本 owner 可以跨 work", rowBob, testCaller("w-alice", spv2.HumanRef("bob")), ""},
+		{"owner 精确匹配", rowBob, testCaller("w-alice", spv2.HumanRef("bob")), ""},
+		{"owner 跨 work 不匹配", rowBob, testCaller("w-bob", spv2.HumanRef("alice")), spv2.CodePermissionDenied},
+		{"普通调用方跨 work", rowBob, testCaller("w-alice", spv2.AgentRef("reasoner-a")), spv2.CodePermissionDenied},
+		{"同 work 但身份不属于", rowBob, testCaller("w-bob", spv2.AgentRef("reasoner-a")), spv2.CodePermissionDenied},
+		{"同 work 的 agent", rowBob, testCaller("w-bob", spv2.AgentRef("reasoner-b")), ""},
+		{"同 work 的 entry", rowBob, testCaller("w-bob", spv2.ServiceRef("frontend")), ""},
+		{"自称 runtime 的陌生身份", rowBob,
+			testCaller("w-bob", spv2.AgentRef("ops").WithAuthority(spv2.AuthorityRuntime)), spv2.CodePermissionDenied},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := s.authorizeCallOp(ctx, tc.row, tc.callerWork, tc.from, "call_control")
+			err := s.authorizeCallOp(ctx, tc.row, tc.c, "call_control")
 			if tc.code != "" {
 				if !spv2.IsCode(err, tc.code) {
 					t.Fatalf("期望 %s，实际 %v", tc.code, err)
@@ -149,7 +159,7 @@ func TestAuthorizeCallOp(t *testing.T) {
 	}
 
 	// 错误文案不回显目标 call 的 work / owner / agent。
-	err := s.authorizeCallOp(ctx, rowBob, "w-alice", spv2.AgentRef("reasoner-a"), "call_status")
+	err := s.authorizeCallOp(ctx, rowBob, testCaller("w-alice", spv2.AgentRef("reasoner-a")), "call_status")
 	if err == nil {
 		t.Fatal("跨 work 必须拒绝")
 	}

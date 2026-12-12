@@ -114,7 +114,7 @@ func callerForIDs(t *testing.T, s *Server, ids []string) caller {
 		if err != nil {
 			continue
 		}
-		return caller{work: row.Work, from: spv2.AgentRef(w.Agent.ID)}
+		return testCaller(row.Work, spv2.AgentRef(w.Agent.ID))
 	}
 	return caller{}
 }
@@ -128,7 +128,7 @@ func openCallsTestCall(t *testing.T, s *Server, work, mode string, pausable bool
 	res, err := s.openCall(context.Background(), callOpenBody(t, protocol.CallOpenPayload{
 		Work: work, Service: "shell", Action: "run", Mode: mode,
 		Pausable: pausable, TTLMS: 60000, ExecDeadlineMS: 300000,
-	}), caller{work: work, from: spv2.AgentRef(w.Agent.ID)})
+	}), testCaller(work, spv2.AgentRef(w.Agent.ID)))
 	if err != nil {
 		t.Fatalf("openCall(%s): %v", work, err)
 	}
@@ -238,7 +238,7 @@ func TestOpenCallArgValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := s.openCall(ctx, callOpenBody(t, c.req), caller{work: c.req.Work, from: spv2.AgentRef("reasoner")})
+			_, err := s.openCall(ctx, callOpenBody(t, c.req), testCaller(c.req.Work, spv2.AgentRef("reasoner")))
 			if !spv2.IsCode(err, c.code) {
 				t.Fatalf("期望 %s，实际 %v", c.code, err)
 			}
@@ -371,7 +371,7 @@ func TestCallControlErrorPaths(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			// 未知 call 也要先过身份门；这里用已登记的 w1 身份，让失败点落在「call 不存在」。
 			_, err := s.controlCall(context.Background(), callControlBody(t, c.req),
-				caller{work: "w1", from: spv2.AgentRef("reasoner")})
+				testCaller("w1", spv2.AgentRef("reasoner")))
 			if !spv2.IsCode(err, c.code) {
 				t.Fatalf("期望 %s，实际 %v", c.code, err)
 			}
@@ -467,7 +467,7 @@ func TestResidentListFiltersByOwner(t *testing.T) {
 	_ = openCallsTestCall(t, s, "w-bob", store.CallModeResident, true)
 
 	res, err := s.residentListFor(ctx, residentListRequest{Work: "w-alice", Limit: 10},
-		caller{work: "w-alice", from: spv2.AgentRef("reasoner")})
+		testCaller("w-alice", spv2.AgentRef("reasoner")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,23 +489,23 @@ func TestResidentListFiltersByOwner(t *testing.T) {
 
 	// 分页：limit=1 时 next 指向下一页游标。
 	page1, err := s.residentListFor(ctx, residentListRequest{Work: "w-alice", Limit: 1},
-		caller{work: "w-alice", from: spv2.AgentRef("reasoner")})
+		testCaller("w-alice", spv2.AgentRef("reasoner")))
 	if err != nil || len(page1.Items) != 1 || page1.Items[0].ID != a2 || page1.Next != a2 {
 		t.Fatalf("第一页 = %+v, err=%v", page1, err)
 	}
 	page2, err := s.residentListFor(ctx, residentListRequest{Work: "w-alice", Limit: 1, Cursor: page1.Next},
-		caller{work: "w-alice", from: spv2.AgentRef("reasoner")})
+		testCaller("w-alice", spv2.AgentRef("reasoner")))
 	if err != nil || len(page2.Items) != 1 || page2.Items[0].ID != a1 {
 		t.Fatalf("第二页 = %+v, err=%v", page2, err)
 	}
 
 	// 解析不到调用方 work：invalid_argument（不是空列表）。
 	if _, err := s.residentListFor(ctx, residentListRequest{},
-		caller{work: "w-alice", from: spv2.AgentRef("reasoner")}); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+		testCaller("w-alice", spv2.AgentRef("reasoner"))); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("缺 work 应 invalid_argument: %v", err)
 	}
 	if _, err := s.residentListFor(ctx, residentListRequest{Work: "nope"},
-		caller{work: "w-alice", from: spv2.AgentRef("reasoner")}); !spv2.IsCode(err, spv2.CodeNotFound) {
+		testCaller("w-alice", spv2.AgentRef("reasoner"))); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("work 不存在应 not_found: %v", err)
 	}
 }

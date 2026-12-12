@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/NouSart/sump/session/payloads"
@@ -254,6 +255,67 @@ func (s *Store) ListConversations(limit int, includeArchived bool, all bool, ent
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ListConversationsForActor 列出「该身份能看的会话」（按最近活跃排序）：
+//   - 身份就是会话的 entry（门户自己的房间）；
+//   - 或该会话里某个 work 的 agent / owner / entry 就是该身份（work 沿 works.task →
+//     tasks.conversation_id 归属会话）。
+//
+// 不再有「owner / runtime 看全部」的旁路（第四步 B4）：可见性只来自账本事实。
+func (s *Store) ListConversationsForActor(limit int, includeArchived bool, actor string) ([]payloads.Conversation, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	q := `SELECT id, title, entry, status, created_at, updated_at FROM conversations c
+		WHERE (c.entry = ? OR EXISTS (
+			SELECT 1 FROM works w JOIN tasks t ON t.id = w.task
+			WHERE t.conversation_id = c.id
+			  AND (w.agent_id = ? OR w.owner_id = ? OR w.entry_id = ?)))`
+	args := []any{actor, actor, actor, actor}
+	if !includeArchived {
+		q += ` AND status = 'active'`
+	}
+	q += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []payloads.Conversation{}
+	for rows.Next() {
+		var c payloads.Conversation
+		if err := rows.Scan(&c.ID, &c.Title, &c.Entry, &c.Status, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// WorkMemberOfConversation 判断身份是否是该会话里某个 work 的 agent / owner / entry
+// （work 沿 works.task → tasks.conversation_id 归属会话）。会话 / 任务域的第二条归属口径。
+func (s *Store) WorkMemberOfConversation(ctx context.Context, conversationID, actor string) (bool, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return false, nil
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM works w JOIN tasks t ON t.id = w.task
+		 WHERE t.conversation_id = ? AND (w.agent_id = ? OR w.owner_id = ? OR w.entry_id = ?) LIMIT 1`,
+		conversationID, actor, actor, actor).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("按会话查 work 成员: %w", err)
+	}
+	return true, nil
 }
 
 // ConversationByID 取一个会话（不存在时报错——调用方给错了 id，别悄悄造一个）。

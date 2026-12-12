@@ -103,7 +103,7 @@ func stepCommitMethod() spv2.Method {
 // ---------- 原生入口 ----------
 
 func (s *Server) nativeStepOpen(ctx context.Context, call *spv2.Call) error {
-	out, err := s.stepOpen(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.stepOpen(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -111,7 +111,7 @@ func (s *Server) nativeStepOpen(ctx context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeStepCommit(ctx context.Context, call *spv2.Call) error {
-	out, err := s.stepCommit(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.stepCommit(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -121,18 +121,15 @@ func (s *Server) nativeStepCommit(ctx context.Context, call *spv2.Call) error {
 // ---------- 鉴权 ----------
 
 // authorizeStepAgent 校验调用方能否代表该 work 走单步：先过 authorizeTargetWork
-// （帧头 work == 载荷 work、身份属于该 work、匿名拒绝），再收紧到 agent——
-// 入口服务（entry）不属于单步推理的调用方；owner / runtime 保留跨 work 通道。
+// （载荷 work 必填、身份属于该 work、匿名拒绝），再收紧到 agent——
+// 入口服务（entry）与 owner 都不属于单步推理的调用方；帧里的 authority 不参与判定。
+// 认领围栏（claim_id）在 step_commit 内另行校验，这里不放宽。
 func (s *Server) authorizeStepAgent(ctx context.Context, targetWork string, c caller, op string) (spv2.Work, error) {
-	w, err := s.authorizeTargetWork(ctx, targetWork, c.work, op, c.from)
+	w, err := s.authorizeTargetWork(ctx, targetWork, c, op)
 	if err != nil {
 		return spv2.Work{}, err
 	}
-	switch c.from.Authority {
-	case spv2.AuthorityRuntime, spv2.AuthorityOwner:
-		return w, nil
-	}
-	if strings.TrimSpace(c.from.ID) != strings.TrimSpace(w.Agent.ID) {
+	if c.identity() != strings.TrimSpace(w.Agent.ID) {
 		return spv2.Work{}, authDenied(op, "调用方不是该 work 的 agent")
 	}
 	return w, nil

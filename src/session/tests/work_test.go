@@ -138,11 +138,19 @@ func TestWorkLatestByConversation(t *testing.T) {
 		t.Fatalf("work_latest 应返回最近 work 与消息 id: %+v", got)
 	}
 
-	// 没有登记过 work 的会话 → not_found（owner 视角绕过会话归属）。
-	rp = caller.callAsRef(t, srv.WsURL(), "w-latest", spv2.HumanRef("owner").WithAuthority(spv2.AuthorityOwner),
+	// 没有登记过 work 的会话 → not_found。
+	// 门户视角（未登记的 trace work + 冷启动会话号）按会话归属放行，再按账本回 not_found；
+	// 第四步 B4 起没有「owner 绕过会话归属」的通道。
+	rp = caller.callAsRef(t, srv.WsURL(), "trace-empty", spv2.ServiceRef("frontend"),
 		"work_latest", map[string]any{"conversation_id": "conv-empty"})
 	if rp.OK || !strings.Contains(rp.Error, "没有登记过 work") {
 		t.Fatalf("空会话应回 not_found: ok=%v err=%s", rp.OK, rp.Error)
+	}
+	// 红队：自称 owner 的陌生身份拿别的 work 的帧头读别人的会话 → permission_denied。
+	rp = caller.callAsRef(t, srv.WsURL(), "w-latest", spv2.HumanRef("mallory").WithAuthority(spv2.AuthorityOwner),
+		"work_latest", map[string]any{"conversation_id": "conv-latest"})
+	if rp.OK || !strings.Contains(rp.Error, "permission_denied") {
+		t.Fatalf("陌生身份读他人会话应 permission_denied: ok=%v err=%s", rp.OK, rp.Error)
 	}
 }
 

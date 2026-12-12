@@ -37,7 +37,7 @@ func callStepOpenAs(t *testing.T, s *Server, req protocol.StepOpenRequest, c cal
 // callStepOpen 以「本 work 的 agent」调 step_open（生产链路口径）。
 func callStepOpen(t *testing.T, s *Server, req protocol.StepOpenRequest) (protocol.StepOpenResponse, error) {
 	t.Helper()
-	return callStepOpenAs(t, s, req, caller{work: req.Work, from: spv2.AgentRef("reasoner")})
+	return callStepOpenAs(t, s, req, testCaller(req.Work, spv2.AgentRef("reasoner")))
 }
 
 // callStepCommitAs 以指定调用方调 step_commit 共享实现。
@@ -60,7 +60,7 @@ func callStepCommitAs(t *testing.T, s *Server, req protocol.StepCommitRequest, c
 
 func callStepCommit(t *testing.T, s *Server, req protocol.StepCommitRequest) (protocol.StepCommitResponse, error) {
 	t.Helper()
-	return callStepCommitAs(t, s, req, caller{work: req.Work, from: spv2.AgentRef("reasoner")})
+	return callStepCommitAs(t, s, req, testCaller(req.Work, spv2.AgentRef("reasoner")))
 }
 
 func stepCount(t *testing.T, st *store.Store, query string, args ...any) int {
@@ -419,8 +419,9 @@ func TestStepOpenScopeTaskVsWork(t *testing.T) {
 	}
 }
 
-// TestStepAuthRejectsNonAgentZeroSideEffects 非 agent（入口服务 / 匿名 / 跨 work）调用
-// step_open / step_commit 被拒且零副作用；owner 可跨 work 认领。
+// TestStepAuthRejectsNonAgentZeroSideEffects 非 agent（入口服务 / 匿名 / 跨 work / work 的
+// owner）调用 step_open / step_commit 一律被拒且零副作用：单步推理是 agent 的职责，
+// 认领围栏也只有在 agent 手里才有意义（第四步 B4：不再有 owner / runtime 的跨 work 通道）。
 func TestStepAuthRejectsNonAgentZeroSideEffects(t *testing.T) {
 	const workID = "w-step-auth"
 	s, st, taskID := newContextBaseTestServer(t, workID)
@@ -432,9 +433,10 @@ func TestStepAuthRejectsNonAgentZeroSideEffects(t *testing.T) {
 		name string
 		c    caller
 	}{
-		{"入口服务不是 agent", caller{work: workID, from: spv2.ServiceRef("frontend")}},
-		{"匿名", caller{work: workID, from: spv2.Ref{}}},
-		{"跨 work 的 agent", caller{work: "w-other", from: spv2.AgentRef("reasoner")}},
+		{"入口服务不是 agent", testCaller(workID, spv2.ServiceRef("frontend"))},
+		{"匿名", testCaller(workID, spv2.Ref{})},
+		{"跨 work 的 agent", testCaller("w-other", spv2.AgentRef("reasoner"))},
+		{"work 的 owner 也不是 agent", testCaller("w-别的", spv2.HumanRef("owner"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := callStepOpenAs(t, s, req, tc.c); !spv2.IsCode(err, spv2.CodePermissionDenied) {
@@ -457,10 +459,10 @@ func TestStepAuthRejectsNonAgentZeroSideEffects(t *testing.T) {
 			}
 		})
 	}
-	// owner（与 works.owner 精确匹配）可跨 work 认领。
-	owner, err := callStepOpenAs(t, s, req, caller{work: "w-别的", from: spv2.HumanRef("owner")})
+	// 该 work 的 agent 正常认领（拒绝路径没有把正常链路一起挡掉）。
+	owner, err := callStepOpenAs(t, s, req, testCaller(workID, spv2.AgentRef("reasoner")))
 	if err != nil || !owner.Claimed {
-		t.Fatalf("owner 应可认领: %+v err=%v", owner, err)
+		t.Fatalf("work 的 agent 应可认领: %+v err=%v", owner, err)
 	}
 }
 

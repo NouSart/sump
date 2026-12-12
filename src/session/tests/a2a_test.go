@@ -72,12 +72,15 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 		t.Fatalf("领空队列的错误应 not_found: %s", rp.Error)
 	}
 
-	// cancel：§6.5 只有 owner/runtime；普通服务身份必须 permission_denied。
-	if rp = caller.call(t, srv.WsURL(), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"}); rp.OK {
-		t.Fatal("非 owner/runtime 的 cancel 应被拒")
+	// cancel：只有该 work 的归属身份（agent / owner / 入口）能处置（第四步 B4）。
+	// 陌生服务身份被拒。
+	if rp = caller.callAsRef(t, srv.WsURL(), "trace-test", spv2.ServiceRef("intruder"), "work_cancel",
+		map[string]any{"work": "trace-test", "reason": "用户停手"}); rp.OK {
+		t.Fatal("非归属身份的 cancel 应被拒")
 	} else if !strings.Contains(rp.Error, "permission_denied") {
 		t.Fatalf("cancel 越权错误应 permission_denied: %s", rp.Error)
 	}
+	// 红队：自称 runtime 也不构成权限，同样被拒且不改状态。
 	ctxC, cancelC := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelC()
 	rc, err := spv2.Dial(ctxC, srv.WsURL())
@@ -85,12 +88,18 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rc.Close()
-	cancelCall, err := spv2.NewCall("trace-test", spv2.Ref{Kind: "agent", ID: "runtime", Authority: spv2.AuthorityRuntime}, spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"})
+	runtimeCall, err := spv2.NewCall("trace-test",
+		spv2.AgentRef("runtime").WithAuthority(spv2.AuthorityRuntime),
+		spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rc.Call(ctxC, cancelCall); err != nil {
-		t.Fatalf("runtime cancel 失败: %v", err)
+	if _, err := rc.Call(ctxC, runtimeCall); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("自称 runtime 但不是该 work 的归属身份应 permission_denied: %v", err)
+	}
+	// 该 work 的 agent（reasoner）可以 cancel。
+	if rp = caller.call(t, srv.WsURL(), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"}); !rp.OK {
+		t.Fatalf("work 的 agent cancel 失败: %s", rp.Error)
 	}
 	var got struct {
 		Work spv2.Work `msgpack:"work"`
@@ -104,10 +113,10 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 	if got.Work.Status != spv2.WorkCancelled {
 		t.Fatalf("cancel 后状态 = %q, want cancelled", got.Work.Status)
 	}
-	if _, err := rc.Call(ctxC, cancelCall); err == nil {
+	if rp = caller.call(t, srv.WsURL(), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"}); rp.OK {
 		t.Fatal("重复 cancel 应 conflict")
-	} else if !spv2.IsCode(err, spv2.CodeConflict) {
-		t.Fatalf("重复 cancel 应 conflict: %v", err)
+	} else if !strings.Contains(rp.Error, "conflict") {
+		t.Fatalf("重复 cancel 应 conflict: %s", rp.Error)
 	}
 }
 

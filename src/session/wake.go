@@ -65,7 +65,7 @@ func wakeMethod() spv2.Method {
 
 // nativeWake 是 /spv2 入口：解码 / 鉴权 / 持久化 / 通知都在 wake 里。
 func (s *Server) nativeWake(ctx context.Context, call *spv2.Call) error {
-	out, err := s.wake(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.wake(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
@@ -85,7 +85,7 @@ func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
 		return nil, v2Error(spv2.CodeInvalidArgument, "wake: work / trigger.kind / trigger.item 必填")
 	}
 	// 授权先于触发存在性 / 持久化：越权请求不改任何状态。
-	w, err := s.authorizeTargetWork(ctx, work, c.work, "wake", c.from)
+	w, err := s.authorizeTargetWork(ctx, work, c, "wake")
 	if err != nil {
 		return nil, err
 	}

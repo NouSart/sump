@@ -214,7 +214,7 @@ func (s *Server) openCall(ctx context.Context, body []byte, c caller) (protocol.
 	}
 
 	// 授权先于落库：跨 work / 匿名请求不产生 call 行。
-	if _, err := s.authorizeTargetWork(ctx, work, c.work, "call_open", c.from); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "call_open"); err != nil {
 		return protocol.CallOpenResult{}, err
 	}
 
@@ -263,7 +263,7 @@ func (s *Server) controlCall(ctx context.Context, body []byte, c caller) (protoc
 		return protocol.CallControlResult{}, mapCallError(err)
 	}
 	// 跨 work 的 id（含 control_id 重放路径）一律拒绝，且拒绝发生在读控制记录之前。
-	if err := s.authorizeCallOp(ctx, callRow, c.work, c.from, "call_control"); err != nil {
+	if err := s.authorizeCallOp(ctx, callRow, c, "call_control"); err != nil {
 		return protocol.CallControlResult{}, err
 	}
 
@@ -547,7 +547,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 			return out, mapCallError(err)
 		}
 		// 归属校验：跨 work 的已知 id 直接拒绝（S-001 §9；R-023 P4）。
-		if err := s.authorizeCallOp(ctx, row, c.work, c.from, "call_status"); err != nil {
+		if err := s.authorizeCallOp(ctx, row, c, "call_status"); err != nil {
 			return out, err
 		}
 		entries = append(entries, statusEntry{id: id, row: row, ok: true})
@@ -631,8 +631,8 @@ func callStatusItemFor(row store.CallRow) protocol.CallStatusItem {
 
 // residentListFor 是 resident_list 的实现（handler 解码后直接调；单测也可直接调）。
 // owner 来自载荷 work（缺省 frame.work）对应的 works 行；解析不到 work 即 not_found。
-// 授权与源实现同口径（authorizeWork）：owner/runtime 可跨 work 查看，普通调用方必须是
-// 该 work 的 agent/owner/entry；匿名 from.id 一律拒绝（不因为 authority=owner 放行）。
+// 授权与 authorizeWork 同口径（第四步 B4）：身份必须是该 work 的 agent / owner / entry；
+// 匿名一律拒绝，帧里自带的 authority 不参与判定。
 func (s *Server) residentListFor(ctx context.Context, req residentListRequest, c caller) (protocol.ResidentListResult, error) {
 	out := protocol.ResidentListResult{Items: []protocol.ResidentItem{}}
 	work := strings.TrimSpace(req.Work)
@@ -647,7 +647,7 @@ func (s *Server) residentListFor(ctx context.Context, req residentListRequest, c
 	if err != nil {
 		return out, mapCallError(err)
 	}
-	if err := authorizeWork(w, c.from); err != nil {
+	if err := authorizeWork(w, c.identity()); err != nil {
 		return out, authDenied("resident_list", "无权查看该 work 的常驻目录")
 	}
 	owner := strings.TrimSpace(w.Owner.ID)
@@ -695,7 +695,7 @@ func (s *Server) residentListFor(ctx context.Context, req residentListRequest, c
 // ---------- 原生 handler（解码 / 回包） ----------
 
 func (s *Server) nativeCallOpen(ctx context.Context, call *spv2.Call) error {
-	out, err := s.openCall(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.openCall(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyCallsError(call, err)
 	}
@@ -703,7 +703,7 @@ func (s *Server) nativeCallOpen(ctx context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeCallControl(ctx context.Context, call *spv2.Call) error {
-	out, err := s.controlCall(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.controlCall(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyCallsError(call, err)
 	}
@@ -711,7 +711,7 @@ func (s *Server) nativeCallControl(ctx context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeCallStatus(ctx context.Context, call *spv2.Call) error {
-	out, err := s.callStatus(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.callStatus(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyCallsError(call, err)
 	}
@@ -727,7 +727,7 @@ func (s *Server) nativeResidentList(ctx context.Context, call *spv2.Call) error 
 	if strings.TrimSpace(req.Work) == "" {
 		req.Work = call.WorkID()
 	}
-	out, err := s.residentListFor(ctx, req, callerOf(call))
+	out, err := s.residentListFor(ctx, req, s.callerOf(call))
 	if err != nil {
 		return replyCallsError(call, err)
 	}

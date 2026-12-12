@@ -5,6 +5,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/NouSart/sump/session/store"
@@ -42,25 +43,18 @@ type messageNackRequest struct {
 	MaxAttempts int    `msgpack:"max_attempts,omitempty" json:"max_attempts,omitempty"`
 }
 
-// authorizeOwnerRuntime 是 §6.5 的严格档：只有 owner/runtime 能 cancel/renew。
-func authorizeOwnerRuntime(w spv2.Work, from spv2.Ref) error {
-	switch from.Authority {
-	case spv2.AuthorityOwner, spv2.AuthorityRuntime:
-		return nil
-	}
-	if from.ID != "" && from.ID == w.Owner.ID {
-		return nil
-	}
-	return spv2.ErrCode(spv2.CodePermissionDenied, "无权控制 work "+w.ID+"（需要 owner/runtime）", false, nil)
-}
+// authorizeWork 覆盖 cancel/renew 的判定（第四步 B4：work 归属 = agent / owner / entry）：
+// 身份属于该 work 就能处置，不再有「自称 runtime 可跨 work」的旁路。
 
 // authorizeMessage 放行 work 的参与者与 agent/owner/entry（participant 可以 message，但不能 deliver）。
-func authorizeMessage(w spv2.Work, from spv2.Ref) error {
-	if err := authorizeWork(w, from); err == nil {
+// 判定同样只看身份与账本事实，帧里的 authority 不参与。
+func authorizeMessage(w spv2.Work, id string) error {
+	if err := authorizeWork(w, id); err == nil {
 		return nil
 	}
+	id = strings.TrimSpace(id)
 	for _, p := range w.Participants {
-		if p.Actor.ID != "" && p.Actor.ID == from.ID {
+		if p.Actor.ID != "" && p.Actor.ID == id {
 			return nil
 		}
 	}
@@ -80,7 +74,7 @@ func (s *Server) nativeWorkCancel(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeOwnerRuntime(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	// §17.2 指鹿为马：终态（含已取消）不能再 cancel，必须 conflict（同态也不算幂等成功）。
@@ -107,7 +101,7 @@ func (s *Server) nativeWorkRenew(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeOwnerRuntime(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	if err := s.cfg.Store.Renew(ctx, id, req.Lease); err != nil {
@@ -133,7 +127,7 @@ func (s *Server) nativeMessagePost(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeMessage(w, call.Frame.From); err != nil {
+	if err := authorizeMessage(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	m, err := s.cfg.Store.PostWorkMessage(ctx, id, call.Frame.From, req.To, req.Method, req.Body)
@@ -158,7 +152,7 @@ func (s *Server) nativeMessageClaim(ctx context.Context, call *spv2.Call) error 
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeMessage(w, call.Frame.From); err != nil {
+	if err := authorizeMessage(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	m, err := s.cfg.Store.ClaimWorkMessage(ctx, id, call.Frame.From.Kind, call.Frame.From.ID, leaseTTL)
@@ -179,7 +173,7 @@ func (s *Server) nativeMessageAck(ctx context.Context, call *spv2.Call) error {
 		return call.ReplyError(spv2.CodeInvalidArgument, "message_ack 需要 message id", false, nil)
 	}
 	// 归属先于状态推进：越权 ack 不改消息状态。
-	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_ack", callerOf(call)); err != nil {
+	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_ack", s.callerOf(call)); err != nil {
 		return replyWorkError(call, err)
 	}
 	if err := s.cfg.Store.AckWorkMessage(ctx, req.ID); err != nil {
@@ -199,7 +193,7 @@ func (s *Server) nativeMessageNack(ctx context.Context, call *spv2.Call) error {
 		return call.ReplyError(spv2.CodeInvalidArgument, "message_nack 需要 message id", false, nil)
 	}
 	// 归属先于状态推进：越权 nack 不改消息状态、不消耗重试次数。
-	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_nack", callerOf(call)); err != nil {
+	if err := s.authorizeMessageAckNack(ctx, req.ID, "message_nack", s.callerOf(call)); err != nil {
 		return replyWorkError(call, err)
 	}
 	retried, err := s.cfg.Store.NackWorkMessage(ctx, req.ID, req.Error, req.MaxAttempts)

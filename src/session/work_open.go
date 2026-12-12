@@ -9,9 +9,9 @@ package session
 //   - 给了 conversation_id / task_name 就解析或新建当前任务，并把 work 挂到它（works.task）；
 //   - 幂等：同一 work 重复调用不重建；已挂到别的任务时由 LinkWorkTask 回 conflict。
 //
-// 授权：work 还不存在，不能走 authorizeTargetWork；这里要求非 owner/runtime 的调用方
-// 帧头 work 必须等于载荷 work（不能替别人的 trace 登记），匿名一律拒绝。work 建好之后
-// 的读取 / 写入由 authorizeTargetWork 按归属判定。
+// 授权（第四步 B4）：work 还不存在，不能走 authorizeTargetWork；任何**非匿名**身份都可以
+// 登记 work（R4），但必须 agent/service 身份、且帧头 work 等于载荷 work（不能替别人的 trace
+// 登记）。帧里的 authority 不参与判定；work 建好之后的读写由 authorizeTargetWork 按归属判定。
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func workOpenMethod() spv2.Method {
 
 // nativeWorkOpen 是 work_open 的原生入口。
 func (s *Server) nativeWorkOpen(ctx context.Context, call *spv2.Call) error {
-	out, err := s.workOpen(ctx, call.Frame.Body, callerOf(call))
+	out, err := s.workOpen(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyWorkError(call, err)
 	}
@@ -62,13 +62,11 @@ func (s *Server) workOpen(ctx context.Context, body []byte, c caller) (any, erro
 		return nil, authDenied("work_open", "调用方身份为空，拒绝登记 work")
 	}
 	from := c.from
-	if from.Kind != "agent" && from.Kind != "service" &&
-		from.Authority != spv2.AuthorityOwner && from.Authority != spv2.AuthorityRuntime {
+	if from.Kind != "agent" && from.Kind != "service" {
 		return nil, v2Error(spv2.CodePermissionDenied,
-			"work_open: from.kind 必须是 agent/service（或 owner/runtime）")
+			"work_open: from.kind 必须是 agent/service")
 	}
-	if from.Authority != spv2.AuthorityOwner && from.Authority != spv2.AuthorityRuntime &&
-		strings.TrimSpace(c.work) != work {
+	if strings.TrimSpace(c.work) != work {
 		return nil, authDenied("work_open", "帧头 work 与载荷 work 不一致")
 	}
 

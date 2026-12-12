@@ -109,7 +109,7 @@ func openReconcileCall(t *testing.T, s *Server, work, service string, execDeadli
 	res, err := s.openCall(context.Background(), callOpenBody(t, protocol.CallOpenPayload{
 		Work: work, Service: service, Action: "run", Mode: store.CallModeOnce,
 		Pausable: true, TTLMS: 60000, ExecDeadlineMS: execDeadlineMS,
-	}), caller{work: work, from: spv2.AgentRef(w.Agent.ID)})
+	}), testCaller(work, spv2.AgentRef(w.Agent.ID)))
 	if err != nil {
 		t.Fatalf("openCall(%s/%s): %v", work, service, err)
 	}

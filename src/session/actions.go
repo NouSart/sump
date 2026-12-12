@@ -74,7 +74,8 @@ func (s *Server) history(body []byte, c caller) (any, error) {
 
 // conversationList 列会话（给门户的历史记录页分行）。
 // 不暴露给模型：这是界面导航，不是模型该自己调的决策。
-// owner/runtime 可看全部；普通入口只列本入口（entry == from.ID）的会话。
+// 可见性只来自账本事实（第四步 B4）：身份是该会话的 entry，或该会话里某个 work 的
+// agent / owner / entry。不再有「owner / runtime 可看全部」的旁路。
 func (s *Server) conversationList(body []byte, c caller) (any, error) {
 	var p payloads.ConversationListPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
@@ -83,10 +84,7 @@ func (s *Server) conversationList(body []byte, c caller) (any, error) {
 	if c.anonymous() {
 		return nil, authDenied("conversation_list", "调用方身份为空，拒绝操作")
 	}
-	fromID := strings.TrimSpace(c.from.ID)
-	// owner/runtime 看全部。
-	all := c.from.Authority == spv2.AuthorityOwner || c.from.Authority == spv2.AuthorityRuntime
-	list, err := s.cfg.Store.ListConversations(p.Limit, p.IncludeArchived, all, fromID)
+	list, err := s.cfg.Store.ListConversationsForActor(p.Limit, p.IncludeArchived, c.identity())
 	if err != nil {
 		return nil, fmt.Errorf("查询会话列表失败: %w", err)
 	}
@@ -112,8 +110,8 @@ func (s *Server) conversationRename(body []byte, c caller) (any, error) {
 
 // conversationOpen 幂等建会话（门户按会话号打开旧对话时用；不暴露给模型）。
 // 归属：已有会话按 entry / work 绑定校验，entry 不可被别的入口改写（EnsureConversation
-// 也不覆盖非空 entry）；新建会话 entry 取调用方（work 绑定调用方取 work.entry），
-// 普通调用方不得替别的入口建会话。
+// 也不覆盖非空 entry）；新建会话 entry 取调用方（带已登记 work 的调用方取 work.entry），
+// 任何身份都不得替别的入口建会话——载荷 entry 必须等于调用方（或留空由调用方充当）。
 func (s *Server) conversationOpen(body []byte, c caller) (any, error) {
 	var p protocol.ConversationOpenPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
@@ -126,25 +124,17 @@ func (s *Server) conversationOpen(body []byte, c caller) (any, error) {
 	if err := s.authorizeConversationAccess(context.TODO(), id, "conversation_open", c); err != nil {
 		return nil, err
 	}
-	entry := strings.TrimSpace(p.Entry)
-	if c.from.Authority == spv2.AuthorityOwner || c.from.Authority == spv2.AuthorityRuntime {
-		// owner/runtime 替入口开会话：沿用载荷 / 会话号前缀的入口约定。
-		if entry == "" {
-			entry = entryOf(id)
-		}
-	} else {
-		owned := strings.TrimSpace(c.from.ID)
-		if w, ok, err := s.callerWorkRow(context.TODO(), c); err != nil {
-			return nil, err
-		} else if ok && strings.TrimSpace(w.Entry.ID) != "" {
-			owned = strings.TrimSpace(w.Entry.ID)
-		}
-		if entry != "" && entry != owned {
-			return nil, authDenied("conversation_open", "不能替其它入口新建或改写会话入口")
-		}
-		entry = owned
+	// 新建会话的入口只能是自己：带已登记 work 的调用方按账本事实代其 work.entry 发言。
+	owned := c.identity()
+	if w, ok, err := s.callerWorkRow(context.TODO(), c); err != nil {
+		return nil, err
+	} else if ok && strings.TrimSpace(w.Entry.ID) != "" {
+		owned = strings.TrimSpace(w.Entry.ID)
 	}
-	if err := s.cfg.Store.EnsureConversation(id, p.Title, entry); err != nil {
+	if entry := strings.TrimSpace(p.Entry); entry != "" && entry != owned {
+		return nil, authDenied("conversation_open", "不能替其它入口新建或改写会话入口")
+	}
+	if err := s.cfg.Store.EnsureConversation(id, p.Title, owned); err != nil {
 		return nil, fmt.Errorf("conversation_open: %w", err)
 	}
 	conv, err := s.cfg.Store.ConversationByID(id)
@@ -220,14 +210,13 @@ func (s *Server) taskOpen(body []byte, c caller) (any, error) {
 	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_open", c); err != nil {
 		return nil, err
 	}
-	entry := entryOf(cid)
-	if c.from.Authority != spv2.AuthorityOwner && c.from.Authority != spv2.AuthorityRuntime {
-		entry = strings.TrimSpace(c.from.ID)
-		if w, ok, err := s.callerWorkRow(context.TODO(), c); err != nil {
-			return nil, err
-		} else if ok && strings.TrimSpace(w.Entry.ID) != "" {
-			entry = strings.TrimSpace(w.Entry.ID)
-		}
+	// 会话行缺失时按调用方建行：带已登记 work 的调用方用账本里的 work.entry，
+	// 否则用调用方身份（任何身份都不能替别的入口建会话行）。
+	entry := c.identity()
+	if w, ok, err := s.callerWorkRow(context.TODO(), c); err != nil {
+		return nil, err
+	} else if ok && strings.TrimSpace(w.Entry.ID) != "" {
+		entry = strings.TrimSpace(w.Entry.ID)
 	}
 	if err := s.cfg.Store.EnsureConversation(cid, "", entry); err != nil {
 		return nil, fmt.Errorf("新建任务失败: %w", err)

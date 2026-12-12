@@ -41,18 +41,8 @@ func workIDOf(call *spv2.Call, reqID string) string {
 	return call.WorkID()
 }
 
-// authorizeWork 是 §6.5 矩阵在生产的最小实现：owner/runtime 可控制任意 work；
-// 其余调用方必须就是这条 work 的 agent/owner/entry（生产里 actor 是服务，按 ID 比对）。
-func authorizeWork(w spv2.Work, from spv2.Ref) error {
-	switch from.Authority {
-	case spv2.AuthorityOwner, spv2.AuthorityRuntime:
-		return nil
-	}
-	if from.ID != "" && (from.ID == w.Agent.ID || from.ID == w.Owner.ID || from.ID == w.Entry.ID) {
-		return nil
-	}
-	return spv2.ErrCode(spv2.CodePermissionDenied, "无权控制 work "+w.ID, false, nil)
-}
+// authorizeWork 在 authorize.go：身份必须是该 work 的 agent / owner / entry 三者之一
+// （第四步 B4 起不再看帧里的 authority）。
 
 func replyWorkError(call *spv2.Call, err error) error {
 	var e *spv2.Error
@@ -75,7 +65,7 @@ func (s *Server) nativeWorkGet(_ context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeWork(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	rem, err := s.cfg.Store.Remaining(context.Background(), id)
@@ -102,7 +92,7 @@ func (s *Server) nativeWorkLatest(ctx context.Context, call *spv2.Call) error {
 	if cid == "" {
 		return call.ReplyError(spv2.CodeInvalidArgument, "work_latest: conversation_id 必填", false, nil)
 	}
-	c := callerOf(call)
+	c := s.callerOf(call)
 	if err := s.authorizeConversationAccess(ctx, cid, "work_latest", c); err != nil {
 		return replyWorkError(call, err)
 	}
@@ -130,7 +120,7 @@ func (s *Server) nativeWorkUpdate(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeWork(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	if err := s.cfg.Store.UpdateStatus(ctx, id, req.Status); err != nil {
@@ -153,7 +143,7 @@ func (s *Server) nativeLeaseCharge(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeWork(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	rem, err := s.cfg.Store.Charge(ctx, id, req.Delta)
@@ -176,7 +166,7 @@ func (s *Server) nativeLeaseRelease(ctx context.Context, call *spv2.Call) error 
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeWork(w, call.Frame.From); err != nil {
+	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	if err := s.cfg.Store.Release(ctx, id, req.Delta); err != nil {
@@ -205,7 +195,7 @@ func (s *Server) sweepWorks(ctx context.Context) int {
 // nativeWorkSweep 暴露一次手动 sweep（运维/测试用；周期 sweep 由 Start 的后台循环负责）。
 // 内部面：匿名拒绝，普通调用方必须是名册里的已知服务（authorizeInternal）。
 func (s *Server) nativeWorkSweep(ctx context.Context, call *spv2.Call) error {
-	if err := s.authorizeInternal("work_sweep", call.Frame.From); err != nil {
+	if err := s.authorizeInternal("work_sweep", call.Frame.From.Kind, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	return call.Reply(map[string]any{"stalled": s.sweepWorks(ctx)})

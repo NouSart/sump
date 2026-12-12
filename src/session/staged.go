@@ -15,7 +15,7 @@ import (
 // 已知服务），授权发生在任何读写之前——越权请求不改整理池状态。
 
 func (s *Server) nativeStagedPending(_ context.Context, call *spv2.Call) error {
-	if err := s.authorizeInternal("staged_pending", call.Frame.From); err != nil {
+	if err := s.authorizeInternal("staged_pending", call.Frame.From.Kind, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	var p struct {
@@ -48,7 +48,7 @@ func (s *Server) nativeStagedPending(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeStagedMark(_ context.Context, call *spv2.Call) error {
-	if err := s.authorizeInternal("staged_mark", call.Frame.From); err != nil {
+	if err := s.authorizeInternal("staged_mark", call.Frame.From.Kind, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	var p struct {
@@ -69,7 +69,7 @@ func (s *Server) nativeStagedMark(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeStagedRetry(_ context.Context, call *spv2.Call) error {
-	if err := s.authorizeInternal("staged_retry", call.Frame.From); err != nil {
+	if err := s.authorizeInternal("staged_retry", call.Frame.From.Kind, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
 	var p struct {

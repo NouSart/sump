@@ -345,7 +345,7 @@ func (s *Server) registerNative() {
 		Input:       objectSchema(nil),
 		Output:      objectSchema(nil),
 	}, func(_ context.Context, call *spv2.Call) error {
-		if err := s.authorizeSettingsSchema("settings_schema", call.Frame.From); err != nil {
+		if err := s.authorizeSettingsSchema("settings_schema", call.Frame.From.Kind, s.callerOf(call).identity()); err != nil {
 			return replyWorkError(call, err)
 		}
 		return call.Reply(s.Settings())
@@ -355,7 +355,7 @@ func (s *Server) registerNative() {
 // ---------- 原生 handler ----------
 
 func (s *Server) nativeStore(_ context.Context, call *spv2.Call) error {
-	out, err := s.store(call.Frame.Body, callerOf(call))
+	out, err := s.store(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		// v2 路径用 spv2.ErrCode 区分 conflict / not_found / invalid_argument；
 		// 旧路径的错误保持原样（一律 invalid_argument），线上行为不变。
@@ -369,7 +369,7 @@ func (s *Server) nativeStore(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeHistory(_ context.Context, call *spv2.Call) error {
-	c := callerOf(call)
+	c := s.callerOf(call)
 	out, err := s.history(call.Frame.Body, c)
 	if err != nil {
 		var e *spv2.Error
@@ -382,7 +382,7 @@ func (s *Server) nativeHistory(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeConversationList(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationList(call.Frame.Body, callerOf(call))
+	out, err := s.conversationList(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		var e *spv2.Error
 		if errors.As(err, &e) {
@@ -404,7 +404,7 @@ func replyActionError(call *spv2.Call, err error) error {
 }
 
 func (s *Server) nativeConversationRename(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationRename(call.Frame.Body, callerOf(call))
+	out, err := s.conversationRename(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -412,7 +412,7 @@ func (s *Server) nativeConversationRename(_ context.Context, call *spv2.Call) er
 }
 
 func (s *Server) nativeConversationOpen(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationOpen(call.Frame.Body, callerOf(call))
+	out, err := s.conversationOpen(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -420,7 +420,7 @@ func (s *Server) nativeConversationOpen(_ context.Context, call *spv2.Call) erro
 }
 
 func (s *Server) nativeConversationArchive(_ context.Context, call *spv2.Call) error {
-	out, err := s.conversationArchive(call.Frame.Body, callerOf(call))
+	out, err := s.conversationArchive(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -428,7 +428,7 @@ func (s *Server) nativeConversationArchive(_ context.Context, call *spv2.Call) e
 }
 
 func (s *Server) nativeTaskCurrent(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskCurrent(call.Frame.Body, callerOf(call))
+	out, err := s.taskCurrent(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -436,7 +436,7 @@ func (s *Server) nativeTaskCurrent(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTaskOpen(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskOpen(call.Frame.Body, callerOf(call))
+	out, err := s.taskOpen(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -444,7 +444,7 @@ func (s *Server) nativeTaskOpen(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTaskFinish(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskFinish(call.Frame.Body, callerOf(call))
+	out, err := s.taskFinish(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -452,7 +452,7 @@ func (s *Server) nativeTaskFinish(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTaskResume(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskResume(call.Frame.Body, callerOf(call))
+	out, err := s.taskResume(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -460,7 +460,7 @@ func (s *Server) nativeTaskResume(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTaskRename(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskRename(call.Frame.Body, callerOf(call))
+	out, err := s.taskRename(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}
@@ -468,7 +468,7 @@ func (s *Server) nativeTaskRename(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeTaskList(_ context.Context, call *spv2.Call) error {
-	out, err := s.taskList(call.Frame.Body, callerOf(call))
+	out, err := s.taskList(call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyActionError(call, err)
 	}

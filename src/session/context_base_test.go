@@ -82,7 +82,7 @@ func callContextBase(t *testing.T, s *Server, req protocol.ContextRequest) (prot
 		t.Fatal(err)
 	}
 	out, err := s.contextBase(context.Background(), body,
-		caller{work: req.Work, from: spv2.AgentRef("reasoner")})
+		testCaller(req.Work, spv2.AgentRef("reasoner")))
 	if err != nil {
 		return protocol.ContextResponse{}, err
 	}
@@ -101,7 +101,7 @@ func callTriggerComplete(t *testing.T, s *Server, req protocol.TriggerCompletePa
 		t.Fatal(err)
 	}
 	out, err := s.triggerComplete(context.Background(), body,
-		caller{work: req.Work, from: spv2.AgentRef("reasoner")})
+		testCaller(req.Work, spv2.AgentRef("reasoner")))
 	if err != nil {
 		return protocol.TriggerCompleteResult{}, err
 	}

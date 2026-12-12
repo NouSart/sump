@@ -35,7 +35,7 @@ func TestCallOpenDispatchOptionsPersisted(t *testing.T) {
 	res, err := s.openCall(context.Background(), callOpenBody(t, protocol.CallOpenPayload{
 		Work: "w-opt1", Service: "shell", Action: "run",
 		Wake: store.CallWakeBatch, Sync: true, Input: input,
-	}), caller{work: "w-opt1", from: spv2.AgentRef("reasoner")})
+	}), testCaller("w-opt1", spv2.AgentRef("reasoner")))
 	if err != nil {
 		t.Fatalf("call_open: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestCallOpenDispatchOptionsPersisted(t *testing.T) {
 	// 缺省：each / 非同步 / 不保存派发载荷。
 	res2, err := s.openCall(context.Background(), callOpenBody(t, protocol.CallOpenPayload{
 		Work: "w-opt1", Service: "files", Action: "read",
-	}), caller{work: "w-opt1", from: spv2.AgentRef("reasoner")})
+	}), testCaller("w-opt1", spv2.AgentRef("reasoner")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestCallOpenRejectsBadWake(t *testing.T) {
 	seedCallsWork(t, st, "w-opt2", "owner", "reasoner")
 	_, err := s.openCall(context.Background(), callOpenBody(t, protocol.CallOpenPayload{
 		Work: "w-opt2", Service: "shell", Action: "run", Wake: "sometimes",
-	}), caller{work: "w-opt2", from: spv2.AgentRef("reasoner")})
+	}), testCaller("w-opt2", spv2.AgentRef("reasoner")))
 	if !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("wake 词表外应 invalid_argument，实际: %v", err)
 	}

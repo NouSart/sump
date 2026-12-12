@@ -73,9 +73,9 @@ func entryCount(t *testing.T, st *store.Store, query string, args ...any) int {
 }
 
 var (
-	callerAlice     = caller{work: "w-alice", from: spv2.AgentRef("reasoner-a")}
-	callerBob       = caller{work: "w-bob", from: spv2.AgentRef("reasoner-b")}
-	callerAnonymous = caller{work: "w-bob", from: spv2.Ref{Kind: "service"}}
+	callerAlice     = testCaller("w-alice", spv2.AgentRef("reasoner-a"))
+	callerBob       = testCaller("w-bob", spv2.AgentRef("reasoner-b"))
+	callerAnonymous = testCaller("w-bob", spv2.Ref{Kind: "service"})
 )
 
 // TestEntryAuthorizationStoreV2 v2 store：跨 work / 匿名一律 permission_denied，且零写入；
@@ -124,7 +124,7 @@ func TestEntryAuthorizationStoreV2(t *testing.T) {
 		ConversationID: "conv-ghost", Work: "w-ghost", Role: "user",
 		Content: "写幽灵 work", ClientItemID: "ci-ghost",
 	})
-	if _, err := s.store(ghost, caller{work: "w-ghost", from: spv2.AgentRef("reasoner-a")}); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := s.store(ghost, testCaller("w-ghost", spv2.AgentRef("reasoner-a"))); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("work 不存在应 not_found，实际: %v", err)
 	}
 }
@@ -195,13 +195,13 @@ func TestEntryAuthorizationContextAndTrigger(t *testing.T) {
 	ghostCtx := entryPayload(t, protocol.ContextRequest{
 		Work: "w-ghost", Trigger: protocol.Trigger{Kind: "user", Item: item},
 	})
-	if _, err := s.contextBase(ctx, ghostCtx, caller{work: "w-ghost", from: spv2.AgentRef("reasoner-a")}); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := s.contextBase(ctx, ghostCtx, testCaller("w-ghost", spv2.AgentRef("reasoner-a"))); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("context 的 work 不存在应 not_found，实际: %v", err)
 	}
 	ghostTrigger := entryPayload(t, protocol.TriggerCompletePayload{
 		Work: "w-ghost", Trigger: protocol.Trigger{Kind: "user", Item: item},
 	})
-	if _, err := s.triggerComplete(ctx, ghostTrigger, caller{work: "w-ghost", from: spv2.AgentRef("reasoner-a")}); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := s.triggerComplete(ctx, ghostTrigger, testCaller("w-ghost", spv2.AgentRef("reasoner-a"))); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("trigger_complete 的 work 不存在应 not_found，实际: %v", err)
 	}
 }
@@ -274,7 +274,7 @@ func TestEntryAuthorizationCallOpenAndControl(t *testing.T) {
 
 	// 目标 work 不存在：not_found（授权查 work 时先于落库）。
 	ghostOpen := entryPayload(t, protocol.CallOpenPayload{Work: "w-ghost", Service: "shell"})
-	if _, err := s.openCall(ctx, ghostOpen, caller{work: "w-ghost", from: spv2.AgentRef("reasoner-a")}); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := s.openCall(ctx, ghostOpen, testCaller("w-ghost", spv2.AgentRef("reasoner-a"))); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("call_open 的 work 不存在应 not_found，实际: %v", err)
 	}
 }
