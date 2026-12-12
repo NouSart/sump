@@ -8,7 +8,9 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,16 @@ import (
 	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/spv2"
 )
+
+// metaCallID 从消息 meta JSON 里取 call_id（工具调用/结果配对用）。
+func metaCallID(meta string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(meta), &m); err != nil {
+		return ""
+	}
+	s, _ := m["call_id"].(string)
+	return s
+}
 
 type stubMemory struct {
 	srv *spv2.Server
@@ -74,6 +86,10 @@ type stubMemory struct {
 	stepOpenResp *protocol.StepOpenResponse // 非空时 step_open 直接回它（覆盖默认 reason 回执）
 	stepOpenErr  string                     // 非空时 step_open 回该错误码（如 conflict）
 	workEntry    string                     // work_get 回执里的入口（默认 stub-boss）
+	callModelID  map[string]string          // 账本 call_id → 模型侧调用 id（工具结果配对用）
+	// materialized 是 step_commit / report_result 落账的消息（仅供 step_open 组装上下文），
+	// 与 reasoner 主动发来的 store（m.stores，供断言）分开，避免污染 store 断言。
+	materialized []protocol.StorePayload
 }
 
 // StepOpens 返回收到的 step_open 请求快照。
@@ -119,6 +135,7 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 	task := m.task
 	entry := m.workEntry
 	stores := append([]protocol.StorePayload(nil), m.stores...)
+	stores = append(stores, m.materialized...)
 	m.mu.Unlock()
 	if entry == "" {
 		entry = "stub-boss"
@@ -143,12 +160,17 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 		}
 		switch sp.Kind {
 		case "tool_call":
+			cid := metaCallID(sp.Meta)
+			name := sp.Content
+			if i := strings.Index(name, " "); i >= 0 {
+				name = name[:i]
+			}
 			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
-				Role: "assistant", Content: sp.Content,
-				ToolCalls: []protocol.LLMToolCall{{ID: "tc-" + sp.Content, Name: sp.Content, Arguments: "{}"}},
+				Role: "assistant",
+				ToolCalls: []protocol.LLMToolCall{{ID: cid, Name: name, Arguments: "{}"}},
 			})
 		case "tool_result":
-			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: "tool", Content: sp.Content})
+			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: "tool", Content: sp.Content, ToolCallID: metaCallID(sp.Meta)})
 		case "reasoning":
 			// 思考不回灌（与真实组装一致）。
 		default:
@@ -295,7 +317,7 @@ func stubExperienceMethods() []spv2.Method {
 
 // newStubMemoryState 建一份空替身状态（两个端点共享同一份，断言仍看同一个对象）。
 func newStubMemoryState() *stubMemory {
-	return &stubMemory{works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}}
+	return &stubMemory{works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}, callModelID: map[string]string{}}
 }
 
 // startStubMemory 起记忆侧替身：同一份状态分别以 "session" 与 "experience" 注册进中心。
@@ -653,15 +675,20 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.mu.Lock()
 		m.stepCommits = append(m.stepCommits, req)
 		// 模拟真实 session 落账：assistant 文本 + 工具调用轨迹进 messages，供后续 step_open 组装。
+		// 会话号取该 work 登记时的 conversation（work_open），与真实交付载荷一致。
 		cid, taskID := "default", "task-1"
 		if m.task != nil {
-			cid, taskID = m.task.ConversationID, m.task.ID
-			if cid == "" {
-				cid = "default"
-			}
+			taskID = m.task.ID
+			cid = m.task.ConversationID
+		}
+		if wo, ok := m.workOpens[req.Work]; ok && wo.ConversationID != "" {
+			cid = wo.ConversationID
+		}
+		if cid == "" {
+			cid = "default"
 		}
 		appendStore := func(role, kind, content, meta string) {
-			m.stores = append(m.stores, protocol.StorePayload{
+			m.materialized = append(m.materialized, protocol.StorePayload{
 				ConversationID: cid, Work: req.Work, TaskID: taskID, Role: role, Kind: kind, Content: content, Meta: meta,
 			})
 		}
@@ -670,12 +697,21 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 				appendStore("assistant", "assistant", oc.Text, "")
 			}
 			for i := range oc.ToolCalls {
+				ledgerID := fmt.Sprintf("call-%d", i+1)
+				m.callModelID[ledgerID] = oc.ToolCalls[i].ID
 				appendStore("assistant", "tool_call", oc.ToolCalls[i].Name+" "+oc.ToolCalls[i].Arguments,
-					fmt.Sprintf(`{"tool":%q,"call_id":"call-%d"}`, oc.ToolCalls[i].Name, i+1))
+					fmt.Sprintf(`{"tool":%q,"call_id":%q}`, oc.ToolCalls[i].Name, oc.ToolCalls[i].ID))
 			}
 		}
-		if f := req.Outcome.Final; f != nil && !f.Silent {
-			appendStore("assistant", "assistant", f.Text, "")
+		if f := req.Outcome.Final; f != nil {
+			if f.Silent {
+				appendStore("assistant", "reasoning", f.Text, `{"silent":true}`)
+			} else {
+				appendStore("assistant", "assistant", f.Text, "")
+			}
+		}
+		if p := req.Outcome.Parked; p != nil && p.Text != "" {
+			appendStore("assistant", "reasoning", p.Text, `{"parked_reason":"`+p.Reason+`"}`)
 		}
 		m.mu.Unlock()
 		resp := protocol.StepCommitResponse{}
@@ -714,6 +750,23 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.mu.Lock()
 		m.syncReports = append(m.syncReports, p)
 		n := len(m.syncReports)
+		modelID := m.callModelID[call.Frame.CallID]
+		cid, taskID := "default", "task-1"
+		if m.task != nil {
+			taskID = m.task.ID
+			cid = m.task.ConversationID
+		}
+		if wo, ok := m.workOpens[call.Frame.Work]; ok && wo.ConversationID != "" {
+			cid = wo.ConversationID
+		}
+		if cid == "" {
+			cid = "default"
+		}
+		// 工具结果落 messages（kind=tool_result），供后续 step_open 组装回灌。
+		m.materialized = append(m.materialized, protocol.StorePayload{
+			ConversationID: cid, Work: call.Frame.Work, TaskID: taskID, Role: "tool", Kind: "tool_result",
+			Content: p.Text, Meta: fmt.Sprintf(`{"call_id":%q,"phase":%q}`, modelID, p.Phase),
+		})
 		m.mu.Unlock()
 		itemID := fmt.Sprintf("rmsg-%d", n)
 		// 模拟真实 session：终态补报入账后按 each 策略唤醒 agent 推进下一步。
@@ -812,12 +865,23 @@ func (m *stubMemory) Renamed() []protocol.TaskRenamePayload {
 	return out
 }
 
-// Stores 返回已收到的 store 请求快照。
+// Stores 返回已收到的 store 请求快照（reasoner 主动发来的；不含 step_commit 落账）。
 func (m *stubMemory) Stores() []protocol.StorePayload {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]protocol.StorePayload, len(m.stores))
 	copy(out, m.stores)
+	return out
+}
+
+// AllRecords 返回 reasoner store + step_commit/report_result 落账的全部消息记录
+// （静默文本等由 step_commit 落账，断言「文字留在记录里」时要看这份）。
+func (m *stubMemory) AllRecords() []protocol.StorePayload {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]protocol.StorePayload, 0, len(m.stores)+len(m.materialized))
+	out = append(out, m.stores...)
+	out = append(out, m.materialized...)
 	return out
 }
 

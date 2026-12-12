@@ -51,8 +51,9 @@ var legacyReasonerMethods = []legacyMethodSpec{
 		Output: "目标服务的响应数据（调试用）",
 	},
 	{
-		Name:   "retry",
-		Input:  "{conversation_id}（门户专用：对上一轮失败、任务还开着的会话再跑一轮）",
+		Name: "retry",
+		// M2 S2-2：来源校验改账本事实（entry/owner），work 可选（省略时按会话经 work_latest 解析）。
+		Input:  "{conversation_id, work?}（对上一轮失败、任务还开着的 work 再跑一轮；work 省略时按会话经 work_latest 解析）",
 		Output: "{retried, conversation_id}",
 	},
 }

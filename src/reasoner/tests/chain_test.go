@@ -123,12 +123,8 @@ func TestInferChain(t *testing.T) {
 			ID: "call_1", Type: "function",
 			Function: llm.FunctionCall{Name: "stub-center__ping", Arguments: `{}`},
 		}}},
-		// 第二轮调 wait：阻塞到 ping 结果入账（让时序与断言可预期）。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_wait", Type: "function",
-			Function: llm.FunctionCall{Name: "wait", Arguments: `{}`},
-		}}},
-		{Role: "assistant", Content: "最终答复：你好！"},
+		// 无状态单步：ping 同步执行入账后唤醒，判定+最终答复合一即交付（无 wait）。
+		{Role: "assistant", Content: "最终答复：你好！", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[chain-test] ", log.LstdFlags)
@@ -173,8 +169,10 @@ func TestInferChain(t *testing.T) {
 	if len(completes) == 0 {
 		t.Fatal("收尾后应调用 trigger_complete")
 	}
-	if c := completes[0]; c.Work == "" || c.Trigger.Kind != "user" || c.Trigger.Item == "" {
-		t.Fatalf("trigger_complete 应带建链时的 work/trigger: %+v", c)
+	// M2 S2-2：交付步由补报唤醒，trigger_complete 收口的是该步的触发（report）；
+	// user 触发已在 step_commit(calls) 时收口。这里守 work 与建链一致、触发条目非空。
+	if c := completes[0]; c.Work == "" || c.Trigger.Kind == "" || c.Trigger.Item == "" {
+		t.Fatalf("trigger_complete 应带 work/trigger: %+v", c)
 	}
 	opened := mem.Works("work_open")
 	if len(opened) == 0 || completes[0].Work != opened[0] {
@@ -186,14 +184,14 @@ func TestInferChain(t *testing.T) {
 		}
 	}
 
-	// 校验异步工具链：派发轮（回执）→ wait 轮（阻塞等待）→ 收尾轮——Fake 共收到 3 次请求。
-	if fake.CallCount() != 3 {
-		t.Fatalf("Fake LLM 调用次数 = %d, want 3", fake.CallCount())
+	// 无状态单步：派工具步 → 结果入账后的判定+交付步——Fake 共收到 2 次请求。
+	if fake.CallCount() != 2 {
+		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
 	first := fake.Requests[0]
 	// 名册动作映射为工具：显式声明 tool:true 的跨服务动作在列表中；未声明的动作、
-	// 调试动作（echo / debug_call）不暴露；内置 wait 恒在。
-	var hasPing, hasWait, hasEcho, hasDebug, hasHidden bool
+	// 调试动作（echo / debug_call）不暴露；无状态单步不再暴露内置 wait。
+	var hasPing, hasWait, hasEcho, hasDebug, hasHidden, hasJudge bool
 	for _, tool := range first.Tools {
 		switch tool.Function.Name {
 		case "stub-center__ping":
@@ -206,82 +204,61 @@ func TestInferChain(t *testing.T) {
 			hasDebug = true
 		case "stub-center__hidden_no_tool":
 			hasHidden = true
+		case "task_status":
+			hasJudge = true
 		}
 	}
 	if !hasPing {
 		t.Fatalf("第一轮请求应包含 stub-center__ping 工具: %+v", first.Tools)
 	}
-	if !hasWait {
-		t.Fatalf("工具列表应包含内置 wait: %+v", first.Tools)
+	if hasWait {
+		t.Fatalf("无状态单步工具列表不应含内置 wait: %+v", first.Tools)
+	}
+	if !hasJudge {
+		t.Fatalf("工具列表应含内置 task_status: %+v", first.Tools)
 	}
 	if hasEcho || hasDebug || hasHidden {
 		t.Fatalf("未声明 tool / 调试动作不应暴露为工具: %+v", first.Tools)
 	}
-	// 完全启动链：请求必须携带记忆块（由 resume 注入）。
+	// 完全启动链：请求必须携带记忆块（experience 软注入）。
 	if !hasMemoryBlock(first.Messages) {
 		t.Fatalf("第一轮请求应含记忆块: %+v", first.Messages)
 	}
-	// 第二轮请求：ping 已受理——回执（tool 消息）占住 tool_calls 的配对位。
+	// 第二步请求：ping 同步执行的结果已作为配对 tool 消息回灌（含 pong）。
 	second := fake.Requests[1]
-	hasAck := false
-	for _, m := range second.Messages {
-		if m.Role == "tool" && strings.Contains(m.Content, "已受理") && strings.Contains(m.Content, "call_1") {
-			hasAck = true
-		}
-	}
-	if !hasAck {
-		t.Fatalf("第二轮请求应包含 ping 的受理回执: %+v", second.Messages)
-	}
-	// 第三轮请求（wait 返回后）：ping 结果已作为 [工具结果] 消息注入。
-	third := fake.Requests[2]
 	hasResult := false
-	for _, m := range third.Messages {
+	for _, m := range second.Messages {
 		if strings.Contains(m.Content, "错误") {
 			t.Fatalf("工具执行出错: %s", m.Content)
 		}
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") && strings.Contains(m.Content, "pong") {
+		if m.Role == "tool" && strings.Contains(m.Content, "pong") {
 			hasResult = true
 		}
 	}
 	if !hasResult {
-		t.Fatalf("第三轮请求应包含 ping 的 [工具结果] 消息: %+v", third.Messages)
+		t.Fatalf("第二步请求应包含 ping 的工具结果（pong）: %+v", second.Messages)
 	}
-	if !hasMemoryBlock(third.Messages) {
-		t.Fatalf("第三轮请求应含记忆块: %+v", third.Messages)
+	if !hasMemoryBlock(second.Messages) {
+		t.Fatalf("第二步请求应含记忆块: %+v", second.Messages)
 	}
 
-	// 记忆写入：用户消息（链入口）、工具轨迹（命令 + 输出）与最终答复（交付后）都会记一条。
+	// 入口用户消息落账（带 work 与幂等键）；assistant/工具轨迹由 step_commit 落账（session 侧）。
 	stores := waitStoresUntil(t, mem, func(ss []protocol.StorePayload) bool {
 		for _, s := range ss {
-			if s.Content == "最终答复：你好！" {
+			if s.Role == "user" && strings.Contains(s.Content, "你好") {
 				return true
 			}
 		}
 		return false
 	}, 5*time.Second)
-	var gotUser, gotAssistant, gotCall, gotResult bool
-	var seqUser, seqAssistant, seqCall, seqResult int64
+	gotUser := false
 	for _, s := range stores {
-		switch {
-		case s.Role == "user" && s.Kind == "user" && strings.Contains(s.Content, "你好"):
-			gotUser, seqUser = true, s.Seq
-		case s.Role == "assistant" && s.Kind == "assistant" && s.Content == "最终答复：你好！":
-			gotAssistant, seqAssistant = true, s.Seq
-		case s.Kind == "tool_call" && s.Content != "":
-			gotCall, seqCall = true, s.Seq
-		case s.Kind == "tool_result" && s.Content != "":
-			gotResult, seqResult = true, s.Seq
+		if s.Role == "user" && s.Kind == "user" && strings.Contains(s.Content, "你好") {
+			gotUser = true
 		}
 	}
-	if !gotUser || !gotAssistant || !gotCall || !gotResult {
-		t.Fatalf("store 内容不符（user=%v assistant=%v tool_call=%v tool_result=%v）: %+v",
-			gotUser, gotAssistant, gotCall, gotResult, stores)
-	}
-	// 到达顺序不是契约：reasoner 用 Fire 并发投递，session 侧按 seq 排序落库与读取
-	// （见 session/tests/net_resilience_test.go）。这里守的是 seq 体现了因果顺序。
-	if !(seqUser < seqCall && seqCall < seqResult && seqResult < seqAssistant) {
-		t.Fatalf("seq 应体现因果顺序 user<call<result<assistant，实际 user=%d call=%d result=%d assistant=%d: %+v",
-			seqUser, seqCall, seqResult, seqAssistant, stores)
+	if !gotUser {
+		t.Fatalf("入口用户消息应落账: %+v", stores)
 	}
 }
 
@@ -298,12 +275,8 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 			// 保留动作 + 借 debug_call 伪造一次交付（“万能遥控”的典型用法）。
 			Function: llm.FunctionCall{Name: "reasoner__debug_call", Arguments: `{"to":"stub-boss","action":"deliver","input":{"text":"绕过"}}`},
 		}}},
-		// 第二轮调 wait：阻塞到上面那次调用（应被拒）入账。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_wait", Type: "function",
-			Function: llm.FunctionCall{Name: "wait", Arguments: `{}`},
-		}}},
-		{Role: "assistant", Content: "已被拒绝"},
+		// 无状态单步：被拒调用补报 failed 入账后唤醒，判定+答复合一交付（无 wait）。
+		{Role: "assistant", Content: "已被拒绝", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[gate-test] ", log.LstdFlags)
@@ -340,20 +313,19 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 
-	if fake.CallCount() != 3 {
-		t.Fatalf("Fake LLM 调用次数 = %d, want 3", fake.CallCount())
+	if fake.CallCount() != 2 {
+		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
-	// 被拒的调用以“错误”形态进入 [工具结果]。
-	third := fake.Requests[2]
+	// 被拒的调用以 failed 补报入账，第二步上下文里以错误形态回灌（含「不可用」）。
+	second := fake.Requests[1]
 	hasReject := false
-	for _, m := range third.Messages {
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") &&
-			strings.Contains(m.Content, "reasoner__debug_call") && strings.Contains(m.Content, "不可用") {
+	for _, m := range second.Messages {
+		if strings.Contains(m.Content, "不可用") {
 			hasReject = true
 		}
 	}
 	if !hasReject {
-		t.Fatalf("第三轮请求应包含被拒的 [工具结果]: %+v", third.Messages)
+		t.Fatalf("第二步请求应包含被拒调用的错误结果: %+v", second.Messages)
 	}
 }
 

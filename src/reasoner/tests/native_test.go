@@ -104,16 +104,16 @@ func TestReasonerNativeMethods(t *testing.T) {
 		t.Fatalf("debug_call 结果不符: %+v", jumped)
 	}
 
-	// user_hold：控制面动作。
+	// user_hold：控制面动作（M2 S2-2 停手落账；none 档不依赖会话服务，这里验受理回执）。
 	var held struct {
 		Status string `msgpack:"status"`
 		Level  string `msgpack:"level"`
 	}
-	hold := map[string]any{"conversation_id": "c-native", "hold": "primary"}
+	hold := map[string]any{"conversation_id": "c-native", "hold": "none"}
 	if err := c.CallDecode(ctx, nativeCall(t, "tester", "user_hold", hold), &held); err != nil {
 		t.Fatal(err)
 	}
-	if held.Status != "accepted" || held.Level != "primary" {
+	if held.Status != "accepted" || held.Level != "none" {
 		t.Fatalf("user_hold 结果不符: %+v", held)
 	}
 
@@ -129,10 +129,11 @@ func TestReasonerNativeMethods(t *testing.T) {
 		t.Fatalf("report_result 结果不符: %+v", reported)
 	}
 
-	// retry / resume：来源校验走原生错误码（v1 桥只会给 internal，能区分说明打到了原生 handler）。
+	// retry：M2 S2-2 先经会话服务 work_latest 解析 work，再按 entry/owner 鉴权。
+	// 本用例没有会话服务，解析失败应明确报错（打到原生 handler，而非 v1 桥的静默受理）。
 	_, err = c.Call(ctx, nativeCall(t, "tester", "retry", payloads.RetryPayload{ConversationID: "c-native"}))
-	if !spv2.IsCode(err, spv2.CodePermissionDenied) {
-		t.Fatalf("retry 非门户来源应回 permission_denied，得到 %v", err)
+	if err == nil {
+		t.Fatal("retry 无会话服务时应明确报错")
 	}
 
 	// think：没有 LLM 客户端时如实报错（原生路径同样不 panic）。
