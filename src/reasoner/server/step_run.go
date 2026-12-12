@@ -111,7 +111,9 @@ func (s *Server) stepRun(ctx context.Context, work string, trigger protocol.Trig
 
 // ---------- phase = deliver：重发交付并收口 ----------
 
-// stepRedeliver 重发同一 deliver_id 的交付（入口按幂等键去重），成功后 trigger_complete。
+// stepRedeliver 重发同一 deliver_id 的交付（入口按幂等键去重），成功后 trigger_complete，
+// 再做与正常交付相同的任务收尾（S4 缺口修复：共用 stepFinishDelivery，幂等）。
+// 否则「第一次交付送达后 reasoner 在回报完成前崩溃」的任务永远不被收口。
 func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse) (map[string]any, error) {
 	if open.Deliver == nil {
 		return nil, errors.New("stepRun: phase=deliver 但回执缺交付意图")
@@ -125,6 +127,9 @@ func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protoco
 		return map[string]any{"status": "deliver_failed"}, nil
 	}
 	s.stepTriggerComplete(ctx, work, trigger)
+	// deliver 阶段回执不带上下文：收尾所需的任务 / 判定从会话账本读回（只读投影）。
+	base, judgement := s.recoverDeliveryFacts(ctx, work, entry, open.Deliver.Payload)
+	s.stepFinishDelivery(ctx, work, base, judgement, open.Deliver.Payload.Text)
 	return map[string]any{"status": "final"}, nil
 }
 
@@ -516,7 +521,7 @@ func (s *Server) stepFinal(ctx context.Context, work string, trigger protocol.Tr
 	}
 	if judgement.Silent {
 		// 静默收尾：session 已直接收口（completed），不 deliver、不 trigger_complete、不复盘。
-		s.stepFinishTask(work, base, judgement)
+		s.stepFinishTask(ctx, work, base, judgement)
 		return map[string]any{"status": "final"}, nil
 	}
 	if commit.Deliver == nil {
@@ -532,12 +537,20 @@ func (s *Server) stepFinal(ctx context.Context, work string, trigger protocol.Tr
 		return map[string]any{"status": "deliver_failed"}, nil
 	}
 	s.stepTriggerComplete(ctx, work, trigger)
-	s.stepFinishTask(work, base, judgement)
-	// 复盘在交付之后同步跑（不起后台协程）：老板已拿到答复，复盘成不成都不影响他。
-	// 用本步上下文做复盘材料；work 即将终态，故不再经 wake/step_open（终态闸门会拒）。
-	// 交付的最终答复随本步产出、不在 base.Messages 里，显式传给复盘（否则流水缺「最终答复」）。
-	s.stepReflectNow(ctx, work, base, judgement, text)
+	// 任务收尾 + 复盘（与重发路径共用 stepFinishDelivery，幂等）。复盘在交付之后同步跑
+	// （不起后台协程）：老板已拿到答复，复盘成不成都不影响他。用本步上下文做复盘材料；
+	// work 即将终态，故不再经 wake/step_open（终态闸门会拒）。交付的最终答复随本步产出、
+	// 不在 base.Messages 里，显式传给复盘（否则流水缺「最终答复」）。
+	s.stepFinishDelivery(ctx, work, base, judgement, text)
 	return map[string]any{"status": "final"}, nil
+}
+
+// stepFinishDelivery 是交付收口后的任务收尾（S4 缺口修复：正常交付与重发共用）：
+// task_finish / task_rename + work 置 done + 复盘。幂等——任务已结束不再写、work 已
+// 终态不再更新（见 stepFinishTask）。静默收尾不经此函数（不交付、不复盘）。
+func (s *Server) stepFinishDelivery(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement, finalText string) {
+	s.stepFinishTask(ctx, work, base, judgement)
+	s.stepReflectNow(ctx, work, base, judgement, finalText)
 }
 
 // stepReflectNow 交付后同步复盘一次：材料取自本步上下文，不带工具、不开任务、
@@ -602,16 +615,132 @@ func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol
 }
 
 // stepFinishTask 任务收尾：done → task_finish（顺带改名）；否则只改名；
-// work 推进到 done。在途异步调用的 waiting 闸门由 stepCalls 承担（有异步派发不标 done）。
-func (s *Server) stepFinishTask(work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
-	if base.Task.ID != "" && judgement != nil {
+// work 推进到 done。幂等（S4 缺口修复）：任务已结束就不再写（task_list 读当前状态，
+// 已结束跳过 finish/rename）；work 已终态就不再更新（finishWorkDone）。
+// 在途异步调用的 waiting 闸门由 stepCalls 承担（有异步派发不标 done）。
+func (s *Server) stepFinishTask(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
+	if base.Task.ID != "" && judgement != nil && !s.taskAlreadyDone(ctx, work, base.Task) {
 		if judgement.Status == "done" {
 			s.Fire(s.sessionName(), "task_finish", protocol.TaskFinishPayload{TaskID: base.Task.ID, Name: judgement.Title}, work)
 		} else if judgement.Title != "" {
 			s.Fire(s.sessionName(), "task_rename", protocol.TaskRenamePayload{TaskID: base.Task.ID, Name: judgement.Title}, work)
 		}
 	}
+	s.finishWorkDone(ctx, work)
+}
+
+// taskAlreadyDone 读任务当前状态：已结束 = 收尾不再写。经 task_list 按会话列任务取目标
+// id（task_current 只回当前 active 任务，分不清「已结束」与「非当前」）。读不到 / 查询
+// 失败按未结束处理（best-effort 收尾不因查询失败跳过；session 侧 FinishTask 对已结束
+// 任务本身也是幂等 no-op，双保险）。
+func (s *Server) taskAlreadyDone(ctx context.Context, work string, task protocol.Task) bool {
+	t, ok := s.taskOfConversation(ctx, work, task.ConversationID, task.ID)
+	return ok && t.Status == "done"
+}
+
+// taskOfConversation 经 task_list 读目标任务的当前行（收尾幂等判断 / 重发重建用）。
+// 载荷与回执按线键名构造 / 解码（不 import session 的 payloads 包——服务间只共享协议）。
+func (s *Server) taskOfConversation(ctx context.Context, work, cid, taskID string) (protocol.Task, bool) {
+	if strings.TrimSpace(cid) == "" || strings.TrimSpace(taskID) == "" {
+		return protocol.Task{}, false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := s.Call(cctx, s.sessionName(), "task_list", map[string]any{"conversation_id": cid}, work)
+	if err != nil {
+		return protocol.Task{}, false
+	}
+	var res struct {
+		Tasks []protocol.Task `msgpack:"tasks"`
+	}
+	if err := protocol.DecodeRaw(data, &res); err != nil {
+		return protocol.Task{}, false
+	}
+	for _, t := range res.Tasks {
+		if t.ID == taskID {
+			return t, true
+		}
+	}
+	return protocol.Task{}, false
+}
+
+// finishWorkDone 把 work 推到 done（收尾幂等，S4 缺口修复）：先经 work_get 读当前状态，
+// 已是终态就不再更新（重复收尾不产生第二次 work_update）。读不到时仍推进（best-effort，
+// 与既有 updateWorkStatus 同口径；session 侧状态机与 workFinishDone 的终态闸门兜底）。
+func (s *Server) finishWorkDone(ctx context.Context, work string) {
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	data, err := s.Call(cctx, s.sessionName(), "work_get", map[string]any{"work": work}, work)
+	cancel()
+	if err == nil {
+		var res struct {
+			Work spv2.Work `msgpack:"work"`
+		}
+		if protocol.DecodeRaw(data, &res) == nil && spv2.IsTerminal(res.Work.Status) {
+			return
+		}
+	}
 	s.updateWorkStatus(work, "done")
+}
+
+// recoverDeliveryFacts 为重发路径重建收尾所需的事实（S4 缺口修复）：deliver 阶段回执
+// 不带上下文，任务与判定从会话账本读回——task_list 取任务当前行，history 取该任务的
+// 最终答复消息（meta.judgement 是 step_commit(final) 落账的判定原文，按正文精确匹配）。
+// 读不到时降级：任务只带 id / 会话号，判定为 nil（收尾仍推进 work，复盘按未达成记）。
+func (s *Server) recoverDeliveryFacts(ctx context.Context, work, entry string, payload protocol.DeliverPayload) (*protocol.ContextResponse, *protocol.StepJudgement) {
+	base := &protocol.ContextResponse{
+		Task: protocol.Task{ID: payload.TaskID, ConversationID: payload.ConversationID},
+		Work: protocol.WorkView{ID: work, Task: payload.TaskID, Entry: entry},
+	}
+	if t, ok := s.taskOfConversation(ctx, work, payload.ConversationID, payload.TaskID); ok {
+		base.Task = t
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := s.Call(cctx, s.sessionName(), "history", map[string]any{
+		"conversation_id": payload.ConversationID, "task_id": payload.TaskID, "limit": 200,
+	}, work)
+	if err != nil {
+		s.logger.Printf("stepRun: 重发收尾读 history 失败（降级收尾）: work=%s: %v", work, err)
+		return base, nil
+	}
+	var res struct {
+		Messages []struct {
+			Role    string `msgpack:"role"`
+			Kind    string `msgpack:"kind"`
+			Content string `msgpack:"content"`
+			Meta    string `msgpack:"meta"`
+		} `msgpack:"messages"`
+	}
+	if err := protocol.DecodeRaw(data, &res); err != nil {
+		s.logger.Printf("stepRun: 重发收尾 history 回执无法解码（降级收尾）: work=%s: %v", work, err)
+		return base, nil
+	}
+	var judgement *protocol.StepJudgement
+	for _, m := range res.Messages {
+		base.Messages = append(base.Messages, protocol.LLMMessage{Role: m.Role, Content: m.Content})
+		// 最终答复消息：role=assistant / kind=assistant，正文与交付载荷一致，meta 带判定。
+		if m.Role == "assistant" && m.Kind == "assistant" && m.Content == payload.Text {
+			if j := judgementFromMeta(m.Meta); j != nil {
+				judgement = j
+			}
+		}
+	}
+	return base, judgement
+}
+
+// judgementFromMeta 从消息 meta（JSON）里解出判定（step_commit(final) 落账的原文）。
+// 解不出 / 没有判定返回 nil（收尾按未达成降级，不伪造判定）。
+func judgementFromMeta(meta string) *protocol.StepJudgement {
+	if strings.TrimSpace(meta) == "" {
+		return nil
+	}
+	var m struct {
+		Judgement *protocol.StepJudgement `json:"judgement"`
+	}
+	if err := json.Unmarshal([]byte(meta), &m); err != nil {
+		return nil
+	}
+	return m.Judgement
 }
 
 // ---------- outcome = parked ----------

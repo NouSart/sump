@@ -518,9 +518,6 @@ func s4AssertNoMoreDeliver(t *testing.T, p *s4Portal, window time.Duration) {
 // ---------- 账本只读断言 ----------
 
 // s4WaitTaskDone 等该会话的任务收口为 done（task_finish 落 tasks.status）。
-// 注：异步工具任务的 works.status 会停在 waiting——收尾的 work_update(done) 被状态机
-// 拒为非法转移（waiting→done，见 spv2.CanTransition），这是单独报告的生产缺口；
-// 五条验收的「收口」以任务完结 + 交付送达 + 账本终态为准，不依赖 works.status。
 func s4WaitTaskDone(t *testing.T, db *sql.DB, conv string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -539,6 +536,29 @@ func s4WaitTaskDone(t *testing.T, db *sql.DB, conv string, timeout time.Duration
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("等待会话=%s 任务收口 done 超时（最后观测: %s）", conv, last)
+}
+
+// s4WaitWorkDone 等该 work 收口为 done（works.status）。S4 缺口修复后，异步收尾经
+// 「推理认领 waiting→running、final/交付收口 running→done」的合法迁移到达终态，
+// 不再停在 waiting（见 spv2.CanTransition：waiting→done 仍非法，未改表放宽）。
+func s4WaitWorkDone(t *testing.T, db *sql.DB, work string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	last := "（无 work 行）"
+	for time.Now().Before(deadline) {
+		var status string
+		err := db.QueryRow(`SELECT status FROM works WHERE id = ?`, work).Scan(&status)
+		if err == nil {
+			last = status
+			if status == "done" {
+				return
+			}
+		} else if err != sql.ErrNoRows {
+			t.Fatalf("读 works 失败: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("等待 work=%s 收口 done 超时（最后观测: %s）", work, last)
 }
 
 func s4WaitDeliveryState(t *testing.T, db *sql.DB, work, want string, timeout time.Duration) (deliverID string) {
@@ -715,6 +735,7 @@ func TestS4RestartResumesInflight(t *testing.T) {
 		t.Fatalf("会话记录应含命令输出标记与完成文案: %v", msgs)
 	}
 	s4WaitTaskDone(t, db, "s4-restart-conv", 15*time.Second)
+	s4WaitWorkDone(t, db, work, 15*time.Second)
 	t.Logf("验收①通过：重启不丢在途结果，同名重启后对账唤醒续跑收尾（模型共 %d 次调用）", llm.Calls())
 }
 
@@ -779,6 +800,7 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 		t.Fatalf("终态 call 不符: %q != %q", row.ID, callID)
 	}
 	s4WaitTaskDone(t, db, "s4-relay-conv", 15*time.Second)
+	s4WaitWorkDone(t, db, work, 15*time.Second)
 	t.Logf("验收②通过：实例1(pid=%d)模型调用=%d，实例2(pid=%d)模型调用=%d，第二步由实例2完成",
 		cmd1.Process.Pid, llm1.Calls(), cmd2.Process.Pid, llm2.Calls())
 }
@@ -863,6 +885,7 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 		t.Fatalf("门户处理器被有效执行 %d 次（应恰好 1 次）", portal.calls())
 	}
 	s4WaitTaskDone(t, db, "s4-once-conv", 15*time.Second)
+	s4WaitWorkDone(t, db, work, 15*time.Second)
 	t.Logf("验收③通过：重复唤醒（conflict + skipped）下副作用恰好一次、一条终态、一份答复")
 }
 
@@ -925,6 +948,9 @@ func TestS4ExactlyOneDelivery(t *testing.T) {
 	if deliverID == "" {
 		t.Fatal("交付意图 id 为空")
 	}
+	// S4 缺口修复：重发路径同样收尾任务——任务完结 + work 经合法迁移到 done。
+	s4WaitTaskDone(t, db, "s4-deliver-conv", 15*time.Second)
+	s4WaitWorkDone(t, db, work, 15*time.Second)
 	t.Logf("验收④通过：交付已送达收口前崩溃，重启重发同一 deliver_id=%s，门户处理器恰好执行 1 次", deliverID)
 }
 
@@ -988,5 +1014,6 @@ func TestS4ExecTimeoutClosesTask(t *testing.T) {
 		t.Fatalf("该 work 应只有 1 条终态补报（timeout），实际 %d", n)
 	}
 	s4WaitTaskDone(t, db, "s4-timeout-conv", 15*time.Second)
+	s4WaitWorkDone(t, db, work, 15*time.Second)
 	t.Logf("验收⑤通过：永不回报的工具到期生成可见 timeout 终态，任务正常收口（模型共 %d 次调用）", llm.Calls())
 }

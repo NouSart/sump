@@ -55,7 +55,7 @@ func TestStepFinishTaskPushesWorkDone(t *testing.T) {
 		Task: protocol.Task{ID: "task-1", Name: "任务"},
 		Work: protocol.WorkView{ID: "w1", Entry: "portal"},
 	}
-	s.stepFinishTask("w1", base, &protocol.StepJudgement{Status: "done", Title: "新标题"})
+	s.stepFinishTask(context.Background(), "w1", base, &protocol.StepJudgement{Status: "done", Title: "新标题"})
 	if len(got) != 1 || got[0] != [2]string{"w1", "done"} {
 		t.Fatalf("stepFinishTask 应推进 work done: %v", got)
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
+	"github.com/NouSart/sump/spv2"
 )
 
 // TestStepOpenRedispatchPhase 重新打开的触发带未受理调用 → redispatch（原样载荷）；
@@ -157,6 +158,10 @@ func TestTriggerCompleteDeliverySent(t *testing.T) {
 	if err != nil || row.State != store.DeliveryStateSent {
 		t.Fatalf("交付行应标已发送: %+v err=%v", row, err)
 	}
+	// S4 缺口修复：交付收口把 work 经合法迁移推到 done（正常交付与重发共用这一收口点）。
+	if w, wErr := st.GetWork(context.Background(), workID); wErr != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("交付收口后 work 应 done: %+v err=%v", w, wErr)
+	}
 	// 幂等：重复收口成功，交付行不重复、状态不回退。
 	if again, err := callTriggerComplete(t, s, protocol.TriggerCompletePayload{Work: workID, Trigger: req.Trigger}); err != nil || !again.Completed {
 		t.Fatalf("重复收口应幂等成功: %+v err=%v", again, err)
@@ -166,16 +171,18 @@ func TestTriggerCompleteDeliverySent(t *testing.T) {
 	}
 
 	// 普通触发（context 组装 → assembled）行为不变：trigger_complete 照常收口，
-	// 不碰交付表。
-	item2 := insertContextBaseMessage(t, st, workID, taskID, "user", "user", "第二条", "", 2)
-	if _, err := callContextBase(t, s, protocol.ContextRequest{Work: workID, Trigger: protocol.Trigger{Kind: "user", Item: item2}}); err != nil {
+	// 不碰交付表。用独立 work——交付收口会把原 work 置 done，终态 work 不能再组装上下文。
+	const normalWork = "w-step-normal-complete"
+	s2, st2, taskID2 := newContextBaseTestServer(t, normalWork)
+	item2 := insertContextBaseMessage(t, st2, normalWork, taskID2, "user", "user", "第二条", "", 1)
+	if _, err := callContextBase(t, s2, protocol.ContextRequest{Work: normalWork, Trigger: protocol.Trigger{Kind: "user", Item: item2}}); err != nil {
 		t.Fatalf("context 组装失败: %v", err)
 	}
-	done2, err := callTriggerComplete(t, s, protocol.TriggerCompletePayload{Work: workID, Trigger: protocol.Trigger{Kind: "user", Item: item2}})
+	done2, err := callTriggerComplete(t, s2, protocol.TriggerCompletePayload{Work: normalWork, Trigger: protocol.Trigger{Kind: "user", Item: item2}})
 	if err != nil || !done2.Completed {
 		t.Fatalf("普通触发收口应不变: %+v err=%v", done2, err)
 	}
-	if n := stepCount(t, st, `SELECT COUNT(*) FROM deliveries`); n != 1 {
+	if n := stepCount(t, st2, `SELECT COUNT(*) FROM deliveries`); n != 0 {
 		t.Fatalf("普通触发收口不得动交付表: %d", n)
 	}
 }

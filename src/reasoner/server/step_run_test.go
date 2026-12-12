@@ -148,16 +148,27 @@ type stepSyncReport struct {
 	Work    string
 }
 
+// stepHistoryEntry 是 history 替身回执里的一条消息（role/kind/content/meta）。
+type stepHistoryEntry struct {
+	Role    string
+	Kind    string
+	Content string
+	Meta    string
+}
+
 type stepSessionStub struct {
 	mu             sync.Mutex
 	openResp       protocol.StepOpenResponse
 	openErrCode    string // "conflict" → step_open 回 conflict
 	commitErrCode  string // "conflict" → step_commit 回 conflict
 	commitOverride *protocol.StepCommitResponse
-	entry          string // work_get 回执里的入口
-	owner          string // work_get 回执里的归属方（空 = 同 entry）
-	latestWork     string // work_latest 回执的 work（空 = w-step）
-	latestItem     string // work_latest 回执的 item（空 = msg-1）
+	entry          string             // work_get 回执里的入口
+	owner          string             // work_get 回执里的归属方（空 = 同 entry）
+	latestWork     string             // work_latest 回执的 work（空 = w-step）
+	latestItem     string             // work_latest 回执的 item（空 = msg-1）
+	workStatus     string             // work_get 回执里 work 的状态（空 = running）
+	taskStatus     string             // task_list 回执里目标任务的状态（空 = active）
+	historyEntries []stepHistoryEntry // history 回执（空 = 无消息）
 
 	opens     []protocol.StepOpenRequest
 	commits   []protocol.StepCommitRequest
@@ -171,6 +182,8 @@ type stepSessionStub struct {
 	renamed   []protocol.TaskRenamePayload
 	controls  []protocol.CallControlPayload
 	workGets  int
+	taskLists int
+	histories int
 }
 
 // stepSessionSnap 是替身收到的请求快照（不含锁，可安全按值传递）。
@@ -187,6 +200,8 @@ type stepSessionSnap struct {
 	renamed   []protocol.TaskRenamePayload
 	controls  []protocol.CallControlPayload
 	workGets  int
+	taskLists int
+	histories int
 }
 
 func (m *stepSessionStub) snapshot() stepSessionSnap {
@@ -205,6 +220,8 @@ func (m *stepSessionStub) snapshot() stepSessionSnap {
 		renamed:   append([]protocol.TaskRenamePayload(nil), m.renamed...),
 		controls:  append([]protocol.CallControlPayload(nil), m.controls...),
 		workGets:  m.workGets,
+		taskLists: m.taskLists,
+		histories: m.histories,
 	}
 }
 
@@ -225,6 +242,8 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		{Name: "call_control", Shape: spv2.ShapeCall},
 		{Name: "task_finish", Shape: spv2.ShapeCall},
 		{Name: "task_rename", Shape: spv2.ShapeCall},
+		{Name: "task_list", Shape: spv2.ShapeCall},
+		{Name: "history", Shape: spv2.ShapeCall},
 	}
 	srv, url := stepEndpoint(t, name, methods...)
 	srv.Handle("step_open", func(_ context.Context, call *spv2.Call) error {
@@ -348,14 +367,17 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		_ = call.Frame.DecodeBody(&req)
 		m.mu.Lock()
 		m.workGets++
-		entry, owner := m.entry, m.owner
+		entry, owner, status := m.entry, m.owner, m.workStatus
 		m.mu.Unlock()
 		if owner == "" {
 			owner = entry
 		}
+		if status == "" {
+			status = spv2.WorkRunning
+		}
 		return call.Reply(map[string]any{
 			"work": spv2.Work{
-				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: spv2.WorkRunning,
+				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: status,
 				Owner: spv2.ServiceRef(owner), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
 			},
 			"remaining": spv2.Remaining{ToolCalls: 49},
@@ -396,6 +418,29 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		m.renamed = append(m.renamed, p)
 		m.mu.Unlock()
 		return call.Reply(map[string]any{"ok": true})
+	})
+	srv.Handle("task_list", func(_ context.Context, call *spv2.Call) error {
+		m.mu.Lock()
+		m.taskLists++
+		status := m.taskStatus
+		m.mu.Unlock()
+		if status == "" {
+			status = "active"
+		}
+		return call.Reply(map[string]any{
+			"tasks": []protocol.Task{{ID: "task-1", ConversationID: "c1", Name: "测试任务", Status: status}},
+		})
+	})
+	srv.Handle("history", func(_ context.Context, call *spv2.Call) error {
+		m.mu.Lock()
+		m.histories++
+		entries := append([]stepHistoryEntry(nil), m.historyEntries...)
+		m.mu.Unlock()
+		msgs := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			msgs = append(msgs, map[string]any{"role": e.Role, "kind": e.Kind, "content": e.Content, "meta": e.Meta})
+		}
+		return call.Reply(map[string]any{"conversation_id": "c1", "messages": msgs})
 	})
 	c.register(t, name, url, srv.Card().Methods)
 	return m

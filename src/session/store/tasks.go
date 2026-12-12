@@ -106,8 +106,16 @@ func (s *Store) EnsureTask(conversationID, fallbackName string) (protocol.Task, 
 	return t, nil
 }
 
-// FinishTask 完结任务（可顺带改名）。
+// FinishTask 完结任务（可顺带改名）。幂等（S4 缺口修复）：任务已结束就不再写——
+// 重复 task_finish 不改名、不刷活跃时间，收尾动作重复执行不产生第二条事实。
 func (s *Store) FinishTask(taskID, name string) (protocol.Task, error) {
+	cur, err := s.TaskByID(taskID)
+	if err != nil {
+		return protocol.Task{}, err
+	}
+	if cur.Status == TaskDone {
+		return cur, nil
+	}
 	now := time.Now().Format(time.RFC3339Nano)
 	if name != "" {
 		if _, err := s.db.Exec(`UPDATE tasks SET status=?, name=?, updated_at=? WHERE id=?`, TaskDone, name, now, taskID); err != nil {

@@ -138,6 +138,8 @@ func TestStepOpenClaimFenceAndLease(t *testing.T) {
 }
 
 // TestStepOpenCompletedAckOnly completed 只回 ACK：不重新组装、不带上下文。
+// 用 calls 收口（触发 completed、work 仍存活）构造 completed 触发——completed-ack
+// 分支正是「触发已完成但 work 未终态」；final 收尾会把 work 置 done（终态闸门先拒）。
 func TestStepOpenCompletedAckOnly(t *testing.T) {
 	const workID = "w-step-ack"
 	s, st, taskID := newContextBaseTestServer(t, workID)
@@ -149,9 +151,11 @@ func TestStepOpenCompletedAckOnly(t *testing.T) {
 	}
 	if _, err := callStepCommit(t, s, protocol.StepCommitRequest{
 		Work: workID, Trigger: req.Trigger, ClaimID: open.ClaimID,
-		Outcome: protocol.StepOutcome{Final: &protocol.StepFinal{Text: "静默答复", Silent: true}},
+		Outcome: protocol.StepOutcome{Calls: &protocol.StepCalls{
+			ToolCalls: []protocol.LLMToolCall{{ID: "tc-1", Name: "shell__run", Arguments: `{"command":"pwd"}`}},
+		}},
 	}); err != nil {
-		t.Fatalf("静默收尾失败: %v", err)
+		t.Fatalf("calls 收尾失败: %v", err)
 	}
 	ack, err := callStepOpen(t, s, req)
 	if err != nil {

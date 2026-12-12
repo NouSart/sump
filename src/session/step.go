@@ -225,6 +225,13 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		}
 	}
 
+	// S4 缺口修复：推理阶段认领成功 = 有新的一步在跑，把非终态 work 经合法迁移置回
+	// running（waiting → running）。收尾（静默 final / 交付收口）再从 running 走到 done；
+	// 不改迁移表放行 waiting → done。redispatch / deliver 阶段不改 work 状态。
+	if resp.Phase == "reason" {
+		s.workStepRunning(ctx, work)
+	}
+
 	// A2A 并入触发（M2 S1b）：认领成功后原子领取该 work 可领的 A2A 消息进上下文，
 	// 领取记录写 step_a2a；消息租约与单步租约同长。trigger_complete 时 ack，
 	// 租约过期由对账经 releaseA2AForTrigger 回队。领取失败不改已认领的触发
@@ -434,6 +441,13 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 		if w, werr := s.cfg.Store.GetWork(ctx, work); werr == nil && !spv2.IsTerminal(w.Status) {
 			s.safeNotifyAgentWake(w, work, "reminder", receipt.ReminderItem)
 		}
+	}
+	// S4 缺口修复：静默收尾在 session 直接收口（completed），work 随之经合法迁移到 done。
+	// 非静默 final 的 work 收口在交付收口（trigger_complete）时做——交付未被入口确认前
+	// work 保持 running，对账才能以 deliver 阶段唤醒重发（终态 work 不会被对账唤醒）。
+	// 重放（Replayed）也补一次：兜住「提交已落账、work 推进前崩溃」的窗口（幂等）。
+	if in.OutcomeKind == "final" && in.Silent {
+		s.workFinishDone(ctx, work)
 	}
 	if s.logger != nil {
 		s.logger.Printf("step_commit: %s/%s/%s outcome=%s replayed=%v calls=%d deliver=%s",

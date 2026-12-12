@@ -6,6 +6,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -208,4 +209,75 @@ func (s *Server) nativeWorkSweep(ctx context.Context, call *spv2.Call) error {
 		return replyWorkError(call, err)
 	}
 	return call.Reply(map[string]any{"stalled": s.sweepWorks(ctx)})
+}
+
+// ---------- 单步收尾的 work 状态推进（S4 缺口修复） ----------
+//
+// 异步工具在途时 work 记 waiting（reasoner 的 stepCalls）；收尾要把它推到 done，
+// 但迁移表不允许 waiting → done 直达（spv2.CanTransition）。这里按「先回 running
+// 再收尾」走合法路径，不改迁移表放宽规则：
+//   - workStepRunning：推理阶段认领成功（有新的一步在跑）时把非终态 work 置回 running；
+//   - workFinishDone：静默 final / 交付收口时把 work 推到 done（已终态则幂等跳过）。
+
+// workStepRunning 把认领了推理步的 work 置回 running。waiting / stalled / open 都经
+// 合法迁移回到 running，收尾路径再从 running 走到 done。终态、已是 running、以及
+// 迁移表不允许到 running 的状态（orphaned，灾难态由对账 / 人工处置）都不动。
+// 失败只记日志：认领已成立，不因状态推进失败丢掉本步（收尾时 workFinishDone 兜底）。
+func (s *Server) workStepRunning(ctx context.Context, work string) {
+	w, err := s.cfg.Store.GetWork(ctx, work)
+	if err != nil {
+		s.logWorkAdvance(work, spv2.WorkRunning, err)
+		return
+	}
+	if spv2.IsTerminal(w.Status) || w.Status == spv2.WorkRunning || !spv2.CanTransition(w.Status, spv2.WorkRunning) {
+		return
+	}
+	if err := s.cfg.Store.UpdateStatus(ctx, work, spv2.WorkRunning); err != nil {
+		s.logWorkAdvance(work, spv2.WorkRunning, err)
+		return
+	}
+	if s.Service != nil {
+		s.recordWorkTransition(spv2.WorkRunning)
+	}
+}
+
+// workFinishDone 把交付收口 / 静默收尾的 work 推到 done（幂等：已终态不再更新）。
+// running 直达 done；waiting / stalled / open 先回 running 再 done（迁移表不允许
+// waiting → done 直达，不改表放宽）；orphaned 按迁移表直达 done。失败只记日志。
+func (s *Server) workFinishDone(ctx context.Context, work string) {
+	w, err := s.cfg.Store.GetWork(ctx, work)
+	if err != nil {
+		s.logWorkAdvance(work, spv2.WorkDone, err)
+		return
+	}
+	if spv2.IsTerminal(w.Status) {
+		return
+	}
+	if w.Status != spv2.WorkRunning && !spv2.CanTransition(w.Status, spv2.WorkDone) {
+		if !spv2.CanTransition(w.Status, spv2.WorkRunning) {
+			s.logWorkAdvance(work, spv2.WorkDone, fmt.Errorf("状态 %s 无法经合法迁移到 done", w.Status))
+			return
+		}
+		if err := s.cfg.Store.UpdateStatus(ctx, work, spv2.WorkRunning); err != nil {
+			s.logWorkAdvance(work, spv2.WorkRunning, err)
+			return
+		}
+		if s.Service != nil {
+			s.recordWorkTransition(spv2.WorkRunning)
+		}
+	}
+	if err := s.cfg.Store.UpdateStatus(ctx, work, spv2.WorkDone); err != nil {
+		s.logWorkAdvance(work, spv2.WorkDone, err)
+		return
+	}
+	if s.Service != nil {
+		s.recordWorkTransition(spv2.WorkDone)
+	}
+}
+
+// logWorkAdvance 记录 work 状态推进失败（收尾是 best-effort，失败留痕不静默）。
+func (s *Server) logWorkAdvance(work, to string, err error) {
+	if s.logger != nil {
+		s.logger.Printf("work %s 状态推进到 %s 失败: %v", work, to, err)
+	}
 }
