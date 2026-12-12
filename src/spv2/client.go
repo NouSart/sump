@@ -21,6 +21,8 @@ type ClientOptions struct {
 	OnEvent         func(Frame)
 	// Metrics 用于接收侧记账（spec §10：流 seq 缺口记 sump_stream_gap_total）。
 	Metrics *Registry
+	// HelloAuth 在握手发 hello 之前生成 auth（nil = 不带 auth，与旧实现一致）。
+	HelloAuth HelloAuthSigner
 }
 
 // ClientOption 修改 ClientOptions。
@@ -44,6 +46,15 @@ func WithOnEvent(fn func(Frame)) ClientOption {
 // WithClientMetrics 让客户端把接收侧异常（流 seq 缺口/重复）记进指标。
 func WithClientMetrics(r *Registry) ClientOption {
 	return func(o *ClientOptions) { o.Metrics = r }
+}
+
+// WithHelloAuthSigner 让客户端在握手发 hello 之前用 signer 生成 auth。
+//
+// 服务端侧的同名选项是 WithHelloAuth（用 verifier 验签）：同一个包里不能再有第二个
+// WithHelloAuth，客户端这个带 Signer 后缀，语义与参数类型都不同，不会误用。
+// 未配置时 hello 不带 auth，行为与旧实现一致。
+func WithHelloAuthSigner(s HelloAuthSigner) ClientOption {
+	return func(o *ClientOptions) { o.HelloAuth = s }
 }
 
 // Client 是一条 SPv2.1 WS 连接。
@@ -72,8 +83,10 @@ type Client struct {
 
 	metrics *Registry
 	onEvent func(Frame)
-	closed  chan struct{}
-	once    sync.Once
+	// helloAuth 生成握手 hello 的 auth（nil = 不带认证）。
+	helloAuth HelloAuthSigner
+	closed    chan struct{}
+	once      sync.Once
 }
 
 // Dial 建立连接。
@@ -97,7 +110,7 @@ func Dial(ctx context.Context, url string, opts ...ClientOption) (*Client, error
 		pending: map[string]chan Frame{}, streams: map[string]chan Frame{},
 		streamIDs: map[string]string{},
 		streamSeq: map[string]int64{}, metrics: o.Metrics,
-		onEvent: o.OnEvent, closed: make(chan struct{}),
+		onEvent: o.OnEvent, helloAuth: o.HelloAuth, closed: make(chan struct{}),
 	}
 	go c.readLoop()
 	return c, nil
@@ -285,6 +298,31 @@ func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
 	return out, nil
 }
 
+// helloRequest 构造 hello 载荷；配了 signer 就把生成的 auth 填进去。
+//
+// signer 出错时返回错误、不发 hello：不能退化成「不带认证的 hello」——那会让一条配错
+// 密钥的连接在要求认证的服务端变成「未认证」，错误被吞掉。空 auth 是同一类错误：配了
+// signer 却没有认证载荷，说明调用方实现坏了，不能静默跳过。
+func (c *Client) helloRequest(from Ref) (HelloRequest, error) {
+	req := HelloRequest{
+		Protocol:     ProtocolVersion,
+		Actor:        from,
+		Capabilities: []string{"msgpack", "json", "stream"},
+	}
+	if c.helloAuth == nil {
+		return req, nil
+	}
+	auth, err := c.helloAuth(req)
+	if err != nil {
+		return HelloRequest{}, ErrCode(CodeInternal, "hello 认证签名失败: "+err.Error(), false, nil)
+	}
+	if auth == nil {
+		return HelloRequest{}, ErrCode(CodeInternal, "hello 认证 signer 返回了空 auth", false, nil)
+	}
+	req.Auth = auth
+	return req, nil
+}
+
 // ensureHandshake 在第一次收发前发一条 hello（spec §5.1），并校验服务卡。
 // 目标服务名来自调用帧的 to：调用方本来就知道自己访问谁，不需要额外配置。
 func (c *Client) ensureHandshake(from, to Ref) error {
@@ -325,11 +363,11 @@ func (c *Client) ensureHandshake(from, to Ref) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	f, err := NewCall(NewID(), from, to, "hello", map[string]any{
-		"protocol":     ProtocolVersion,
-		"actor":        from,
-		"capabilities": []string{"msgpack", "json", "stream"},
-	})
+	req, err := c.helloRequest(from)
+	if err != nil {
+		return fail(err)
+	}
+	f, err := NewCall(NewID(), from, to, "hello", req)
 	if err != nil {
 		return fail(err)
 	}
@@ -355,11 +393,11 @@ func (c *Client) ensureHandshake(from, to Ref) error {
 
 // Hello 握手并取服务卡。
 func (c *Client) Hello(ctx context.Context, from, to Ref) (Card, error) {
-	f, err := NewCall("handshake", from, to, "hello", map[string]any{
-		"protocol":     ProtocolVersion,
-		"actor":        from,
-		"capabilities": []string{"msgpack", "json", "stream"},
-	})
+	req, err := c.helloRequest(from)
+	if err != nil {
+		return Card{}, err
+	}
+	f, err := NewCall("handshake", from, to, "hello", req)
 	if err != nil {
 		return Card{}, err
 	}
