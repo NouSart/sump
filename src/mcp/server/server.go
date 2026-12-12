@@ -70,6 +70,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.svc = service.New(service.Config{Name: "mcp", Title: "MCP 协议翻译", Listen: cfg.Listen, Center: cfg.Center, Logger: cfg.Logger, SecretFile: cfg.SecretFile, MaxMessageBytes: cfg.MaxMessageBytes,
 		ActionTimeout: cfg.CallTimeout,
+		EnrollFile:    cfg.EnrollFile,
+		KeyFile:       cfg.KeyFile,
+		AuthMode:      cfg.AuthMode,
 		Description:   "Translate explicitly enabled capabilities between SUMP and MCP.",
 		// 名片声明不手写：由 NativeMethods 声明、registerNativeMethods 注册的 method
 		// 就是名册的声明面（见 imports.go 的 NativeMethods）。

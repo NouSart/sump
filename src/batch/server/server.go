@@ -45,6 +45,12 @@ type Config struct {
 	PreviewBytes       int           // 每项摘要上限（默认 2048）
 	JobTTL             time.Duration // 终态任务可查询时长（默认 1h）
 	ResumeOnStart      bool          // 重启后是否自动恢复被转暂停的任务（默认 false）
+
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 batch 服务实例（服务骨架 + 内存里的活动任务 + 落盘账本）。
@@ -129,6 +135,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		Description:       "批处理：一次声明 N 项工作 + 并发度 + 唤醒时机；受理即回执，跑完推一条汇总",
 		// 名片声明不手写：registerNativeMethods 注册的 method 就是名册的声明面
 		//（见 native.go 的 Input/Output 顶层 description）。

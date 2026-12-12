@@ -64,6 +64,11 @@ type Config struct {
 	ApprovalService   string        // 审批服务名（默认空 = 未接入，一律未通过）
 	ApprovalTimeout   time.Duration // 等审批超时（默认 1 分钟；超时按未通过处理）
 	Approver          Approver      // 裁决实现（默认 nil = fail-closed，见 approval.go）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 shell 服务实例（服务骨架 + 执行名额）。
@@ -184,6 +189,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		ActionTimeout:     15 * time.Second, // 受理/校验是短动作（执行不在请求路径上，不占这里的超时）
 		Description:       "命令执行：受理即回执（审批后立刻执行），结果由 report_result 补报送达",
 		Logger:            logger,

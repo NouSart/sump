@@ -30,6 +30,11 @@ type Config struct {
 	SharedPath        string        // 共享库路径（只读项展示用）
 	HeartbeatInterval time.Duration // 心跳间隔（默认 15s）
 	Logger            *log.Logger   // 日志（New 的 logger 为空时用它；再空则 log.Default）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // 本域默认值。
@@ -119,6 +124,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		Description:       "共享经验服务：长期记忆（remember/forget；语义召回 + bigram 兜底）与经验网（note/dig/lineheads/prune）、会话目录（publish_session/shared_sessions）；不持有会话库",
 		Logger:            logger,
 	})

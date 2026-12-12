@@ -45,6 +45,11 @@ type Config struct {
 	// （httptest 对端都在 127.0.0.1）。重定向跳永远按严格口径检查，私有/链路本地等照旧拒绝。
 	// 生产默认必须为 false——详见 fetchsafe 包头的说明。
 	FetchAllowLoopback bool
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 files 服务实例（服务骨架 + 文件库）。
@@ -85,6 +90,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		ActionTimeout:     60 * time.Second, // save 含下载，放宽动作超时
 		// 入站 body 装的是 base64 文件（约为原始字节的 4/3），上限须随单文件上限放宽；
 		// 否则一个合法大小的文件会在协议层被 1MiB 默认读限直接断开。

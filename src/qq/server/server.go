@@ -38,6 +38,11 @@ type Config struct {
 	Session           string        // 会话服务名（默认 session）：群消息"只记录不推理"时直接写进去
 	GroupMode         string        // 群聊策略 observe / mention / judge（默认 judge）
 	SecretFile        string        // 秘密项（napcat.token）的本地持久化路径（空 = data/<名>-secret.json；"-" = 不落盘）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // 群聊三档策略。默认 judge：群消息全部进上下文，说不说由模型按主人设置判断——
@@ -117,6 +122,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		SecretFile:        cfg.SecretFile,
 		Description:       "QQ 接入（NapCat/OneBot 11 · 私聊 + 群聊）：消息（带来源标注）→ 任务链；deliver → 发回 QQ",
 		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。

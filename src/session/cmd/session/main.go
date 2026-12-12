@@ -17,6 +17,9 @@ func main() {
 	name := flag.String("name", "session", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9311", "监听地址")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
+	enrollFile := flag.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
+	keyFile := flag.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
+	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 骨架的过渡期默认）")
 	db := flag.String("db", "data/memory.db", "会话库（私有）路径")
 	_ = flag.String("shared-db", "", "共享经验库路径（session 不打开它；保留参数兼容旧脚本）")
 	history := flag.Int("history", 12, "context 返回的最近消息条数")
@@ -59,6 +62,9 @@ func main() {
 		HistoryLimit: *history,
 		DBPath:       *db,
 		Logger:       logger,
+		EnrollFile:   *enrollFile,
+		KeyFile:      *keyFile,
+		AuthMode:     *authMode,
 	}, logger)
 	// owner 客户端要拿本服务骨架做出站一跳（按服务名解析），所以在 New 之后注入。
 	s.SetOwnerClient(session.NewSPv2OwnerClient(s.Service))

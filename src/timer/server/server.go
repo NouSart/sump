@@ -40,6 +40,11 @@ type Config struct {
 	MaxDuration       time.Duration // 单次计时上限（默认 1h；天花板 23h，见 maxCeiling）
 	MaxPending        int           // 在计时器上限（默认 64；满即拒，不排队）
 	Portal            string        // 门户服务名（留空 = 不推门户，不展示倒计时）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // minDuration 是单次计时的下限：比它更短没有意义（模型一次往返都远超它），也顺手挡住忙等刷计时。
@@ -152,6 +157,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		Description:       "计时器：受理「N 毫秒后唤醒我」，到点把补报跳回调用方（受理即回执，全程不阻塞）",
 		Logger:            logger,
 		// 幂等重放由骨架统一做（sleep 名片上声明了 idempotent:true）；保留时长与名片声明同值。

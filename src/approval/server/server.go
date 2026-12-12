@@ -31,6 +31,11 @@ type Config struct {
 	ReviewTTL time.Duration
 	// MaxPending 是同时挂起的上限（默认 32）；满了按 review 直接返回，不排队。
 	MaxPending int
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 type Server struct {
@@ -101,6 +106,7 @@ func New(cfg Config) (*Server, error) {
 	// native.go 对应 Schema 的 description，见 methods_contract_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{Name: cfg.Name, Title: "审批", Listen: cfg.Listen, Center: cfg.Center,
 		ActionTimeout: actionTimeout, Logger: cfg.Logger,
+		EnrollFile: cfg.EnrollFile, KeyFile: cfg.KeyFile, AuthMode: cfg.AuthMode,
 		Description: "终端命令处理与审批：返回终端裁决和 LLM 反馈，由 shell 补报到模型；白名单直过，其余挂起等门户用户裁决",
 	})
 	// 声明档位的同时就把它设成引擎的初值：设置中心不在线也不影响默认口径

@@ -43,6 +43,11 @@ type Config struct {
 	Reflect           bool          // 交付后是否复盘写经验（零值关闭；main.go 打开。测试默认不打开：复盘会多花一次模型调用）
 	Share             bool          // 复盘时是否把任务摘要发布到共享经验库（零值关闭；main.go 默认打开）
 	SecretFile        string        // 秘密项（llm.key）的本地持久化路径（空 = data/<name>-secret.json；"-" = 不落盘）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 reasoner 服务实例（服务骨架 + 推理配置）。
@@ -122,6 +127,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		SecretFile:        cfg.SecretFile,
 		Description:       "LLM 无状态单步推理：账本唤醒后经 step_open 从会话服务组装上下文，调一次模型，step_commit 落账并派发 / 交付",
 		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。

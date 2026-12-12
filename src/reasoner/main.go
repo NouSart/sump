@@ -18,6 +18,9 @@ func main() {
 	name := flag.String("name", "reasoner", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9101", "监听地址（host:port）")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
+	enrollFile := flag.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
+	keyFile := flag.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
+	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 骨架的过渡期默认）")
 	sessionSvc := flag.String("session", "session", "会话服务名（对话历史、任务与调用账本；完全启动链的另一半）")
 	expSvc := flag.String("experience", "experience", "经验服务名（长期经验、经验网与共享目录）")
 	imagesSvc := flag.String("images", "images", "图片服务名（推理前取图内联）")
@@ -39,7 +42,7 @@ func main() {
 	}
 
 	// LLM 客户端由 server.New 按启动值构建（Key 非空才建，空 = nil 轮次停住）；llm.* 可在设置中心热改。
-	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Session: *sessionSvc, Experience: *expSvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, ExperienceTimeout: *expTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile}, logger)
+	s := server.New(server.Config{Name: *name, Listen: *addr, Center: *center, Session: *sessionSvc, Experience: *expSvc, Images: *imagesSvc, LLMBase: *llmBase, LLMModel: *llmModel, LLMKey: *llmKey, ToolConcurrency: *toolConc, ToolTimeout: *toolTimeout, ExperienceTimeout: *expTimeout, NotifyMode: *toolNotify, Reflect: *reflect, Share: *share, SecretFile: *secretFile, EnrollFile: *enrollFile, KeyFile: *keyFile, AuthMode: *authMode}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)
 	}
