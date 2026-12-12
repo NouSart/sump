@@ -93,30 +93,21 @@ func TestRedTeamSelfClaimedAuthorityDenied(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 两种自称：runtime 的 agent 与 owner 的人类 / 服务。
+	// 四种自称：runtime 的陌生 agent / owner 的陌生人类 / 帧头自称账本 owner 但身份不符 /
+	// 匿名（自称 runtime）。work 域用「帧头 work == 目标 work」的调用，会话域用未登记的
+	// 门户 trace——两条路径上都只剩「身份是否属于该 work / 该会话」这一道判定。
 	attackers := []struct {
 		name string
-		c    caller
+		id   string
+		from spv2.Ref
 	}{
-		{"自称 runtime 的陌生 agent", caller{
-			work: "w-bob",
-			from: spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime),
-			id:   "mallory",
-		}},
-		{"自称 owner 的陌生人类", caller{
-			work: "w-bob",
-			from: spv2.HumanRef("mallory"),
-			id:   "mallory",
-		}},
-		{"帧头自称 bob（账本 owner）但连接身份是 mallory", caller{
-			work: "w-bob",
-			from: spv2.HumanRef("bob"),
-			id:   "mallory",
-		}},
-		{"匿名（自称 runtime）", caller{
-			work: "w-bob",
-			from: spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime),
-		}},
+		{"自称 runtime 的陌生 agent", "mallory",
+			spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime)},
+		{"自称 owner 的陌生人类", "mallory", spv2.HumanRef("mallory")},
+		{"帧头自称 bob（账本 owner）但身份是 mallory", "mallory", spv2.HumanRef("bob")},
+		{"匿名（自称 runtime）", "",
+			spv2.AgentRef("").WithAuthority(spv2.AuthorityRuntime)},
+		{"别的 work 的 agent（声东击西）", "reasoner-b", spv2.AgentRef("reasoner-b")},
 	}
 
 	deny := func(t *testing.T, label string, err error) {
@@ -128,51 +119,53 @@ func TestRedTeamSelfClaimedAuthorityDenied(t *testing.T) {
 
 	for _, atk := range attackers {
 		t.Run(atk.name, func(t *testing.T) {
-			// work 域读写：目标 work 属于 alice 那条（不属于攻击者的身份）。
+			// work 域读写：帧头 work == 目标 work（w-alice），身份不属于它。
+			workAtk := caller{work: "w-alice", from: atk.from, id: atk.id}
 			_, err := s.store(entryPayload(t, protocol.StorePayload{
 				ConversationID: "conv-alice", Work: "w-alice", Role: "user",
 				Content: "红队：冒充写入", ClientItemID: "ci-redteam-" + spv2.NewID(),
-			}), atk.c)
+			}), workAtk)
 			deny(t, "store 跨 work", err)
 
 			_, err = s.contextBase(ctx, entryPayload(t, protocol.ContextRequest{
 				Work: "w-alice", Trigger: protocol.Trigger{Kind: "user", Item: "1"},
-			}), atk.c)
+			}), workAtk)
 			deny(t, "context 跨 work", err)
 
 			_, err = s.triggerComplete(ctx, entryPayload(t, protocol.TriggerCompletePayload{
 				Work: "w-alice", Trigger: protocol.Trigger{Kind: "user", Item: "1"},
-			}), atk.c)
+			}), workAtk)
 			deny(t, "trigger_complete 跨 work", err)
 
 			_, err = s.openCall(ctx, entryPayload(t, protocol.CallOpenPayload{
 				Work: "w-alice", Service: "shell", Action: "run",
-			}), atk.c)
+			}), workAtk)
 			deny(t, "call_open 跨 work", err)
 
-			// 会话域读写：alice 的会话。
+			// 会话域读写：未登记的门户 trace + alice 的会话（只剩入口 / work 成员判定）。
+			traceAtk := caller{work: "trace-atk", from: atk.from, id: atk.id}
 			_, err = s.history(entryPayload(t, payloads.HistoryPayload{
 				ConversationID: "conv-alice", AllTasks: true,
-			}), atk.c)
+			}), traceAtk)
 			deny(t, "history 跨会话", err)
 
-			_, err = s.taskList(entryPayload(t, payloads.TaskListPayload{ConversationID: "conv-alice"}), atk.c)
+			_, err = s.taskList(entryPayload(t, payloads.TaskListPayload{ConversationID: "conv-alice"}), traceAtk)
 			deny(t, "task_list 跨会话", err)
 
-			_, err = s.taskCurrent(entryPayload(t, payloads.TaskCurrentPayload{ConversationID: "conv-alice"}), atk.c)
+			_, err = s.taskCurrent(entryPayload(t, payloads.TaskCurrentPayload{ConversationID: "conv-alice"}), traceAtk)
 			deny(t, "task_current 跨会话", err)
 
-			_, err = s.taskRename(entryPayload(t, protocol.TaskRenamePayload{TaskID: taskAlice, Name: "被改的名"}), atk.c)
+			_, err = s.taskRename(entryPayload(t, protocol.TaskRenamePayload{TaskID: taskAlice, Name: "被改的名"}), traceAtk)
 			deny(t, "task_rename 跨会话", err)
 
 			_, err = s.conversationRename(entryPayload(t, payloads.ConversationRenamePayload{
 				ID: "conv-alice", Title: "被改的名",
-			}), atk.c)
+			}), traceAtk)
 			deny(t, "conversation_rename 跨入口", err)
 
 			_, err = s.conversationArchive(entryPayload(t, payloads.ConversationArchivePayload{
 				ID: "conv-alice", Archived: true,
-			}), atk.c)
+			}), traceAtk)
 			deny(t, "conversation_archive 跨入口", err)
 		})
 	}
