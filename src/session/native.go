@@ -184,6 +184,9 @@ func (s *Server) registerNative() {
 	// ---------- 对外 method：单步认领与提交（M2 S1a；都不是工具） ----------
 	s.registerSteps()
 
+	// ---------- 对外 method：唤醒（M2 S1b；不是工具） ----------
+	s.registerWake()
+
 	// ---------- 对外 method：transcript（只读重放；不是工具） ----------
 	s.registerTranscript()
 

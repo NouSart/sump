@@ -284,6 +284,8 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		"report_result",
 		// 第三步 M2 S1a 经确认的新增：单步认领与提交（非工具）
 		"step_open", "step_commit",
+		// 第三步 M2 S1b 经确认的新增：唤醒（非工具）
+		"wake",
 		// 内部 method（注册进名片，但不暴露给模型）
 		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",

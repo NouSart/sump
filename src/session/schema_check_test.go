@@ -79,6 +79,8 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		// 第三步 M2 S1a 经确认的新增：单步认领与提交。
 		{name: "step_open", payload: protocol.StepOpenRequest{}, result: protocol.StepOpenResponse{}},
 		{name: "step_commit", payload: protocol.StepCommitRequest{}, result: protocol.StepCommitResponse{}},
+		// 第三步 M2 S1b 经确认的新增：唤醒（触发持久化 + 尽力通知）。
+		{name: "wake", payload: protocol.WakePayload{}, result: protocol.WakeResult{}},
 	}
 
 	for _, tc := range tests {

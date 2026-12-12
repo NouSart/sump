@@ -8,8 +8,8 @@ package tests
 //
 // 两组断言：
 //  1. session 名片的外部 method 与迁移前 session 手写清单逐条一致（19 条 + M1 确认新增的
-//     report_result + M2 S1a 确认新增的 step_open / step_commit 共 22 条，
-//     全部不是工具/长任务/批量动作）
+//     report_result + M2 S1a 确认新增的 step_open / step_commit + M2 S1b 确认新增的
+//     wake 共 23 条，全部不是工具/长任务/批量动作）
 //  2. experience 名片的外部 method 与迁移前 experience 手写清单逐条一致（10 条，dig/remember/shared_sessions 是工具）
 //
 // （第三组「门面 memory 名片」随门面整模块删除一起删除：被测对象已不存在。）
@@ -62,6 +62,9 @@ var legacySessionMethods = []legacyMethod{
 	// 同样是只增不改的加法；非工具 / 非长任务 / 非批量。
 	{Name: "step_open"},
 	{Name: "step_commit"},
+	// 第三步 M2 S1b 经确认的新增方法（2026-12-11 出口标准「据此定稿的 S1 架构细则」）：
+	// 唤醒（触发持久化 + 尽力通知）。只增不改；非工具 / 非长任务 / 非批量。
+	{Name: "wake"},
 }
 
 // legacyExperienceMethods 是从 d80fe83 的经验实现里抄出的手写清单。
