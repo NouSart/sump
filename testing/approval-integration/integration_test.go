@@ -435,19 +435,31 @@ type recordingLLM struct {
 func (f *recordingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	hasDone := false
 	for _, m := range req.Messages {
-		if strings.Contains(m.Content, "[审批 allow") || strings.Contains(m.Content, "phase=done") {
+		// 无状态单步：审批/执行反馈以工具结果消息回灌（approved 报告含「审批通过」，
+		// done 报告含「命令执行完成」）；不再用旧 relay 的「phase=done」前缀。
+		if strings.Contains(m.Content, "审批通过") || strings.Contains(m.Content, "命令执行完成") {
 			select {
 			case f.observed <- m.Content:
 			default:
 			}
 		}
+		if strings.Contains(m.Content, "命令执行完成") {
+			hasDone = true
+		}
 	}
 	if !f.sent {
 		f.sent = true
+		// Write-Output 经第一层审批放行：模型先收到 approved 反馈，执行后收到 done 反馈。
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "command-1", Type: "function", Function: llm.FunctionCall{Name: "shell__run", Arguments: `{"command":"Write-Output llm-integration-ok"}`}}}}}, nil
 	}
-	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "已收到命令处理反馈。"}}, nil
+	if !hasDone {
+		// 执行结果未到：停车等下一次唤醒（不在 approved 阶段提前交付）。
+		return llm.ChatResult{Message: llm.Message{Role: "assistant"}}, nil
+	}
+	// 无状态单步：判定+最终答复合一即交付。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "已收到命令处理反馈。", ToolCalls: []llm.ToolCall{{ID: "judge", Type: "function", Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`}}}}}, nil
 }
 
 func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
@@ -507,8 +519,9 @@ func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
 	for !approved || !done {
 		select {
 		case text := <-fake.observed:
-			approved = approved || strings.Contains(text, "[审批 allow")
-			done = done || (strings.Contains(text, "phase=done") && strings.Contains(text, "llm-integration-ok"))
+			// 无状态单步：approved 报告含「审批通过」，done 报告含「命令执行完成」。
+			approved = approved || strings.Contains(text, "审批通过")
+			done = done || strings.Contains(text, "命令执行完成")
 		case <-f.ctx.Done():
 			t.Fatalf("model feedback missing: approved=%v done=%v", approved, done)
 		}
@@ -630,12 +643,17 @@ type reviewLLM struct {
 func (f *reviewLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	hasDone := false
 	for _, m := range req.Messages {
-		if strings.Contains(m.Content, "USER_APPROVED") || strings.Contains(m.Content, "phase=rejected") || strings.Contains(m.Content, "phase=done") {
+		// 无状态单步：approved 报告含「审批通过 / [审批 allow …]」，done 报告含「命令执行完成」+ 输出。
+		if strings.Contains(m.Content, "审批通过") || strings.Contains(m.Content, "命令执行完成") || strings.Contains(m.Content, "[审批 deny") {
 			select {
 			case f.observed <- m.Content:
 			default:
 			}
+		}
+		if strings.Contains(m.Content, "命令执行完成") {
+			hasDone = true
 		}
 	}
 	if !f.sent {
@@ -643,7 +661,12 @@ func (f *reviewLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResult
 		// Get-Process 不在白名单 → 必须走第二层。
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "review-1", Type: "function", Function: llm.FunctionCall{Name: "shell__run", Arguments: `{"command":"Get-Process"}`}}}}}, nil
 	}
-	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "命令已由用户批准并执行完毕。"}}, nil
+	if !hasDone {
+		// 执行结果未到：停车等下一次唤醒。
+		return llm.ChatResult{Message: llm.Message{Role: "assistant"}}, nil
+	}
+	// 无状态单步：判定+最终答复合一即交付。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "命令已由用户批准并执行完毕。", ToolCalls: []llm.ToolCall{{ID: "judge", Type: "function", Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`}}}}}, nil
 }
 
 func TestLLMReviewChain(t *testing.T) {
@@ -728,9 +751,10 @@ func TestLLMReviewChain(t *testing.T) {
 	for !approved || !done {
 		select {
 		case text := <-fake.observed:
-			approved = approved || strings.Contains(text, "USER_APPROVED")
-			done = done || strings.Contains(text, "phase=done")
-			if strings.Contains(text, "phase=rejected") {
+			// 无状态单步：approved 报告含「审批通过」，done 报告含「命令执行完成」。
+			approved = approved || strings.Contains(text, "审批通过")
+			done = done || strings.Contains(text, "命令执行完成")
+			if strings.Contains(text, "[审批 deny") {
 				t.Fatalf("模型侧看到拒绝: %s", text)
 			}
 		case <-f.ctx.Done():

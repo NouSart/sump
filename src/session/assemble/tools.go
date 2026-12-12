@@ -83,9 +83,11 @@ func (b *builder) appendToolCall(c Record, byCall map[string][]Record, inflight 
 	b.prov(idx, "unknown", callID)
 }
 
-// appendToolResult 用首个（Seq 最早的）结果填 tool 消息；重名结果只记 warning。
+// appendToolResult 用最新（Seq 最大的）结果填 tool 消息。
+// M2 S2-2：无状态单步下一次调用可能有多条补报（accepted→approved→done 进展），
+// 模型需要看到**最新的终态**而非最早的受理回执；早期进展仍在账本可查。
 func (b *builder) appendToolResult(callID string, results []Record) {
-	r := results[0]
+	r := results[len(results)-1]
 	content := r.Content
 	if b.cfg.MaxToolOutputChars > 0 {
 		var truncated bool
@@ -95,7 +97,7 @@ func (b *builder) appendToolResult(callID string, results []Record) {
 		}
 	}
 	if len(results) > 1 {
-		b.warnf("工具调用 %s 有 %d 条结果，只用最早一条", toolRef(callID, r.ItemID), len(results))
+		b.warnf("工具调用 %s 有 %d 条结果，只用最新一条", toolRef(callID, r.ItemID), len(results))
 	}
 	idx := b.toolMsg(content, callID)
 	b.prov(idx, "tool_result", callID)

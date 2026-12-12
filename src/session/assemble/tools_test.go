@@ -162,7 +162,9 @@ func TestOrphanToolResultDroppedWithWarning(t *testing.T) {
 	}
 }
 
-func TestDuplicateToolResultsUseEarliest(t *testing.T) {
+// M2 S2-2：无状态单步下一次调用的多条补报（accepted→approved→done）里，
+// 模型需要最新的终态而非最早的受理回执。
+func TestDuplicateToolResultsUseLatest(t *testing.T) {
 	in := testInput()
 	in.ToolCalls = []Record{toolCall("tc1", "call-1", "shell__run", "", 1)}
 	in.ToolResults = []Record{
@@ -173,10 +175,10 @@ func TestDuplicateToolResultsUseEarliest(t *testing.T) {
 	if len(out.Messages) != 3 {
 		t.Fatalf("重复结果只产生一条 tool 消息，实际 %d 条: %+v", len(out.Messages), out.Messages)
 	}
-	if out.Messages[2].Content != "第一次" {
-		t.Fatalf("应使用 Seq 最早的结果，得到 %q", out.Messages[2].Content)
+	if out.Messages[2].Content != "第二次" {
+		t.Fatalf("应使用 Seq 最新的结果，得到 %q", out.Messages[2].Content)
 	}
-	if !hasWarning(out, "有 2 条结果，只用最早一条") {
+	if !hasWarning(out, "有 2 条结果，只用最新一条") {
 		t.Fatalf("重复结果应 warning: %+v", out.Warnings)
 	}
 }
