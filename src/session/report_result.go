@@ -8,15 +8,27 @@ package session
 // 走同一条入账路径（recordStoreV2 → store.RecordV2Atomic）：写一条带 report 的 tool 消息、
 // 写 report_receipts、按 phase 推进 calls 行，全部在一个事务里。
 //
+// 账本内 / 账本外两种补报：
+//   - phase 能映射到账本词汇（ledgerPhaseOf 为真）：全量入账——写消息、写 report_receipts、
+//     推进 calls 行、通知 agent，回执带 ledgered=true；
+//   - phase 在词汇外（如 batch 的进展类 progress）或 phase/final 不自洽：内容照旧交付
+//     ——写消息（meta 里 phase 原样保留）、写 report_receipts（phase 原样落库）、通知
+//     agent，但 calls 行一个字段都不动（observe / exec / phase 保持原值），回执带
+//     ledgered=false。这与 reasoner 代写路径遇到 errReportNotMappable 的取舍一致：
+//     进展不能被丢掉，但也不写半真半假的状态。
+//
 // 鉴权（先于任何写入，拒绝零副作用）：
 //   - 调用方必须是服务（from.kind == service 且 ID 非空）；
 //   - 帧头 work 必须已登记；
 //   - call_id 对应的 calls 行必须属于该 work，且 calls.service == from.ID
 //     ——只有受理了这个调用的工具才能补报；身份取自帧头，不信载荷自报。
 //
+// 除此之外仍然拒绝的只有载荷形状：缺 work / call_id / item_id / phase / report_id，
+// 或 report_seq 不从 1 开始（invalid_argument，零副作用）。
+//
 // 幂等：同 (work, source_service, report_id) 同载荷重放 → status=duplicate（不写第二条
 // 消息、不再通知）；同键不同载荷 / 换 report_id 占同一 (call_id, report_seq) → conflict
-// （沿用 report_receipts 的既有语义）。
+// （沿用 report_receipts 的既有语义）。账本外的补报走同一套键，重放同样不重复入消息。
 //
 // 通知（M1 与 M2 共用契约，见 protocol.ResumePayload）：每条非重复补报入账后，向
 // works.agent 的服务（经名册解析）发一帧 resume，trigger.item = 刚写入的账本消息 id。
@@ -41,11 +53,14 @@ const reportNotifyFailureMetric = "sump_report_notify_failures_total"
 const reportRecordMaxChars = 8000
 
 // reportResultReceipt 是 report_result 的回执：status=recorded（新入账）/ duplicate（重放）。
-// item_id / seq 指向落库（或既有）的账本消息。
+// item_id / seq 指向落库（或既有）的账本消息；ledgered 说明这条补报是否推进了 calls 行
+// （false = 账本词汇外的进展类补报，只入消息）。
 type reportResultReceipt struct {
 	Status string `msgpack:"status" json:"status"`
 	ItemID string `msgpack:"item_id,omitempty" json:"item_id,omitempty"`
 	Seq    int64  `msgpack:"seq,omitempty" json:"seq,omitempty"`
+	// Ledgered 对 duplicate 同样有效：同载荷重放映射结果不变（phase/final 参与 hash）。
+	Ledgered bool `msgpack:"ledgered" json:"ledgered"`
 }
 
 // reportResultMethod 是 report_result 的服务卡声明（原生方法，不暴露给模型）。
@@ -65,10 +80,11 @@ func reportResultMethod() spv2.Method {
 			"report_seq": integerSchema(),
 		}, "phase", "report_id", "report_seq"), "{item_id, phase, text?, data?, final?, report_id, report_seq}（work 与 call_id 走帧头；report_id 重试间稳定，report_seq 同一 call 内从 1 单调）"),
 		Output: withDesc(objectSchema(map[string]any{
-			"status":  stringSchema(),
-			"item_id": stringSchema(),
-			"seq":     integerSchema(),
-		}, "status"), "{status: recorded|duplicate, item_id, seq}（同键同载荷重放回 duplicate，不重复入账、不再通知）"),
+			"status":   stringSchema(),
+			"item_id":  stringSchema(),
+			"seq":      integerSchema(),
+			"ledgered": booleanSchema(),
+		}, "status"), "{status: recorded|duplicate, item_id, seq, ledgered}（ledgered=false = 账本词汇外的补报只入消息；同键同载荷重放回 duplicate，不重复入账、不再通知）"),
 	}
 }
 
@@ -102,10 +118,17 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument,
 			fmt.Sprintf("report_result: report_id 必填且 report_seq 从 1 开始（收到 %q / %d）", p.ReportID, p.ReportSeq))
 	}
-	phase, ok := ledgerPhaseOf(p.Phase, p.Final)
-	if !ok {
+	// 载荷形状：item_id（owner 的受理句柄）与 phase（补报阶段）都是必填。
+	if strings.TrimSpace(p.ItemID) == "" || strings.TrimSpace(p.Phase) == "" {
 		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument,
-			fmt.Sprintf("report_result: phase=%q final=%v 不能驱动调用账本", p.Phase, p.Final))
+			fmt.Sprintf("report_result: item_id 与 phase 必填（收到 item_id=%q phase=%q）", p.ItemID, p.Phase))
+	}
+	// phase 能映射到账本词汇才推进 calls；映射不了（进展类 progress / phase-final 不自洽）
+	// 只入消息与回执——内容照旧交付，账本保持原值。
+	phase, ledgerOK := ledgerPhaseOf(p.Phase, p.Final)
+	ownerPhase := strings.TrimSpace(p.Phase)
+	if !ledgerOK {
+		phase = ownerPhase // 词汇外的 phase 原样记入 report_receipts 与通知，翻译只在账本路径发生
 	}
 
 	// 鉴权 2：work 必须存在（not_found 不含归属信息）。
@@ -149,13 +172,17 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 			RemoteItemID: p.ItemID,
 		},
 	}
-	res, err := s.recordStoreV2(sp)
+	res, err := s.recordStoreV2With(sp, storeV2Options{unledgeredReport: !ledgerOK})
 	if err != nil {
 		return reportResultReceipt{}, err
 	}
 	if res.Deduped {
 		// 重放：不写第二条消息，也不再通知（首次入账时已通知过）。
-		return reportResultReceipt{Status: "duplicate", ItemID: res.ItemID, Seq: res.Seq}, nil
+		return reportResultReceipt{Status: "duplicate", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
+	}
+	if !ledgerOK {
+		s.logger.Printf("report_result: phase=%q final=%v 不在账本词汇（或与 final 不自洽），只入消息不推进账本（work=%s call=%s）",
+			p.Phase, p.Final, work, callID)
 	}
 
 	// 通知 work 的 agent：work 已终态只入账不通知；通知失败不影响 recorded。
@@ -165,11 +192,12 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 	} else {
 		s.notifyAgentResume(w, work, from.ID, callID, phase, content, res.ItemID, p)
 	}
-	return reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq}, nil
+	return reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
 }
 
 // notifyAgentResume 向 works.agent 的服务发一帧 resume（经名册解析，不硬编码服务名）。
-// source 是帧头身份（与入账的 report_receipts.source_service 一致）。
+// source 是帧头身份（与入账的 report_receipts.source_service 一致）；phase 与
+// report_receipts 落库的那个值一致（账本内=翻译后的词汇，账本外=owner 原样 phase）。
 // 同步发送、独立超时：入账已提交，通知是入账后的 best-effort 唤醒——失败只记日志与指标。
 func (s *Server) notifyAgentResume(w spv2.Work, work, source, callID, phase, text, itemID string, p protocol.AsyncResultPayload) {
 	payload := protocol.ResumePayload{
@@ -197,7 +225,8 @@ func (s *Server) notifyAgentResume(w spv2.Work, work, source, callID, phase, tex
 }
 
 // ledgerPhaseOf 把工具补报的 phase 翻成账本词汇（与 reasoner reportPhaseOf 同一张表）。
-// ok=false 表示词汇不认识或 phase/final 不自洽：不写半真半假的状态，直接拒绝。
+// ok=false 表示词汇不认识或 phase/final 不自洽：这条补报只入消息、不推进账本
+// （不写半真半假的状态，也不丢掉 owner 已经发来的内容）。
 // 与 reasoner 版的唯一差异：不收 "queued"——那是受理回执的词汇，四个工具的补报都不用它
 // （本域词汇闸门也禁止该字面量）；工具受理后按约定发 accepted。
 func ledgerPhaseOf(ownerPhase string, final bool) (string, bool) {

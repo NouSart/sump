@@ -6,10 +6,12 @@ package session
 // 覆盖：受理补报推进 created→accepted 并回填 remote_item_id；终态补报关闭调用并写消息；
 // 同键同载荷重放 duplicate（库中只有一条消息、不再通知）；同键不同载荷 conflict；
 // 非受理方服务 permission_denied 且零副作用；未知 call_id not_found；
-// 通知发往 works.agent 且载荷符合契约；终态 work 只入账不通知；通知失败不影响 recorded。
+// 通知发往 works.agent 且载荷符合契约；终态 work 只入账不通知；通知失败不影响 recorded；
+// 账本词汇外的补报（progress / phase-final 不自洽）只入消息与回执、calls 行不动。
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"path/filepath"
@@ -151,6 +153,9 @@ func TestReportResultAcceptedAdvancesCall(t *testing.T) {
 	}
 	if res.Status != "recorded" || res.ItemID == "" {
 		t.Fatalf("首次入账应 recorded 且回 item_id，实际 %+v", res)
+	}
+	if !res.Ledgered {
+		t.Fatalf("可映射 phase 的补报应推进账本（ledgered=true），实际 %+v", res)
 	}
 	observe, exec, phase, _ := callState(t, env.st, callID)
 	if observe != store.CallObserveWaiting || exec != store.CallExecRunning || phase != "" {
@@ -341,7 +346,9 @@ func TestReportResultWorkMismatch(t *testing.T) {
 	}
 }
 
-// 帧头缺 call_id / 载荷缺补报标识 / phase 不能驱动账本：invalid_argument，零写入。
+// 帧头缺 call_id / 载荷缺补报标识或形状字段：invalid_argument，零写入。
+// phase 与 final 不自洽、phase 在账本词汇外都**不再**是拒绝理由：它们走
+// 「只入消息、不推进账本」，用例见 TestReportResultUnledgered*。
 func TestReportResultRejectsInvalidRequests(t *testing.T) {
 	env := startReportEnv(t, "agent-r")
 	seedReportWork(t, env.st, "w-r10", "agent-r")
@@ -353,11 +360,10 @@ func TestReportResultRejectsInvalidRequests(t *testing.T) {
 		p      protocol.AsyncResultPayload
 	}{
 		{"缺 call_id", "", doneReport("r1", 1)},
+		{"缺 item_id", callID, protocol.AsyncResultPayload{Phase: "done", Final: true, ReportID: "r1", ReportSeq: 1}},
+		{"缺 phase", callID, protocol.AsyncResultPayload{ItemID: "i", Final: true, ReportID: "r1", ReportSeq: 1}},
 		{"缺 report_id", callID, protocol.AsyncResultPayload{ItemID: "i", Phase: "done", Final: true, ReportSeq: 1}},
 		{"seq 从 0", callID, protocol.AsyncResultPayload{ItemID: "i", Phase: "done", Final: true, ReportID: "r1"}},
-		{"done 不 final", callID, protocol.AsyncResultPayload{ItemID: "i", Phase: "done", ReportID: "r1", ReportSeq: 1}},
-		{"accepted 却 final", callID, protocol.AsyncResultPayload{ItemID: "i", Phase: "accepted", Final: true, ReportID: "r1", ReportSeq: 1}},
-		{"账本外 phase", callID, protocol.AsyncResultPayload{ItemID: "i", Phase: "progress", ReportID: "r1", ReportSeq: 1}},
 	}
 	for _, tc := range cases {
 		_, err := doReport(t, env, "w-r10", tc.callID, spv2.ServiceRef("shell"), tc.p)
@@ -471,5 +477,135 @@ func TestReportResultNotifyFailureStillRecorded(t *testing.T) {
 	}
 	if failures != 1 {
 		t.Fatalf("通知失败应计 1 次 %s，实际 %v", reportNotifyFailureMetric, failures)
+	}
+}
+
+// progressReport 造一条账本词汇外的进展补报（batch 的 phase=progress）。
+func progressReport(reportID string, seq int) protocol.AsyncResultPayload {
+	return protocol.AsyncResultPayload{
+		ItemID: "batch-item-1", Phase: "progress", Text: "第 2/5 步", ReportID: reportID, ReportSeq: seq,
+	}
+}
+
+// 账本词汇外的进展补报（phase=progress）：内容照旧入消息并通知 agent，calls 行不动。
+// 这是「补报直发 session」后最容易丢的一条：以前由 reasoner 代写，内容照样交付模型。
+func TestReportResultUnledgeredProgressWritesMessage(t *testing.T) {
+	env := startReportEnv(t, "agent-r")
+	seedReportWork(t, env.st, "w-p1", "agent-r")
+	callID := seedV2Call(t, env.st, "w-p1", "batch")
+	p := progressReport("r1", 1)
+
+	res, err := doReport(t, env, "w-p1", callID, spv2.ServiceRef("batch"), p)
+	if err != nil {
+		t.Fatalf("进展补报不应被拒绝: %v", err)
+	}
+	if res.Status != "recorded" || res.Ledgered || res.ItemID == "" {
+		t.Fatalf("进展补报应 recorded + ledgered=false + item_id，实际 %+v", res)
+	}
+	// 消息：正文与 meta（phase / item_id / call_id 原样保留）。
+	var content, meta string
+	if err := env.st.DB().QueryRow(`SELECT content, meta FROM messages WHERE id = ?`, res.ItemID).Scan(&content, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if content != "第 2/5 步" {
+		t.Fatalf("正文应为补报文本，实际 %q", content)
+	}
+	var metaFields map[string]any
+	if err := json.Unmarshal([]byte(meta), &metaFields); err != nil {
+		t.Fatalf("meta 不是合法 JSON: %v", err)
+	}
+	if metaFields["phase"] != "progress" || metaFields["item_id"] != "batch-item-1" || metaFields["call_id"] != callID {
+		t.Fatalf("meta 应原样保留 phase / item_id / call_id，实际 %+v", metaFields)
+	}
+	// 账本：observe / exec / phase / result_ref / remote_item_id 全部保持原值。
+	observe, exec, callPhase, resultRef := callState(t, env.st, callID)
+	if observe != store.CallObserveWaiting || exec != store.CallExecCreated || callPhase != "" || resultRef != "" {
+		t.Fatalf("进展补报不得推进账本，实际 (%s,%s,%s,%s)", observe, exec, callPhase, resultRef)
+	}
+	if got := callRemote(t, env.st, callID); got != "" {
+		t.Fatalf("进展补报不得回填受理句柄，实际 %q", got)
+	}
+	// 回执：phase 原样落库（不翻译），幂等键与账本路径同一套。
+	var receiptPhase string
+	if err := env.st.DB().QueryRow(
+		`SELECT phase FROM report_receipts WHERE work = 'w-p1' AND source_service = 'batch'`).Scan(&receiptPhase); err != nil {
+		t.Fatal(err)
+	}
+	if receiptPhase != "progress" {
+		t.Fatalf("report_receipts 应原样记 phase=progress，实际 %q", receiptPhase)
+	}
+	// 通知：agent 收到，phase 原样（不是账本翻译值）。
+	got := waitResume(t, env)
+	if got.Trigger.Kind != "report" || got.Trigger.Item != res.ItemID {
+		t.Fatalf("trigger 应指向刚写入的消息，实际 %+v", got.Trigger)
+	}
+	if got.Report == nil || got.Report.Phase != "progress" || got.Report.Final || got.Report.Text != "第 2/5 步" {
+		t.Fatalf("通知应带原样 phase 的 report 摘要，实际 %+v", got.Report)
+	}
+}
+
+// 同一条进展补报重放：duplicate、库中仍只有一条消息、agent 只被通知一次。
+func TestReportResultUnledgeredProgressReplay(t *testing.T) {
+	env := startReportEnv(t, "agent-r")
+	seedReportWork(t, env.st, "w-p2", "agent-r")
+	callID := seedV2Call(t, env.st, "w-p2", "batch")
+	p := progressReport("r1", 1)
+
+	first, err := doReport(t, env, "w-p2", callID, spv2.ServiceRef("batch"), p)
+	if err != nil {
+		t.Fatalf("首次进展补报失败: %v", err)
+	}
+	waitResume(t, env)
+
+	again, err := doReport(t, env, "w-p2", callID, spv2.ServiceRef("batch"), p)
+	if err != nil {
+		t.Fatalf("重放应回 duplicate 而不是报错: %v", err)
+	}
+	if again.Status != "duplicate" || again.ItemID != first.ItemID || again.Seq != first.Seq || again.Ledgered {
+		t.Fatalf("重放应回 duplicate 且指向同一行、ledgered=false，实际 %+v（首次 %+v）", again, first)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages`); n != 1 {
+		t.Fatalf("进展补报重放不得写第二条消息，实际 %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts`); n != 1 {
+		t.Fatalf("进展补报重放不得新增 receipt，实际 %d", n)
+	}
+	observe, exec, callPhase, _ := callState(t, env.st, callID)
+	if observe != store.CallObserveWaiting || exec != store.CallExecCreated || callPhase != "" {
+		t.Fatalf("进展补报重放不得改账本，实际 (%s,%s,%s)", observe, exec, callPhase)
+	}
+	assertNoResume(t, env)
+}
+
+// phase 与 final 不自洽（final=true 却报 accepted）：内容照旧入消息、通知，账本保持原值——
+// 不写半真半假的状态，也不因为一个自相矛盾的 final 就把 owner 的内容丢掉。
+func TestReportResultInconsistentFinalStaysMessageOnly(t *testing.T) {
+	env := startReportEnv(t, "agent-r")
+	seedReportWork(t, env.st, "w-p3", "agent-r")
+	callID := seedV2Call(t, env.st, "w-p3", "shell")
+	p := protocol.AsyncResultPayload{
+		ItemID: "owner-item-9", Phase: "accepted", Text: "受理后误标终态", Final: true, ReportID: "r1", ReportSeq: 1,
+	}
+
+	res, err := doReport(t, env, "w-p3", callID, spv2.ServiceRef("shell"), p)
+	if err != nil {
+		t.Fatalf("phase/final 不自洽不得让内容丢失: %v", err)
+	}
+	if res.Status != "recorded" || res.Ledgered {
+		t.Fatalf("不自洽的补报应 recorded + ledgered=false，实际 %+v", res)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE kind='tool_result'`); n != 1 {
+		t.Fatalf("应写一条 tool 消息，实际 %d", n)
+	}
+	observe, exec, callPhase, resultRef := callState(t, env.st, callID)
+	if observe != store.CallObserveWaiting || exec != store.CallExecCreated || callPhase != "" || resultRef != "" {
+		t.Fatalf("不自洽的补报不得改账本，实际 (%s,%s,%s,%s)", observe, exec, callPhase, resultRef)
+	}
+	if got := callRemote(t, env.st, callID); got != "" {
+		t.Fatalf("不自洽的补报不得回填受理句柄，实际 %q", got)
+	}
+	got := waitResume(t, env)
+	if got.Report == nil || got.Report.Phase != "accepted" || !got.Report.Final {
+		t.Fatalf("通知应带 owner 原样的 phase/final，实际 %+v", got.Report)
 	}
 }

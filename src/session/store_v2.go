@@ -45,11 +45,24 @@ func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResu
 	return s.recordStoreV2(p)
 }
 
+// storeV2Options 是入账时的可选开关（目前只有 report_result 直报路径会改它）。
+type storeV2Options struct {
+	// unledgeredReport：补报 phase 不在账本词汇内（如进展类 progress），或 phase/final
+	// 不自洽。入账仍写消息与 report_receipts，但不校验账本词汇、不推进 calls 行。
+	// store 入口一律为 false：reasoner 代写只带已翻译的账本词汇，别处必须在那里就拦下。
+	unledgeredReport bool
+}
+
 // recordStoreV2 是 store 的入账部分（task 派生 / hash / 幂等 / 原子事务 / 派生记账）。
 // 调用方必须已完成自己的授权：store 入口按 work 归属（authorizeTargetWork），
 // report_result 入口按 call 归属（只有受理该调用的工具能补报，见 report_result.go）。
 // 两个入口共享这一份入账逻辑，不复制第二份。
 func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, error) {
+	return s.recordStoreV2With(p, storeV2Options{})
+}
+
+// recordStoreV2With 同 recordStoreV2，带上「这条补报是否驱动账本」的选择。
+func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options) (protocol.StoreResult, error) {
 	work := strings.TrimSpace(p.Work)
 	// task_id 可由 work 派生：work_open 已把 work 挂到唯一任务（works.task），
 	// 调用方只带 work 时不必再查一次任务 id（消息仍归属同一个任务，history 不会漏）。
@@ -76,7 +89,7 @@ func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, 
 		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
 	}
 
-	if err := validateStoreReport(p.Report); err != nil {
+	if err := validateStoreReport(p.Report, opt.unledgeredReport); err != nil {
 		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
 	}
 
@@ -106,6 +119,7 @@ func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, 
 			Final:         p.Report.Final,
 			Data:          p.Report.Data,
 			RemoteItemID:  p.Report.RemoteItemID,
+			SkipLedger:    opt.unledgeredReport,
 		}
 	}
 	res, err := s.cfg.Store.RecordV2Atomic(context.Background(), in)
@@ -136,7 +150,9 @@ func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, 
 
 // validateStoreReport 校验补报载荷的最小语义：幂等键、执行 call 与 phase 词汇必须明确。
 // 终态报告必须 final=true；非终态 accepted/approved 只表示 owner 已受理或审批通过。
-func validateStoreReport(r *protocol.StoreReport) error {
+// unledgered=true 表示这条补报不驱动账本（report_result 已判定 phase 不在词汇表内或者
+// phase/final 不自洽）：只校验幂等键与句柄长度，phase 原样进入 report_receipts。
+func validateStoreReport(r *protocol.StoreReport, unledgered bool) error {
 	if r == nil {
 		return nil
 	}
@@ -148,6 +164,9 @@ func validateStoreReport(r *protocol.StoreReport) error {
 	}
 	if len(r.RemoteItemID) > 512 {
 		return fmt.Errorf("补报 report.remote_item_id 超长（%d > 512）", len(r.RemoteItemID))
+	}
+	if unledgered {
+		return nil
 	}
 	switch r.Phase {
 	case "accepted", "approved":

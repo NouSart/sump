@@ -16,6 +16,8 @@ package store
 //     且必须在写任何消息之前判出来；
 //  4. 载荷不同（同键不同 hash）→ conflict，不写任何东西；
 //  5. 以上都不命中 → 取号、写消息、写回执、按补报推进 call 账本，一次提交。
+//     补报带 SkipLedger=true 时只写消息与回执，calls 行保持原值（账本词汇外的
+//     进展类补报仍要能被模型看到，但不写半真半假的状态）。
 //
 // seq 只由 seq_counters 在本事务内分配（S-001 §4.7）：调用方传来的序号不参与落库，
 // 否则两个写入方可以约定同一个号。
@@ -52,6 +54,11 @@ type V2ReportInput struct {
 	// RemoteItemID 是 owner 的受理句柄（R-030 加法字段）：只在首次非空时回填
 	// calls.remote_item_id；空值忽略，与既有值不同则保留既有值（见 V2RecordResult）。
 	RemoteItemID string
+	// SkipLedger 表示这条补报只入消息与 report_receipts，不驱动 call 账本：
+	// 用于 phase 不在账本词汇内的进展类补报（如 progress），以及 phase/final 不自洽的
+	// 补报。此时 Phase 原样落库（不翻译），calls 行（observe / exec / phase /
+	// remote_item_id / result_ref）一个字段都不动。零值 = 走账本，与既有路径一致。
+	SkipLedger bool
 }
 
 // V2RecordInput 是一次 v2 store 请求的全部事实。
@@ -223,9 +230,13 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			reportDataArg(in.Report.Data), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return V2RecordResult{}, fmt.Errorf("写入补报幂等记录: %w", mapReceiptConflict(err))
 		}
-		if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch); err != nil {
-			return V2RecordResult{}, err
+		if !in.Report.SkipLedger {
+			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch); err != nil {
+				return V2RecordResult{}, err
+			}
 		}
+		// SkipLedger：消息与回执已落，calls 行保持原值。进展类补报（progress 等）
+		// 不是账本事实，不能借它把调用推进成 accepted / 终态，也不回填受理句柄。
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -235,12 +246,17 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 }
 
 // checkReportShape 校验补报的最小自洽性（词汇表见 S-001 §3.9）。
+// SkipLedger=true 的补报不翻译 phase、也不驱动状态机：词汇与 final 的自洽性归 owner
+// （进展类 phase 如 progress 本来就不在账本词汇里），这里只校验幂等键。
 func checkReportShape(r *V2ReportInput) error {
 	if strings.TrimSpace(r.SourceService) == "" || strings.TrimSpace(r.ReportID) == "" || strings.TrimSpace(r.CallID) == "" {
 		return errors.New("RecordV2Atomic: 补报 source_service / report_id / call_id 必填")
 	}
 	if r.ReportSeq <= 0 {
 		return fmt.Errorf("RecordV2Atomic: 补报 report_seq 必须从 1 开始，收到 %d", r.ReportSeq)
+	}
+	if r.SkipLedger {
+		return nil
 	}
 	switch r.Phase {
 	case "accepted", "approved":
