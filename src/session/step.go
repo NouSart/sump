@@ -14,8 +14,9 @@ package session
 // 鉴权：调用方必须是该 work 的 agent（或 owner / runtime）——入口服务（entry）不算：
 // 单步推理是 agent 的职责，入口只投递输入与接收交付。授权先于任何读写。
 //
-// 本小块不做（下一小块）：唤醒通知、对账、补派发（Redispatch 只定义类型）、
-// A2A 并入触发、call_open 的 wake / sync / input 扩展。
+// M2 S1b 接入：outcome.calls 的工具调用项可带 wake / sync / input 派发选项，
+// 开账时随 calls 行落库（store 层已具备）。
+// 本小块不做（下一小块）：对账、补派发（Redispatch 只定义类型）。
 
 import (
 	"context"
@@ -401,9 +402,17 @@ func fillStepOutcome(in *store.StepCommitInput, oc protocol.StepOutcome, task pr
 				return v2Error(spv2.CodeInvalidArgument,
 					"step_commit: 工具名 %q 不是 service__action 形状，无法开账", tc.Name)
 			}
+			// M2 S1b：派发选项随 calls 行落库（wake 空 = each；input 原样保存供补派发）。
+			// 词表校验与 call_open 同口径，形状错误发生在任何落账之前。
+			wake := strings.TrimSpace(tc.Wake)
+			if wake != "" && wake != store.CallWakeEach && wake != store.CallWakeBatch {
+				return v2Error(spv2.CodeInvalidArgument,
+					"step_commit: 工具调用 %q 的 wake %q 非法（each|batch）", tc.Name, tc.Wake)
+			}
 			in.Calls = append(in.Calls, store.StepCallInput{
 				Service: service, Action: action, Name: name,
 				Arguments: tc.Arguments, Trace: stepCallTrace(name, tc.Arguments),
+				Wake: wake, Sync: tc.Sync, Input: tc.Input,
 			})
 		}
 	case oc.Final != nil:
