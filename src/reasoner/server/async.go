@@ -74,13 +74,9 @@ func (s *Server) beginAsync(source string, st *taskState, call llm.ToolCall) (*a
 // abandonAsync 仅取消本地待回执登记；绝不宣称远端工作已取消。
 func (s *Server) abandonAsync(j *asyncJob) {
 	s.asyncMu.Lock()
-	wasPending := s.asyncPending[j]
 	delete(s.asyncPending, j)
 	s.pruneEarlyLocked()
 	s.asyncMu.Unlock()
-	if wasPending {
-		s.noteAsyncDone(j.cid)
-	}
 }
 
 func (s *Server) hasPendingLocked(k asyncKey) bool {
@@ -126,8 +122,6 @@ func (s *Server) finishAsync(j *asyncJob, item, kind string) error {
 	for _, p := range early {
 		s.deliverAsyncLocked(k, j, p)
 	}
-	// A resident receipt may remove the last unknown, executable reservation.
-	s.noteAsyncDone(j.cid)
 	return nil
 }
 
@@ -314,8 +308,6 @@ func (s *Server) deliverAsyncLocked(k asyncKey, j *asyncJob, p protocol.AsyncRes
 		}
 		s.rememberDoneLocked(k)
 		s.asyncMu.Unlock()
-		// Remove the final job before checking whether secondary hold can resume.
-		s.noteAsyncDone(j.cid)
 	}
 	s.logger.Printf("会话 %s：补报 %s（phase=%s, final=%v）→ %s", j.cid, p.ItemID, p.Phase, p.Final, where)
 	return map[string]any{"status": "accepted", "delivery": where}

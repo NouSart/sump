@@ -592,7 +592,7 @@ func runStep(t *testing.T, s *Server) (map[string]any, error) {
 }
 
 // assertNoStepState 断言处理完后 Server 上没有任何跨请求会话表项（黑板 / 异步登记 /
-// 停手 / 会话信号量全空）——无状态单步不保留内存上下文。
+// 会话信号量全空）——无状态单步不保留内存上下文。内存停手表已删除（M2 S2-3 组2）。
 func assertNoStepState(t *testing.T, s *Server) {
 	t.Helper()
 	s.boardMu.Lock()
@@ -601,15 +601,12 @@ func assertNoStepState(t *testing.T, s *Server) {
 	s.asyncMu.Lock()
 	jobs, pending, early, done := len(s.asyncJobs), len(s.asyncPending), len(s.asyncEarly), len(s.asyncDone)
 	s.asyncMu.Unlock()
-	s.holdMu.Lock()
-	holds := len(s.holds)
-	s.holdMu.Unlock()
 	s.semsMu.Lock()
 	sems := len(s.sems)
 	s.semsMu.Unlock()
-	if board != 0 || jobs != 0 || pending != 0 || early != 0 || done != 0 || holds != 0 || sems != 0 {
-		t.Fatalf("单步处理后残留内存状态: board=%d jobs=%d pending=%d early=%d done=%d holds=%d sems=%d",
-			board, jobs, pending, early, done, holds, sems)
+	if board != 0 || jobs != 0 || pending != 0 || early != 0 || done != 0 || sems != 0 {
+		t.Fatalf("单步处理后残留内存状态: board=%d jobs=%d pending=%d early=%d done=%d sems=%d",
+			board, jobs, pending, early, done, sems)
 	}
 	if st := s.boardGet("c1"); st != nil {
 		t.Fatal("boardGet(c1) 应为空")

@@ -63,8 +63,6 @@ type Server struct {
 	asyncPending map[*asyncJob]bool
 	asyncEarly   map[asyncKey][]protocol.AsyncResultPayload
 	asyncDone    map[asyncKey]time.Time
-	holdMu       sync.Mutex // user hold state; see hold.go
-	holds        map[string]*holdState
 
 	// 测试注入（生产不设置）：租约扣减 / work 状态推进的同包断言用。
 	a2a *a2aHooks // A2A 最小闭环的测试注入点（生产 nil）
@@ -124,7 +122,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 		asyncPending: map[*asyncJob]bool{},
 		asyncEarly:   map[asyncKey][]protocol.AsyncResultPayload{},
 		asyncDone:    map[asyncKey]time.Time{},
-		holds:        map[string]*holdState{},
 		notify:       cfg.NotifyMode,
 		conc:         cfg.ToolConcurrency,
 		timeout:      cfg.ToolTimeout,
