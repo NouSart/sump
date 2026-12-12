@@ -37,6 +37,7 @@ export interface Frame {
   to: Ref;
   method?: string;
   reply_to?: string;
+  idempotency_key?: string;
   content_type?: string;
   status?: string;
   error?: { code?: string; message?: string; retryable?: boolean; details?: unknown };
@@ -83,6 +84,7 @@ export function encodeFrame(f: Frame): Uint8Array {
   };
   if (f.method) out.method = f.method;
   if (f.reply_to) out.reply_to = f.reply_to;
+  if (f.idempotency_key) out.idempotency_key = f.idempotency_key;
   if (f.content_type) out.content_type = f.content_type;
   if (f.status) out.status = f.status;
   if (f.error) out.error = f.error;
@@ -103,6 +105,7 @@ export function decodeFrame(bytes: Uint8Array): Frame {
   };
   if (typeof raw.method === 'string') f.method = raw.method;
   if (typeof raw.reply_to === 'string') f.reply_to = raw.reply_to;
+  if (typeof raw.idempotency_key === 'string') f.idempotency_key = raw.idempotency_key;
   if (typeof raw.content_type === 'string') f.content_type = raw.content_type;
   if (typeof raw.status === 'string') f.status = raw.status;
   if (raw.body instanceof Uint8Array) f.body = raw.body;
@@ -492,6 +495,21 @@ export interface SPv2PortalHandlers {
 // createSPv2WSS 生成 /spv2 的端口；upgrade 路由由 service.attachSPv2Endpoint 统一处理，
 // 避免同一 HTTP server 上两个 upgrade 监听互相抢/互相 destroy。
 // methods 是给 hello 卡用的 method 声明（与注册名片同一份，见 app.ts 的 portalMethods）。
+//
+// 幂等重放（M2 边界 2：交付端到端精确一次）：reasoner 交付时帧头带
+// idempotency_key = deliver_id，会话服务在 completing 阶段会以同一 deliver_id 重发。
+// 名片声明 idempotent 的 method（deliver）按键去重：同键重复 call 不执行处理器、
+// 重放原回执；保留最近 maxIdempotentReplays 条（超出淘汰最旧），在途键另行登记，
+// 并发重复等首次执行完成后重放。未声明 idempotent 的 method 不受影响。
+// 与 Go 骨架（src/spv2 的 IdempotencyCache）同一语义，这里是 TS 服务端的小型实现。
+const maxIdempotentReplays = 1024;
+
+interface CachedReply {
+  status: 'ok' | 'error';
+  body?: unknown;
+  error?: { code: string; message: string; retryable: boolean };
+}
+
 export function createSPv2WSS(
   name: string,
   log: (m: string) => void,
@@ -499,6 +517,9 @@ export function createSPv2WSS(
   methods: MethodSchema[] = [],
 ): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+  const idempotentMethods = new Set(methods.filter((m) => m.idempotent === true).map((m) => m.name));
+  const idemReplies = new Map<string, CachedReply>();
+  const idemInflight = new Map<string, Promise<CachedReply>>();
   wss.on('connection', (ws: WebSocket) => {
     // spec §5.1：连接后第一帧必须是 hello；未握手前只回错误，不执行业务动作。
     let helloDone = false;
@@ -516,7 +537,8 @@ export function createSPv2WSS(
       if (frame.type !== 'call') return;
       const input = frame.body && frame.body.length > 0 ? (decode(frame.body) as Record<string, unknown>) : {};
       const method = frame.method ?? '';
-      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
+      // sendReply 用**当前**帧的 work / from / id 回包；重放缓存只存回执内容。
+      const sendReply = (rec: CachedReply): void => {
         const out: Frame = {
           v: SPv2Version,
           id: newID(),
@@ -525,11 +547,30 @@ export function createSPv2WSS(
           from: { kind: 'service', id: name },
           to: frame.from,
           reply_to: frame.id,
-          status,
+          status: rec.status,
         };
-        if (body !== undefined) out.body = encode(body);
-        if (error !== undefined) out.error = error;
+        if (rec.body !== undefined) out.body = encode(rec.body);
+        if (rec.error !== undefined) out.error = rec.error;
         ws.send(encodeFrame(out));
+      };
+      const idemKey = frame.idempotency_key ?? '';
+      const useIdem = idemKey !== '' && idempotentMethods.has(method);
+      // settleIdem 在业务分派前登记（见下）；reply 经它把回执交给并发等待者。
+      let settleIdem: ((rec: CachedReply) => void) | undefined;
+      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
+        const rec: CachedReply = { status, body, error };
+        if (useIdem) {
+          // 先落缓存再回包（与 Go 骨架同口径）：否则调用方收到回执后立刻重试
+          // 会撞进「缓存还没写」的窗口，重复执行一次处理器。
+          idemReplies.set(idemKey, rec);
+          if (idemReplies.size > maxIdempotentReplays) {
+            const oldest = idemReplies.keys().next().value;
+            if (oldest !== undefined) idemReplies.delete(oldest);
+          }
+          idemInflight.delete(idemKey);
+          settleIdem?.(rec);
+        }
+        sendReply(rec);
       };
 
       if (method === 'hello') {
@@ -551,6 +592,20 @@ export function createSPv2WSS(
       if (!helloDone) {
         reply('error', undefined, { code: 'invalid_argument', message: '连接首帧必须是 hello', retryable: false });
         return;
+      }
+
+      if (useIdem) {
+        const cached = idemReplies.get(idemKey);
+        if (cached !== undefined) {
+          sendReply(cached);
+          return;
+        }
+        const inflight = idemInflight.get(idemKey);
+        if (inflight !== undefined) {
+          void inflight.then(sendReply);
+          return;
+        }
+        idemInflight.set(idemKey, new Promise<CachedReply>((resolve) => { settleIdem = resolve; }));
       }
 
       if (method === 'deliver') {
