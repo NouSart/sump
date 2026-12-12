@@ -368,6 +368,7 @@ func stubSessionMethods() []spv2.Method {
 		{Name: "wake", Shape: spv2.ShapeCall},
 		{Name: "report_result", Shape: spv2.ShapeCall},
 		{Name: "work_get", Shape: spv2.ShapeCall},
+		{Name: "work_latest", Shape: spv2.ShapeCall},
 	}
 }
 
@@ -816,8 +817,43 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.noteWork("wake", call.Frame.Work)
 		m.mu.Lock()
 		m.wakes = append(m.wakes, p)
+		_, registered := m.workOpens[p.Work]
 		m.mu.Unlock()
+		// 模拟真实 session：wake 持久化触发后尽力通知 agent（resume）。
+		// work 未登记时不通知（与 step_open 的拒绝一致，避免 A2A 唤醒抢跑）。
+		if registered {
+			m.notifyResume(p.Work, p.Trigger.Kind, p.Trigger.Item)
+		}
 		return call.Reply(protocol.WakeResult{Queued: true})
+	})
+	e.handle("work_latest", func(_ context.Context, call *spv2.Call) error {
+		var req struct {
+			ConversationID string `msgpack:"conversation_id"`
+		}
+		_ = call.Frame.DecodeBody(&req)
+		m.mu.Lock()
+		work, item := "", ""
+		for w, wo := range m.workOpens {
+			if wo.ConversationID == req.ConversationID {
+				work = w
+			}
+		}
+		if work != "" {
+			for i := len(m.stores) - 1; i >= 0; i-- {
+				if m.stores[i].Work == work {
+					item = m.stores[i].ClientItemID
+					break
+				}
+			}
+			if item == "" {
+				item = "msg-1"
+			}
+		}
+		m.mu.Unlock()
+		if work == "" {
+			return call.ReplyError(spv2.CodeNotFound, "work_latest: 会话没有登记过 work", false, nil)
+		}
+		return call.Reply(map[string]any{"work": work, "item": item})
 	})
 	e.handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.AsyncResultPayload
@@ -891,9 +927,13 @@ func (m *stubMemory) setReasonerURL(u string) {
 func (m *stubMemory) notifyResume(work, kind, item string) {
 	m.mu.Lock()
 	url := m.reasonerURL
+	name := m.name
 	m.mu.Unlock()
 	if url == "" {
 		return
+	}
+	if name == "" {
+		name = "session"
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -903,7 +943,8 @@ func (m *stubMemory) notifyResume(work, kind, item string) {
 			return
 		}
 		defer c.Close()
-		call, err := spv2.NewCall(work, spv2.ServiceRef("session"), spv2.ServiceRef("reasoner"), "resume",
+		// 来源用本替身的服务名（热改会话名后须与 reasoner 的 sessionName 一致）。
+		call, err := spv2.NewCall(work, spv2.ServiceRef(name), spv2.ServiceRef("reasoner"), "resume",
 			protocol.ResumePayload{Work: work, Trigger: protocol.Trigger{Kind: kind, Item: item}, Phase: "reason"})
 		if err != nil {
 			return
@@ -1052,4 +1093,11 @@ func (m *stubMemory) SetA2APostError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.a2aPostErr = err
+}
+
+// seedWork 直接登记一个 work（测试装配用：直接 fire resume 的用例不经 work_open）。
+func (m *stubMemory) seedWork(work, cid string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workOpens[work] = protocol.WorkOpenPayload{Work: work, ConversationID: cid, Boss: "stub-boss"}
 }

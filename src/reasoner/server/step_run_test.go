@@ -788,9 +788,10 @@ func TestStepRunSyncToolFailureReportsFailed(t *testing.T) {
 }
 
 // TestStepRunFinalDeliversAndCloses：最终文本 + 判定 → step_commit(final) → 入口 deliver
-// （幂等键 = deliver_id）→ trigger_complete → task_finish / work done → wake reflect。
+// （幂等键 = deliver_id）→ trigger_complete → task_finish / work done。
+// 复盘改为交付后同步执行（stepReflectNow，不再 wake）；本用例关闭复盘聚焦交付与收尾。
 func TestStepRunFinalDeliversAndCloses(t *testing.T) {
-	env := startStepEnv(t, stepEnvOpts{reflect: true})
+	env := startStepEnv(t, stepEnvOpts{reflect: false})
 	env.fake.Replies = []llm.Message{{
 		Role: "assistant", Content: "最终答复",
 		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done","title":"新标题"}`)},
@@ -821,10 +822,6 @@ func TestStepRunFinalDeliversAndCloses(t *testing.T) {
 	waitFor(t, "任务收尾与 work done", func() bool {
 		s := env.sess.snapshot()
 		return len(s.finished) == 1 && s.finished[0].TaskID == "task-1" && s.finished[0].Name == "新标题" && hasStatus(s.statuses, "done")
-	})
-	waitFor(t, "复盘唤醒", func() bool {
-		s := env.sess.snapshot()
-		return len(s.wakes) == 1 && s.wakes[0].Work == "w-step" && s.wakes[0].Trigger.Kind == "reflect" && s.wakes[0].Trigger.Item == "msg-1"
 	})
 	if n := env.fake.CallCount(); n != 1 {
 		t.Fatalf("单步只调一次模型: %d", n)

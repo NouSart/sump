@@ -70,6 +70,7 @@ func TestResumeStatelessFinalDelivers(t *testing.T) {
 	}}}
 	s, boss, mem := startReportEnv(t, sc, fake, func(_ *stubBoss, m *stubMemory) {
 		m.setTask(&protocol.Task{ID: "task-1", Name: "resume 任务", Status: "active"})
+		m.seedWork("w-resume", "default")
 	})
 	out, err := fireResume(t, s, "session", resumePayload("w-resume", "stub-async", "x", "call-1", "done", "命令执行完成", true))
 	if err != nil || out.Status != "final" {
@@ -107,6 +108,7 @@ func TestResumeStatelessDrivesCalls(t *testing.T) {
 	}}}
 	s, _, mem := startReportEnv(t, sc, fake, func(_ *stubBoss, m *stubMemory) {
 		m.setTask(&protocol.Task{ID: "task-1", Name: "resume 任务", Status: "active"})
+		m.seedWork("w-resume", "default")
 	})
 	out, err := fireResume(t, s, "session", resumePayload("w-resume", "stub-async", "x", "call-1", "done", "命令执行完成", true))
 	if err != nil || out.Status != "calls" {

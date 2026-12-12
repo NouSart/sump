@@ -67,13 +67,8 @@ func TestEntryFailureNotifiesBoss(t *testing.T) {
 			wantReply:   "store 未返回 item_id",
 			wantCause:   "store 未返回 item_id",
 		},
-		{
-			name:        "拿不到上下文基座",
-			withSession: true,
-			inject:      func(m *stubMemory) { m.setContextError("db locked") },
-			wantReply:   "session context 失败",
-			wantCause:   "db locked",
-		},
+		// M2 S2-2：入口只 work_open + store(wake)，不再取上下文基座；
+		// 上下文失败是单步阶段的事（step_open / stepFail），不再是入口硬门。
 	}
 
 	for _, c := range cases {

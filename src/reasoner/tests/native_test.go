@@ -152,7 +152,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	boss := startStubBoss(t, sc)
 	mem := startStubMemory(t, sc)
 
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "原生答复"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "原生答复", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}}}}
 	logger := log.New(os.Stdout, "[native-chain] ", log.LstdFlags)
 	s := server.New(server.Config{
 		Name:              "reasoner",
@@ -198,22 +198,17 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("超时：boss 未收到 deliver（boss 是否没从 Frame.From.ID 承接？）")
 	}
-	// session 服务收到的 context 里 boss 也应是 Frame.From.ID（否则开任务后 boss 丢失）。
-	recalls := mem.RecallContexts()
-	if len(recalls) == 0 {
-		t.Fatal("session 没收到 context")
-	}
-	if recalls[0].Boss != "stub-boss" {
-		t.Fatalf("recall 的 boss = %q, want stub-boss", recalls[0].Boss)
+	// M2 S2-2：入口 work_open 的 boss 应是 Frame.From.ID（否则开任务后 boss 丢失）。
+	wo := mem.WorkOpens()["w-native-chain"]
+	if wo.Boss != "stub-boss" {
+		t.Fatalf("work_open 的 boss = %q, want stub-boss", wo.Boss)
 	}
 
-	// trace 真的原样沿链（上面注释承诺的事，这里才是断言）：入口 call 的帧头 work 是
-	// "w-native-chain"，它应当出现在链上每一帧的 work 里——
-	//   reasoner → session 的 context 带着它 →（替身用同一个 work 回 work）→
-	//   任务把帧头 work 当作自己的 trace → 交付 deliver 与落库 store 仍带着它。
+	// trace 真的原样沿链：入口 call 的帧头 work 是 "w-native-chain"，它应当出现在
+	// 链上每一帧的 work 里——step_open / deliver / store 都带着它。
 	const wantTrace = "w-native-chain"
-	if got := mem.Works("context"); len(got) != 1 || got[0] != wantTrace {
-		t.Fatalf("context 的帧头 work 应为 [%q]，实际 %q", wantTrace, got)
+	if got := mem.Works("step_open"); len(got) == 0 || got[0] != wantTrace {
+		t.Fatalf("step_open 的帧头 work 应为 [%q]，实际 %q", wantTrace, got)
 	}
 	if got := boss.Works("deliver"); len(got) != 1 || got[0] != wantTrace {
 		t.Fatalf("deliver 的帧头 work 应为 [%q]，实际 %q（trace 在最后一跳丢了？）", wantTrace, got)

@@ -544,8 +544,73 @@ func (s *Server) stepFinal(ctx context.Context, work string, trigger protocol.Tr
 	}
 	s.stepTriggerComplete(ctx, work, trigger)
 	s.stepFinishTask(work, base, judgement)
-	s.stepWakeReflect(ctx, work, trigger)
+	// 复盘在交付之后同步跑（不起后台协程）：老板已拿到答复，复盘成不成都不影响他。
+	// 用本步上下文做复盘材料；work 即将终态，故不再经 wake/step_open（终态闸门会拒）。
+	s.stepReflectNow(ctx, work, base, judgement)
 	return map[string]any{"status": "final"}, nil
+}
+
+// stepReflectNow 交付后同步复盘一次（无状态版 reflectOnTask）：材料取自本步上下文，
+// 不带工具、不开任务、不写历史——就是一次补全。失败只记日志，不影响已完成的交付。
+func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
+	if !s.reflectOn() || base == nil {
+		return
+	}
+	client := s.llmClient()
+	if client == nil {
+		return
+	}
+	msgs := make([]llm.Message, 0, len(base.Messages))
+	finalAnswer := ""
+	for _, m := range base.Messages {
+		lm := llm.Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, tc := range m.ToolCalls {
+			lm.ToolCalls = append(lm.ToolCalls, llm.ToolCall{
+				ID: tc.ID, Type: "function",
+				Function: llm.FunctionCall{Name: tc.Name, Arguments: tc.Arguments},
+			})
+		}
+		msgs = append(msgs, lm)
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
+			finalAnswer = m.Content
+		}
+	}
+	transcript, _ := buildTranscript(msgs, finalAnswer)
+	if strings.TrimSpace(transcript) == "" {
+		return
+	}
+	verdict := "任务已达成"
+	if judgement == nil || judgement.Status != "done" {
+		verdict = "任务未达成（半途交付）"
+	}
+	prompt := fmt.Sprintf("这次任务的结局：%s\n\n%s", verdict, transcript)
+	rctx, cancel := context.WithTimeout(ctx, reflectTimeout)
+	defer cancel()
+	msg, err := s.chatLLM(rctx, llm.ChatRequest{
+		Messages: []llm.Message{
+			{Role: "system", Content: reflectSystemPrompt},
+			{Role: "user", Content: prompt},
+		},
+		MaxTokens: reflectMaxTokens,
+	})
+	if err != nil {
+		s.logger.Printf("stepRun: 复盘失败（不影响交付）: work=%s: %v", work, err)
+		return
+	}
+	digest, notes := parseReflect(msg.Content)
+	cid, taskID, taskName := cidOf(base), base.Task.ID, base.Task.Name
+	if s.shareOn() {
+		s.Fire(s.experienceName(), "publish_session", protocol.PublishSessionPayload{
+			ConversationID: cid, TaskID: taskID, Title: taskName,
+			Goal: digest.Goal, Outcome: digest.Outcome,
+			Capabilities: capabilitiesOf(msgs), Private: digest.Private,
+		}, work)
+	}
+	for _, n := range notes {
+		s.Fire(s.experienceName(), "note", protocol.NotePayload{
+			Content: n.Content, ConversationID: cid, TaskID: taskID, Durability: n.Durability,
+		}, work)
+	}
 }
 
 // stepFinishTask 任务收尾沿用现有 commitJudgement + boardClose 的语义：

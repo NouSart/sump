@@ -44,8 +44,7 @@ func (c *callingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResul
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: `{"digest":{"goal":"跑了一次工具","outcome":"成功"},"notes":[]}`}}, nil
 	}
 	c.turn++
-	switch c.turn {
-	case 1:
+	if c.turn == 1 {
 		var calls []llm.ToolCall
 		for i, name := range c.tools {
 			calls = append(calls, llm.ToolCall{
@@ -55,14 +54,12 @@ func (c *callingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResul
 			})
 		}
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: calls}}, nil
-	case 2:
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_judge", Type: "function",
-			Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
-		}}}}, nil
-	default:
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复"}}, nil
 	}
+	// 无状态单步：工具结果入账后唤醒，判定+最终答复合一即交付。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复", ToolCalls: []llm.ToolCall{{
+		ID: "call_judge", Type: "function",
+		Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
+	}}}}, nil
 }
 
 func TestReflectPublishesCapabilitiesFromToolCalls(t *testing.T) {

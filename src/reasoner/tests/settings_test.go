@@ -154,9 +154,16 @@ func (a *stubChatAPI) handleChat(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
+	// 无状态单步：判定+最终答复合一即交付（替身也照规矩带 task_status）。
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"choices": []any{map[string]any{
-			"message": map[string]any{"role": "assistant", "content": a.content},
+			"message": map[string]any{
+				"role": "assistant", "content": a.content,
+				"tool_calls": []any{map[string]any{
+					"id": "call_judge", "type": "function",
+					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+				}},
+			},
 		}},
 	})
 }
@@ -272,7 +279,7 @@ func TestSessionImagesHotSwap(t *testing.T) {
 	exp2 := startStubMemoryNamed(t, sc, "experience2")
 	img1 := startStubImages(t, sc)
 	img2 := startStubImagesNamed(t, sc, "images2")
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "换了服务也照常"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "换了服务也照常", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	s := startSettingsReasoner(t, sc, server.Config{
 		Session: "session", Images: "images", LLM: fake,
@@ -310,11 +317,12 @@ func TestSessionImagesHotSwap(t *testing.T) {
 		t.Fatal("超时：boss 未收到 deliver")
 	}
 
-	if n := mem2.Recalls(); n < 1 {
-		t.Fatalf("recall 应打向 session2，实际 %d 次", n)
+	// M2 S2-2：单步经 step_open 取上下文（不再走 recall）。
+	if n := len(mem2.StepOpens()); n < 1 {
+		t.Fatalf("step_open 应打向 session2，实际 %d 次", n)
 	}
-	if n := mem1.Recalls(); n != 0 {
-		t.Fatalf("旧会话替身不该再被调用，实际 recall %d 次", n)
+	if n := len(mem1.StepOpens()); n != 0 {
+		t.Fatalf("旧会话替身不该再被调用，实际 step_open %d 次", n)
 	}
 	if f := img2.Fetched(); len(f) != 1 || f[0] != "img-1" {
 		t.Fatalf("fetch 应打向 images2，实际 %+v", f)

@@ -65,11 +65,8 @@ func callAction(t *testing.T, c *spv2.Client, ctx context.Context, name, action 
 
 func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	sc := startStubCenter(t)
-	// 门户名片先进名册：retry 只认门户（frontend / qq），且要求它在名册里。
-	sc.mu.Lock()
-	sc.cards["frontend"] = protocol.ServiceCard{Name: "frontend", Addr: "ws://127.0.0.1:1/spv2", Description: "门户测试替身"}
-	sc.mu.Unlock()
-
+	// M2 S2-2：retry 来源校验改账本事实（work 的 entry/owner），不再硬编码门户名。
+	// 本用例入口是 stub-boss（message 的 from），故以 stub-boss 身份重试。
 	fake := &failLLM{err: errors.New("LLM 连接被重置")}
 	s, boss, _ := startEnvWithLLM(t, sc, fake)
 
@@ -101,7 +98,7 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	var lastErr string
 	retried := false
 	for time.Now().Before(deadline) {
-		rp := callAction(t, c, ctx, "frontend", "retry", payloads.RetryPayload{ConversationID: failure.ConversationID})
+		rp := callAction(t, c, ctx, "stub-boss", "retry", payloads.RetryPayload{ConversationID: failure.ConversationID})
 		if !rp.OK {
 			lastErr = rp.Error
 			time.Sleep(50 * time.Millisecond)

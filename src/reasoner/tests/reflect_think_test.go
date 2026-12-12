@@ -64,13 +64,11 @@ func (s *scriptedLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResu
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: s.thinkReply}}, nil
 	}
 	s.turns++
-	if s.turns%2 == 1 {
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_judge", Type: "function",
-			Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
-		}}}}, nil
-	}
-	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复"}}, nil
+	// 无状态单步：判定 + 最终答复合一即交付（不再交替两跳）。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复", ToolCalls: []llm.ToolCall{{
+		ID: "call_judge", Type: "function",
+		Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
+	}}}}, nil
 }
 
 func (s *scriptedLLM) Reflects() int {
