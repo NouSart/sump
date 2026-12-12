@@ -243,8 +243,8 @@ func TestReasonerRejectsAgentRuntimeMessage(t *testing.T) {
 	}
 }
 
-// TestEntryDeliverAuthority 覆盖 entry.deliver 的 authority 矩阵：
-// 必须是 work.agent 且 authority=runtime。
+// TestEntryDeliverAuthority 覆盖 entry.deliver 的授权矩阵（第四步 B4）：
+// 只有该 work 的 agent / owner 身份可以交付；帧里自报的 authority 不参与判定。
 func TestEntryDeliverAuthority(t *testing.T) {
 	c := newChain(t)
 	ctx, cancel := testContext(t)
@@ -268,9 +268,11 @@ func TestEntryDeliverAuthority(t *testing.T) {
 		from   spv2.Ref
 		wantOK bool
 	}{
-		{"work.agent 缺 runtime", spv2.AgentRef(ref.ServiceReasoner), false},
+		// 账本事实即够：身份是 work.agent 就能交付，不再要求帧里带 runtime。
+		{"work.agent 就是身份", spv2.AgentRef(ref.ServiceReasoner), true},
 		{"非 work.agent 带 runtime", spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime), false},
 		{"work.agent 带 runtime", spv2.AgentRef(ref.ServiceReasoner).WithAuthority(spv2.AuthorityRuntime), true},
+		{"非 work.agent 自称 owner", spv2.HumanRef("mallory"), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
