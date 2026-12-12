@@ -832,35 +832,17 @@ func (s *Server) stepEntry(ctx context.Context, work string, open *protocol.Step
 
 // stepDeliver 向入口发 deliver，帧头带 idempotency_key = deliver_id（入口按幂等键去重，
 // 堵死「已送达但收口前崩溃」的重发重复窗口）。from 用 deliverRef（agent + runtime，
-// spec §6.5 的 deliver 授权口径）；骨架的 CallWithHeader 只支持 service 身份，
-// 这里直接构造帧走 spv2（连接一次性，交付是低频动作）。
+// spec §6.5 的 deliver 授权口径），所以走骨架的 CallWithRefHeader：这条跳转既要自定义
+// from、又要账本帧头；连接由骨架的连接池借出，hello 带着本服务的签名——严格鉴权的
+// 入口据此认定连接身份，裸 spv2.Dial 不带签名会被拒（permission_denied）。
 func (s *Server) stepDeliver(ctx context.Context, work, entry string, intent protocol.DeliveryIntent) error {
 	if entry == "" || entry == "self" {
 		return errors.New("stepRun: 无入口服务，结果无法交付")
 	}
-	name, addr, err := s.Resolve(entry)
-	if err != nil {
-		return err
-	}
-	if !strings.HasSuffix(addr, "/spv2") {
-		addr = strings.TrimSuffix(addr, "/") + "/spv2"
-	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	f, err := spv2.NewCall(work, s.deliverRef(), spv2.ServiceRef(name), "deliver", intent.Payload)
-	if err != nil {
-		return err
-	}
-	f.IdempotencyKey = intent.DeliverID
-	if err := f.Validate(); err != nil {
-		return err
-	}
-	c, err := spv2.Dial(cctx, addr)
-	if err != nil {
-		return fmt.Errorf("交付入口(%s) 拨号失败: %w", entry, err)
-	}
-	defer c.Close()
-	if _, err := c.Call(cctx, f); err != nil {
+	if _, err := s.CallWithRefHeader(cctx, s.deliverRef(), entry, "deliver", intent.Payload, work,
+		service.CallHeader{IdempotencyKey: intent.DeliverID}); err != nil {
 		return fmt.Errorf("交付入口(%s) 失败: %w", entry, err)
 	}
 	return nil
