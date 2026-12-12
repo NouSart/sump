@@ -66,7 +66,7 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	// M2 S2-2：retry 来源校验改账本事实（work 的 entry/owner），不再硬编码门户名。
 	// 本用例入口是 stub-boss（message 的 from），故以 stub-boss 身份重试。
 	fake := &failLLM{err: errors.New("LLM 连接被重置")}
-	s, boss, _ := startEnvWithLLM(t, sc, fake)
+	s, boss, mem := startEnvWithLLM(t, sc, fake)
 
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -123,5 +123,20 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	}
 	if got := fake.calls.Load(); got < 2 {
 		t.Fatalf("重试后应再跑一轮，LLM 调用次数 = %d", got)
+	}
+
+	// S3 核验：上一轮失败原文落在账本（stepFail 经 store 落账，meta 带 step_failed），
+	// retry 的受理与触发都来自账本事实——不是内存里的 lastError（已随黑板删除）。
+	// 注：组装规则把 kind=reasoning 排除在模型上下文外（session/assemble），失败原文
+	// 供账本回查与门户展示，不回灌模型——这是既有组装语义，本用例只钉住落账事实。
+	hasFailureRecord := false
+	for _, sp := range mem.Stores() {
+		if sp.Kind == "reasoning" && strings.Contains(sp.Content, "（本轮推理失败）") &&
+			strings.Contains(sp.Content, "LLM 连接被重置") && strings.Contains(sp.Meta, "step_failed") {
+			hasFailureRecord = true
+		}
+	}
+	if !hasFailureRecord {
+		t.Fatalf("失败原文应落账（kind=reasoning + step_failed）: %+v", mem.Stores())
 	}
 }

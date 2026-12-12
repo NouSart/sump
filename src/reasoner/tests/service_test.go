@@ -175,12 +175,23 @@ type stubEndpoint struct {
 	url  string
 }
 
+// stubDeliverMethod 是测试入口的 deliver 声明（M2 边界 2）：与真实入口（qq /
+// frontend）一致声明幂等 + 保留 1 小时——reasoner 交付帧头带 idempotency_key =
+// deliver_id，同键重发由骨架重放原回执，不重复交付。
+func stubDeliverMethod() spv2.Method {
+	return spv2.Method{
+		Name: "deliver", Shape: spv2.ShapeCall,
+		Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds(),
+	}
+}
+
 func newStubEndpoint(t *testing.T, name string, methods ...spv2.Method) *stubEndpoint {
 	t.Helper()
+	// 幂等重放缓存与真实服务骨架同口径：只有名片声明 idempotent 的 method 命中。
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
 		Version: "stub/1", Methods: methods, Limits: spv2.Limits{MaxBody: 4 << 20},
-	})
+	}, spv2.WithIdempotency(spv2.NewIdempotencyCache(time.Hour)))
 	if err != nil {
 		t.Fatal(err)
 	}

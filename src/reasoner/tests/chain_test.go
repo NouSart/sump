@@ -68,7 +68,7 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 	t.Helper()
 	b := &stubBoss{delivered: make(chan protocol.DeliverPayload, 4), trs: map[string][]string{}}
 	e := newStubEndpoint(t, "stub-boss",
-		spv2.Method{Name: "deliver", Shape: spv2.ShapeCall},
+		stubDeliverMethod(),
 		spv2.Method{Name: "progress", Shape: spv2.ShapeCall},
 	)
 	e.handle("deliver", func(_ context.Context, call *spv2.Call) error {
