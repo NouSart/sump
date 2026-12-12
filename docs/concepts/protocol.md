@@ -96,7 +96,8 @@
 
 `message`（唯一入口：human / 入口 service / agent）/ `context`（reasoner 同步取会话基座：消息 + 任务）/
 `deliver`（终点直达结果归属方）/
-`store`（会话记录写）/ `save` `fetch`（图片 / 文件链）/ `report_result`（异步受理的补报）。
+`store`（会话记录写）/ `save` `fetch`（图片 / 文件链）/ `report_result`（异步受理的补报）/
+`resume`（账本服务 → agent 的补报唤醒：只把补报衔接进现有轮次，不写账本）。
 
 这些是**协议级词汇**：即便某个服务提供了同名 method，也**不作为 LLM 工具**暴露。
 另有**骨架保留 method** `configure`（设置下发专用，由 `src/service/` 骨架统一承接；它在名册的 `methods[]` 里，但 `tool: false`，不作 LLM 工具）。
@@ -149,19 +150,29 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 { "item_id": "01J…", "phase": "queued" }
 ```
 
-**补报**：后续每条进展都是服务 → 调用方的一次独立 `call`（`method: "report_result"`，`to` = 原 `call` 帧头 `report_to` 指向的目标；`report_to` 为空时 = 原先的调用方，`from` = 服务自己，帧头原样带回 `call_id`；语义见 [spv2.md](spv2.md) §3.2 / §7.8）：
+**幂等**：受理类 method 在名片上同时声明 `idempotent: true` 与保留时长 `idempotency_ttl_ms`；同一调用方用同一 `idempotency_key` 的重复派发**只执行一次、返回原回执**（重放门控由服务骨架统一启用，服务不各自维护缓存）。不带幂等键的旧调用方不走这层缓存。键与 TTL 的语义见 [spv2.md §9.1](spv2.md)。
+
+**补报**：后续每条进展都是受理方 → 补报目标的一次独立 `call`（`method: "report_result"`；`to` **由受理帧头 `report_to` 决定，为空时回原调用方 `from`**；`from` = 受理方自己；帧头原样回传 `call_id`；路由与帧字段语义见 [spv2.md](spv2.md) §3.2 / §7.8）：
 
 ```jsonc
-{ "item_id": "01J…", "phase": "approved", "text": "审批通过，已开始执行\n$ ls -la", "final": false }
+// 受理后第一条：accepted（只有带 report_to 的调用才补）
+{ "item_id": "01J…", "phase": "accepted", "final": false, "report_id": "01J…", "report_seq": 1 }
+// 进展
+{ "item_id": "01J…", "phase": "approved", "text": "审批通过，已开始执行\n$ ls -la", "final": false, "report_id": "01J…", "report_seq": 2 }
+// 终态
 { "item_id": "01J…", "phase": "done", "text": "命令执行完成（退出码 0，耗时 12ms）…", "final": true,
+  "report_id": "01J…", "report_seq": 3,
   "data": { "exit_code": 0, "stdout": "…", "stderr": "", "duration_ms": 12 } }
 ```
 
-- `item_id`：受理回执里的句柄（调用方据此把补报配回自己的记账）；补报的 `phase` 与 `data` 内容由服务自定；受理回执里的 `phase` 与补报同一词汇（受理就是第一个阶段；shell 当前：`queued`）。**字段名不能改**：reasoner 的 `beginAsync`（`reasoner/server/async.go`）只认这个键。
-- `text` 是可直接阅读的正文（调用方据此注入上下文 / 呈现）；`final: true` = 该次受理的最后一条。
-- **零阻塞**：受理回执不等审批、不等执行；补报各自独立一跳；调用方离线 = 补报发不出去（服务只记日志，不排队补发）。
-- 调用方缺失句柄对应关系时的补报（重复 / 服务重启过）**忽略即可**，不是错误。
-- **reasoner 侧行为**见 [agent-loop.md](agent-loop.md)。
+- `item_id`：受理回执里的句柄（补报据此配回这一次受理）；补报的 `phase` 与 `data` 内容由服务自定；受理回执里的 `phase` 与补报同一词汇（受理就是第一个阶段；shell 当前：`queued`）。
+- `report_id` / `report_seq` **由受理方自己生成**：`report_id` 在重试间保持不变，`report_seq` 在同一 `call_id` 内从 1 单调递增（受理补报占 1）。账本按这两个值去重——同一条补报重发回 `duplicate`，不重复入账、也不再通知。
+- **受理后先补一条 `accepted`**（`report_seq = 1`）：账本据此把这次调用推进为「已受理」并回填受理句柄（`calls.remote_item_id`），owner 控制面与对账从此有对象可问。旧调用方不期望这条，所以只有带 `report_to` 的调用才补。
+- `text` 是可直接阅读的正文（消费方据此注入上下文 / 呈现）；`final: true` = 该次受理的最后一条。
+- **补报直达账本，不经推理服务转发**：帧头带 `report_to` 时，补报由受理方**直接发给补报目标**（现行 = session 的 `report_result`）——受理方不认识任何账本服务的名字，只按帧头路由。账本入账后由账本服务向该 work 的 agent 发 `resume` 唤醒（运行时行为见 [agent-loop.md §1](agent-loop.md)）。没有 `report_to` 的调用（如门户网页终端直调 shell）补报回原调用方，账本里没有这次调用。
+- **谁能补报**：只有受理了该次调用的服务——账本按 `calls.service` 与帧头 `from` 比对（`from.kind` 必须是 service），替别人补报一律拒绝；补报的帧头 `work` 还必须与 `call_id` 所属的 work 一致。
+- **零阻塞**：受理回执不等审批、不等执行；补报各自独立一跳；补报目标离线 = 发不出去（服务只记日志，不排队补发）。
+- 重放与未知调用都不改状态：同一条补报重发回 `duplicate`；`call_id` 在账本里查不到回 `not_found`。都不静默丢弃。
 - **与「工具超时」的关系**：异步动作的受理是瞬时动作，单次工具超时（默认 60s）不再约束实际执行时长（由服务自己的执行超时管）。
 
 ## 7. 链机制要点（写「参与链」的服务必读）
@@ -205,11 +216,12 @@ LLM 工具名 = **`<service>__<method>`**（由 reasoner 依据名册 `methods` 
 | 控制面 method | 小写下划线 | `register` `heartbeat` `roster` `settings` `ping` `report` `list_settings` `set_setting` `reset_setting` `report_setting` `configure` `hello` `health` `metrics` |
 | 业务 method（`call.method`） | 小写下划线、动词_名词；保留 method 见 §5.1 | `embed` `run` `report_result` `approval_request` `approval_pending` `approval_decide` `approval_list` `capabilities`；timer：`sleep` `cancel` `list`；session：`conversation_open` `conversation_archive`；experience：`remember` `forget` `consolidate` `note` `dig` `lineheads` `prune` `publish_session` `shared_sessions` `shared_forget`；files：`save` `fetch` `read` `write` `edit_word` `edit_ppt` `edit_pdf` `outline` `read_range` `find` `patch` `verify` |
 | v2 method（现行） | 小写下划线；语义见 §5.4 | `context` `work_open` `trigger_complete` `transcript` `call_open` `call_control` `call_status` `resident_list` |
+| 账本唤醒 method | 小写下划线；账本服务 → work 的 agent，把补报衔接进现有轮次、不写账本；只认会话服务来源，不作工具（`tool: false`） | `resume` |
 | owner 控制面 method | 小写下划线；执行服务侧对 `call_status` / `call_control` 的对端（S-001 §3.4 / §3.5）；不作工具（`tool: false`） | `owner_status` `owner_control` |
 | 退役 method（词汇保留） | 名字保留；不得用同一名字表示其他语义；历史语义与替代机制在此登记 | `step`（原自跳继续；实现已于 8c403ad 删除；无替代 method，轮次由 reasoner `boardKick` 推进） |
 | 帧头字段（`Frame`） | snake_case；可选即省略（omitempty），未设置时编码后不得出现该键；只在 `call` 上有语义；**不参与请求↔回复配对**（配对只靠 `reply_to`，见 §8） | `call_id`（调用账本标识，语义见 [spv2.md](spv2.md) §3.2；与 v2 载荷里的 `call_id` 是同一个账本 id，来自 session 的 `call_open`） `report_to`（补报目标，为空 = 回给 `from`） |
 | 载荷字段 | snake_case；可选即省略（omitempty）；跨服务新字段先在本表落一行 | `key` `value` `default` `overridden` `cause` `service` `results` `ok` `error` `heartbeat_ms`；设置项三类标记：`secret` `readonly` `set`；服务自报：`actual` `reported`；用户消息：`images` `files` `notes`（附注不是用户说的话）；上下文消息：`image_ids` `file_ids`；batch：`on_error`（`continue` 默认 / `stop`）`kind`（`once` / `resident`）`wake`；文件链：`filename` `files` `file_ids` `truncated` `sheet` `cell` `edits` `updated` `operations` `op` `old` `new` `replaced` `pages` `degrees` `properties` `applied`（`patch` 也用它）；文档链：`doc_kind` `digest` `depth` `node` `nodes` `node_count` `chars` `tables` `parts` `warnings` `offset` `limit` `total` `next` `regex` `matches` `run` `start` `end` `context` `range` `anchor` `exact_anchor` `exact_digest` `diff` `before` `after` `contains` `not_contains` `failures`；节点字段：`type` `level` `children`；embedding：`texts` `query` `vectors` `dim` `model`；异步受理与补报：`item_id` `phase` `text` `data` `final`；shell：`command` `work_dir` `exit_code` `stdout` `stderr` `stdout_bytes` `stderr_bytes` `timed_out` `truncated` `duration_ms`；timer：`ms` `note` `fire_at` `seq` `timers` `caller` `status`；共享经验库（跨会话只放提炼物）：`session_id` `task_id` `title` `goal` `outcome` `capabilities` `private` `sessions` `archived` `exclude` |
-| v2 载荷字段（现行） | snake_case；结构见 `src/protocol/payloads_v2.go` 与 `payloads.go` 的 `StorePayload`；只在 v2 method 的 body 里出现 | `work` `visibility` `client_item_id` `report` `report_id` `report_seq` `source_service` `trigger` `trigger_state` `snapshot_id` `completed` `assembled_at` `degraded` `repair_hint` `budget` `max_chars` `omitted` `call_id` `control_id` `exec` `observe` `pausable` `ttl_ms` `exec_deadline_ms` `owner_service` `owner_recovery_complete` `origin_session` `deduped`；owner 控制面：`ids` `states` `recovery_complete` `reason` |
+| v2 载荷字段（现行） | snake_case；结构见 `src/protocol/payloads_v2.go` 与 `payloads.go` 的 `StorePayload`；只在 v2 method 的 body 里出现 | `work` `visibility` `client_item_id` `report` `report_id` `report_seq` `source_service` `remote_item_id` `trigger` `trigger_state` `snapshot_id` `completed` `assembled_at` `degraded` `repair_hint` `budget` `max_chars` `omitted` `call_id` `control_id` `exec` `observe` `pausable` `ttl_ms` `exec_deadline_ms` `owner_service` `owner_recovery_complete` `origin_session` `deduped`；owner 控制面：`ids` `states` `recovery_complete` `reason` |
 | 审批载荷字段 | snake_case；结构由 `src/protocol/approval.go` 定义 | `schema_version` `plan` `decision` `decision_id` `plan_digest` `policy_version` `reason_code` `valid_for_ms` `llm_feedback` `summary` `unknowns` `rule_ids`；补报新增 `approval`；第二层：`requested_by` `created_ms` `expires_ms` `note` |
 | exec 域执行描述字段 | 当前 `plan` 是命令域专用结构；每个字段只保留一个语义 | `version` `command` `work_dir` `shell_path` `args` `dialect` `platform` `profile` `timeout_ms` `max_output_bytes`；`dialect` 只表示 shell 方言，`profile` 只表示执行环境约定 |
 | 域判别字段（将来） | 新增第二个执行域时定义独立字段；当前协议尚未发送，不复用 `dialect` | 建议 `kind`，取值如 `exec` / `fs` / `http`；其他域各自声明执行字段组，裁决包、摘要绑定、有效期、fail-closed 共用 |
@@ -226,9 +238,9 @@ MCP 导入动作的 `methods[].batchable` 为 `false`；导入授权不包含 ba
 
 MCP 同步导入结果：`phase` 为 `completed` / `failed`，`is_error` 表示远端工具是否明确失败，`content` 保留 MCP 内容块，`structured_content` 保留已校验的结构化结果；工具明确失败仍是已成功翻译的响应，`reply.status=ok`。传输或契约失败使用 `reply.status=error`，不可据此认定远端没有执行。详见 [mcp/README.md](../../src/mcp/README.md)。
 
-MCP 异步导入由绑定配置 `async: true` 固定声明该 method 的 `long_running: true`。先返回 `{item_id, phase:"accepted"}`，再沿原来源、work 发送现有 `report_result`；`text` 是有界可读投影，`data` 保留翻译结果，`final: true` 表示本地观察结束。派发后失去结果时 `phase=outcome_unknown`，不能解释为操作未执行或已停止。`cancel_import` 输入仅 `item_id`，校验原调用服务身份；返回 `status=observation_cancelled/unknown` 和 `remote_outcome=unknown`，只取消本地等待。失败数据可带 `execution_outcome=not_submitted/unknown`，不新增帧字段或全局调度状态。
+MCP 异步导入由绑定配置 `async: true` 固定声明该 method 的 `long_running: true`。先返回 `{item_id, phase:"accepted"}`，之后按受理帧头路由补报（带 `report_to` 就发它、受理后先补一条 `accepted`，否则回原来源），work 不变地发送现有 `report_result`，帧头回传 `call_id`；`text` 是有界可读投影，`data` 保留翻译结果，`final: true` 表示本地观察结束。派发后失去结果时 `phase=outcome_unknown`，不能解释为操作未执行或已停止。`cancel_import` 输入仅 `item_id`，校验原调用服务身份；返回 `status=observation_cancelled/unknown` 和 `remote_outcome=unknown`，只取消本地等待。失败数据可带 `execution_outcome=not_submitted/unknown`，不新增帧字段或全局调度状态。
 
-异步调用方在派发前登记待回执，补报必须以来源服务、trace、item_id 共同关联。早到缓冲有界，确定终态仅交付一次。MCP 对外的 `sump://jobs/{job_id}` 观察资源归 HTTP 认证主体所有，不依赖传输会话；它是模块自己的临时记录，不是原生任务表或 MCP Tasks。
+异步调用方在派发前登记待回执，补报必须以来源服务、trace、item_id 共同关联（补报直报账本时改由账本按 `call_id` / `report_id` 去重，见 §6）。早到缓冲有界，确定终态仅交付一次。MCP 对外的 `sump://jobs/{job_id}` 观察资源归 HTTP 认证主体所有，不依赖传输会话；它是模块自己的临时记录，不是原生任务表或 MCP Tasks。
 
 文档链字段的取值约定（`files` 的 `outline` / `read_range` / `find` / `patch` / `verify`）：`node` 是结构树上的节点地址（如 `body/p12`、`body/tbl1/r2/c1/p1`），`run` 是命中起点所在的 run 地址；`start` / `end` 都是 rune 偏移、左闭右开；`digest` 是整篇可见文本的规范化指纹（折叠空白），可当乐观锁用——`patch` 的 `anchor` 与 `verify` 的 `digest` 都拿它比对，对不上就拒绝而不是猜；`exact_digest` / `exact_anchor` 是不折叠空白的原始文本指纹，带 `range` 的编辑用它，空白一变（旧 rune 坐标可能已失效）就拒绝；`next` 非 0 表示还有下一块，续读时原样当 `offset` 传回（整数地址，服务端不存游标）；`doc_kind` 是文档类型（当前只有 `docx`，其余格式明确报错而不是猜）。动作语义与限制见 [files/README.md](../../src/files/README.md)。
 

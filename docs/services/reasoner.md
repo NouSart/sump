@@ -26,6 +26,7 @@
 | --- | --- | --- | --- |
 | `message` | `{text, conversation?, sender?, images?, files?, notes?, stream?}` | `{status: accepted}`（`stream=true` 时同一条 call 回 stream 帧） | 统一入口：human（owner）/ 入口 service（带 sender，代理人类）/ agent；入口路径同步取 `context` 后才开黑板 |
 | `report_result` | 补报载荷 | 回执 | 入站：异步工具的结果回灌（进名册，但不是模型工具） |
+| `resume` | `{work, trigger, report}` | `{status}`（`accepted` / `buffered` / `duplicate` / `ignored`） | 入站：session 补报入账后的账本唤醒（只认会话服务来源、不写账本，不是模型工具） |
 | `user_hold` | `{conversation_id, hold?, paused_items?, notes?}` | `{status, level}` | 入站：入口服务的停手 / 继续控制面（不是模型工具） |
 | `think` | `{prompt, system?, model?, max_tokens?}` | `{text}` | 一次补全：不带工具、不开任务；所有非任务型模型调用的统一出口 |
 | `retry` | `{conversation_id}` | `{retried, conversation_id}` | 门户专用：对上一轮失败、任务还开着的会话再跑一轮 |

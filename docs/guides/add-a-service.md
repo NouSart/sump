@@ -15,7 +15,7 @@
 7. 给每个 method 写测试（含错误路径）
 8. 在 `go.work`（Go）或启动脚本里登记
 9. 只暴露能力类 method（`tool: true`），管理 / 调试 method 不要暴露
-10. 需要长耗时 → 用 method 上的 `long_running: true` + 受理回执 + `report_result` 补报，不要让调用方等
+10. 需要长耗时 → 用 method 上的 `long_running: true` + 受理回执 + `report_result` 补报（并在名片上声明 `idempotent: true` 与保留时长），不要让调用方等
 
 Go 服务直接用 `src/service/` 骨架（注册 / 心跳 / 名册 / 重连 / 告别 / 设置接收 / 原生 method 注册都现成），只写业务 method。**其他语言照此实现即可**：`src/spv2/`、`src/protocol/` 与 `src/service/` 是 Go 侧的便利库，不是准入条件。
 
@@ -75,7 +75,7 @@ s.HandleNative(spv2.Method{
 ```
 
 - `input` / `output` 是**真实的 JSON Schema**（reasoner 直接拿 `input` 当 LLM 工具参数，调用方也按它解码），**不是**给人看的宽松描述；人话写在这份 Schema 顶层的 `description` 里。
-- 标志位一律显式：`tool: true` 才给模型看；`long_running: true` = 受理即回执（回执只表示已受理，后续用 `report_result` 补报）；`batchable: true` = 可被 batch 批量调用。都不写 = 全 false。
+- 标志位一律显式：`tool: true` 才给模型看；`long_running: true` = 受理即回执（回执只表示已受理，后续用 `report_result` 补报）；`batchable: true` = 可被 batch 批量调用；`idempotent: true` + `idempotency_ttl_ms` = 同一 `idempotency_key` 的重复派发只执行一次、回原回执（受理类 method 应当声明，见 §2.2）。都不写 = 全 false。
 - 每个 method 的 `input` 必须非空：`testing/tests/methods_gate_test.go` 静态核对每个 `Handle` / `HandleNative` 注册点，缺 Schema 直接判红（源码里拿不到静态声明的动态注册必须在它的豁免表里写明理由，且豁免条目过期也会报错）。
 - 名片字段名（`name` / `shape` / `version` / `tool` / `idempotent` / `idempotency_ttl_ms` / `streaming` / `long_running` / `batchable` / `timeout_ms` / `description` / `input` / `output`）跨语言一致，见 [命名基线](../concepts/protocol.md)。
 
@@ -92,6 +92,41 @@ s.HandleNative(spv2.Method{
 | `unit` | `number` 的单位**符号**：`ms` / `MB` / `KB` / `chars` / `count`。面板翻成人话（`300000 ms → ≈ 5 分钟`）；服务收到的仍是原始数值 |
 
 `service` 表示值是一个服务名：面板从名册里列候选，但**名册只是候选，校验权仍在服务**（名册里没有的名字照样提交，服务自己拒）。`optional-service` 表示该项可以「没有」（清空 = 关闭这项能力），面板画成「开关 + 选择」。
+
+### 2.2 会补报的异步方法（受理即回执）
+
+`long_running: true` 的动作受理后要把进展与终态补报出去。**补报目标、调用标识、载荷字段全部由帧头决定，服务里不出现任何账本服务的名字**（写死名字就等于让别人的改名打断你）。协议语义见 [protocol.md §6](../concepts/protocol.md)。
+
+下面两段是骨架示意：`service.ReportTarget` / `service.CallHeader` / `CallWithHeader` 是骨架现成的 API，`s.work` / `job` 换成你自己的业务类型。
+
+```go
+// 受理：reply 只表示「已受理」；补报要用的东西全部取自帧头
+target := service.ReportTarget(call)   // 帧头 report_to 优先；为空 = 原调用方 from
+callID := call.Frame.CallID            // 补报帧头原样回传（为空 = 旧调用方，账本里没有这次调用）
+ledger := call.Frame.ReportTo != nil   // 只有走账本的调用才补 accepted
+
+// 受理后立刻补一条 accepted，再把进展 / 终态交给后台任务
+go s.work(job{reportTo: target, callID: callID, ledger: ledger, trace: call.Frame.Work})
+```
+
+```go
+// 补报：每次只发一个目标；帧头带 call_id（旧调用方为空，不上线）
+p := protocol.AsyncResultPayload{
+	ItemID:    j.item,
+	Phase:     "accepted", // 受理后第一条，final=false
+	ReportID:  j.reportID, // 只生成一次，重试复用
+	ReportSeq: 1,          // 同一 call_id 内从 1 单调递增
+}
+_, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
+	service.CallHeader{CallID: j.callID})
+```
+
+- **受理后先补 `accepted`**（`report_seq = 1`）：它让账本把这次调用推进为「已受理」并回填受理句柄（`calls.remote_item_id`），owner 控制面与对账才有对象可问。没有 `report_to` 的旧调用方不期望这条，别补。
+- **`report_id` 稳定、`report_seq` 单调**：同一份补报只生成一次 `report_id`、重试复用；`report_seq` 在同一 `call_id` 内从 1 递增。账本按这对值去重——重发同一条补报只会拿到 `duplicate`，不会重复入账、也不再唤醒。
+- **名片上声明 `Idempotent`**：`Idempotent: true` 与 `IdempotencyTTLMS`（同时把同样的时长交给 `service.Config.IdempotencyTTL`）。重放由骨架统一做：同一调用方用同一 `idempotency_key` 重复派发只执行一次、拿回原回执，**不要**自己再维护一份缓存。
+- **补报只发一个目标**：带 `report_to` 的调用发给它，没有才回原调用方 `from`。不双发、不按服务名猜。
+- **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
+- 现成实现可照着抄：`src/shell/server/server.go`（`run`）、`src/timer/server/server.go`（`sleep`）、`src/batch/server/native.go`（`run`）、`src/mcp/server/async_imports.go`；跨服务契约见 `testing/tests/tool_direct_report_contract_test.go`。
 
 ## 3. 设置中心提供的 method
 

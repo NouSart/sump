@@ -66,7 +66,8 @@ reasoner ──context──▶ session      （同步取会话基座：消息 +
 reasoner ──inject──▶ experience         （取长期记忆注入块；缺席即降级，不阻断）
 reasoner ──本地拼装──▶ 黑板            （基座 + 注入拼成上下文才开黑板、调模型；session 失败直接回错误）
 reasoner ──call──▶ 工具服务（shell / files / images / timer / batch / …）
-工具服务 ──report_result──▶ 调用方       （长耗时的都走异步补报）
+工具服务 ──report_result──▶ 补报目标（帧头 report_to，缺省 = 调用方） （长耗时的都走异步补报）
+session ──resume──▶ reasoner              （补报入账后把结果衔接回现有轮次）
 reasoner ──deliver──▶ from（结果归属方） （终点直达，不沿链逆向回传）
 ```
 

@@ -42,7 +42,8 @@
 - [ ] **连接时长自适应** — 连接已按目标地址复用（`src/service` 出站连接池：每目标最多 4 条、空闲 60s 到期回收、名册变化即回收，见 [protocol.md §3](docs/concepts/protocol.md)）；但「热保留 / 冷回落」的自适应阈值与公式仍未定，按服务下发连接时长设置项也未做（实现前不声明设置项）
 - [ ] **连接池没有应用层保活** — 池内连接不发 ping、不设读截止：对端静默消失（没有 RST）时，复用到的半开连接要等调用方 ctx 超时才失败，目前只靠 60s 空闲回收兜底；SPv2 也没有 ping 帧，要补得先做协议加法
 - [ ] **连接池按地址分键、不按调用方身份分键** — 出站池以目标地址为键，一条连接可被不同 `from` 的帧共用（今天对端不校验 `hello.actor`）；等连接身份认证落地（执行记录里的 WP-4.2）后必须改为按身份分键，否则身份与连接不绑定
-- [ ] **链级失败** — 幂等键机制本身已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控）；但生产 method 尚无声明 `idempotent:true`，链级重试策略与失败上报结果归属方（降级回复）未定
+- [ ] **链级失败** — 幂等键机制已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控，`src/service` 骨架统一启用重放缓存），四个异步受理 method 已声明 `idempotent: true` + 保留时长（shell `run` / timer `sleep` / batch `run` / mcp 异步 import）；链级重试策略与失败上报结果归属方（降级回复）仍未定
+- [ ] **reasoner 仍是内存黑板（无状态化是下一个里程碑）** — 补报已由工具直报 session 入账，重启不丢在途结果（契约测试 `testing/tests/tool_direct_report_contract_test.go`）；但黑板与在途任务表仍在进程内（现状见 [agent-loop.md §1](docs/concepts/agent-loop.md)），重启后对不上任务的 `resume` 只记日志与 `sump_resume_unmatched_total` 并回 `ignored`——**不会自动续跑**。无状态化作为下一个里程碑单独立项，本文不预写它的做法。
 - [ ] **客户端侧的丢弃留痕** — 服务端四类入站丢弃已计数 + 落日志（`src/spv2/server.go` 的 `countDropped`）；`Client.readLoop` 遇到解不开的帧仍然直接关连接，调用方只拿到 `ErrConnClosed`，看不出"哪一帧被吃了"。补它要先给 Client 加日志落点（API 加法），未做
 - [x] ~~**memory 域剩余**~~ — 已完成（2026-12-11）：memory 门面与 `src/memory` 整模块删除；session / experience 拆成独立 Go 模块与进程（各一条 `go.work` 登记、各自向设置中心注册），`-role` / `-peers` / `Standalone` 等过渡字段删除；`context` 由 session 提供，reasoner 取基座 + experience 注入后本地拼装并软降级。现状见 [docs/concepts/memory-target.md](docs/concepts/memory-target.md)。
 - [ ] **记忆域遗留** — `inject.viewer` 仍是占位（读取侧可见性过滤未做，口径未定）；`consolidate` 不跨域读会话标题，`publish_session` 的标题由 reasoner 带上。不提前声明行为。
@@ -52,7 +53,7 @@
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
 - [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。
 - [x] ~~**approval-integration 偶发失败**~~ — 已定位为上面的名册窗口并修测试侧（PR #117 首跑红、同提交 main push 绿、重跑绿的那次），不再靠重跑掩盖。
-- [ ] **入站超限用例在 Windows 上偶发失败** — `src/service` 的 `TestMaxMessageBytesInboundReport/oversized` 在 Windows 上偶发失败，干净代码上重复跑 10 次也会失败 1 次（记录于 2026-12-10 的 `审计\26.12.10-22.05\执行记录\close-1.md` 与 `verify-1-1.md`）；属既有的平台相关偶发，不是近期重构引入；根因未查，尚未修复。
+- [ ] **入站超限用例在 Windows 上偶发失败** — `src/service` 的 `TestMaxMessageBytesInboundReport/oversized` 在 Windows 上偶发失败，干净代码上重复跑 10 次也会失败 1 次（记录于 2026-12-10 的 `审计\26.12.10-22.05\执行记录\close-1.md` 与 `verify-1-1.md`；2026-12-11 第三步 M1 复测再现，`git stash` 后在干净 HEAD 上同样失败，见 `s3-m1.md`）；属既有的平台相关偶发，不是近期重构引入；根因未查，尚未修复。用例（`src/service/message_limit_test.go`）只看超限帧断开时的错误呈现形态：断言要 `spv2.ErrConnClosed`，偶发拿到 `wsasend: An existing connection was forcibly closed`，不涉及业务断言。
 - [ ] **评测 · 真模型录制/回放** — `testing/evals/` 现在用剧本化假 LLM（`-record` / `-replay` 未实现），在它落地前评测结果**不能用来比较模型**（见 [evals/README.md](testing/evals/README.md)）
 - [ ] **评测 · 沙箱** — `shell` 类任务现在在临时工作目录里跑真命令；`sandbox: true` 的任务在加载时被拒，尚未实现可丢弃环境
 - [ ] **`src/protocol/` 是否对外发布版本**（当前是仓库内本地模块 `v0.0.0` + `replace`）
@@ -72,7 +73,8 @@
 
 - [x] ~~**`context` 的 shared 目录未接**~~ — 实际已接：experience 的 inject 第四节 `Others` 由 `otherSessionLines` 读共享会话目录并渲染（`experience/inject.go:59`、`share.go:21-37`），reasoner 拼装上下文时注入；原条目陈旧（R-033-D1）。
 - [ ] **`work_context_grants` 死表** — 只建表、无读写路径；已决定（R-031-D2=(a)）：等 spawn 同批做——S-001 §4.6 的 `context_grants[]` 是唯一写入口，spawn 未实现前不建死方法。
-- [ ] **周期 call 对账 · 剩余** — 主体已落地（session 每 30s 只读对账：每 owner 100 条、owner 离线指数退避封顶 60s、`recovery_complete=false` 不判 orphaned、`created` 过期转 `unknown` + `reason=dispatch_unconfirmed`；指标 scanned / updated / owner_offline）。剩下：S-001 §3.5 的「优先 `exec=unknown` 与 ACK 丢失」没有排序（当前按 `created_at`）；`calls.remote_item_id` 没有生产回填入口，线上暂时没有可对账的受理句柄（见下条）。
+- [ ] **周期 call 对账 · 剩余** — 主体已落地（session 每 30s 只读对账：每 owner 100 条、owner 离线指数退避封顶 60s、`recovery_complete=false` 不判 orphaned、`created` 过期转 `unknown` + `reason=dispatch_unconfirmed`；指标 scanned / updated / owner_offline）。剩下：S-001 §3.5 的「优先 `exec=unknown` 与 ACK 丢失」没有排序（当前按 `created_at`）。
+- [x] ~~**`calls.remote_item_id` 没有生产回填入口**~~ — 已完成（2026-12-11，第三步 M1）：工具直报的受理补报（`phase=accepted`）带 `item_id`，session 的 `report_result` 在同一入账事务里把它回填成 `calls.remote_item_id`（`src/session/store/record_v2.go` 的 `applyRemoteItem`，仅首次非空时写；用例见 `src/session/report_result_test.go` 与 `store_v2_test.go`）；对账与 `call_control` 从此有受理句柄可问。
 - [ ] **owner「从未受理 → 安全关闭」· 暂缓（R-033-D3）** — 前置：owner 侧要能区分「从未受理 / 超出保留窗口已忘」（持久受理墓碑或显式 forgotten）；否则要么误关仍在远端跑的调用、要么对账永远收敛不了。现状保守：`recovery_complete=false` 不判 orphaned；完整后缺失只标 `unknown/orphaned`，不写 `cancelled`、不写 `remote_may_continue=false`。
 - [x] ~~**图片索引**~~ — 已决定（R-031-D1=(a)）：图片字节与「首次内联」仍由 reasoner 的 `fetch_full` 负责，memory 不建 `image_index` / `image_note`。重议触发：memory 接管组装（P3）或需要跨服务图片索引时；届时先定「首次建行由谁取字节」。
 - [x] ~~**`origin_session` 留空**~~ — 已按会话 ID 回填：`conversation_id` 是 memory 自己的不透明会话标识，resident 列表的消费者不需要路径脱敏（路径脱敏仍属 `experience`，session 不 import 它）。

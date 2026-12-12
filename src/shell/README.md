@@ -125,8 +125,9 @@ Git Bash 绝对路径 → `bash` → `pwsh` → `powershell` → `cmd`（Linux/m
 
 帧头带 `idempotency_key` 的重复派发只受理一次：命令只执行一次，重复帧拿回**同一份受理回执**
 （同句柄、同 `phase`）。`run` 在名片上声明 `idempotent: true` 与 `idempotency_ttl_ms`（1 小时），
-实现见 [`dispatch_idempotency.go`](./server/dispatch_idempotency.go)——键 = `from.kind + from.id +
-method + idempotency_key`（与 SPv2 服务端重放缓存同形）。没带幂等键的帧（旧调用方）不走这层缓存。
+重放由服务骨架统一接线的 SPv2 幂等缓存执行（键 = `from.kind + from.id + method + idempotency_key`，
+见 [protocol.md §6](../../docs/concepts/protocol.md)）——shell 不再维护自己的缓存。
+没带幂等键的帧（旧调用方）不走这层缓存。
 
 ## 设置项一览
 
