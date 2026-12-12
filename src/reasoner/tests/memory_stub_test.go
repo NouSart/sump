@@ -75,6 +75,7 @@ type stubMemory struct {
 	a2aQueue    map[string][]protocol.A2AMessage
 	a2aClaimed  map[string]string // message id → work id
 	a2aClaimErr error             // 非 nil 时 message_claim 直接失败（测 claim 失败指标）
+	a2aPostErr  error             // 非 nil 时 message_post 直接失败（测入队失败可见）
 	// lease 账本替身：reasoner 每次真执行远端工具前都要扣一次 tool_calls。
 	leaseCharges []spv2.Charge
 	workStatuses []string
@@ -106,6 +107,16 @@ type stubMemory struct {
 	// materialized 是 step_commit / report_result 落账的消息（仅供 step_open 组装上下文），
 	// 与 reasoner 主动发来的 store（m.stores，供断言）分开，避免污染 store 断言。
 	materialized []protocol.StorePayload
+	workStatus   map[string]string // work → 最新状态（终态闸门用）
+}
+
+// isTerminalWork 判断 work 是否已终态（done/cancelled/failed）。
+func (m *stubMemory) isTerminalWork(work string) bool {
+	switch m.workStatus[work] {
+	case "done", "cancelled", "failed":
+		return true
+	}
+	return false
 }
 
 // StepOpens 返回收到的 step_open 请求快照。
@@ -148,11 +159,30 @@ func (m *stubMemory) setStepOpenResp(resp *protocol.StepOpenResponse) {
 // 对话消息，tool_call 渲染为 assistant 工具调用，tool_result 渲染为 tool 消息。
 func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) protocol.StepOpenResponse {
 	m.mu.Lock()
+	// work 未登记（work_open）时不认领：模拟真实 step_open 对不存在 work 的拒绝，
+	// 避免 A2A 唤醒抢在 work_open 之前领走消息。终态 work  likewise 拒绝（幂等唤醒）。
+	if _, registered := m.workOpens[work]; !registered {
+		m.mu.Unlock()
+		return protocol.StepOpenResponse{Claimed: false, CompletedAck: true, Phase: "step"}
+	}
+	if m.isTerminalWork(work) {
+		m.mu.Unlock()
+		return protocol.StepOpenResponse{Claimed: false, CompletedAck: true, Phase: "step"}
+	}
 	task := m.task
 	entry := m.workEntry
 	override := append([]protocol.LLMMessage(nil), m.contextOverride...)
 	stores := append([]protocol.StorePayload(nil), m.stores...)
 	stores = append(stores, m.materialized...)
+	// 模拟 session ClaimA2AForStep：认领时原子领取该 work 的 A2A 消息进上下文。
+	var a2a []protocol.A2AMessage
+	if q := m.a2aQueue[work]; len(q) > 0 {
+		a2a = append(a2a, q...)
+		m.a2aQueue[work] = nil
+		for _, msg := range q {
+			m.a2aClaimed[msg.ID] = work
+		}
+	}
 	m.mu.Unlock()
 	if entry == "" {
 		entry = "stub-boss"
@@ -208,6 +238,13 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 			}
 			resp.Context.Messages = append(resp.Context.Messages, lm)
 		}
+	}
+	// A2A 消息按用户输入注入（与 session a2aStepRecords 同口径）。
+	for _, msg := range a2a {
+		label := msg.From.Kind + ":" + msg.From.ID
+		resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
+			Role: "user", Content: "（A2A · " + label + "）" + msg.Body,
+		})
 	}
 	if len(resp.Context.Messages) == 0 {
 		resp.Context.Messages = []protocol.LLMMessage{{Role: "user", Content: "（空上下文）"}}
@@ -345,7 +382,7 @@ func stubExperienceMethods() []spv2.Method {
 
 // newStubMemoryState 建一份空替身状态（两个端点共享同一份，断言仍看同一个对象）。
 func newStubMemoryState() *stubMemory {
-	return &stubMemory{works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}, callModelID: map[string]string{}}
+	return &stubMemory{works: map[string][]string{}, workOpens: map[string]protocol.WorkOpenPayload{}, a2aQueue: map[string][]protocol.A2AMessage{}, a2aClaimed: map[string]string{}, callModelID: map[string]string{}, workStatus: map[string]string{}}
 }
 
 // startStubMemory 起记忆侧替身：同一份状态分别以 "session" 与 "experience" 注册进中心。
@@ -440,6 +477,12 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.noteWork("trigger_complete", call.Frame.Work)
 		m.mu.Lock()
 		m.triggerCompletes = append(m.triggerCompletes, p)
+		// 模拟 session AckA2AForTrigger：收口时确认本次领取的 A2A 消息。
+		for id, w := range m.a2aClaimed {
+			if w == call.Frame.Work {
+				delete(m.a2aClaimed, id)
+			}
+		}
 		m.mu.Unlock()
 		return call.Reply(protocol.TriggerCompleteResult{Completed: true})
 	})
@@ -556,6 +599,12 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
 		m.noteWork("message_post", call.Frame.Work)
+		m.mu.Lock()
+		postErr := m.a2aPostErr
+		m.mu.Unlock()
+		if postErr != nil {
+			return call.ReplyError(spv2.CodeInternal, postErr.Error(), false, nil)
+		}
 		msg := protocol.A2AMessage{ID: "a2a-" + call.Frame.ID, WorkID: req.Work, From: protocol.ActorRef{Kind: "agent", ID: call.Frame.From.ID}, Body: req.Body}
 		m.mu.Lock()
 		m.a2aQueue[req.Work] = append(m.a2aQueue[req.Work], msg)
@@ -635,6 +684,7 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		m.noteWork("work_update", call.Frame.Work)
 		m.mu.Lock()
 		m.workStatuses = append(m.workStatuses, req.Status)
+		m.workStatus[call.Frame.Work] = req.Status
 		m.mu.Unlock()
 		return call.Reply(map[string]any{"status": req.Status})
 	})
@@ -795,10 +845,11 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 			ConversationID: cid, Work: call.Frame.Work, TaskID: taskID, Role: "tool", Kind: "tool_result",
 			Content: p.Text, Meta: fmt.Sprintf(`{"call_id":%q,"phase":%q}`, modelID, p.Phase),
 		})
+		terminal := m.isTerminalWork(call.Frame.Work)
 		m.mu.Unlock()
 		itemID := fmt.Sprintf("rmsg-%d", n)
-		// 模拟真实 session：终态补报入账后按 each 策略唤醒 agent 推进下一步。
-		if p.Final {
+		// 模拟真实 session：终态补报入账后按 each 策略唤醒 agent；work 已终态只入账不唤醒。
+		if p.Final && !terminal {
 			m.notifyResume(call.Frame.Work, "report", itemID)
 		}
 		return call.Reply(map[string]any{
@@ -994,4 +1045,11 @@ func (m *stubMemory) SetA2AClaimError(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.a2aClaimErr = err
+}
+
+// SetA2APostError 让 message_post 直接回 internal 错误（测入队失败可见，不假成功）。
+func (m *stubMemory) SetA2APostError(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.a2aPostErr = err
 }

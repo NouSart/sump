@@ -1,31 +1,41 @@
 package tests
 
-// spec §12.3：claim 失败不能只写日志；指标必须有测试真的读到。
+// M2 S2-2：A2A 入队失败必须可见（不假成功）。reasoner 侧的 claim 已移交 session
+// （step_open 的 ClaimA2AForStep），入队失败由 message_post 的错误回执 surfaced。
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/spv2"
 )
 
-func TestA2AClaimFailureMetric(t *testing.T) {
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到"}}}
+func TestA2APostFailureSurfaced(t *testing.T) {
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 	s, _, mem := startAttrEnv(t, fake)
-	mem.setTask(&protocol.Task{ID: "t-claim", Name: "claim"})
-	mem.SetA2AClaimError(errors.New("队列坏了"))
-	sendFrom(t, s, "stub-boss", protocol.MessagePayload{
-		Text: "继续", Conversation: "conv-claim-metric",
-		Sender: &protocol.Sender{Channel: "private", Owner: true},
+	mem.SetA2APostError(errors.New("队列坏了"))
+	c := dialNative(t, s)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	msgCall, err := spv2.NewCall("w-src", spv2.AgentRef("peer-agent"), spv2.ServiceRef("reasoner"), "message", protocol.MessagePayload{
+		Text: "进展？", Work: "w-target",
 	})
-	found := false
-	for _, m := range s.Metrics().Snapshot() {
-		if m.Name == "sump_a2a_claim_failures_total" {
-			found = true
-		}
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !found {
-		t.Fatalf("claim 失败没有进指标: %+v", s.Metrics().Snapshot())
+	var ack struct {
+		Status string `msgpack:"status"`
+		Queued bool   `msgpack:"queued"`
+	}
+	if err := c.CallDecode(ctx, msgCall, &ack); err == nil {
+		t.Fatalf("入队失败时 A2A message 应明确报错，实际受理: %+v", ack)
+	}
+	if got := mem.A2AQueueLen("w-target"); got != 0 {
+		t.Fatalf("入队失败不应留下消息: %d", got)
 	}
 }

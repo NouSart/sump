@@ -15,7 +15,7 @@ import (
 )
 
 func TestA2AMessageQueuedThenInjected(t *testing.T) {
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 	s, _, mem := startAttrEnv(t, fake)
 	mem.setTask(&protocol.Task{ID: "task-a2a", Name: "A2A"})
 	c := dialNative(t, s)
