@@ -136,7 +136,7 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 		"store_receipts":    {"work", "client_item_id", "payload_hash", "item_id", "created_at"},
 		"report_receipts":   {"work", "source_service", "report_id", "payload_hash", "item_id", "call_id", "report_seq", "phase", "final", "data", "created_at"},
 		"context_snapshots": {"snapshot_id", "work", "trigger_kind", "trigger_item", "payload", "schema", "created_at", "expires_at"},
-		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "created_at", "updated_at"},
+		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "redispatch_count", "created_at", "updated_at"},
 		"deliveries":        {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
 		"step_calls":        {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
 		"step_a2a":          {"work", "trigger_kind", "trigger_item", "message_id", "created_at"},

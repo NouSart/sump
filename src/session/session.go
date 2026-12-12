@@ -48,9 +48,14 @@ type Server struct {
 	cfg    Config
 	logger *log.Logger
 
-	setMu        sync.Mutex // 运行时可设项（设置下发即时生效）
-	historyLimit int        // context 返回的最近消息条数
-	stepLeaseMS  int        // step_open 认领租约时长（毫秒；M2 S1a）
+	setMu               sync.Mutex // 运行时可设项（设置下发即时生效）
+	historyLimit        int        // context 返回的最近消息条数
+	stepLeaseMS         int        // step_open 认领租约时长（毫秒；M2 S1a）
+	reconcileIntervalMS int        // 账本对账周期（毫秒；M2 S1c-2）
+	callAcceptTimeoutMS int        // 调用开账后的受理期限（毫秒；M2 S1c-2）
+
+	// nowFn 是账本对账的可注入时钟（nil = time.Now）；测试用它推进「当前时间」。
+	nowFn func() time.Time
 
 	ownerMu     sync.RWMutex // ownerClient 的注入/读取（Start 前后都可能问）
 	ownerClient OwnerClient  // 执行服务客户端（可空：nil 有明确语义，见 owner_client.go）
@@ -110,6 +115,32 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("step_open 认领后的租约时长（毫秒）；须不小于模型调用超时加余量，过期后可重新认领"),
 		service.As("number"),
 		service.Unit("ms"))
+	s.HandleSetting("reconcile.interval_ms", strconv.Itoa(defaultReconcileIntervalMS), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("需要 >0 的整数（毫秒），收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.reconcileIntervalMS = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("账本对账周期"),
+		service.Hint("周期扫库对账的间隔（毫秒）；启动时先扫一遍，之后按本间隔逐轮"),
+		service.As("number"),
+		service.Unit("ms"))
+	s.HandleSetting("call.accept_timeout_ms", strconv.Itoa(defaultCallAcceptTimeoutMS), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("需要 >0 的整数（毫秒），收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.callAcceptTimeoutMS = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("调用受理期限"),
+		service.Hint("调用开账后等待受理的期限（毫秒）；超过仍未受理的对账会生成可见的超时终态"),
+		service.As("number"),
+		service.Unit("ms"))
 	s.HandleReadOnly("db", cfg.DBPath)
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
@@ -156,4 +187,32 @@ func (s *Server) currentStepLeaseMS() int {
 		return defaultStepLeaseMS
 	}
 	return s.stepLeaseMS
+}
+
+// currentReconcileIntervalMS 返回当前生效的对账周期（锁内读；裸构造未设值用默认）。
+func (s *Server) currentReconcileIntervalMS() int {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.reconcileIntervalMS <= 0 {
+		return defaultReconcileIntervalMS
+	}
+	return s.reconcileIntervalMS
+}
+
+// currentCallAcceptTimeoutMS 返回当前生效的调用受理期限（锁内读；裸构造未设值用默认）。
+func (s *Server) currentCallAcceptTimeoutMS() int {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.callAcceptTimeoutMS <= 0 {
+		return defaultCallAcceptTimeoutMS
+	}
+	return s.callAcceptTimeoutMS
+}
+
+// now 是对账用的「当前时间」（nowFn 可注入，测试用它推进时间）。
+func (s *Server) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
 }

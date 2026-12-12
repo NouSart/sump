@@ -114,10 +114,17 @@ func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
 // notifyAgentWake 向 works.agent 的服务发一帧 resume（phase=reason，不带 report 摘要）。
 // 同步发送、独立超时：触发已持久化，通知是 best-effort——失败只记日志与低基数指标。
 func (s *Server) notifyAgentWake(w spv2.Work, work, kind, item string) {
+	s.notifyAgentPhase(w, work, kind, item, "reason")
+}
+
+// notifyAgentPhase 是带 phase 的同一帧通知（M2 S1c-2）：reason = 单步推理
+// （step_open 回执的 phase 决定 reason / redispatch）；deliver = 交付重发
+// （对账对 completing 超时的触发用，reasoner 经 step_open 取同一 deliver_id）。
+func (s *Server) notifyAgentPhase(w spv2.Work, work, kind, item, phase string) {
 	payload := protocol.ResumePayload{
 		Work:    work,
 		Trigger: protocol.Trigger{Kind: kind, Item: item},
-		Phase:   "reason",
+		Phase:   phase,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

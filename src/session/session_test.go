@@ -252,7 +252,7 @@ func TestStagedReceipt(t *testing.T) {
 }
 
 // TestCardOnlySessionDomain 钉住名片：只有本域 method（没有 experience 动作、
-// 没有 context），对外 method 都不作为模型工具暴露；设置项也只声明本域两个键。
+// 没有 context），对外 method 都不作为模型工具暴露；设置项也只声明本域的键。
 func TestCardOnlySessionDomain(t *testing.T) {
 	srv, _ := startService(t)
 	c := dial(t, srv.WsURL())
@@ -326,15 +326,24 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	if err := protocol.DecodeRaw(body, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if len(settings) != 3 || settings[0].Key != "context.history_limit" ||
-		settings[1].Key != "step.lease_ms" || settings[2].Key != "db" {
-		t.Fatalf("设置项应只声明本域三个键（history_limit / step.lease_ms / db）: %+v", settings)
+	// 设置键按注册顺序钉住（M2 S1c-2 新增对账周期与受理期限，经确认的新增非放宽）。
+	wantKeys := []string{"context.history_limit", "step.lease_ms", "reconcile.interval_ms", "call.accept_timeout_ms", "db"}
+	if len(settings) != len(wantKeys) {
+		t.Fatalf("设置项应只声明本域 %d 个键（%v）: %+v", len(wantKeys), wantKeys, settings)
+	}
+	for i, key := range wantKeys {
+		if settings[i].Key != key {
+			t.Fatalf("设置项 %d 应为 %s: %+v", i, key, settings)
+		}
 	}
 	if settings[1].Default != "180000" {
 		t.Fatalf("step.lease_ms 默认应为 180000: %+v", settings[1])
 	}
-	if !settings[2].ReadOnly {
-		t.Fatalf("db 必须是只读项: %+v", settings[2])
+	if settings[2].Default != "30000" || settings[3].Default != "60000" {
+		t.Fatalf("reconcile.interval_ms / call.accept_timeout_ms 默认应为 30000 / 60000: %+v", settings)
+	}
+	if !settings[4].ReadOnly {
+		t.Fatalf("db 必须是只读项: %+v", settings[4])
 	}
 }
 

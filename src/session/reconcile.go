@@ -39,8 +39,8 @@ import (
 )
 
 var (
-	// callReconcileInterval 是对账周期（S-001 §3.5 默认 30s）。
-	callReconcileInterval = 30 * time.Second
+	// 对账周期由设置项 reconcile.interval_ms 决定（默认 30s，见 reconcile_ledger.go
+	// 与 lifecycle.go 的共用循环；S-001 §3.5 的默认值不变）。
 	// ownerReconcileBatchSize 是每次 owner_status 最多带的句柄数（S-001 §3.5 默认 100）。
 	ownerReconcileBatchSize = 100
 	// ownerReconcileBackoffBase / Cap 是 owner 离线退避的起点与封顶（S-001 §3.5：指数、封顶 60s）。
@@ -351,6 +351,12 @@ func reconcileMetricHelp(name string) string {
 		return "周期对账本轮改写的 call 条数"
 	case reconcileOwnerOfflineMetric:
 		return "周期对账 owner 批次失败次数"
+	case ledgerRedispatchMetric:
+		return "账本对账把过期未受理调用交回 agent 补派发的次数"
+	case ledgerTimeoutMetric:
+		return "账本对账生成的 timeout 终态报告条数"
+	case ledgerWakeMetric:
+		return "账本对账唤醒 work.agent 的次数"
 	default:
 		return "周期对账指标"
 	}

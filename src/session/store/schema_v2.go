@@ -11,6 +11,7 @@ package store
 // P2 加 context 快照与触发态（context_snapshots / trigger_states）。
 // M2 S1a 只做加法：trigger_states 补 claim_id / lease_until（认领围栏），
 // 新表 deliveries（交付意图）与 step_calls（(work, trigger, index) 开账去重）。
+// M2 S1c-2 再做加法：trigger_states 补 redispatch_count（对账补派发计数）。
 // 版本策略沿用本模块惯例：SchemaVersion 不变，新库建表带新列、老库走 migrate 幂等补列，
 // 存量数据直接可用（ bump 版本会把既有库判成「旧库」拒启，违反只增不改）。
 // work_context_grants / image_index（D7）不在 P1–P5 内——没有消费者的表只会成为第二份真相。
@@ -212,6 +213,7 @@ CREATE TABLE IF NOT EXISTS trigger_states (
   completed_at TEXT,
   claim_id     TEXT NOT NULL DEFAULT '',
   lease_until  TEXT NOT NULL DEFAULT '',
+  redispatch_count INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
   PRIMARY KEY (work, trigger_kind, trigger_item)
