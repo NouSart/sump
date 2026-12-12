@@ -21,7 +21,8 @@ package session
 //	   的场景；提交即收口触发，这类崩溃不会留下 running 租约）：开账仍在受理期限内
 //	   → 不动（派发可能正在进行）；已过期限 → 补派发未达上限时重新打开为待处理并唤醒
 //	   （redispatch），达上限后生成 timeout 终态报告（触发保持 completed）。
-//	b. 超期未终态的在途调用（已受理 running/paused）→ timeout 终态报告并评估唤醒。
+//	b. 超期未终态的在途调用（已受理 running）→ timeout 终态报告并评估唤醒；
+//	   paused 不判（状态机禁止 paused→failed，暂停的收口归 owner / cancel）。
 //	c. 无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）。
 //	d. completing 的交付超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒。
 //	e. 闲置 work（running、无在途调用、无存活租约、任务未收口）→ 建 continue 触发并唤醒；
@@ -54,6 +55,10 @@ const (
 	// defaultCallAcceptTimeoutMS 是调用开账后的受理期限默认值：工具受理后应立即
 	// 直报 accepted（M1 契约），60s 仍未受理按丢失处理。
 	defaultCallAcceptTimeoutMS = 60000
+	// defaultCallExecTimeoutMS 是已受理调用的执行期限兜底默认值（1 小时）：
+	// 覆盖调用的整个生命周期，比业务工具自身的执行超时宽裕得多——只有工具
+	// 永不回报（进程消失 / 补报丢失）才会触到它，任务不会无限挂起。
+	defaultCallExecTimeoutMS = 3600000
 	// redispatchCap 是同一触发的补派发上限（规格定值 3）：达上限后未受理调用
 	// 转为可见的 timeout 终态，不再无限重发。
 	redispatchCap = 3
@@ -97,6 +102,72 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 		}
 		s.reconcileCompletedUnaccepted(ctx, tr, now, woken, metrics)
 	}
+	// b：超期未终态的在途调用（在 a/a′ 之后重新读账本：刚标败的调用已是终态，不重复判定）。
+	s.reconcileOverdueCalls(ctx, now, metrics)
+}
+
+// reconcileOverdueCalls 处理「已受理但超过执行期限仍无终态」的调用（规则 b）：
+// 生成可见的 timeout 终态报告并按该调用行的 wake 策略评估唤醒（batch 计入终态统计）。
+//
+// 期限取值：优先用 calls 行已有的 exec_deadline_ms；没有（<=0）用设置项
+// call.exec_timeout_ms（默认 3600000）。起算点与既有 createdExpired 同口径——
+// 自本地意图落库（created_at）起算：exec_deadline_ms 的既有语义就是「从开账起
+// 允许执行的时长」，兜底期限沿用同一口径，不另造第二种时间基准。
+//
+// 只看 running（已受理且在执行）：created 的生死由 a/a′ 与既有 dispatch_unconfirmed
+// 规则处理；paused 不判执行超时——两维状态机禁止 paused→failed（暂停是 owner 确认的
+// 事实，本地不得替它宣判失败），其收口走 resume / cancel 或 owner 对账；unknown 是
+// 「执行真相不可判定」，由 owner 对账保守合并，不在这里凭期限猜成失败。
+func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metrics *spv2.Registry) {
+	rows, err := s.cfg.Store.ListCallsForReconcile(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("账本对账: 读在途调用失败（本轮跳过超期判定）: %v", err)
+		}
+		return
+	}
+	works := map[string]spv2.Work{} // 本轮 work 缓存（终态 / 不存在的记零值）
+	for _, row := range rows {
+		if row.Exec != store.CallExecRunning {
+			continue
+		}
+		expired, err := s.execDeadlineExpired(row, now)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Printf("账本对账: call %s 的 created_at 无法解析，跳过超期判断: %v", row.ID, err)
+			}
+			continue
+		}
+		if !expired {
+			continue
+		}
+		w, seen := works[row.Work]
+		if !seen {
+			var ok bool
+			w, ok = s.workForReconcile(ctx, row.Work)
+			if !ok {
+				w = spv2.Work{}
+			}
+			works[row.Work] = w
+		}
+		if w.ID == "" {
+			continue // work 不存在或已终态：不改写、不唤醒
+		}
+		s.recordCallTimeout(ctx, w, row, "exec_timeout", metrics)
+	}
+}
+
+// execDeadlineExpired 判断已受理调用是否超过执行期限（自 created_at 起算）。
+func (s *Server) execDeadlineExpired(row store.CallRow, now time.Time) (bool, error) {
+	deadlineMS := row.ExecDeadlineMS
+	if deadlineMS <= 0 {
+		deadlineMS = int64(s.currentCallExecTimeoutMS())
+	}
+	created, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	if err != nil {
+		return false, err
+	}
+	return now.Sub(created) > time.Duration(deadlineMS)*time.Millisecond, nil
 }
 
 // triggerKey 是本轮去重用的触发键。

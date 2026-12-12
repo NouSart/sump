@@ -53,6 +53,7 @@ type Server struct {
 	stepLeaseMS         int        // step_open 认领租约时长（毫秒；M2 S1a）
 	reconcileIntervalMS int        // 账本对账周期（毫秒；M2 S1c-2）
 	callAcceptTimeoutMS int        // 调用开账后的受理期限（毫秒；M2 S1c-2）
+	callExecTimeoutMS   int        // 无期限字段调用的执行期限兜底（毫秒；M2 S1c-2）
 
 	// nowFn 是账本对账的可注入时钟（nil = time.Now）；测试用它推进「当前时间」。
 	nowFn func() time.Time
@@ -141,6 +142,19 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("调用开账后等待受理的期限（毫秒）；超过仍未受理的对账会生成可见的超时终态"),
 		service.As("number"),
 		service.Unit("ms"))
+	s.HandleSetting("call.exec_timeout_ms", strconv.Itoa(defaultCallExecTimeoutMS), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("需要 >0 的整数（毫秒），收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.callExecTimeoutMS = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("调用执行期限兜底"),
+		service.Hint("已受理调用未声明 exec_deadline_ms 时的执行期限（毫秒）；超过仍无终态的对账会生成可见的超时终态"),
+		service.As("number"),
+		service.Unit("ms"))
 	s.HandleReadOnly("db", cfg.DBPath)
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
@@ -207,6 +221,16 @@ func (s *Server) currentCallAcceptTimeoutMS() int {
 		return defaultCallAcceptTimeoutMS
 	}
 	return s.callAcceptTimeoutMS
+}
+
+// currentCallExecTimeoutMS 返回当前生效的执行期限兜底（锁内读；裸构造未设值用默认）。
+func (s *Server) currentCallExecTimeoutMS() int {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.callExecTimeoutMS <= 0 {
+		return defaultCallExecTimeoutMS
+	}
+	return s.callExecTimeoutMS
 }
 
 // now 是对账用的「当前时间」（nowFn 可注入，测试用它推进时间）。

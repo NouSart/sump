@@ -445,6 +445,171 @@ func TestReconcileCompletedUnacceptedRedispatchThenTimeout(t *testing.T) {
 	assertNoBusinessCalls(t, env)
 }
 
+// drainResumes 取走当前已到达的全部 resume（通知在 reconcileLedger 返回前已同步送达）。
+func drainResumes(env *reconcileEnv) []protocol.ResumePayload {
+	var out []protocol.ResumePayload
+	for {
+		select {
+		case p := <-env.resumes:
+			out = append(out, p)
+		default:
+			return out
+		}
+	}
+}
+
+// timeoutResumes 过滤出 timeout 终态报告的唤醒帧。
+func timeoutResumes(ps []protocol.ResumePayload) []protocol.ResumePayload {
+	var out []protocol.ResumePayload
+	for _, p := range ps {
+		if p.Report != nil && p.Report.Phase == "timeout" && p.Report.Final {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// 规则 b：已受理（running）且超过 calls 行 exec_deadline_ms 仍无终态
+// → 可见 timeout 终态报告并按 each 策略唤醒；paused 不判执行超时
+// （状态机禁止 paused→failed，暂停的收口归 owner / cancel）；不越界调用业务工具。
+func TestReconcileExecDeadlineTimeout(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-b1"
+	seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
+
+	c1, err := env.st.CreateCall(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := env.st.CreateCall(ctx, work, "timer", "sleep", store.CallModeOnce, false, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, c1, spv2.ServiceRef("shell"), acceptedReport("r1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, c2, spv2.ServiceRef("timer"), acceptedReport("r2", 1)); err != nil {
+		t.Fatal(err)
+	}
+	// c2 进入 paused：状态机禁止 paused→failed，对账不得替 owner 宣判失败。
+	if err := env.st.SetCallState(ctx, c2, store.CallObserveNotWaiting, store.CallExecPaused, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	drainResumes(env) // 受理补报的 each 唤醒先取走
+
+	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+
+	got := timeoutResumes(drainResumes(env))
+	if len(got) != 1 {
+		t.Fatalf("只有 running 的超期调用应唤醒（paused 不判）: %+v", got)
+	}
+	if _, exec, phase, _ := callState(t, env.st, c2); exec != store.CallExecPaused || phase != "" {
+		t.Fatalf("paused 调用不得被标败: (%s,%s)", exec, phase)
+	}
+	for i, cid := range []string{c1} {
+		if got[i].Report.CallID != cid {
+			t.Fatalf("第 %d 条超时唤醒应对应 %s: %+v", i, cid, got[i])
+		}
+		observe, exec, phase, resultRef := callState(t, env.st, cid)
+		if observe != store.CallObserveClosed || exec != store.CallExecFailed || phase != store.CallPhaseTimeout || resultRef != got[i].Trigger.Item {
+			t.Fatalf("超期调用应关闭并指向报告消息: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+		}
+		var meta string
+		if err := env.st.DB().QueryRow(`SELECT meta FROM messages WHERE id = ?`, got[i].Trigger.Item).Scan(&meta); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(meta, `"timeout_reason":"exec_timeout"`) {
+			t.Fatalf("超时原因应为执行期限: %s", meta)
+		}
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 b：calls 行没有期限字段时用设置项 call.exec_timeout_ms（默认 3600000）兜底：
+// 期限内不标败；超过后生成 timeout 终态。
+func TestReconcileExecTimeoutDefaultSetting(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-b2"
+	seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
+	callID, err := env.st.CreateCall(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, callID, spv2.ServiceRef("shell"), acceptedReport("r1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	drainResumes(env)
+
+	// 期限内（3599s < 3600s）：不标败、无超时报告。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(3599 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	if len(timeoutResumes(drainResumes(env))) != 0 {
+		t.Fatal("期限内不得生成超时报告")
+	}
+	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecRunning || phase != "" {
+		t.Fatalf("期限内调用应保持 running: (%s,%s)", exec, phase)
+	}
+
+	// 超过兜底期限：timeout 终态 + 唤醒。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(3601 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	got := timeoutResumes(drainResumes(env))
+	if len(got) != 1 || got[0].Report.CallID != callID {
+		t.Fatalf("超期应生成一次超时唤醒: %+v", got)
+	}
+	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecFailed || phase != store.CallPhaseTimeout {
+		t.Fatalf("超期应超时终态: (%s,%s)", exec, phase)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 b + batch：两个 batch 调用同轮超期，只有全部到达终态后才唤醒一次
+// （timeout 报告计入 batch 的终态统计）。
+func TestReconcileExecTimeoutBatchCountsTerminal(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-b3"
+	seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
+	c1, err := env.st.CreateCallWithOptions(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000, store.CallOptions{Wake: store.CallWakeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := env.st.CreateCallWithOptions(ctx, work, "timer", "sleep", store.CallModeOnce, false, 0, 1000, store.CallOptions{Wake: store.CallWakeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, c1, spv2.ServiceRef("shell"), acceptedReport("r1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, c2, spv2.ServiceRef("timer"), acceptedReport("r2", 1)); err != nil {
+		t.Fatal(err)
+	}
+	drainResumes(env) // batch 受理不唤醒，这里应为空
+
+	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+
+	got := timeoutResumes(drainResumes(env))
+	if len(got) != 1 || got[0].Report.CallID != c2 {
+		t.Fatalf("batch 应只在全部终态后唤醒一次（最后一条）: %+v", got)
+	}
+	for _, cid := range []string{c1, c2} {
+		if _, exec, phase, _ := callState(t, env.st, cid); exec != store.CallExecFailed || phase != store.CallPhaseTimeout {
+			t.Fatalf("两个调用都应超时终态: %s (%s,%s)", cid, exec, phase)
+		}
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE kind='tool_result' AND meta LIKE '%"reconcile":true%'`); n != 2 {
+		t.Fatalf("两条超时报告都应在会话记录可见: %d", n)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
 // 终态 work 的过期触发：不唤醒、不改写（收口后的 work 只剩历史事实）。
 func TestReconcileTerminalWorkNotWoken(t *testing.T) {
 	env := startReconcileEnv(t)
