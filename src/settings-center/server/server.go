@@ -6,13 +6,27 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/settings-center/bootstrap"
 	"github.com/NouSart/sump/settings-center/hub"
 	"github.com/NouSart/sump/spv2"
+)
+
+// 注册鉴权的两种模式。
+const (
+	// AuthModeOff 不校验注册令牌（过渡期 / 本机调试）。启动日志会打警告。
+	AuthModeOff = "off"
+	// AuthModeStrict 要求 register 出示该名字的注册令牌（哈希常量时间比对），
+	// 并把 pubkey 写入名册条目；缺失或错误一律 permission_denied、零副作用。
+	AuthModeStrict = "strict"
+	// TransitionalDefaultAuthMode 是过渡期的默认值：A 步先把引导、令牌文件与校验做出来，
+	// 同时保持旧行为不变；B 步把测试迁到「登记身份再连接」后，这里改为 AuthModeStrict。
+	TransitionalDefaultAuthMode = AuthModeOff
 )
 
 // 设置中心自身的设置项（一切皆服务：中心也声明并应用自己的设置；本地应用，不经网络）。
@@ -28,6 +42,11 @@ type Config struct {
 	SettingsPath string        // 设置覆盖值文件路径（空 = 不落盘）
 	Heartbeat    time.Duration // 心跳间隔预期（默认 15s；服务未声明心跳时用于离线判定）
 	Sweep        time.Duration // 离线扫描间隔（默认 5s）
+	// AuthMode 是注册鉴权模式：strict / off；空 = TransitionalDefaultAuthMode（过渡期 off）。
+	AuthMode string
+	// EnrollmentPath 是「服务名 → 注册令牌哈希」清单（引导生成的 data/bootstrap/enrollment.json）。
+	// strict 模式必需且必须可读；off 模式不读它。
+	EnrollmentPath string
 
 	// OnReport 是错误上报的消费挂点（可选）：每收到一条 report 调用一次。
 	// nil = 只记日志；未来前端 / 落盘 / 富日志由此接入。
@@ -44,6 +63,11 @@ type Server struct {
 	ln       net.Listener
 	logger   *log.Logger
 
+	// authMode / enrollment 是注册鉴权口径（Start 时定死，运行期只读）：
+	// enrollment 是「服务名 → 注册令牌 SHA-256（hex）」；strict 模式下注册据此校验。
+	authMode   string
+	enrollment map[string]string
+
 	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
 
@@ -58,6 +82,27 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	}
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 5 * time.Second
+	}
+	switch cfg.AuthMode {
+	case "":
+		cfg.AuthMode = TransitionalDefaultAuthMode
+	case AuthModeOff, AuthModeStrict:
+	default:
+		return nil, fmt.Errorf("未知注册鉴权模式 %q（只接受 strict / off）", cfg.AuthMode)
+	}
+	if cfg.EnrollmentPath == "" {
+		cfg.EnrollmentPath = filepath.Join("data", "bootstrap", "enrollment.json")
+	}
+	var enrollment map[string]string
+	if cfg.AuthMode == AuthModeStrict {
+		m, err := bootstrap.LoadManifest(cfg.EnrollmentPath)
+		if err != nil {
+			return nil, fmt.Errorf("strict 模式读取注册令牌清单失败（先跑 -bootstrap 生成 %s）: %w", cfg.EnrollmentPath, err)
+		}
+		enrollment = m
+		logger.Printf("注册鉴权: strict（清单 %s，%d 个服务名）", cfg.EnrollmentPath, len(m))
+	} else {
+		logger.Printf("注册鉴权: off（过渡期默认）——register 不校验注册令牌，仅限本机调试；对外部署前改用 -auth-mode strict")
 	}
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -92,7 +137,8 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
 	})
-	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1)}
+	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
+		authMode: cfg.AuthMode, enrollment: enrollment}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
 	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。
