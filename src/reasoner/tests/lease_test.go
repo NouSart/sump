@@ -69,7 +69,7 @@ func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("step_open")) == 0 || got[0] != mem.Works("step_open")[0] {
 		t.Fatalf("lease_charge 的 work 应与 step_open 同一 trace: %v / %v", got, mem.Works("step_open"))
 	}
-	// boardClose 的 work_update 是异步 Fire：等它到达（经真 WS + 替身）。
+	// stepFinishTask 的 work_update 是异步 Fire：等它到达（经真 WS + 替身）。
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && !containsStr(mem.WorkStatuses(), "done") {
 		time.Sleep(20 * time.Millisecond)

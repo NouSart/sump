@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -590,20 +591,27 @@ func runStep(t *testing.T, s *Server) (map[string]any, error) {
 	return s.stepRun(ctx, "w-step", protocol.Trigger{Kind: "user", Item: "msg-1"})
 }
 
-// assertNoStepState 断言处理完后 Server 上没有任何跨请求会话表项——无状态单步不保留
-// 内存上下文。异步登记 / 停手 / 会话信号量表已删除（M2 S2-3 组2/组3）；黑板残余在
-// 下一组删除后，本断言升级为结构门禁（Server 上不得存在 map / channel 字段）。
+// assertNoStepState 是结构门禁（M2 S2-3）：Server 上不得存在任何 map / channel /
+// slice 字段——按会话索引的跨请求状态（黑板 / 异步登记 / 停手 / 会话信号量）已整体
+// 删除，单步内需要的并发限制用随请求生灭的信号量。这比旧「处理完后各表为空」更强：
+// 表本身不存在，黑板无法回潮。递归检查值类型结构体字段（cfg / 锁），指针与接口不深入
+// （服务骨架的连接 / 名册基础设施不是会话状态）。
 func assertNoStepState(t *testing.T, s *Server) {
 	t.Helper()
-	s.boardMu.Lock()
-	board := len(s.board)
-	s.boardMu.Unlock()
-	if board != 0 {
-		t.Fatalf("单步处理后残留内存状态: board=%d", board)
+	var walk func(typ reflect.Type, path string)
+	walk = func(typ reflect.Type, path string) {
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			name := path + f.Name
+			switch f.Type.Kind() {
+			case reflect.Map, reflect.Chan, reflect.Slice:
+				t.Fatalf("Server 存在跨请求状态字段 %s（%s）：无状态单步不得持有会话内存项", name, f.Type)
+			case reflect.Struct:
+				walk(f.Type, name+".")
+			}
+		}
 	}
-	if st := s.boardGet("c1"); st != nil {
-		t.Fatal("boardGet(c1) 应为空")
-	}
+	walk(reflect.TypeOf(s).Elem(), "")
 }
 
 // waitFor 轮询等待条件成立（Fire 是异步的，状态推进 / 实况要有确定性锚点）。
@@ -1134,6 +1142,88 @@ func TestStepRunReplayExistsNoDispatch(t *testing.T) {
 	}
 	if len(env.worker.framesSnapshot()) != 0 {
 		t.Fatal("exists 的调用不得重复派发")
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunReminderInjectsJudgePrompt：催办触发（缺判定停车后 session 登记）把
+// 「先判定」提醒注入本步上下文——判定催办在无状态流程里的等价位置（旧 tryClose
+// 的 judgeAsks 催促已删除；催办上限由 session 的 reminder 计数承担）。
+func TestStepRunReminderInjectsJudgePrompt(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", Content: "补上判定的答复",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done"}`)},
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := env.s.stepRun(ctx, "w-step", protocol.Trigger{Kind: "reminder", Item: "msg-1"})
+	if err != nil || out["status"] != "final" {
+		t.Fatalf("催办步应完成: out=%v err=%v", out, err)
+	}
+	last := env.fake.LastRequest()
+	if last == nil {
+		t.Fatal("模型应被调用")
+	}
+	found := false
+	for _, m := range last.Messages {
+		if m.Role == "user" && strings.Contains(m.Content, "task_status") && strings.Contains(m.Content, "还没有调用") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("催办步应注入「先判定」提醒: %+v", last.Messages)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunJudgementOnlyParks：只有判定没有文本 → parked(judgement_only)，
+// 不交付、不在原地烧模型（收尾门禁：判定不等于答复）。
+func TestStepRunJudgementOnlyParks(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{
+		Role:      "assistant",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "parked" {
+		t.Fatalf("只有判定应停车: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	p := snap.commits[0].Outcome.Parked
+	if p == nil || p.Reason != "judgement_only" || p.Judgement == nil || p.Judgement.Status != "done" {
+		t.Fatalf("parked 提交不符: %+v", snap.commits[0].Outcome)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 0 {
+		t.Fatalf("停车不交付: %+v", delivers)
+	}
+	if n := env.fake.CallCount(); n != 1 {
+		t.Fatalf("不在原地烧模型: %d", n)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// TestStepRunEmptyResponseParks：空响应（既无工具也无文本）→ parked(empty_response)，
+// 不交付、不重调模型。
+func TestStepRunEmptyResponseParks(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.fake.Replies = []llm.Message{{Role: "assistant"}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "parked" {
+		t.Fatalf("空响应应停车: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	p := snap.commits[0].Outcome.Parked
+	if p == nil || p.Reason != "empty_response" {
+		t.Fatalf("parked 提交不符: %+v", snap.commits[0].Outcome)
+	}
+	delivers, _ := env.portal.snapshot()
+	if len(delivers) != 0 {
+		t.Fatalf("停车不交付: %+v", delivers)
+	}
+	if n := env.fake.CallCount(); n != 1 {
+		t.Fatalf("不在原地烧模型: %d", n)
 	}
 	assertNoStepState(t, env.s)
 }

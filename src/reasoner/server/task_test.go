@@ -1,96 +1,79 @@
-// 任务判定的直接测试。
+// 任务判定的直接测试（M2 S2-3 改写为无状态单步口径）。
 //
 // `task_status` 是收尾门禁的输入：模型说 done 才算 done，说 continue 任务就继续。
-// 判定取反会让「继续」被按「已完成」记账（task_finish 发给session 服务，任务被错误终结）。
-// 之前 task.go 在包内零覆盖 —— 12 个变异体全存活。
+// 判定取反会让「继续」被按「已完成」记账（task_finish 发给 session，任务被错误终结）。
+// 旧 applyTaskStatus（写黑板 judged* 字段）已删除；解析与拆分等价位置是
+// parseStepJudgement / splitStepCalls（step_run.go），判定落账由 step_commit 携带。
+// 「已关闭任务不再接受判定」的等价行为：终态 work 的 step_open 不认领
+// （TestStepRunNotClaimedNoop 与 tests 包终态闸门用例覆盖）。
 package server
 
 import (
-	"io"
-	"log"
 	"strings"
 	"testing"
 
 	"github.com/NouSart/sump/reasoner/llm"
 )
 
-func newTaskStatusServer() *Server {
-	return &Server{
-		logger: log.New(io.Discard, "", 0),
-		cfg:    Config{Name: "reasoner"},
-	}
-}
-
 func statusCall(args string) llm.ToolCall {
 	return llm.ToolCall{ID: "c1", Type: "function", Function: llm.FunctionCall{Name: "task_status", Arguments: args}}
 }
 
-// 判定 done：judged/judgedDone 要立起来，标题跟着改。
-func TestApplyTaskStatusDone(t *testing.T) {
-	s := newTaskStatusServer()
-	st := &taskState{cid: "c", taskName: "旧标题"}
-
-	s.applyTaskStatus(st, statusCall(`{"status":"done","title":"改个名"}`))
-
-	if !st.judged || !st.judgedDone {
-		t.Fatalf("done 应记为已判定且已完成: judged=%v judgedDone=%v", st.judged, st.judgedDone)
+// 判定 done：Status=done，标题跟着改（截断口径同 clampTitle）。
+func TestParseStepJudgementDone(t *testing.T) {
+	j := parseStepJudgement(statusCall(`{"status":"done","title":"改个名","note":"做完了","silent":true}`))
+	if j == nil {
+		t.Fatal("done 应算有效判定")
 	}
-	if st.taskName != "改个名" || st.judgedTitle != "改个名" {
-		t.Fatalf("标题没跟上: taskName=%q judgedTitle=%q", st.taskName, st.judgedTitle)
+	if j.Status != "done" || j.Title != "改个名" || j.Note != "做完了" || !j.Silent {
+		t.Fatalf("判定投影不符: %+v", j)
 	}
 }
 
-// 判定 continue：judged 立起来，但 judgedDone 必须保持 false —— 这是「不许收尾」的依据。
-func TestApplyTaskStatusContinue(t *testing.T) {
-	s := newTaskStatusServer()
-	st := &taskState{cid: "c", taskName: "旧标题"}
-
-	s.applyTaskStatus(st, statusCall(`{"status":"continue"}`))
-
-	if !st.judged {
-		t.Fatal("continue 也要算「已判定」，否则收尾门禁会一直催")
+// 判定 continue：算「已判定」，但 Status 必须是 continue —— 这是「任务还没完」的依据。
+func TestParseStepJudgementContinue(t *testing.T) {
+	j := parseStepJudgement(statusCall(`{"status":"continue"}`))
+	if j == nil {
+		t.Fatal("continue 也要算有效判定，否则收尾门禁会一直催")
 	}
-	if st.judgedDone {
-		t.Fatal("continue 不能被当成完成")
+	if j.Status != "continue" {
+		t.Fatalf("continue 不能被当成完成: %+v", j)
 	}
-	if st.taskName != "旧标题" {
-		t.Fatalf("没给 title 时不该改名: %q", st.taskName)
+	if j.Title != "" {
+		t.Fatalf("没给 title 时不该改名: %+v", j)
 	}
 }
 
-// 非法 status / 坏 JSON：不算判定（保守），且要把用法告诉模型。
-func TestApplyTaskStatusRejectsBadInput(t *testing.T) {
-	s := newTaskStatusServer()
-	for _, tc := range []struct{ name, args, wantHint string }{
-		{name: "坏 JSON", args: `{`, wantHint: "参数解析失败"},
-		{name: "未知取值", args: `{"status":"maybe"}`, wantHint: "只能是 done 或 continue"},
-		{name: "空取值", args: `{}`, wantHint: "只能是 done 或 continue"},
+// 非法 status / 坏 JSON：不算判定（保守）——缺判定会走 parked(missing_judgement) 催办。
+func TestParseStepJudgementRejectsBadInput(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{
+		{name: "坏 JSON", args: `{`},
+		{name: "未知取值", args: `{"status":"maybe"}`},
+		{name: "空取值", args: `{}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &taskState{cid: "c"}
-			msg := s.applyTaskStatus(st, statusCall(tc.args))
-			if st.judged {
-				t.Fatal("非法输入不能算判定")
-			}
-			if !strings.Contains(msg, tc.wantHint) {
-				t.Fatalf("回给模型的提示应含 %q，实际 %q", tc.wantHint, msg)
+			if j := parseStepJudgement(statusCall(tc.args)); j != nil {
+				t.Fatalf("非法输入不能算判定: %+v", j)
 			}
 		})
 	}
 }
 
-// 任务已关闭：判定不再记录（迟到的工具结果不许改写终态）。
-func TestApplyTaskStatusOnClosedTask(t *testing.T) {
-	s := newTaskStatusServer()
-	st := &taskState{cid: "c", closed: true}
-
-	msg := s.applyTaskStatus(st, statusCall(`{"status":"done"}`))
-
-	if st.judged || st.judgedDone {
-		t.Fatal("已关闭的任务不该被判定改写")
+// splitStepCalls：判定与外部调用分开；多次判定取最后一次**有效**判定；
+// 非法判定不生效也不混进外部调用。
+func TestSplitStepCallsLastValidWins(t *testing.T) {
+	ext := llm.ToolCall{ID: "c2", Type: "function", Function: llm.FunctionCall{Name: "files__save", Arguments: `{}`}}
+	judgement, external := splitStepCalls([]llm.ToolCall{
+		statusCall(`{"status":"done","title":"先判的"}`),
+		ext,
+		statusCall(`{"status":"maybe"}`), // 非法：不生效
+		statusCall(`{"status":"continue","title":"后判的"}`),
+	})
+	if judgement == nil || judgement.Status != "continue" || judgement.Title != "后判的" {
+		t.Fatalf("应取最后一次有效判定: %+v", judgement)
 	}
-	if !strings.Contains(msg, "任务已结束") {
-		t.Fatalf("应明确告诉模型任务已结束，实际 %q", msg)
+	if len(external) != 1 || external[0].ID != "c2" {
+		t.Fatalf("外部调用应原样分离（判定不混入）: %+v", external)
 	}
 }
 

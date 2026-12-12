@@ -52,17 +52,12 @@ type Server struct {
 	cfg    Config
 	logger *log.Logger
 
-	boardMu sync.Mutex            // 黑板锁
-	board   map[string]*taskState // 会话 → 进行中的任务（窗口 = 任务在跑期）
-
 	// 测试注入（生产不设置）：租约扣减 / work 状态推进的同包断言用。
 	a2a *a2aHooks // A2A 最小闭环的测试注入点（生产 nil）
 
 	leaseChargeHook func(context.Context, string) error
 	tokenChargeHook func(ctx context.Context, trace string, tokens int) error
 	workStatusHook  func(trace, status string)
-
-	memSeq int64 // 会话记录的单调序号（atomic）：并发调用（多轮/补报）也按真实先后落库
 
 	setMu   sync.Mutex    // 运行时可设项锁（设置下发 / 拉取即时生效）
 	notify  string        // 工具结果通知模式（each / batch）
@@ -107,7 +102,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}
 	s := &Server{
 		cfg: cfg, logger: logger,
-		board:   map[string]*taskState{},
 		notify:  cfg.NotifyMode,
 		conc:    cfg.ToolConcurrency,
 		timeout: cfg.ToolTimeout,

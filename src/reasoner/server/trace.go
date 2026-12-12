@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
@@ -31,25 +30,6 @@ const (
 	kindToolResult = "tool_result"
 )
 
-// nextSeq 返回会话内单调序号：Fire 是 goroutine，落地顺序不保证，
-// 但 seq 保证"命令在输出之前"这种真实先后。
-// 用**微秒时间戳**而不是进程内计数器：reasoner 重启后计数器会从头开始，
-// 那样新记录会排到旧记录前面。不用纳秒是因为门户要经 JSON 读它：
-// JS 的 number 只能精确表示 2^53（约 9e15），纳秒级 1.8e18 会被抹平，
-// 相邻记录的序号可能撞成同一个数（去重就会误杀）。微秒级 1.8e15 仍在安全区。
-func (s *Server) nextSeq() int64 {
-	for {
-		next := time.Now().UnixMicro()
-		last := atomic.LoadInt64(&s.memSeq)
-		if next <= last {
-			next = last + 1
-		}
-		if atomic.CompareAndSwapInt64(&s.memSeq, last, next) {
-			return next
-		}
-	}
-}
-
 // clampRecord 截断过长的记录（按字符切，不切坏 UTF-8）。
 func clampRecord(text string) (string, bool) {
 	runes := []rune(text)
@@ -59,25 +39,12 @@ func clampRecord(text string) (string, bool) {
 	return string(runes[:recordMaxChars]), true
 }
 
-// record 落一条会话记录：写记忆 + （入口方声明了 progress 时）推一条实况。
+// recordNamedWake 落一条会话记录：写记忆 + （入口方声明了 progress 时）推一条实况。
 // meta 只放**给人看**的附加信息（工具名、命令、call_id…），不放正文。
+// wake=true 时 store 载荷带 Wake：会话服务落库 kind=user 消息后创建 user 触发并唤醒
+// work.agent（M2 S2-2 入口只登记+唤醒，由账本驱动后续步骤）。
 // 返回 store 回执里的 item_id；落库失败时返回错误（调用方决定是否中断）。
-func (s *Server) record(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
-	return s.recordNamed(cid, boss, trace, taskID, kind, role, content, meta)
-}
-
-// recordTask 与 record 相同，只为语义命名保留；任务名已由 work_open 承担
-// （StorePayload.task_name 在 P2 后无读者，发送方一律不填）。
-func (s *Server) recordTask(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
-	return s.recordNamed(cid, boss, trace, taskID, kind, role, content, meta)
-}
-
-func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
-	return s.recordNamedWake(cid, boss, trace, taskID, kind, role, content, meta, false)
-}
-
-// recordNamedWake 与 recordNamed 相同，wake=true 时 store 载荷带 Wake：会话服务落库
-// kind=user 消息后创建 user 触发并唤醒 work.agent（M2 S2-2 入口只登记+唤醒，由账本驱动后续步骤）。
+// （M2 S2-3：旧 record / recordTask / recordNamed 包装已随黑板删除——单步轨迹走 stepRecord。）
 func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content string, meta map[string]any, wake bool) (string, error) {
 	if strings.TrimSpace(content) == "" {
 		return "", nil
@@ -98,7 +65,10 @@ func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content s
 		}
 	}
 
-	seq := s.nextSeq()
+	// seq 用微秒时间戳（与 stepRecord 同口径）：重启后不倒流；不用纳秒是因为门户经
+	// JSON 读它，JS number 只能精确表示 2^53，纳秒级会被抹平。进程内单调计数器
+	// （memSeq）已随无状态化删除——跨请求不留任何会话状态。
+	seq := time.Now().UnixMicro()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	data, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{

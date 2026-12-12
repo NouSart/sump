@@ -538,8 +538,8 @@ func (s *Server) stepFinal(ctx context.Context, work string, trigger protocol.Tr
 	return map[string]any{"status": "final"}, nil
 }
 
-// stepReflectNow 交付后同步复盘一次（无状态版 reflectOnTask）：材料取自本步上下文，
-// 不带工具、不开任务、不写历史——就是一次补全。失败只记日志，不影响已完成的交付。
+// stepReflectNow 交付后同步复盘一次：材料取自本步上下文，不带工具、不开任务、
+// 不写历史——就是一次补全。失败只记日志，不影响已完成的交付。
 func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
 	if !s.reflectOn() || base == nil {
 		return
@@ -601,8 +601,8 @@ func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol
 	}
 }
 
-// stepFinishTask 任务收尾沿用现有 commitJudgement + boardClose 的语义：
-// done → task_finish（顺带改名）；否则只改名；work 推进到 done。
+// stepFinishTask 任务收尾：done → task_finish（顺带改名）；否则只改名；
+// work 推进到 done。在途异步调用的 waiting 闸门由 stepCalls 承担（有异步派发不标 done）。
 func (s *Server) stepFinishTask(work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
 	if base.Task.ID != "" && judgement != nil {
 		if judgement.Status == "done" {

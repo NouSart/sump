@@ -1,10 +1,8 @@
 package tests
 
-// 「这一轮没跑起来」的可见性：LLM 调用失败 → 说明送到 boss、任务不关、门户能重试。
-//
-// 背景：此前失败只打日志（seen 已对齐、轮末不自跳，任务静默停住），用户既没答复也没错误。
-// 现在失败走 notifyRoundFailure + lastError，任务保留并由门户按 retry 重跑。
-// 这条路径此前没有任何测试执行到（notifyRoundFailure 覆盖率 0）。
+// 「这一步没跑起来」的可见性：LLM 调用失败 → 说明送到入口、work 置 stalled、
+// 失败原文落账、门户能按 retry（wake{kind:retry}）重跑（M2 S2-2 无状态单步 stepFail；
+// 旧 notifyRoundFailure + 内存 lastError 已随黑板删除）。
 
 import (
 	"context"
