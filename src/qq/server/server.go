@@ -200,8 +200,12 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.As("enum", GroupObserve, GroupMention, GroupJudge))
 	// 原生 SPv2.1 method：deliver 是链终点的 boss 约定动作（不是 LLM 工具、不异步、
 	// 也不能攒批重放）。这三个标志与下面的 Schema 就是名册 method 声明的唯一来源。
+	// 幂等（M2 边界 2）：reasoner 交付时帧头带 idempotency_key = deliver_id，会话服务
+	// 在 completing 阶段会以同一 deliver_id 重发；骨架的重放缓存保证同键只发一次 QQ、
+	// 重复 call 返回原回执。保留时长 1 小时，覆盖 reasoner 侧的交付重发窗口。
 	s.HandleNative(spv2.Method{
 		Name: "deliver", Tool: false, LongRunning: false, Batchable: false,
+		Idempotent: true, IdempotencyTTLMS: 3600_000,
 		Description: "把任务结果发回 QQ 会话（私聊或群聊）",
 		Input: map[string]any{
 			"type":        "object",
