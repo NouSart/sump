@@ -42,11 +42,25 @@ type Job struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 
+	// 派发帧头的补报路由（第三步 M1）：重启恢复后补报仍发往原目标、帧头仍回传 call_id。
+	// 两个都为空 = 旧调用方（补报回 Caller，不带 report_id/report_seq）。
+	CallID       string
+	ReportToKind string
+	ReportToID   string
+
 	// 声明的执行策略（重启恢复要照原样接着跑）。
 	Concurrency int
 	TimeoutMS   int
 	OnError     string
 	WakeMode    string
+}
+
+// Route 是一次派发的补报路由（第三步 M1）：随任务落库，重启恢复后补报仍发往原目标。
+// 零值 = 旧调用方（补报回 Caller，不带账本标识）。
+type Route struct {
+	CallID     string // 派发帧头 call_id（调用账本标识）
+	ReportKind string // 派发帧头 report_to.kind
+	ReportID   string // 派发帧头 report_to.id
 }
 
 // Item 是一项的状态与结果摘要。
@@ -115,7 +129,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   concurrency INTEGER NOT NULL DEFAULT 0,
   timeout_ms  INTEGER NOT NULL DEFAULT 0,
   on_error    TEXT NOT NULL DEFAULT 'continue',
-  wake_mode   TEXT NOT NULL DEFAULT 'all'
+  wake_mode   TEXT NOT NULL DEFAULT 'all',
+  call_id        TEXT NOT NULL DEFAULT '',
+  report_to_kind TEXT NOT NULL DEFAULT '',
+  report_to_id   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at);
 CREATE TABLE IF NOT EXISTS items (
@@ -143,6 +160,9 @@ var jobColumns = []struct{ name, ddl string }{
 	{"timeout_ms", `ALTER TABLE jobs ADD COLUMN timeout_ms INTEGER NOT NULL DEFAULT 0`},
 	{"on_error", `ALTER TABLE jobs ADD COLUMN on_error TEXT NOT NULL DEFAULT 'continue'`},
 	{"wake_mode", `ALTER TABLE jobs ADD COLUMN wake_mode TEXT NOT NULL DEFAULT 'all'`},
+	{"call_id", `ALTER TABLE jobs ADD COLUMN call_id TEXT NOT NULL DEFAULT ''`},
+	{"report_to_kind", `ALTER TABLE jobs ADD COLUMN report_to_kind TEXT NOT NULL DEFAULT ''`},
+	{"report_to_id", `ALTER TABLE jobs ADD COLUMN report_to_id TEXT NOT NULL DEFAULT ''`},
 }
 
 func (s *Store) addMissingJobColumns() error {
@@ -190,8 +210,8 @@ type Policy struct {
 	WakeMode    string
 }
 
-// CreateJob 落一个新任务：状态 accepted，全部项 pending（Tag/Key/策略一并落下来）。
-func (s *Store) CreateJob(itemID, service, action, caller, trace, kind string, pol Policy,
+// CreateJob 落一个新任务：状态 accepted，全部项 pending（Tag/Key/策略/补报路由一并落下来）。
+func (s *Store) CreateJob(itemID, service, action, caller, trace, kind string, route Route, pol Policy,
 	items []payloads.BatchItem, now time.Time) error {
 	keyTotal := 0
 	for _, it := range items {
@@ -206,11 +226,12 @@ func (s *Store) CreateJob(itemID, service, action, caller, trace, kind string, p
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`INSERT INTO jobs
 (item_id, service, action, caller, trace, kind, phase, total, key_total, created_at,
- concurrency, timeout_ms, on_error, wake_mode)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+ concurrency, timeout_ms, on_error, wake_mode, call_id, report_to_kind, report_to_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		itemID, service, action, caller, trace, kind, payloads.BatchPhaseAccepted,
 		len(items), keyTotal, now.UnixMilli(),
-		pol.Concurrency, pol.TimeoutMS, pol.OnError, pol.WakeMode); err != nil {
+		pol.Concurrency, pol.TimeoutMS, pol.OnError, pol.WakeMode,
+		route.CallID, route.ReportKind, route.ReportID); err != nil {
 		return err
 	}
 	for i, it := range items {
@@ -312,14 +333,15 @@ func (s *Store) SkipPending(itemID string) (int, error) {
 func (s *Store) Job(itemID string) (Job, bool, error) {
 	row := s.db.QueryRow(`SELECT item_id, service, action, caller, trace, kind, phase,
 total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at,
-concurrency, timeout_ms, on_error, wake_mode
+concurrency, timeout_ms, on_error, wake_mode, call_id, report_to_kind, report_to_id
 FROM jobs WHERE item_id = ?`, itemID)
 	var j Job
 	var created, started, finished int64
 	var woken int
 	err := row.Scan(&j.ItemID, &j.Service, &j.Action, &j.Caller, &j.Trace, &j.Kind, &j.Phase,
 		&j.Total, &j.Ok, &j.Failed, &j.Skipped, &j.KeyTotal, &j.KeyDone, &woken, &j.Summary,
-		&created, &started, &finished, &j.Concurrency, &j.TimeoutMS, &j.OnError, &j.WakeMode)
+		&created, &started, &finished, &j.Concurrency, &j.TimeoutMS, &j.OnError, &j.WakeMode,
+		&j.CallID, &j.ReportToKind, &j.ReportToID)
 	if err == sql.ErrNoRows {
 		return Job{}, false, nil
 	}
@@ -404,7 +426,8 @@ func (s *Store) List(phase, caller string, limit int) ([]Job, error) {
 	}
 	args = append(args, limit)
 	rows, err := s.db.Query(`SELECT item_id, service, action, caller, trace, kind, phase,
-total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at
+total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at,
+call_id, report_to_kind, report_to_id
 FROM jobs WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -417,7 +440,7 @@ FROM jobs WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
 		var woken int
 		if err := rows.Scan(&j.ItemID, &j.Service, &j.Action, &j.Caller, &j.Trace, &j.Kind, &j.Phase,
 			&j.Total, &j.Ok, &j.Failed, &j.Skipped, &j.KeyTotal, &j.KeyDone, &woken, &j.Summary,
-			&created, &started, &finished); err != nil {
+			&created, &started, &finished, &j.CallID, &j.ReportToKind, &j.ReportToID); err != nil {
 			return nil, err
 		}
 		j.Woken = woken != 0
@@ -436,7 +459,8 @@ FROM jobs WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
 // Running 返回所有非终态任务（服务重启时转 paused、兜底判断都用它）。
 func (s *Store) Running() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT item_id, service, action, caller, trace, kind, phase,
-total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at
+total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at,
+call_id, report_to_kind, report_to_id
 FROM jobs WHERE phase IN (?, ?, ?) ORDER BY created_at`, payloads.BatchPhaseAccepted,
 		payloads.BatchPhaseRunning, payloads.BatchPhasePaused)
 	if err != nil {
@@ -450,7 +474,7 @@ FROM jobs WHERE phase IN (?, ?, ?) ORDER BY created_at`, payloads.BatchPhaseAcce
 		var woken int
 		if err := rows.Scan(&j.ItemID, &j.Service, &j.Action, &j.Caller, &j.Trace, &j.Kind, &j.Phase,
 			&j.Total, &j.Ok, &j.Failed, &j.Skipped, &j.KeyTotal, &j.KeyDone, &woken, &j.Summary,
-			&created, &started, &finished); err != nil {
+			&created, &started, &finished, &j.CallID, &j.ReportToKind, &j.ReportToID); err != nil {
 			return nil, err
 		}
 		j.Woken = woken != 0

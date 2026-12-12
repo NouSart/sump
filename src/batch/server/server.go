@@ -21,7 +21,12 @@ import (
 	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/store"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/spv2"
 )
+
+// defaultIdempotencyTTL 是 run 在名片上声明的派发幂等保留时长：一次派发及其受理回执
+// 在这么久内可按同一幂等键重放（骨架的 SPv2 重放缓存负责，声明与实现同值）。
+const defaultIdempotencyTTL = time.Hour
 
 // Config 是 batch 的启动配置（引导只靠它：自己的名字/地址 + 设置中心地址 + 上限 + 落盘）。
 type Config struct {
@@ -128,6 +133,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 名片声明不手写：registerNativeMethods 注册的 method 就是名册的声明面
 		//（见 native.go 的 Input/Output 顶层 description）。
 		Logger: logger,
+		// 幂等重放由骨架统一做（run 名片上声明了 idempotent:true）；保留时长与名片声明同值。
+		IdempotencyTTL: defaultIdempotencyTTL,
 	})
 	s.declareSettings()
 	s.registerNativeMethods()
@@ -459,6 +466,15 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 		ok: j.Ok, failed: j.Failed, skipped: j.Skipped,
 		keyTotal: j.KeyTotal, keyDone: j.KeyDone, woken: j.Woken,
 		failures: map[string][]string{},
+	}
+	// 补报路由从账本读回来：走账本的任务重启后补报仍发往原目标；没存过的（旧调用方）
+	// 回退到原调用方，行为与改动前一致。
+	rj.callID = j.CallID
+	if j.ReportToID != "" {
+		rj.ledger = true
+		rj.reportTo = spv2.Ref{Kind: j.ReportToKind, ID: j.ReportToID}
+	} else {
+		rj.reportTo = spv2.ServiceRef(j.Caller)
 	}
 	for _, it := range items {
 		if len(it.Input) == 0 {

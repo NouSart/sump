@@ -41,7 +41,7 @@ func rawInput(t *testing.T, s *Store, itemID string, seq int) []byte {
 // TestMarkItemClearsInput：项一终结，原始 input 必须从库里消失（只存摘要）。
 func TestMarkItemClearsInput(t *testing.T) {
 	s := newStore(t)
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := rawInput(t, s, "j1", 0); string(got) != "first-raw-input" {
@@ -61,7 +61,7 @@ func TestMarkItemClearsInput(t *testing.T) {
 // TestSkipPendingClearsInput：跳过的项同样不留 input。
 func TestSkipPendingClearsInput(t *testing.T) {
 	s := newStore(t)
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.SkipPending("j1")
@@ -84,7 +84,7 @@ func TestPruneOnlyTerminalAndOld(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-2 * time.Hour)
 	for _, id := range []string{"old-done", "fresh-done", "old-running"} {
-		if err := s.CreateJob(id, "worker", "ok", "caller", "", "async", pol, twoItems(), old); err != nil {
+		if err := s.CreateJob(id, "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestPruneOnlyTerminalAndOld(t *testing.T) {
 // TestKeyDoneRoundTrip：KeyDone 落库能读回来（任务结束后 status 靠它）。
 func TestKeyDoneRoundTrip(t *testing.T) {
 	s := newStore(t)
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetKeyDone("j1", 1); err != nil {
@@ -140,7 +140,7 @@ func TestKeyDoneRoundTrip(t *testing.T) {
 func TestPolicyRoundTrip(t *testing.T) {
 	s := newStore(t)
 	pol := Policy{Concurrency: 3, TimeoutMS: 1234, OnError: payloads.BatchOnErrorStop, WakeMode: payloads.BatchWakeKey}
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	j, ok, err := s.Job("j1")
@@ -156,7 +156,7 @@ func TestPolicyRoundTrip(t *testing.T) {
 // TestMarkInterruptedClearsInput：中断项同样是终态，不留原始输入。
 func TestMarkInterruptedClearsInput(t *testing.T) {
 	s := newStore(t)
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.SetItemStatus("j1", 0, payloads.BatchItemRunning)
@@ -172,10 +172,35 @@ func TestMarkInterruptedClearsInput(t *testing.T) {
 	}
 }
 
+// TestRouteRoundTrip：派发帧头的补报路由（call_id / report_to）随任务落库，重启恢复后
+// 补报仍能发往原目标；零值路由读回来仍是零值（旧调用方）。
+func TestRouteRoundTrip(t *testing.T) {
+	s := newStore(t)
+	route := Route{CallID: "call-1", ReportKind: "service", ReportID: "ledger"}
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "trace-1", "once", route, pol, twoItems(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	j, ok, err := s.Job("j1")
+	if err != nil || !ok {
+		t.Fatalf("读任务失败: ok=%v err=%v", ok, err)
+	}
+	if j.CallID != route.CallID || j.ReportToKind != route.ReportKind || j.ReportToID != route.ReportID {
+		t.Fatalf("补报路由没落下来: 期望 %+v，实际 call_id=%q report_to=%s/%s",
+			route, j.CallID, j.ReportToKind, j.ReportToID)
+	}
+	// Running / List 也带这三列：恢复流程读的是它们，不是 Job()。
+	if jobs, err := s.Running(); err != nil || len(jobs) != 1 || jobs[0].CallID != route.CallID {
+		t.Fatalf("Running() 应带回补报路由: jobs=%+v err=%v", jobs, err)
+	}
+	if jobs, err := s.List("", "", 10); err != nil || len(jobs) != 1 || jobs[0].ReportToID != route.ReportID {
+		t.Fatalf("List() 应带回补报路由: jobs=%+v err=%v", jobs, err)
+	}
+}
+
 // TestItemsStatusFilter：明细按状态过滤，matched 是过滤后的总数。
 func TestItemsStatusFilter(t *testing.T) {
 	s := newStore(t)
-	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", pol, twoItems(), time.Now()); err != nil {
+	if err := s.CreateJob("j1", "worker", "ok", "caller", "", "async", Route{}, pol, twoItems(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.MarkItem("j1", Item{Seq: 0, Status: payloads.BatchItemOK})

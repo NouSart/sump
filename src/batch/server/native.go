@@ -7,7 +7,9 @@ package server
 
 import (
 	"context"
+	"strings"
 
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -16,7 +18,13 @@ func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
 		// batch 自己的动作不允许再被批量调用（BATCH_NESTED），Batchable 恒为 false。
 		Name: "run", Tool: true, LongRunning: true, Batchable: false,
-		Description: "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
+		// 派发幂等：同一调用方用同一 idempotency_key 重复派发时只建一个任务、回同一份受理回执
+		// （重放由骨架的 SPv2 幂等缓存保证，保留时长见 defaultIdempotencyTTL）。
+		// 常驻任务（kind=resident）同样去重：它只是唤醒聚合上的声明，执行模型与 once 相同，
+		// 重复派发若各建一个任务，就会把同一批工作真做两遍。
+		Idempotent:       true,
+		IdempotencyTTLMS: defaultIdempotencyTTL.Milliseconds(),
+		Description:      "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
 		Input: map[string]any{
 			"type": "object",
 			// 迁移前声明里的 Input 散文原样搬进来（名册 methods 的 Input 顶层 description）。
@@ -247,9 +255,22 @@ func nativeReply(call *spv2.Call, out any, err error) error {
 }
 
 func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
-	// 帧头 from 就是结果归属；trace 取 work。
-	out, err := s.run(call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
+	// 帧头 from / work 是结果归属与链路；call_id / report_to 决定补报路由（第三步 M1）。
+	out, err := s.run(dispatchRequest{
+		caller:   call.Frame.From.ID,
+		reportTo: service.ReportTarget(call),
+		callID:   call.Frame.CallID,
+		ledger:   hasReportTo(call.Frame),
+		trace:    call.Frame.Work,
+		body:     call.Frame.Body,
+	})
 	return nativeReply(call, out, err)
+}
+
+// hasReportTo 判断这次入站调用是否走账本：帧头带 report_to（补报目标非空）。
+// 补报目标为空 = 旧调用方（如网页终端直调），既不回 accepted 也不带补报标识。
+func hasReportTo(f spv2.Frame) bool {
+	return f.ReportTo != nil && strings.TrimSpace(f.ReportTo.ID) != ""
 }
 
 func (s *Server) nativeStatus(_ context.Context, call *spv2.Call) error {

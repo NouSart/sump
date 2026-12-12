@@ -14,6 +14,8 @@ import (
 	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/store"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/spv2"
 )
 
 // queued 是一项待开始的工作（还没被 worker 领走）。
@@ -34,6 +36,12 @@ type runningJob struct {
 	caller  string
 	trace   string
 	kind    string
+
+	// 派发帧头的补报路由（第三步 M1）：目标由 report_to 决定，call_id 随补报帧头回传。
+	// 落库同值（store.Route），重启恢复后补报仍发往原目标。
+	callID   string
+	reportTo spv2.Ref
+	ledger   bool // 帧头带 report_to：受理后先补 accepted，补报带 report_id/report_seq
 
 	wakeMode    string
 	onError     string
@@ -58,6 +66,19 @@ type runningJob struct {
 	failedNotified bool
 	failures       map[string][]string // 错误原文 → 样例 tag
 	failOrder      []string            // 错误首次出现的顺序（汇总按它排）
+
+	// 补报序号：同一 call_id 内单调（accepted 占 1，之后从 2 起）。进度、终态与
+	// 控制面取消可能并发调用 report，所以用锁而不是「调用顺序」保证单调。
+	reportMu  sync.Mutex
+	reportSeq int
+}
+
+// nextReportSeq 取本调用的下一个补报序号（从 1 起单调递增）。
+func (j *runningJob) nextReportSeq() int {
+	j.reportMu.Lock()
+	defer j.reportMu.Unlock()
+	j.reportSeq++
+	return j.reportSeq
 }
 
 // jobSnapshot 是加锁拷出来的只读快照（不能直接拷 runningJob：它带 mutex）。
@@ -99,13 +120,24 @@ func tagOf(q queued) string {
 	return fmt.Sprintf("#%d", q.seq+1)
 }
 
+// dispatchRequest 是一次 run 受理里与补报相关的入站元数据（取自帧头与帧 body）。
+type dispatchRequest struct {
+	caller   string   // 受理时的调用方（帧头 from；归属与旧调用方的补报目标）
+	reportTo spv2.Ref // 补报目标：帧头 report_to 优先，否则回退原调用方（service.ReportTarget）
+	callID   string   // 帧头 call_id（调用账本标识）
+	ledger   bool     // 帧头带 report_to：受理后先补 accepted，补报带 report_id/report_seq
+	trace    string   // 链路 id（帧头 work）
+	body     []byte   // run 的 body（BatchRunPayload）
+}
+
 // run 受理一批：校验 → 预留槽位 → 落库 → 立即回执 → 后台开跑。
 //
-// caller/trace 是任务的归属与链路（原生 SPv2 来自 call.Frame）；
-// body 是 BatchRunPayload。原生入口只调它，不另写一份校验。
-func (s *Server) run(caller, trace string, body []byte) (any, error) {
+// caller/trace 是任务的归属与链路（原生 SPv2 来自 call.Frame）；body 是 BatchRunPayload。
+// 原生入口只调它，不另写一份校验。走账本的调用受理后先补一条 accepted，其余补报一律
+// 发往 report_to 并在帧头回传 call_id；没有 report_to 的旧调用方不期望 accepted，也不发。
+func (s *Server) run(req dispatchRequest) (any, error) {
 	var p payloads.BatchRunPayload
-	if err := protocol.DecodeRaw(body, &p); err != nil {
+	if err := protocol.DecodeRaw(req.body, &p); err != nil {
 		return nil, err
 	}
 	if len(p.Items) == 0 {
@@ -184,18 +216,29 @@ func (s *Server) run(caller, trace string, body []byte) (any, error) {
 	id := protocol.NewID()
 	job := &runningJob{
 		id: id, service: service, action: action,
-		caller: caller, trace: trace,
+		caller: req.caller, trace: req.trace,
 		kind:     kindOf(p.Kind),
 		wakeMode: wakeMode, onError: onError, timeout: timeout,
 		concurrency: conc, reserved: conc,
 		keyTotal: countKeys(p.Items),
 		failures: map[string][]string{},
+
+		callID:   req.callID,
+		reportTo: req.reportTo,
+		ledger:   req.ledger,
 	}
 	for i, it := range p.Items {
 		job.items = append(job.items, queued{seq: i, key: it.Key, tag: it.Tag, input: it.Input})
 	}
 
-	if err := s.store.CreateJob(id, service, action, caller, trace, job.kind,
+	// 补报路由随任务落库：重启恢复后补报仍发往原目标、帧头仍回传原 call_id。
+	// 旧调用方（没有 report_to）存零值路由，补报照旧回 frame.from。
+	route := store.Route{}
+	if req.ledger {
+		route = store.Route{CallID: req.callID, ReportKind: req.reportTo.Kind, ReportID: req.reportTo.ID}
+	}
+
+	if err := s.store.CreateJob(id, service, action, req.caller, req.trace, job.kind, route,
 		store.Policy{
 			Concurrency: conc,
 			TimeoutMS:   int(timeout / time.Millisecond),
@@ -210,7 +253,16 @@ func (s *Server) run(caller, trace string, body []byte) (any, error) {
 	s.jobs[id] = job
 	s.mu.Unlock()
 
-	if !s.startBackground(func() { s.runJob(job) }) {
+	total := len(p.Items)
+	if !s.startBackground(func() {
+		// 走账本的调用：受理后先补一条 accepted（回填句柄），再开跑——保证它排在
+		// 这一轮的所有进展 / 终态补报之前。没有 report_to 的旧调用方不期望这条，也不发。
+		if job.ledger {
+			s.report(job, payloads.BatchPhaseAccepted,
+				fmt.Sprintf("已受理：%d 项，目标 %s.%s。", total, job.service, job.action), false)
+		}
+		s.runJob(job)
+	}) {
 		s.release(conc)
 		s.mu.Lock()
 		delete(s.jobs, id)
@@ -499,13 +551,7 @@ func (s *Server) record(j *runningJob, q queued, it store.Item) {
 
 // pushProgress 推一条非终态补报（key 唤醒 / 首次失败）。
 func (s *Server) pushProgress(j *runningJob, kind, text string, _ time.Time) {
-	payload := protocol.AsyncResultPayload{
-		ItemID: j.id,
-		Phase:  payloads.BatchPhaseProgress,
-		Text:   text,
-		Final:  false,
-	}
-	s.Fire(j.caller, "report_result", payload, j.trace)
+	s.report(j, payloads.BatchPhaseProgress, text, false)
 	s.logger.Printf("任务 %s：推送 %s 进展", j.id, kind)
 }
 
@@ -554,13 +600,44 @@ func (s *Server) finishJob(j *runningJob) {
 	delete(s.jobs, j.id)
 	s.mu.Unlock()
 
-	s.Fire(j.caller, "report_result", protocol.AsyncResultPayload{
+	s.report(j, phase, summary, true)
+	s.logger.Printf("任务 %s 结束：%s（成功 %d / 失败 %d / 跳过 %d）", j.id, phase, snapshot.ok, snapshot.failed, snapshot.skipped)
+}
+
+// report 向补报目标发一条补报（受理回执已带走句柄，这里只送进展与终态）。
+//
+// 目标与标识由受理帧头决定，不做双发：
+//   - 走账本（帧头带 report_to）：发往 report_to，帧头回传 call_id，载荷带 report_id
+//     （只生成一次、重试复用）与同一 call_id 内单调的 report_seq；
+//   - 旧调用方（没有 report_to）：单一路径发回原调用方，不带账本标识——与改动前一致。
+//
+// 每次调用只发一个目标；源码里不出现任何账本服务的名字。
+func (s *Server) report(j *runningJob, phase, text string, final bool) {
+	if strings.TrimSpace(j.reportTo.ID) == "" {
+		s.logger.Printf("任务 %s 无补报目标，补报丢弃（phase=%s）", j.id, phase)
+		return
+	}
+	p := protocol.AsyncResultPayload{
 		ItemID: j.id,
 		Phase:  phase,
-		Text:   summary,
-		Final:  true,
-	}, j.trace)
-	s.logger.Printf("任务 %s 结束：%s（成功 %d / 失败 %d / 跳过 %d）", j.id, phase, snapshot.ok, snapshot.failed, snapshot.skipped)
+		Text:   text,
+		Final:  final,
+	}
+	if !j.ledger {
+		s.Fire(j.reportTo.ID, "report_result", p, j.trace)
+		return
+	}
+	p.ReportID = protocol.NewID()
+	p.ReportSeq = j.nextReportSeq()
+	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d）→ %s（call_id=%q）",
+		j.id, phase, final, p.ReportSeq, j.reportTo.ID, j.callID)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
+		service.CallHeader{CallID: j.callID}); err != nil {
+		// 补报失败只记账：任务状态以账本里的 jobs/items 为准，不能因为账本暂时不可达就改口。
+		s.logger.Printf("补报 %s（phase=%s）未确认送达: %v", j.id, phase, err)
+	}
 }
 
 // keyWakeText 是 key 唤醒的文案。
