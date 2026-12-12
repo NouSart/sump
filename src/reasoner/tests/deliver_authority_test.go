@@ -12,7 +12,7 @@ import (
 )
 
 func TestDeliverUsesAgentRuntimeAuthority(t *testing.T) {
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("judge", `{"status":"done"}`)}}, {Role: "assistant", Content: "答复"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "答复", ToolCalls: []llm.ToolCall{taskStatusCall("judge", `{"status":"done"}`)}}}}
 	s, boss, _ := startAttrEnv(t, fake)
 	sendFrom(t, s, "stub-boss", protocol.MessagePayload{Text: "说一句", Conversation: "conv-deliver-auth"})
 	select {

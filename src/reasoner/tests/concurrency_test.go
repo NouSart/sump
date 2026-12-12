@@ -92,7 +92,7 @@ func runSixTools(t *testing.T, limit int) *stubSlow {
 	}
 	fake := &llm.Fake{Replies: []llm.Message{
 		{Role: "assistant", ToolCalls: calls},
-		{Role: "assistant", Content: "全部完成"},
+		{Role: "assistant", Content: "全部完成", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[conc-test] ", log.LstdFlags)

@@ -117,7 +117,7 @@ func TestMemoryAssembledAfterFirstSystem(t *testing.T) {
 	boss := startStubBoss(t, sc)
 	mem := startStubMemory(t, sc)
 	mem.setContextOverride(baseWithSystem("你好"))
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "好了"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "好了", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	s := startAssembleReasoner(t, sc, fake)
 	mem.setReasonerURL(s.WsURL())
@@ -187,7 +187,7 @@ func TestExperienceAbsentDegrades(t *testing.T) {
 	boss := startStubBoss(t, sc)
 	mem := startStubMemorySessionOnly(t, sc)
 	mem.setContextOverride(baseWithSystem("你好"))
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "没有记忆也照常"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "没有记忆也照常", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	s := startAssembleReasoner(t, sc, fake)
 	mem.setReasonerURL(s.WsURL())
@@ -227,7 +227,7 @@ func TestExperienceTimeoutDegrades(t *testing.T) {
 	mem := startStubMemory(t, sc)
 	mem.setContextOverride(baseWithSystem("你好"))
 	mem.setInjectDelay(600 * time.Millisecond)
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "超时也照常"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "超时也照常", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	s := startAssembleReasoner(t, sc, fake)
 	mem.setReasonerURL(s.WsURL())

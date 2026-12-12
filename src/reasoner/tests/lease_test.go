@@ -49,8 +49,7 @@ func toolCallSlow() llm.Message {
 func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
 		toolCallSlow(),
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
-		{Role: "assistant", Content: "好的"},
+		{Role: "assistant", Content: "好的", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 	s, boss, mem, slow := startLeaseEnv(t, fake)
 	sendFrom(t, s, "stub-boss", protocol.MessagePayload{Text: "跑个工具", Conversation: "conv-lease"})
@@ -67,8 +66,8 @@ func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 	if calls, _ := slow.Stats(); calls != 1 {
 		t.Fatalf("工具执行次数 = %d, want 1", calls)
 	}
-	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("context")) == 0 || got[0] != mem.Works("context")[0] {
-		t.Fatalf("lease_charge 的 work 应与 context 同一 trace: %v / %v", got, mem.Works("context"))
+	if got := mem.Works("lease_charge"); len(got) != 1 || len(mem.Works("step_open")) == 0 || got[0] != mem.Works("step_open")[0] {
+		t.Fatalf("lease_charge 的 work 应与 step_open 同一 trace: %v / %v", got, mem.Works("step_open"))
 	}
 	// boardClose 的 work_update 是异步 Fire：等它到达（经真 WS + 替身）。
 	deadline := time.Now().Add(3 * time.Second)
@@ -83,8 +82,7 @@ func TestToolCallChargesLeaseBeforeExecution(t *testing.T) {
 func TestLeaseFailureSkipsToolExecution(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
 		toolCallSlow(),
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
-		{Role: "assistant", Content: "没跑工具"},
+		{Role: "assistant", Content: "没跑工具", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 	s, boss, mem, slow := startLeaseEnv(t, fake)
 	mem.setLeaseError("预算已耗尽（测试注入）")

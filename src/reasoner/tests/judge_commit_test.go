@@ -32,10 +32,8 @@ func TestJudgementCommittedAtCloseOnly(t *testing.T) {
 			taskStatusCall("call_1", `{"status":"done","title":"误判的完成"}`),
 			{ID: "call_2", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 		}},
-		// 第二轮（工具结果回来）：改判 continue，并给一个更像人写的标题。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_3", `{"status":"continue","title":"还在做"}`)}},
-		// 第三轮：交付。
-		{Role: "assistant", Content: "先做到这一步。"},
+		// 第二步（工具结果回来）：改判 continue + 交付合一，标题更像人写的。
+		{Role: "assistant", Content: "先做到这一步。", ToolCalls: []llm.ToolCall{taskStatusCall("call_3", `{"status":"continue","title":"还在做"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[judge-test] ", log.LstdFlags)

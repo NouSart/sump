@@ -82,7 +82,7 @@ func TestImagePrefetch(t *testing.T) {
 	mem := startStubMemory(t, sc)
 	imgs := startStubImages(t, sc)
 
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "图看完了"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "图看完了", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	logger := log.New(os.Stdout, "[img-test] ", log.LstdFlags)
 	s := server.New(server.Config{

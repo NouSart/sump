@@ -30,6 +30,22 @@ func metaCallID(meta string) string {
 	return s
 }
 
+// metaStrings 从消息 meta JSON 里取字符串数组字段（如 images）。
+func metaStrings(meta, key string) []string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(meta), &m); err != nil {
+		return nil
+	}
+	arr, _ := m[key].([]any)
+	var out []string
+	for _, v := range arr {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 type stubMemory struct {
 	srv *spv2.Server
 	url string
@@ -134,6 +150,7 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 	m.mu.Lock()
 	task := m.task
 	entry := m.workEntry
+	override := append([]protocol.LLMMessage(nil), m.contextOverride...)
 	stores := append([]protocol.StorePayload(nil), m.stores...)
 	stores = append(stores, m.materialized...)
 	m.mu.Unlock()
@@ -150,6 +167,13 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 	}
 	if task != nil && task.ID != "" {
 		resp.Context.Task = *task
+	}
+	// contextOverride 非空时直接用它作基座（消息链形状测试用），与 context 方法同口径。
+	if len(override) > 0 {
+		resp.Context.Messages = override
+		return resp
+	}
+	if task != nil && task.ID != "" {
 		resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
 			Role: "system", Content: fmt.Sprintf("当前任务：《%s》（id=%s）。", task.Name, task.ID),
 		})
@@ -178,7 +202,11 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 			if role != "user" && role != "assistant" {
 				role = "user"
 			}
-			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{Role: role, Content: sp.Content})
+			lm := protocol.LLMMessage{Role: role, Content: sp.Content}
+			if role == "user" {
+				lm.ImageIDs = metaStrings(sp.Meta, "images")
+			}
+			resp.Context.Messages = append(resp.Context.Messages, lm)
 		}
 	}
 	if len(resp.Context.Messages) == 0 {
