@@ -610,6 +610,60 @@ func TestReconcileExecTimeoutBatchCountsTerminal(t *testing.T) {
 	assertNoBusinessCalls(t, env)
 }
 
+// 规则 c：无存活租约的待处理触发 → 唤醒（丢失唤醒的兜底）；触发保持待处理、
+// 账本零改写；连续两轮都会再通知（通知可能再次丢失），但账本结果一致。
+func TestReconcilePendingTriggerRewake(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-c1"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	if _, err := env.st.EnsureTriggerPending(ctx, work, "user", item, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Second) }
+
+	for round := 1; round <= 2; round++ {
+		env.srv.reconcileLedger(ctx)
+		got := waitReconcileResume(t, env)
+		if got.Work != work || got.Trigger.Kind != "user" || got.Trigger.Item != item || got.Phase != "reason" {
+			t.Fatalf("第 %d 轮应唤醒待处理触发: %+v", round, got)
+		}
+		row := triggerRow(t, env.st, work, "user", item)
+		if row.State != store.TriggerStatePending || row.RedispatchCount != 0 || row.LeaseUntil != "" {
+			t.Fatalf("第 %d 轮不得改写账本: %+v", round, row)
+		}
+		if extra := drainResumes(env); len(extra) != 0 {
+			t.Fatalf("第 %d 轮同一触发不得重复唤醒: %+v", round, extra)
+		}
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 c：终态 work 的待处理触发不唤醒；stalled work 也不唤醒（等人工重试）。
+func TestReconcilePendingTriggerTerminalOrStalledNotWoken(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		work   string
+		status string
+	}{
+		{"w-rc-c2", spv2.WorkDone},
+		{"w-rc-c3", spv2.WorkStalled},
+	} {
+		item := seedReconcileWork(t, env, tc.work)
+		if _, err := env.st.EnsureTriggerPending(ctx, tc.work, "user", item, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.st.UpdateStatus(ctx, tc.work, tc.status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+	assertNoBusinessCalls(t, env)
+}
+
 // 终态 work 的过期触发：不唤醒、不改写（收口后的 work 只剩历史事实）。
 func TestReconcileTerminalWorkNotWoken(t *testing.T) {
 	env := startReconcileEnv(t)

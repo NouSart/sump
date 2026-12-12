@@ -104,6 +104,33 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 	}
 	// b：超期未终态的在途调用（在 a/a′ 之后重新读账本：刚标败的调用已是终态，不重复判定）。
 	s.reconcileOverdueCalls(ctx, now, metrics)
+	// c：无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）。
+	// a/a′ 本轮刚重新打开并唤醒过的触发经 woken 去重，不再重复通知。
+	for _, tr := range triggers {
+		if tr.State != store.TriggerStatePending || triggerLeaseActive(tr, now) {
+			continue
+		}
+		if woken[triggerKey(tr.Work, tr.TriggerKind, tr.TriggerItem)] {
+			continue
+		}
+		w, ok := s.workForReconcile(ctx, tr.Work)
+		if !ok {
+			continue
+		}
+		s.notifyReconcileWake(w, tr, "reason", woken, metrics)
+	}
+}
+
+// triggerLeaseActive 判断触发行是否持有未过期租约（空 / 解析失败按无租约）。
+func triggerLeaseActive(tr store.TriggerStateRow, now time.Time) bool {
+	if tr.LeaseUntil == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, tr.LeaseUntil)
+	if err != nil {
+		return false
+	}
+	return t.After(now)
 }
 
 // reconcileOverdueCalls 处理「已受理但超过执行期限仍无终态」的调用（规则 b）：
@@ -305,9 +332,13 @@ func (s *Server) acceptWindowExpired(rows []store.CallRow, now time.Time) bool {
 }
 
 // notifyReconcileWake 唤醒触发的 agent（best-effort，触发状态已持久化）并记本轮去重。
+// stalled 的 work 等待人工重试，不自动唤醒（账本维护动作照做，唤醒留给人工 retry）。
 func (s *Server) notifyReconcileWake(w spv2.Work, tr store.TriggerStateRow, phase string, woken map[string]bool, metrics *spv2.Registry) {
 	key := triggerKey(tr.Work, tr.TriggerKind, tr.TriggerItem)
 	if woken[key] {
+		return
+	}
+	if w.Status == spv2.WorkStalled {
 		return
 	}
 	woken[key] = true
