@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -185,14 +186,43 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 			p.Phase, p.Final, work, callID)
 	}
 
-	// 通知 work 的 agent：work 已终态只入账不通知；通知失败不影响 recorded。
+	// 唤醒 work 的 agent：work 已终态只入账不唤醒；唤醒策略按该调用行的 wake
+	// （each / batch）评估，触发持久化先于通知，通知失败不影响 recorded。
 	if spv2.IsTerminal(w.Status) {
-		s.logger.Printf("report_result: work %s 已终态（%s），补报只入账不通知 agent（call=%s phase=%s）",
+		s.logger.Printf("report_result: work %s 已终态（%s），补报只入账不唤醒 agent（call=%s phase=%s）",
 			work, w.Status, callID, phase)
 	} else {
-		s.notifyAgentResume(w, work, from.ID, callID, phase, content, res.ItemID, p)
+		s.wakeAfterReport(w, work, row.Wake, from.ID, callID, phase, content, res.ItemID, p)
 	}
 	return reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
+}
+
+// wakeAfterReport 是「入账成功（非重复）后评估唤醒」的唯一路径（M2 S1b）：
+//   - each：每条非重复补报都创建 report 触发并通知 agent（与 M1 的通知等价，
+//     但改为经 wake 的持久化路径）；
+//   - batch：仅当该 work 的在途调用（已开账、未终态）全部到达终态时才创建触发并通知；
+//   - 账本词表外的进展补报（只入消息的那些）遵循同一策略。
+//
+// 触发持久化先于通知；通知失败只记日志与指标，不影响触发已持久化的事实。
+// 下一小块生成到期超时报告时走同一条「入账 + 评估唤醒」路径（recordStoreV2With + 本函数）。
+func (s *Server) wakeAfterReport(w spv2.Work, work, wakePolicy, source, callID, phase, text, itemID string, p protocol.AsyncResultPayload) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if wakePolicy == store.CallWakeBatch {
+		n, err := s.cfg.Store.CountInFlightCalls(ctx, work)
+		if err != nil {
+			s.logger.Printf("report_result: batch 唤醒统计在途调用失败（本次不唤醒，对账兜底）: work=%s: %v", work, err)
+			return
+		}
+		if n > 0 {
+			// 还有在途调用：不建触发、不通知（全部终态的那条补报才会唤醒）。
+			return
+		}
+	}
+	if _, err := s.cfg.Store.EnsureTriggerPending(ctx, work, "report", itemID, time.Now()); err != nil {
+		s.logger.Printf("report_result: 持久化 report 触发失败（入账不受影响，对账兜底）: work=%s item=%s: %v", work, itemID, err)
+	}
+	s.notifyAgentResume(w, work, source, callID, phase, text, itemID, p)
 }
 
 // notifyAgentResume 向 works.agent 的服务发一帧 resume（经名册解析，不硬编码服务名）。
