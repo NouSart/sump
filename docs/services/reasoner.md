@@ -1,9 +1,8 @@
 # reasoner 服务
 
-> **读者**：改单步推理、工具派发、任务判定的人 ｜ **读完能做**：知道一轮推理从哪进、结果从哪出、状态落在哪 ｜ **状态**：有效 ｜ **最后校验**：2026-12-11
+> **读者**：改单步推理、工具派发、任务判定的人 ｜ **读完能做**：知道一步推理从哪进、结果从哪出、状态落在哪 ｜ **状态**：有效 ｜ **最后校验**：2026-12-12
 
-**单步推理器**：没有常驻循环，一次只决定「下一步做什么」。用户消息进来后先把上下文托管给 session，
-收到入口 `message` 先同步向 session 取会话基座（`context`）、向 experience 取经验注入（`inject`）并本地拼装，拿到才开黑板调模型；工具调用即时回执、结果注入黑板再唤醒下一轮。
+**无状态单步推理器**：没有常驻循环、没有进程内会话状态。入口 `message` 只做 `work_open` + `store`（带 `wake:true`）即返回；session 入账后唤醒（`resume`），每一步经 `step_open` 认领（`claim_id` 围栏 + 租约）并从账本活组装上下文（experience 软注入），**调一次模型**，`step_commit` 落账后派发工具 / 交付，随即释放全部上下文。运行时语义的权威描述见 [agent-loop.md §1](../concepts/agent-loop.md)。
 
 ## 职责
 
@@ -11,10 +10,11 @@
   `Parameters` 就是该 method 声明的 `input` JSON Schema（深拷贝，空 Schema 回退通用对象并计数）。
   名册条目没有 `methods` 就没有可暴露的工具（没有第二份能力清单可回退）。本服务的提供动作由已注册 method 声明
   （`src/reasoner/server/native.go` 是唯一声明）。
-- 收尾门禁：交付前必须 `task_status` 判定；还有工具在跑 / 快照过期 → 拒绝收尾。
-- 判定在**收尾那一刻**落库（`done` → `task_finish`，否则 `task_rename`）——提前落库会让下半程的工作
-  挂在一个「已完成」的任务里。
-- 交付到结果归属方（`deliver`，帧头 `from`）；交付失败记日志并停住；后台复盘写经验网（`reflect.on`）。
+- 收尾门禁：最终答复必须有 `task_status` 判定（随 outcome 提交）；缺判定 → 停车（`parked`），session 登记催办触发（同一 work 最多两次，超过按继续记账）；有异步派发时 work 记 `waiting`，不得提前 done。
+- 任务状态在**收尾那一刻**落库（done → `task_finish` 顺带改名，否则 `task_rename`；work 置 done）；正常交付与交付重发共用同一套收尾（幂等）。
+- 同步工具在本步内执行并用 `report_result` 补报（出错也补报 failed）；异步工具按账本帧头（`call_id` / `report_to` / `idempotency_key`）派发，工具直报 session。
+- 交付到该 work 的入口（`deliver`，帧头 `idempotency_key = deliver_id`、`from` = agent + runtime）；交付失败不收口，由 session 对账以 deliver 阶段重发。交付收口后**同步**复盘写经验网（`reflect.on`，不起后台协程）。
+- 实况唯一责任点：`reasoning` / `tool_call` / 同步 `tool_result` 经 `pushProgress` 推向声明了 `progress` 的入口；异步终态 `tool_result` 由 session 入账后推（两侧互不重叠）。
 
 ## 端口
 
@@ -24,12 +24,12 @@
 
 | 动作 | 输入 | 输出 | 说明 |
 | --- | --- | --- | --- |
-| `message` | `{text, conversation?, sender?, images?, files?, notes?, stream?}` | `{status: accepted}`（`stream=true` 时同一条 call 回 stream 帧） | 统一入口：human（owner）/ 入口 service（带 sender，代理人类）/ agent；入口路径同步取 `context` 后才开黑板 |
-| `report_result` | 补报载荷 | 回执 | 入站：异步工具的结果回灌（进名册，但不是模型工具） |
-| `resume` | `{work, trigger, report}` | `{status}`（`accepted` / `buffered` / `duplicate` / `ignored`） | 入站：session 补报入账后的账本唤醒（只认会话服务来源、不写账本，不是模型工具） |
-| `user_hold` | `{conversation_id, hold?, paused_items?, notes?}` | `{status, level}` | 入站：入口服务的停手 / 继续控制面（不是模型工具） |
+| `message` | `{text, conversation?, sender?, images?, files?, notes?, work?, stream?}` | `{status: accepted}`（A2A 入队时带 `queued`） | 统一入口：human（owner）/ 入口 service（带 sender，代理人类）/ agent（入队目标 work 并唤醒）；`stream=true` 回 `not_supported`（token 级流式待另行设计，见 [TODO.md](../../TODO.md)） |
+| `report_result` | 补报载荷 | `{status: ignored}` | 入站保留 method：无状态单步不持有在途登记，形状校验后恒回 `ignored` + 日志；工具补报请按帧头 `report_to` 直报会话服务 |
+| `resume` | `{work, trigger:{kind,item}, report?, phase?}` | `{status}`（`calls` / `final` / `parked` / `stalled` / `deliver_failed` / `skipped` / `conflict`） | 入站：session 的账本唤醒（只认会话服务来源、帧头 work 须与载荷一致；report/phase 仅提示，权威上下文由 step_open 给出） |
+| `user_hold` | `{conversation_id, hold?, paused_items?, notes?}` | `{status, level}` | 入站：停手落到账本——逐个 `call_control{cancel}` + work 置 cancelled；hold=none 只回受理（不是模型工具） |
 | `think` | `{prompt, system?, model?, max_tokens?}` | `{text}` | 一次补全：不带工具、不开任务；所有非任务型模型调用的统一出口 |
-| `retry` | `{conversation_id}` | `{retried, conversation_id}` | 门户专用：对上一轮失败、任务还开着的会话再跑一轮 |
+| `retry` | `{conversation_id, work?}` | `{retried, conversation_id}` | 入口对上一轮失败、任务还开着的 work 再跑一步：来源按账本 entry/owner 校验，经 `wake{kind:retry}` 唤醒 |
 | `echo` / `debug_call` | 任意 | 原样 / 目标响应 | 调试与测试（不暴露给模型） |
 
 ## 设置项
@@ -38,40 +38,40 @@
 | --- | --- | --- |
 | `llm.base` / `llm.model` | `https://api.deepseek.com` / `deepseek-flash` | 模型端点与名字 |
 | `llm.key` | 空 | **秘密项**：值只在本服务手里 |
-| `tool.notify_mode` | `each` | 工具结果逐条唤醒 / `batch` 攒批 |
-| `tool.concurrency` | 10 | 单会话并发工具上限（-1 = 不限） |
+| `tool.notify_mode` | `each` | 工具结果逐条唤醒 / `batch` 攒批（随开账落调用行，由 session 评估） |
+| `tool.concurrency` | 10 | 单步内并发工具上限（-1 = 不限；信号量随请求生灭） |
 | `tool.timeout_ms` | 60000 | 单次工具超时 |
-| `experience.timeout_ms` | 2000 | 单次 experience 注入超时；超时按软降级跳过（不阻断本轮） |
+| `experience.timeout_ms` | 2000 | 单次 experience 注入超时；超时按软降级跳过（不阻断本步） |
 | `reflect.on` / `share.on` | `true` | 交付后复盘写经验；把摘要发布到跨会话目录 |
 | `session` / `experience` / `images` | 服务名 | 会话与经验目标、取图目标 |
 | `name` / `addr` / `center` | 启动参数 | 只读项 |
 
 ## 数据
 
-**进程内**（不落盘，任务结束即释放）：黑板 `board[cid] = taskState`（消息链、在途工具、`gen`/`seen` 水位、
-判定状态）；工具并发信号量、停手状态、入口记录。
+**进程内没有按会话索引的状态**：`Server` 只有启动配置、可热改运行配置快照（LLM / 服务名）与骨架基础设施（连接 / 名册 / 设置）；结构门禁（`server/stateless_gate_test.go`）用反射禁止 map / chan 字段与指向含 map / chan 结构体的指针字段，每个单步用例另断言零内存残留。
 
-持久状态全在 session（会话记录 / 任务 / work 账本）与 experience（长期记忆 / 经验网）。**重启即丢在跑的轮次**是设计要求：链上没有长挂起的进程。
+持久状态全在 session（会话记录 / 任务 / work 账本 / 触发与调用账 / 交付意图）与 experience（长期记忆 / 经验网）。**重启不丢在途结果、可续跑**：补报已入账，重启后由 session 对账唤醒继续推进（验收见 `testing/tests/stateless_loop_acceptance_test.go`：重启续跑 / 跨实例接力 / 恰好执行一次 / 恰好一份答复 / 超时收口）。
 
 ## 依赖
 
 | 目标 | 动作 | 什么时候 |
 | --- | --- | --- |
-| `session` | `work_open` / `context` / `store` / `task_finish` / `task_rename` / `call_*` | 入口取会话基座、记录轨迹、判定落库、调用账本 |
+| `session` | `work_open` / `store`（wake）/ `step_open` / `step_commit` / `trigger_complete` / `wake` / `report_result`（同步补报）/ `work_get` / `work_latest` / `task_list` / `task_finish` / `task_rename` / `history` / `call_control` / `work_update` / `lease_charge` | 入口登记与落消息、单步认领与提交、收口、重试 / 停手、收尾与重发重建事实、工具与 token 租约扣减 |
 | `experience` | `inject` / `note` / `publish_session` | 取长期记忆注入块、复盘写经验网 |
-| `images` | `fetch_full` | 最近一条带图消息内联给模型 |
-| 结果归属方（帧头 `from`） | `deliver` | 收尾 |
+| `images` | `fetch_full` | 最近一条带图消息内联给模型（动作名当前硬编码，待能力标签化，见 [TODO.md](../../TODO.md)） |
+| 该 work 的入口（账本 `work.entry`） | `deliver` / `progress` | 交付与实况（入口声明了 progress 才推） |
 | 名册里的任意服务 | 该服务 `tool: true` 的动作 | 模型决定调用时 |
 
 ## 怎么测
 
 ```powershell
-cd reasoner; go test ./... -count=1
+cd src/reasoner; go test ./... -count=1
 ```
 
-- `src/reasoner/server/task_test.go`：`task_status` 判定（done / continue / 非法值 / 已关闭任务 / 标题截断）。
-- `src/reasoner/server/board_close_test.go`：收尾门禁四个分支（在跑工具 → 拒绝且停车；快照过期 → 拒绝不停车；
-  没判定 → 催两次；没任务 → 不设门禁）。
+- `src/reasoner/server/task_test.go`：`task_status` 判定解析（done / continue / 非法值 / 多次取最后有效 / 标题截断）。
+- `src/reasoner/server/step_run_test.go`：单步各结局（calls / final / parked / 模型失败 / 交付重发 / 补派发）与零内存状态断言。
+- `src/reasoner/server/stateless_gate_test.go`：结构门禁（含变异自检与豁免精确性）。
+- `src/reasoner/server/step_resume_test.go` / `step_finish_test.go`：resume 鉴权与触发词汇；收尾幂等。
 - `src/reasoner/tests/attribution_test.go`：来源标注进正文 / 落库 / 模型上下文，任务名不带标签；静默三路。
-- `src/reasoner/tests/judge_commit_test.go`：判定只在收尾落库（被判废的 done 不落库）。
-- 其余：`src/reasoner/tests/async*`（异步受理与补报）、`src/reasoner/tests/chain_test.go`（多轮推进）、`src/reasoner/tests/round_failure_test.go`（失败与重试）。
+- `src/reasoner/tests/judge_commit_test.go`：判定只在收尾落库。
+- 其余：`src/reasoner/tests/chain_test.go`（多步推进）、`async_report_test.go`（补报直报）、`call_ledger_test.go`（调用账本）、`round_failure_test.go`（失败与重试）、`a2a_loop_test.go`（A2A 入队与唤醒）。

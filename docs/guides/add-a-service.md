@@ -1,6 +1,6 @@
 # 写一个服务
 
-> **读者**：要给 SUMP 加一个新能力（= 一个新服务）的人，不限语言 ｜ **读完能做**：写出一个能被中心发现、被模型调用、被测试覆盖的服务 ｜ **最后校验**：2026-11-06
+> **读者**：要给 SUMP 加一个新能力（= 一个新服务）的人，不限语言 ｜ **读完能做**：写出一个能被中心发现、被模型调用、被测试覆盖的服务 ｜ **最后校验**：2026-12-12
 
 协议契约（SPv2.1 帧、method 词汇、链机制）见 [../concepts/protocol.md](../concepts/protocol.md)。
 
@@ -125,8 +125,24 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **`report_id` 稳定、`report_seq` 单调**：同一份补报只生成一次 `report_id`、重试复用；`report_seq` 在同一 `call_id` 内从 1 递增。账本按这对值去重——重发同一条补报只会拿到 `duplicate`，不会重复入账、也不再唤醒。
 - **名片上声明 `Idempotent`**：`Idempotent: true` 与 `IdempotencyTTLMS`（同时把同样的时长交给 `service.Config.IdempotencyTTL`）。重放由骨架统一做：同一调用方用同一 `idempotency_key` 重复派发只执行一次、拿回原回执，**不要**自己再维护一份缓存。
 - **补报只发一个目标**：带 `report_to` 的调用发给它，没有才回原调用方 `from`。不双发、不按服务名猜。
-- **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
+- **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝（例外：`sync=true` 的同步调用可由该 work 的 agent 补报，见 [protocol.md §6](../concepts/protocol.md)）；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
 - 现成实现可照着抄：`src/shell/server/server.go`（`run`）、`src/timer/server/server.go`（`sleep`）、`src/batch/server/native.go`（`run`）、`src/mcp/server/async_imports.go`；跨服务契约见 `testing/tests/tool_direct_report_contract_test.go`。
+
+### 2.3 无状态地参与循环（agent 角色）
+
+如果你写的是**智能体**（替某个 work 推理的服务），不要自建常驻循环或进程内任务表——循环由会话服务（账本）的唤醒驱动，你只响应唤醒、一次推进一个步骤。参考实现是 `src/reasoner/server/step_run.go`（测试：同包 `step_run_test.go` / `step_resume_test.go` / `step_finish_test.go`，端到端 `testing/tests/stateless_loop_acceptance_test.go` 五条验收）。
+
+1. **响应 `resume`**：注册 `tool:false` 的 `resume` method，只认会话服务来源（帧头 `from` 与配置的会话服务名比对；帧头 `work` 必须与载荷一致）。载荷 `{work, trigger:{kind,item}}`；`report` / `phase` 只是提示，不要当第二份真相消费——权威上下文与阶段由 `step_open` 回执给出。
+2. **用 `step_open` 认领**：向 session 调 `step_open {work, trigger}`（调用方必须是该 work 的 agent，或 owner / runtime；入口服务不算——单步推理是 agent 的职责）。回执给 `claim_id`（围栏）、租约、组装好的 `context` 与 `phase`：
+   - `claimed=false`（触发已完成，只补 ACK）→ 无任何动作；`conflict`（他人持有活租约 / work 已终态）→ 静默让位，零副作用；
+   - `phase=reason` → 以回执上下文为基座（长期记忆等软依赖缺席只降级标注），调**一次**模型；
+   - `phase=redispatch` → 对回执里的未受理调用按原幂等键补派发（异步）或本步执行并补报（同步），不调模型；
+   - `phase=deliver` → 重发同一 `deliver_id` 的交付并收口，不调模型。
+3. **用 `step_commit` 提交**：`claim_id` 原样带回，outcome 三选一——`calls`（工具调用列表，每项可带 `wake` / `sync` / `input`）/ `final`（最终答复 + 判定）/ `parked`（停车）。围栏不匹配回 `conflict` 且零副作用；同 claim_id 重放返回 `exists` / 原 `deliver_id`——**不重复派发、不重复落账**。
+4. **推进与收口**：只推进提交回执里 `state=new` 的调用（派发帧头带 `call_id` / `report_to` / `idempotency_key = call_id`）；同步工具本步内执行后用 `report_result` 补报（出错也补报 failed，不让调用悬挂）。final 向该 work 的入口发 `deliver`（帧头 `idempotency_key = deliver_id`），成功后 `trigger_complete` 收口。
+5. **一步一释放**：不保留任何按会话索引的跨请求状态——工具结果在后续步骤经账本唤醒送达；崩溃 / 重启后由 session 对账唤醒续跑。不轮询、不自递归、不在进程内等结果。
+
+会话服务只做账本状态机与事件唤醒，不介入你的提示词、工具列表与模型推理。完整运行时语义（触发与唤醒词汇、对账兜底、超时收口、交付精确一次）见 [agent-loop.md §1](../concepts/agent-loop.md)。
 
 ## 3. 设置中心提供的 method
 
