@@ -33,6 +33,7 @@ class StubCenter:
     def __init__(self) -> None:
         self.registrations: list[dict] = []
         self.heartbeats: list[str] = []
+        self.hellos: list[dict] = []  # 每条连接的 hello 载荷（连接认证测试要验 auth）
         self.conns: set = set()
         self.roster: dict = {
             "services": [{"name": "settings-center", "addr": "ws://127.0.0.1:1/spv2"}],
@@ -53,6 +54,7 @@ class StubCenter:
             async for raw in ws:
                 frame = spv2.decode(raw)
                 if frame.type == spv2.TYPE_CALL and frame.method == "hello":
+                    self.hellos.append(spv2.decode_body(frame.body))
                     await ws.send(spv2.encode(spv2.new_reply(frame, spv2.service_ref("settings-center"), {"card": {"protocol": spv2.PROTOCOL_VERSION, "name": "settings-center", "actor": {"kind": "service", "id": "settings-center"}, "version": "stub", "capabilities": ["msgpack", "json"], "methods": [], "limits": {"max_body": 1 << 20, "max_stream": 32}, "observability": {"health": True, "metrics": True, "format": "spv2.metrics.v1"}}})))
                     continue
                 if frame.type == spv2.TYPE_CALL and frame.method == "register":

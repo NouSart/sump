@@ -2,6 +2,10 @@
 
 动作表只有 `embed`：批量文本 → 向量（L2 归一化）。推理走线程池（onnxruntime 是同步
 CPU 调用），慢动作不阻塞事件循环；并发推理安全（ONNX Runtime 会话与 tokenizers 均线程安全）。
+
+连接认证（第四步 B）：启动时加载 / 生成本服务 Ed25519 签名密钥（出站 hello.auth 用它签，
+公钥随注册上报），并在 auth_mode=strict 时用名册里对端的公钥验入站 hello、把连接身份
+钉在帧的 from.id 上。缺省 auth_mode=off，行为与接入认证之前完全一致。
 """
 
 from __future__ import annotations
@@ -18,7 +22,15 @@ from websockets.http11 import Response
 from . import __version__
 from .backends import Backend
 from .center import CenterLink
-from .spv2 import MethodSpec, NativeEndpoint, decode_body
+from .identity import SigningIdentity, read_enroll_token
+from .spv2 import (
+    AUTH_MODE_OFF,
+    AUTH_MODE_STRICT,
+    MethodSpec,
+    NativeEndpoint,
+    decode_body,
+)
+from . import ed25519
 
 DEFAULT_MAX_BATCH = 32
 DEFAULT_ACTION_TIMEOUT = 60.0
@@ -34,6 +46,13 @@ class Config:
     max_batch: int = DEFAULT_MAX_BATCH
     action_timeout: float = DEFAULT_ACTION_TIMEOUT
     description: str = "文本 → 向量（本地 ONNX 推理，bge-small-zh-v1.5 量级）：供记忆语义召回使用"
+    # 连接认证（第四步 B）：
+    # key_file 是 Ed25519 私钥种子文件（空 = data/keys/<服务名>.key；"-" = 只放内存）；
+    # enroll_file 是注册令牌文件（空 = 注册载荷不带 enroll_token）；
+    # auth_mode 是入站验签口径（缺省 off：行为与接入认证之前完全一致）。
+    key_file: str = ""
+    enroll_file: str = ""
+    auth_mode: str = AUTH_MODE_OFF
 
 
 def split_addr(addr: str) -> tuple[str, int]:
@@ -90,10 +109,20 @@ class Service:
             log=log,
             version=__version__,
             description=cfg.description,
+            auth_mode=cfg.auth_mode,
+            hello_auth_verifier=self._verify_hello_auth,
         )
         self.link: CenterLink | None = None
+        # 本服务的 Ed25519 签名身份：start 时加载（失败即启动失败），出站 hello 用它签。
+        self.identity: SigningIdentity | None = None
 
     async def start(self) -> None:
+        # 连接认证的启动材料先就位：密钥读不出 / 令牌文件配了却读不到都必须在
+        # 监听之前失败（引导错误立刻可见，不留下半启动的服务）。
+        self.identity = SigningIdentity.load(self.cfg.name, self.cfg.key_file, self.log)
+        enroll_token = read_enroll_token(self.cfg.enroll_file)
+        if enroll_token is not None:
+            self.log.info("注册令牌: 已加载 %s", self.cfg.enroll_file)
         host, port = split_addr(self.cfg.addr)
         self._server = await websockets.serve(
             self.handle_conn,
@@ -105,6 +134,12 @@ class Service:
         sockname = self._server.sockets[0].getsockname()
         self.addr = f"{sockname[0]}:{sockname[1]}"  # 支持 :0 随机端口（测试）
         self.log.info("%s 监听 ws://%s/spv2（原生 SPv2.1）", self.cfg.name, self.addr)
+        if self.cfg.auth_mode == AUTH_MODE_STRICT:
+            self.log.info("连接认证: strict（入站 hello 验签；帧的 from.id 必须等于连接身份）")
+        else:
+            self.log.info(
+                "连接认证: off（过渡期默认）——入站不验签，from 是发送方自称，仅限本机调试"
+            )
         self.log.info(
             "后端: %s（%s, dim=%d）",
             type(self.backend).__name__,
@@ -121,6 +156,8 @@ class Service:
             settings=[],  # 零设置项：只声明真正消费的
             heartbeat_ms=self.cfg.heartbeat_ms,
             log=self.log,
+            identity=self.identity,
+            enroll_token=enroll_token,
         )
         await self.link.start()  # 首次注册：失败即抛错（引导错误立刻可见）
         self._watch = asyncio.create_task(self.link.watch())
@@ -136,6 +173,65 @@ class Service:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+
+    # ---------- 连接认证（入站） ----------
+
+    def roster_pubkey(self, name: str) -> str | None:
+        """名册里 name 的 Ed25519 公钥（无填充 base64url）；没有这个名字 / 没登记都返回 None。"""
+        link = self.link
+        if link is None:
+            return None
+        card = link.roster.get(name)
+        if not isinstance(card, dict):
+            return None
+        pub = card.get("pubkey")
+        return pub if isinstance(pub, str) and pub else None
+
+    def _verify_hello_auth(self, request: dict) -> str | None:
+        """用名册里 auth.name 的公钥验 hello 签名；通过返回连接身份，失败返回 None（fail closed）。
+
+        分工与 Go 骨架一致：与名册无关的检查（字段完整 / ts 窗口 / nonce 去重）由
+        spv2.NativeEndpoint 先做，这里只做「auth.name 是否就是该连接该有的身份」与
+        「名册里有没有这个名字的公钥」——名册里没有公钥就拒绝，不猜、不降级。
+        """
+        auth = request.get("auth")
+        if not isinstance(auth, dict):
+            return None
+        name = auth.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        actor = request.get("actor")
+        actor_id = actor.get("id") if isinstance(actor, dict) else ""
+        if actor_id != name:
+            self.log.warning(
+                "%s: 拒绝连接认证：auth.name=%r 与声明的 actor=%r 不符", self.cfg.name, name, actor_id
+            )
+            return None
+        pubkey = self.roster_pubkey(name)
+        if pubkey is None:
+            self.log.warning("%s: 拒绝连接认证：名册里没有 %r 的公钥", self.cfg.name, name)
+            return None
+        try:
+            public = ed25519.b64url_decode(pubkey)
+        except ValueError:
+            public = b""
+        if len(public) != ed25519.PUBLIC_KEY_SIZE:
+            self.log.warning(
+                "%s: 拒绝连接认证：名册里 %r 的公钥不是 %d 字节 base64url",
+                self.cfg.name,
+                name,
+                ed25519.PUBLIC_KEY_SIZE,
+            )
+            return None
+        nonce = auth.get("nonce")
+        ts = auth.get("ts")
+        sig = auth.get("sig")
+        if not (isinstance(nonce, str) and isinstance(ts, str) and isinstance(sig, str)):
+            return None
+        if not ed25519.verify_hello(public, name, nonce, ts, sig):
+            self.log.warning("%s: 拒绝连接认证：%r 的 hello 签名验不过", self.cfg.name, name)
+            return None
+        return name
 
     # ---------- 传输 ----------
 

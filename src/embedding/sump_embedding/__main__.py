@@ -3,7 +3,12 @@
 用法（与其余服务一致的引导配置）：
     python -m sump_embedding -addr 127.0.0.1:9601 -center ws://127.0.0.1:9000/spv2
                             -backend onnx -model-dir data/models/bge-small-zh-v1.5
+                            -enroll data/bootstrap/embedding.token
     python -m sump_embedding -backend fake        # 测试/CI：确定性伪向量，无模型依赖
+
+连接认证（第四步 B）：-key 是 Ed25519 私钥种子文件（缺省 data/keys/<name>.key，
+'-' = 只放内存），出站 hello.auth 用它签；-enroll 指定注册令牌文件（缺省不带令牌，
+配了却读不到则启动失败）；-auth-mode 是入站验签口径（缺省 off，与现状一致）。
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import sys
 
 from .backends import FakeBackend, OnnxBackend
 from .service import DEFAULT_MAX_BATCH, Config, Service
+from .spv2 import AUTH_MODE_OFF
 
 # query 侧指令前缀的默认值由实测裁决（scripts/measure_query_prefix.py；数字见 README）：
 # v1.5 模型上 12 条短查询的 A/B：no-prefix MRR 1.000 / prefix 0.958（prefix 失手 1 条）——默认不加。
@@ -39,6 +45,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("-heartbeat-ms", "--heartbeat-ms", type=int, default=15000, help="心跳间隔（毫秒）")
     parser.add_argument("-max-batch", "--max-batch", type=int, default=DEFAULT_MAX_BATCH, help="单次 embed 文本数上限")
     parser.add_argument("-fake-dim", "--fake-dim", type=int, default=512, help="fake 后端维度（默认 512 = 真模型 bge-small-zh-v1.5 的隐藏维，便于联调）")
+    # 连接认证（第四步 B）：与其余服务同名的启动参数。
+    parser.add_argument(
+        "-key",
+        "--key",
+        default="",
+        help="Ed25519 私钥种子文件（缺省 data/keys/<服务名>.key；'-' = 只放内存）",
+    )
+    parser.add_argument(
+        "-enroll",
+        "--enroll",
+        default="",
+        help="注册令牌文件（缺省不带令牌；配了却读不到则启动失败）",
+    )
+    parser.add_argument(
+        "-auth-mode",
+        "--auth-mode",
+        choices=["strict", "off"],
+        default=AUTH_MODE_OFF,
+        help="入站连接认证口径（缺省 off，与接入认证之前一致；strict 要求 hello 带可验签的 auth）",
+    )
     return parser.parse_args(argv)
 
 
@@ -61,6 +87,9 @@ async def run(args: argparse.Namespace, log: logging.Logger) -> None:
             center=args.center,
             heartbeat_ms=args.heartbeat_ms,
             max_batch=args.max_batch,
+            key_file=args.key,
+            enroll_file=args.enroll,
+            auth_mode=args.auth_mode,
         ),
         backend,
         log,
