@@ -106,15 +106,17 @@ func newNativeServer(s *Server) (*spv2.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv.Handle("register", s.nativeRegister)
-	srv.Handle("heartbeat", s.nativeHeartbeat)
-	srv.Handle("report", s.nativeReport)
-	srv.Handle("ping", s.nativePing)
-	srv.Handle("roster", s.nativeRoster)
-	srv.Handle("list_settings", s.nativeListSettings)
-	srv.Handle("set_setting", s.nativeSetSetting)
-	srv.Handle("reset_setting", s.nativeResetSetting)
-	srv.Handle("report_setting", s.nativeReportSetting)
+	// strict 下每个 method 先过 guardHandler：帧的 from.id 必须等于连接身份，
+	// 不一致的 call 回 permission_denied、event 丢弃，处理器不执行（零副作用）。
+	srv.Handle("register", s.guardHandler("register", s.nativeRegister))
+	srv.Handle("heartbeat", s.guardHandler("heartbeat", s.nativeHeartbeat))
+	srv.Handle("report", s.guardHandler("report", s.nativeReport))
+	srv.Handle("ping", s.guardHandler("ping", s.nativePing))
+	srv.Handle("roster", s.guardHandler("roster", s.nativeRoster))
+	srv.Handle("list_settings", s.guardHandler("list_settings", s.nativeListSettings))
+	srv.Handle("set_setting", s.guardHandler("set_setting", s.nativeSetSetting))
+	srv.Handle("reset_setting", s.guardHandler("reset_setting", s.nativeResetSetting))
+	srv.Handle("report_setting", s.guardHandler("report_setting", s.nativeReportSetting))
 	return srv, nil
 }
 

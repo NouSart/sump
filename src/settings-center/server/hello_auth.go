@@ -20,6 +20,7 @@ package server
 // 交给 verifier（spv2 当前没有这个钩子），不在本小步改协议。
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"fmt"
@@ -137,6 +138,31 @@ func (s *Server) clearHelloAuths(name string) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	delete(s.pendingHello, name)
+}
+
+// guardHandler 把「帧的 from 以连接身份为准」落实到中心的每个入站 method：
+// 连接身份一旦由 hello 确立，后续帧的 from.id 必须等于它，才交给处理器。
+//
+// 顺序在中心自己的分派之前：call 回 permission_denied、event 丢弃并记日志，
+// 处理器一次都不执行（零副作用）。连接身份取自 spv2 的 Call.Peer()——它在 hello
+// 通过时写入、之后只读，帧里任何字段都改不了它；strict 下未经认证的连接（空身份）
+// 同样在这里被拒，天然 fail closed。off 模式原样返回处理器，行为与接入认证之前一致。
+func (s *Server) guardHandler(name string, h spv2.Handler) spv2.Handler {
+	if s.authMode != AuthModeStrict {
+		return h
+	}
+	return func(ctx context.Context, call *spv2.Call) error {
+		peer := call.Peer()
+		if peer == "" || call.Frame.From.ID != peer {
+			if call.Frame.Type == spv2.TypeEvent {
+				s.logger.Printf("丢弃 event %q：from.id=%q 与连接身份 %q 不一致", name, call.Frame.From.ID, peer)
+				return nil
+			}
+			return call.ReplyError(spv2.CodePermissionDenied,
+				fmt.Sprintf("from.id=%q 与连接身份 %q 不符，拒绝执行 %s", call.Frame.From.ID, peer, name), false, nil)
+		}
+		return h(ctx, call)
+	}
 }
 
 // checkRegisterHelloAuth 在 strict 模式下把 register 与这条连接的 hello.auth 绑定：

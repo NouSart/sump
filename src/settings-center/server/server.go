@@ -48,6 +48,10 @@ type Config struct {
 	// EnrollmentPath 是「服务名 → 注册令牌哈希」清单（引导生成的 data/bootstrap/enrollment.json）。
 	// strict 模式必需且必须可读；off 模式不读它。
 	EnrollmentPath string
+	// KeyFile 是设置中心自己的 Ed25519 私钥种子文件（32 字节种子的无填充 base64url）。
+	// 空 = data/keys/settings-center.key；"-" = 只放内存；不存在则生成，存在则读取。
+	// 内容不是 32 字节种子 → 启动失败（绝不静默重写，避免悄悄换身份）。
+	KeyFile string
 
 	// OnReport 是错误上报的消费挂点（可选）：每收到一条 report 调用一次。
 	// nil = 只记日志；未来前端 / 落盘 / 富日志由此接入。
@@ -68,6 +72,12 @@ type Server struct {
 	// enrollment 是「服务名 → 注册令牌 SHA-256（hex）」；strict 模式下注册据此校验。
 	authMode   string
 	enrollment map[string]string
+	// keyMu / keySeed / keyPub / keyReady 是设置中心自己的签名密钥（Start 时加载，
+	// 之后只读）。出站连接的 hello 用它签名；自己的名册条目公开对应的公钥。
+	keyMu    sync.Mutex
+	keySeed  []byte
+	keyPub   string
+	keyReady bool
 	// pendingHello 是 strict 模式下尚未与公钥绑定的 hello.auth：
 	// 设置中心没有持久名册，某个名字第一次出现时还不知道它的公钥，
 	// 真正的验签发生在 register（用载荷里的 pubkey）——见 hello_auth.go。
@@ -120,12 +130,23 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
+		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
+	// 自己的签名密钥：加载失败就启动失败（strict 下各服务要用它的公钥验中心的 hello；
+	// off 下中心出站也要签名——静默换成无密钥启动等于到用的时候才炸）。
+	if err := s.ensureSigningKey(); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("加载设置中心签名密钥失败（密钥文件 %s）: %w", s.keyFileName(), err)
+	}
 	h.PutSelf(protocol.ServiceCard{
 		Name:        selfServiceName,
 		Title:       "设置中心",
 		Addr:        "ws://" + ln.Addr().String() + "/spv2",
 		Description: "服务注册 · 全局信息 · 设置与调度",
 		Methods:     selfMethods(), // 与 hello 卡同一份声明，不维护第二份
+		// 中心自己的验签公钥：各服务 strict 时用名册里的这一项验中心的 hello 签名
+		//（中心主动连接下发设置走的就是这条路）。同一密钥文件 → 重启后公钥不变。
+		Pubkey: s.keyPub,
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
 	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
@@ -143,8 +164,6 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
 	})
-	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
-		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
 	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。

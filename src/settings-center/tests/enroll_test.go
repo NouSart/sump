@@ -26,19 +26,31 @@ import (
 )
 
 // startStrictCenter 生成引导材料并起一个 strict 模式的设置中心。
+// 签名密钥落在临时目录（仓库里不留测试产物）。
 func startStrictCenter(t *testing.T, services ...string) (*server.Server, bootstrap.Result) {
+	t.Helper()
+	return startStrictCenterOpts(t, nil, services...)
+}
+
+// startStrictCenterOpts 同上，并允许调用方补 / 改配置（如指定 KeyFile）。
+func startStrictCenterOpts(t *testing.T, tune func(*server.Config), services ...string) (*server.Server, bootstrap.Result) {
 	t.Helper()
 	dir := t.TempDir()
 	res, err := bootstrap.Ensure(bootstrap.Options{DataDir: dir, Services: services})
 	if err != nil {
 		t.Fatalf("生成引导材料失败: %v", err)
 	}
-	s, err := server.Start(server.Config{
+	cfg := server.Config{
 		Addr:           "127.0.0.1:0",
 		SettingsPath:   filepath.Join(dir, "settings.json"),
 		AuthMode:       server.AuthModeStrict,
 		EnrollmentPath: res.ManifestPath,
-	}, log.New(io.Discard, "", 0))
+		KeyFile:        filepath.Join(dir, "keys", "settings-center.key"),
+	}
+	if tune != nil {
+		tune(&cfg)
+	}
+	s, err := server.Start(cfg, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("启动 strict 设置中心失败: %v", err)
 	}

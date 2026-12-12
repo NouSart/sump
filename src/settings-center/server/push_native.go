@@ -16,7 +16,11 @@ import (
 func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, items []protocol.SettingView, idxs []int, results []protocol.SettingResult) ([]int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, spv2PushAddr(card.Addr))
+	c, err := spv2.Dial(ctx, spv2PushAddr(card.Addr),
+		// 中心主动发起的每一条连接（下发设置等）都给 hello 签名：strict 下的服务
+		// 用名册里 settings-center 的公钥验签，通过才把连接身份当成设置中心。
+		spv2.WithHelloAuthSigner(s.signHello),
+	)
 	if err != nil {
 		return idxs, fmt.Errorf("拨号失败: %v", err)
 	}

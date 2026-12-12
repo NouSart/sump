@@ -21,6 +21,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:9000", "监听地址（host:port）")
 	settingsPath := flag.String("settings", "data/settings.json", "设置覆盖值文件路径（空 = 不落盘）")
 	dataDir := flag.String("data", "data", "数据目录（引导材料落在这里的 bootstrap/ 下）")
+	keyFile := flag.String("key", "", "设置中心自己的 Ed25519 私钥种子文件（空 = <data>/keys/settings-center.key；- = 只放内存）")
 	hb := flag.Duration("hb", 15*time.Second, "心跳间隔预期（服务未声明心跳时用于离线判定）")
 	sweep := flag.Duration("sweep", 5*time.Second, "离线扫描间隔")
 	authMode := flag.String("auth-mode", server.TransitionalDefaultAuthMode, "注册鉴权模式：strict（校验注册令牌）/ off（过渡期调试；启动日志会警告）")
@@ -42,6 +43,7 @@ func main() {
 		SettingsPath:   *settingsPath,
 		AuthMode:       *authMode,
 		EnrollmentPath: bootstrap.ManifestPath(*dataDir),
+		KeyFile:        centerKeyFile(*dataDir, *keyFile),
 		Heartbeat:      *hb,
 		Sweep:          *sweep,
 	}, logger)
@@ -54,6 +56,15 @@ func main() {
 	signal.Notify(sig, os.Interrupt)
 	<-sig
 	logger.Println("退出")
+}
+
+// centerKeyFile 决定设置中心的签名密钥文件：-key 优先（含 "-" 只放内存），
+// 空则落在数据目录的 keys/ 下（与骨架 data/keys/<服务名>.key 的约定一致）。
+func centerKeyFile(dataDir, keyFlag string) string {
+	if keyFlag != "" {
+		return keyFlag
+	}
+	return filepath.Join(dataDir, "keys", "settings-center.key")
 }
 
 // runBootstrap 以幂等方式生成引导材料并打印各文件的绝对路径。
