@@ -64,7 +64,8 @@ type WorkOpenResult struct {
 
 // Trigger 是一次 context 组装的触发源（S-001 §3.1）。
 // Kind 取 user / tool_result / timer / resume / spawn / report（report 是第三步 M1
-// 新增的补报唤醒触发，见 ResumePayload）；Item 是已落库的触发条目 id。
+// 新增的补报唤醒触发，见 ResumePayload）；M2 S1b 起 wake / step_open 还接受
+// retry / reflect / reminder 等账本触发词汇。Item 是已落库的触发条目 id。
 type Trigger struct {
 	Kind string `msgpack:"kind" json:"kind"`
 	Item string `msgpack:"item" json:"item"`
@@ -81,10 +82,21 @@ type Degraded struct {
 
 // LLMToolCall 是 assembled context 里 assistant 发起的一次工具调用（S-001 §3.1）。
 // 与旧 Message 的 ToolCall 同形但更扁平：模型侧只需要 id / name / arguments。
+//
+// Wake / Sync / Input 是 M2 S1b 的加法字段，只在 step_commit 的
+// outcome.calls.tool_calls 里由 agent 填写（开账时随 calls 行落库）；
+// context 组装的回灌消息不填它们，零值不上线，旧载荷形状不变。
 type LLMToolCall struct {
 	ID        string `msgpack:"id" json:"id"`
 	Name      string `msgpack:"name" json:"name"`
 	Arguments string `msgpack:"arguments" json:"arguments"`
+	// Wake 是补报唤醒策略：each（每条非重复补报即唤醒，缺省）/ batch
+	// （该 work 的在途调用全部终态才唤醒）。
+	Wake string `msgpack:"wake,omitempty" json:"wake,omitempty"`
+	// Sync 标记同步调用（agent 在本步内执行并用 report_result 补报）。
+	Sync bool `msgpack:"sync,omitempty" json:"sync,omitempty"`
+	// Input 是派发载荷原样（msgpack 字节），供对账补派发时按原幂等键重发。
+	Input msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
 }
 
 // LLMMessage 是 context 响应里的模型消息（S-001 §3.1）：只承载模型输入所需字段。
@@ -194,6 +206,15 @@ type CallOpenPayload struct {
 	Pausable       bool   `msgpack:"pausable,omitempty" json:"pausable,omitempty"`
 	TTLMS          int64  `msgpack:"ttl_ms,omitempty" json:"ttl_ms,omitempty"`
 	ExecDeadlineMS int64  `msgpack:"exec_deadline_ms,omitempty" json:"exec_deadline_ms,omitempty"`
+	// Wake 是补报唤醒策略（M2 S1b 加法字段）：each（每条非重复补报即唤醒，缺省）/
+	// batch（该 work 的在途调用全部终态才唤醒）。随 calls 行落库，report_result 入账后据此评估。
+	Wake string `msgpack:"wake,omitempty" json:"wake,omitempty"`
+	// Sync 标记同步调用（M2 S1b 加法字段）：agent 在本步内执行并用 report_result 补报。
+	// 本小块只落库；「允许 agent 为同步调用补报」的鉴权放宽随后续小块接入。
+	Sync bool `msgpack:"sync,omitempty" json:"sync,omitempty"`
+	// Input 是派发载荷原样（M2 S1b 加法字段，msgpack 字节不改写）：
+	// 供对账补派发时按原幂等键重发（RedispatchItem.Input 的来源）。
+	Input msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
 }
 
 // CallOpenResult 是 call_open 的回执：memory 分配并持有的 call_id。
@@ -332,14 +353,35 @@ type ResidentListResult struct {
 
 // ---------- session → agent 的补报唤醒（第三步 M1；M1 与 M2 共用同一份线协议） ----------
 
-// ResumePayload 是 session 在一条非重复补报入账后发给 work.agent 的 resume 帧载荷：
-// 通知 agent「有新结果入账，该继续推进了」。Trigger.Kind 固定 "report"，
-// Trigger.Item 是刚落库的账本消息 id（agent 据此经 context / history 取权威记录，
-// 通知本身不是第二份真相）。Work 是执行单元 id（与帧头 work 一致）。
+// ResumePayload 是 session 发给 work.agent 的 resume 帧载荷：
+// 通知 agent「有新事实入账，该继续推进了」。补报唤醒（M1）的 Trigger.Kind 是 "report"，
+// Trigger.Item 是刚落库的账本消息 id；wake / store(wake:true) 的唤醒（M2 S1b）
+// 带对应的触发 kind/item 与 Phase="reason"，不带 Report。
+// agent 据此经 step_open / context / history 取权威记录，通知本身不是第二份真相。
+// Work 是执行单元 id（与帧头 work 一致）。
 type ResumePayload struct {
 	Work    string        `msgpack:"work" json:"work"`
 	Trigger Trigger       `msgpack:"trigger" json:"trigger"`
 	Report  *ResumeReport `msgpack:"report,omitempty" json:"report,omitempty"`
+	// Phase 是本帧通知 agent 去做什么（M2 S1b 加法字段）：reason = 单步推理
+	// （step_open 认领后按回执的 phase 行事）；deliver 预留给对账的交付重发。
+	// 省略 = M1 的补报通知语义（旧 reasoner 不认识该字段，忽略即可）。
+	Phase string `msgpack:"phase,omitempty" json:"phase,omitempty"`
+}
+
+// WakePayload 是 wake 的入参（M2 S1b）：把一次触发持久化为待处理并尽力通知 work.agent。
+// 已存在的触发不重复建；completed 的触发不重新打开。Kind 取既有触发词汇
+// （user / report / retry / reflect / reminder …），Item 是已落库的触发条目 id。
+type WakePayload struct {
+	Work    string  `msgpack:"work" json:"work"`
+	Trigger Trigger `msgpack:"trigger" json:"trigger"`
+}
+
+// WakeResult 是 wake 的回执：Queued=true 表示触发已处于待处理（新建或既有），
+// 并已尽力通知 agent（通知失败不影响该事实，对账兜底）；
+// Queued=false 表示触发已 completed，不重新打开、不再通知。
+type WakeResult struct {
+	Queued bool `msgpack:"queued" json:"queued"`
 }
 
 // ResumeReport 是唤醒帧携带的补报摘要（与 report_receipts 落库的那条一致）：

@@ -97,6 +97,10 @@ type StorePayload struct {
 	Visibility string `msgpack:"visibility,omitempty" json:"visibility,omitempty"`
 	// Report 只在补报路径携带：report_receipts 的幂等元数据与 phase/final/data（S-001 §4.3）。
 	Report *StoreReport `msgpack:"report,omitempty" json:"report,omitempty"`
+	// Wake 是 M2 S1b 的加法字段：写入 kind=user 的消息时带 true，表示落库后在同一事务
+	// 之后创建 user 触发并尽力唤醒 work.agent（入口投递用户消息用）。不参与 payload_hash
+	// （它是投递指令，不是消息内容）；其它 kind 带 true 不生效。
+	Wake bool `msgpack:"wake,omitempty" json:"wake,omitempty"`
 }
 
 // HistoryPayload 是 history 的 payload：向记忆服务要某会话最近的消息（供门户回填对话视图）。

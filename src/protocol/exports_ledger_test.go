@@ -32,6 +32,9 @@ var exportsLedger = map[string]bool{
 	// session → agent 的补报唤醒（第三步 M1，M1/M2 共用）
 	"ResumePayload": true,
 	"ResumeReport":  true,
+	// 唤醒入口（第三步 M2 S1b，经确认的新增）
+	"WakePayload": true,
+	"WakeResult":  true,
 	// 单步认领与提交（第三步 M2 S1a，经确认的新增）
 	"StepOpenRequest":    true,
 	"StepOpenResponse":   true,
