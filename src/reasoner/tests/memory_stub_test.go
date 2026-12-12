@@ -220,7 +220,7 @@ func (m *stubMemory) defaultStepOpenResp(work string, trigger protocol.Trigger) 
 				name = name[:i]
 			}
 			resp.Context.Messages = append(resp.Context.Messages, protocol.LLMMessage{
-				Role: "assistant",
+				Role:      "assistant",
 				ToolCalls: []protocol.LLMToolCall{{ID: cid, Name: name, Arguments: "{}"}},
 			})
 		case "tool_result":

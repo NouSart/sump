@@ -253,7 +253,7 @@ func TestInferChainE2E(t *testing.T) {
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
-		"-reflect=false", // 复盘会多花一次模型调用；这条用例只验推理链与工具派发
+		"-reflect=false",        // 复盘会多花一次模型调用；这条用例只验推理链与工具派发
 		"-tool-notify", "batch", // 两个同步工具攒批唤醒：结果到齐后一步判定+交付（确定时序）
 	)
 	waitWSReady(t, reasonerURL, 60*time.Second)
