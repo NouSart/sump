@@ -180,6 +180,9 @@ func (s *Server) registerNative() {
 	// ---------- 对外 method：v2 上下文四态（都不是工具） ----------
 	s.registerContextBase()
 
+	// ---------- 对外 method：单步认领与提交（M2 S1a；都不是工具） ----------
+	s.registerSteps()
+
 	// ---------- 对外 method：transcript（只读重放；不是工具） ----------
 	s.registerTranscript()
 

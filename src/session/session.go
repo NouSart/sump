@@ -50,6 +50,7 @@ type Server struct {
 
 	setMu        sync.Mutex // 运行时可设项（设置下发即时生效）
 	historyLimit int        // context 返回的最近消息条数
+	stepLeaseMS  int        // step_open 认领租约时长（毫秒；M2 S1a）
 
 	ownerMu     sync.RWMutex // ownerClient 的注入/读取（Start 前后都可能问）
 	ownerClient OwnerClient  // 执行服务客户端（可空：nil 有明确语义，见 owner_client.go）
@@ -72,7 +73,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if logger == nil {
 		logger = log.Default()
 	}
-	s := &Server{cfg: cfg, logger: logger, historyLimit: cfg.HistoryLimit, ownerClient: cfg.OwnerClient}
+	s := &Server{cfg: cfg, logger: logger, historyLimit: cfg.HistoryLimit, stepLeaseMS: defaultStepLeaseMS, ownerClient: cfg.OwnerClient}
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
 		Title:             "会话",
@@ -96,6 +97,19 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("每轮回答前，把最近这么多条对话一起交给模型；0 = 不带历史"),
 		service.As("number"),
 		service.Unit("count"))
+	s.HandleSetting("step.lease_ms", strconv.Itoa(defaultStepLeaseMS), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("需要 >0 的整数（毫秒），收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.stepLeaseMS = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("单步认领租约时长"),
+		service.Hint("step_open 认领后的租约时长（毫秒）；须不小于模型调用超时加余量，过期后可重新认领"),
+		service.As("number"),
+		service.Unit("ms"))
 	s.HandleReadOnly("db", cfg.DBPath)
 	// 全部动作的 SPv2.1 原生入口（/spv2 直接解 body）。
 	s.registerNative()
@@ -131,4 +145,15 @@ func (s *Server) currentHistoryLimit() int {
 	s.setMu.Lock()
 	defer s.setMu.Unlock()
 	return s.historyLimit
+}
+
+// currentStepLeaseMS 返回当前生效的单步认领租约时长（锁内读；
+// 裸构造的 Server 未设值时用默认，租约没有「0 = 无限」的语义）。
+func (s *Server) currentStepLeaseMS() int {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.stepLeaseMS <= 0 {
+		return defaultStepLeaseMS
+	}
+	return s.stepLeaseMS
 }

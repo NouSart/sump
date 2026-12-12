@@ -76,6 +76,9 @@ func TestSessionProdSchemasMatchPayloads(t *testing.T) {
 		{name: "call_status", payload: protocol.CallStatusPayload{}, result: protocol.CallStatusResult{}},
 		{name: "resident_list", payload: residentListRequest{}, result: protocol.ResidentListResult{}},
 		{name: "report_result", payload: protocol.AsyncResultPayload{}, result: reportResultReceipt{}},
+		// 第三步 M2 S1a 经确认的新增：单步认领与提交。
+		{name: "step_open", payload: protocol.StepOpenRequest{}, result: protocol.StepOpenResponse{}},
+		{name: "step_commit", payload: protocol.StepCommitRequest{}, result: protocol.StepCommitResponse{}},
 	}
 
 	for _, tc := range tests {

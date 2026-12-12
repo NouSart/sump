@@ -282,6 +282,8 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		"call_open", "call_control", "call_status", "resident_list",
 		// 第三步 M1 经确认的新增：工具直报补报入账（非工具）
 		"report_result",
+		// 第三步 M2 S1a 经确认的新增：单步认领与提交（非工具）
+		"step_open", "step_commit",
 		// 内部 method（注册进名片，但不暴露给模型）
 		"work_get", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",
@@ -322,11 +324,15 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	if err := protocol.DecodeRaw(body, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if len(settings) != 2 || settings[0].Key != "context.history_limit" || settings[1].Key != "db" {
-		t.Fatalf("设置项应只声明本域两个键: %+v", settings)
+	if len(settings) != 3 || settings[0].Key != "context.history_limit" ||
+		settings[1].Key != "step.lease_ms" || settings[2].Key != "db" {
+		t.Fatalf("设置项应只声明本域三个键（history_limit / step.lease_ms / db）: %+v", settings)
 	}
-	if !settings[1].ReadOnly {
-		t.Fatalf("db 必须是只读项: %+v", settings[1])
+	if settings[1].Default != "180000" {
+		t.Fatalf("step.lease_ms 默认应为 180000: %+v", settings[1])
+	}
+	if !settings[2].ReadOnly {
+		t.Fatalf("db 必须是只读项: %+v", settings[2])
 	}
 }
 
