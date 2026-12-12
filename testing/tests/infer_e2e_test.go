@@ -146,7 +146,7 @@ type e2eBoss struct {
 func startE2EBoss(t *testing.T) *e2eBoss {
 	t.Helper()
 	b := &e2eBoss{delivered: make(chan string, 4), attempts: make(chan string, 16)}
-	srv := newStubServer(t, "e2e-boss", "e2e 老板替身", spv2.Method{Name: "deliver", Shape: spv2.ShapeCall})
+	srv := newStubServer(t, "e2e-boss", "e2e 老板替身", stubDeliverMethod())
 	srv.Handle("deliver", func(_ context.Context, call *spv2.Call) error {
 		var p struct {
 			Text string `msgpack:"text"`
@@ -197,7 +197,7 @@ func (b *e2eBoss) register(t *testing.T, centerURL string) *spv2.Client {
 		Addr:        b.URL(),
 		Description: "e2e 老板替身",
 		// 动作声明只来自替身自己的 method 表（名册条目直接带 methods）。
-		Methods: []spv2.Method{{Name: "deliver", Shape: spv2.ShapeCall}},
+		Methods: []spv2.Method{stubDeliverMethod()},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -74,8 +74,21 @@ func callWorkFrom(t *testing.T, c *spv2.Client, work, from, to, action string, i
 	return callResult{OK: true, Data: resp.Body}
 }
 
+// stubDeliverMethod 是测试入口的 deliver 声明（M2 边界 2）：与真实入口（qq /
+// frontend）一致声明幂等 + 保留 1 小时——reasoner 交付帧头带 idempotency_key =
+// deliver_id，同键重发由骨架重放原回执，不重复交付。所有充当门户 / boss 的替身
+// 共用这一份声明（hello 卡与注册名片同源）。
+func stubDeliverMethod() spv2.Method {
+	return spv2.Method{
+		Name: "deliver", Shape: spv2.ShapeCall,
+		Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds(),
+	}
+}
+
 // newStubServer 构造一个测试替身服务：名片 Actor 与 Name 一致，
 // 方法按声明注册（未声明的方法由 spv2 默认回 not_found）。
+// 启用幂等重放缓存（与真实服务骨架同口径）：只有名片声明 idempotent 的 method
+// 才会命中缓存，其余 method 行为不变。
 func newStubServer(t *testing.T, name, description string, methods ...spv2.Method) *spv2.Server {
 	t.Helper()
 	srv, err := spv2.NewServer(spv2.Card{
@@ -83,7 +96,7 @@ func newStubServer(t *testing.T, name, description string, methods ...spv2.Metho
 		Version: name + "/test", Description: description,
 		Methods: methods,
 		Limits:  spv2.Limits{MaxBody: 1 << 20},
-	})
+	}, spv2.WithIdempotency(spv2.NewIdempotencyCache(time.Hour)))
 	if err != nil {
 		t.Fatalf("构造替身 %s 失败: %v", name, err)
 	}
