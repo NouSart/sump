@@ -68,11 +68,12 @@ func TestStepOpenRedispatchPhase(t *testing.T) {
 	}
 	wantInputs := [][]byte{input0, input1}
 	wantNames := [][2]string{{"shell", "run"}, {"files", "read"}}
+	wantSync := []bool{false, true} // M2 S2-2：补派发项带上开账时保存的同步标志
 	for i, r := range again.Redispatch {
 		if r.CallID != resp.Calls[i].CallID || r.Service != wantNames[i][0] || r.Action != wantNames[i][1] ||
-			!bytes.Equal(r.Input, wantInputs[i]) {
-			t.Fatalf("补派发项 %d 应与开账时一致: %+v（期望 call_id=%s input=%x）",
-				i, r, resp.Calls[i].CallID, wantInputs[i])
+			!bytes.Equal(r.Input, wantInputs[i]) || r.Sync != wantSync[i] {
+			t.Fatalf("补派发项 %d 应与开账时一致: %+v（期望 call_id=%s input=%x sync=%v）",
+				i, r, resp.Calls[i].CallID, wantInputs[i], wantSync[i])
 		}
 	}
 

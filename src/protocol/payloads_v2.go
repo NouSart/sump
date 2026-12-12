@@ -413,11 +413,12 @@ type StepOpenRequest struct {
 //     LeaseUntil 是租约到期时间（RFC3339Nano）；
 //   - Scope：上下文组装范围——入口根 work（无父 work）按任务（task），子 work 仍按 work；
 //     Context 与 context 方法回执同类型（ContextResponse），来源范围说明在其 warnings 里；
-//   - Phase：本步该做什么——step（正常单步推理）/ deliver（触发处于 completing，
-//     重发同一 deliver_id 的交付，Deliver 带原交付意图）；
+//   - Phase：本步该做什么——reason（正常单步推理）/ redispatch（有已开账未受理的
+//     调用，按原幂等键补派发，Redispatch 带原 call_id / 服务 / 动作 / input / sync）/
+//     deliver（触发处于 completing，重发同一 deliver_id 的交付，Deliver 带原交付意图）；
 //   - CompletedAck=true：触发已 completed，只补 ACK，不重新组装（Claimed=false）；
-//   - Redispatch：已开账未受理、需要按原幂等键补派发的调用（S1a 只定义类型，
-//     补派发逻辑在下一小块接入）。
+//   - Redispatch：已开账未受理、需要按原幂等键补派发的调用（原 call_id / 服务 /
+//     动作 / 开账时保存的 input / sync；sync=true 的调用由 agent 本步内执行并补报）。
 type StepOpenResponse struct {
 	Claimed      bool             `msgpack:"claimed" json:"claimed"`
 	ClaimID      string           `msgpack:"claim_id,omitempty" json:"claim_id,omitempty"`
@@ -432,12 +433,17 @@ type StepOpenResponse struct {
 }
 
 // RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），
-// Input 是 call_open 时保存的派发载荷原样（S1a 只定义类型，写入方在下一小块）。
+// Input 是 call_open 时保存的派发载荷原样。
+// Sync 是 M2 S2-2 的加法字段：该调用开账时保存的同步标志（calls.sync）。
+// 为真时 reasoner 在补派发阶段于本步内直接执行并用 report_result 入账
+// （与首次派发时同步工具的做法一致），而不是重发派发帧——同步工具没有远端
+// 受理方，重发帧无人补报。省略 / false = 异步调用，按原幂等键重发派发帧。
 type RedispatchItem struct {
 	CallID  string             `msgpack:"call_id" json:"call_id"`
 	Service string             `msgpack:"service" json:"service"`
 	Action  string             `msgpack:"action,omitempty" json:"action,omitempty"`
 	Input   msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
+	Sync    bool               `msgpack:"sync,omitempty" json:"sync,omitempty"`
 }
 
 // StepCommitRequest 是 step_commit 的入参：单事务落账本步结果并释放认领。

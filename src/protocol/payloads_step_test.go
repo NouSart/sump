@@ -1,6 +1,10 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/vmihailenco/msgpack/v5"
+)
 
 // TestStepPayloadsRoundTrip 单步认领与提交载荷（第三步 M2 S1a）的编解码保真：
 // 三选一 outcome、判定、交付意图与开账回执经 msgpack 往返不变形；
@@ -102,5 +106,47 @@ func TestStepPayloadsRoundTrip(t *testing.T) {
 		if (back.Outcome.Final == nil) != (oc.Final == nil) || (back.Outcome.Parked == nil) != (oc.Parked == nil) {
 			t.Fatalf("outcome 分支往返变形: %+v", back.Outcome)
 		}
+	}
+}
+
+// TestRedispatchItemSyncRoundTrip 补派发项的 sync 加法字段（M2 S2-2）往返保真：
+// sync=true 原样带回；省略 / false 不上线（omitempty，旧读者不受影响）。
+func TestRedispatchItemSyncRoundTrip(t *testing.T) {
+	in := msgpack.RawMessage{0x91, 0xA1, 0x78} // {"x"} 的最小 msgpack（原样字节，不改写）
+	resp := StepOpenResponse{
+		Claimed: true, ClaimID: "claim-r", Phase: "redispatch",
+		Redispatch: []RedispatchItem{
+			{CallID: "call-1", Service: "files", Action: "save", Input: in, Sync: true},
+			{CallID: "call-2", Service: "shell", Action: "run", Input: in},
+		},
+	}
+	raw, err := EncodePayload(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back StepOpenResponse
+	if err := DecodeRaw(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Redispatch) != 2 {
+		t.Fatalf("补派发项数量不符: %+v", back.Redispatch)
+	}
+	if !back.Redispatch[0].Sync || back.Redispatch[0].CallID != "call-1" || string(back.Redispatch[0].Input) != string(in) {
+		t.Fatalf("sync 补派发项往返变形: %+v", back.Redispatch[0])
+	}
+	if back.Redispatch[1].Sync {
+		t.Fatalf("未设置 sync 的补派发项不应为真: %+v", back.Redispatch[1])
+	}
+	// 省略 sync 时线上不出现该键（旧 reasoner 忽略未知字段，形状不变）。
+	solo, err := EncodePayload(RedispatchItem{CallID: "c", Service: "shell", Action: "run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := DecodeRaw(solo, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["sync"]; ok {
+		t.Fatalf("省略的 sync 不应上线: %+v", m)
 	}
 }

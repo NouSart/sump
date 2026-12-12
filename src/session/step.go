@@ -218,6 +218,9 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		for _, r := range unaccepted {
 			resp.Redispatch = append(resp.Redispatch, protocol.RedispatchItem{
 				CallID: r.ID, Service: r.Service, Action: r.Action, Input: r.Input,
+				// M2 S2-2：带上开账时保存的同步标志。sync=true 的调用没有远端受理方，
+				// reasoner 须在本步内执行并用 report_result 入账，而不是重发派发帧。
+				Sync: r.Sync,
 			})
 		}
 	}
