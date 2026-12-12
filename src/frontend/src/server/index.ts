@@ -4,9 +4,15 @@
 //        [-web dist/web] [-heartbeat-ms 15000] [-reasoner reasoner] [-session session]
 //        [-files files] [-images images] [-shell shell] [-upload-max-bytes 20971520]
 //        [-locales locales] [-lang zh-CN] [-trusted-hosts a.example,b.example]
+//        [-key data/keys/frontend.key] [-enroll data/bootstrap/frontend.token] [-auth-mode strict|off]
+//
+// 连接认证（第四步 B）：-key 是本服务 Ed25519 私钥种子文件（缺省 data/keys/<name>.key，
+// '-' = 只放内存），出站连接的 hello.auth 用它签；-enroll 指定注册令牌文件（缺省不带令牌，
+// 配了却读不到则启动失败）；-auth-mode 是入站验签口径（缺省 off，过渡期与现状一致）。
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFrontend, type FrontendConfig } from './app.ts';
+import { DefaultAuthMode, defaultKeyFile, parseAuthMode } from './auth.ts';
 
 // parseFlags 解析 Go 风格命令行：-flag value / --flag=value（与其余服务一致）。
 function parseFlags(argv: string[]): Record<string, string> {
@@ -47,10 +53,11 @@ function resolveFlags(argv: string[]): FrontendConfig {
   if (!Number.isFinite(uploadMaxBytes) || uploadMaxBytes <= 0) {
     throw new Error(`非法 -upload-max-bytes: ${raw['upload-max-bytes'] ?? ''}`);
   }
+  const name = raw.name ?? 'frontend';
   return {
     addr: raw.addr ?? '127.0.0.1:9501',
     centerURL: raw.center ?? 'ws://127.0.0.1:9000/spv2',
-    name: raw.name ?? 'frontend',
+    name,
     webDir: raw.web ?? resolve(here, '../web'),
     heartbeatMS,
     reasoner: raw.reasoner ?? 'reasoner',
@@ -66,6 +73,10 @@ function resolveFlags(argv: string[]): FrontendConfig {
       .split(',')
       .map((h) => h.trim())
       .filter((h) => h !== ''),
+    // 连接认证：密钥缺省按名字落到 data/keys/<服务名>.key；令牌文件缺省不带（老行为）。
+    keyFile: raw.key ?? defaultKeyFile(name),
+    enrollFile: raw.enroll,
+    authMode: raw['auth-mode'] === undefined ? DefaultAuthMode : parseAuthMode(raw['auth-mode']),
   };
 }
 

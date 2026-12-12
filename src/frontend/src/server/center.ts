@@ -3,7 +3,7 @@
 // 控制面只走 SPv2.1 原生 /spv2：register 是 call，heartbeat 是 event，roster / settings 是事件推送；
 // 与 Go 侧 service/ 骨架同语义（本服务是 TS，等价实现其中这一个子集）。
 import type { MethodSchema, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
-import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr } from './spv2.ts';
+import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr, type HelloSigner } from './spv2.ts';
 import type { SPv2NativeEvent } from './spv2.ts';
 
 export interface CenterOptions {
@@ -18,6 +18,12 @@ export interface CenterOptions {
   settings: Setting[];
   heartbeatMS: number;
   log: (msg: string) => void;
+  /** 注册令牌明文（data/bootstrap/<服务名>.token）；缺省时注册载荷不带 enroll_token。 */
+  enrollToken?: string;
+  /** 本服务 Ed25519 验签公钥（无填充 base64url）；随注册载荷上报、由中心写进名册。 */
+  pubkey?: string;
+  /** 出站连接的 hello.auth 签名器（每条连接每次握手现签）；缺省时 hello 不带 auth。 */
+  helloAuth?: HelloSigner;
 }
 
 export type CenterEvent =
@@ -109,7 +115,15 @@ export class CenterLink {
     const card = this.rosterValue?.services?.find((c) => c.name === to);
     if (!card || !card.addr) throw new Error(`未知目标服务: ${to}（不在名册里）`);
     try {
-      return await dialSPv2Once(spv2Addr(card.addr), this.opts.name, card.name, action, input, timeoutMS);
+      return await dialSPv2Once(
+        spv2Addr(card.addr),
+        this.opts.name,
+        card.name,
+        action,
+        input,
+        timeoutMS,
+        this.opts.helloAuth,
+      );
     } catch (err) {
       if (err instanceof SPv2RemoteError) throw new RemoteError(err.message);
       throw err;
@@ -120,17 +134,23 @@ export class CenterLink {
     if (this.closed) return;
     const attempt = ++this.attempts;
     const addr = spv2Addr(this.opts.centerURL);
-    void SPv2Session.dial(addr, this.opts.name, 'settings-center', {
-      onEvent: (ev) => {
-        if (attempt === this.attempts) this.onNativeEvent(ev);
+    void SPv2Session.dial(
+      addr,
+      this.opts.name,
+      'settings-center',
+      {
+        onEvent: (ev) => {
+          if (attempt === this.attempts) this.onNativeEvent(ev);
+        },
+        onClose: () => {
+          if (attempt === this.attempts) this.onNativeClose();
+        },
+        onError: (err) => {
+          this.opts.log(`设置中心（SPv2）连接出错: ${err.message}`);
+        },
       },
-      onClose: () => {
-        if (attempt === this.attempts) this.onNativeClose();
-      },
-      onError: (err) => {
-        this.opts.log(`设置中心（SPv2）连接出错: ${err.message}`);
-      },
-    })
+      this.opts.helloAuth,
+    )
       .then((session) => {
         if (this.closed || attempt !== this.attempts) {
           session.close('服务已关闭');
@@ -157,6 +177,12 @@ export class CenterLink {
     };
     // 只增不改：没有 methods 时连键都不出现，老中心/老测试看到的载荷形状不变。
     if (this.opts.methods !== undefined && this.opts.methods.length > 0) payload.methods = this.opts.methods;
+    // 注册令牌（数据来自引导生成的令牌文件）只走注册帧，不进名册；没配令牌文件时不带该键。
+    if (this.opts.enrollToken !== undefined && this.opts.enrollToken !== '') {
+      payload.enroll_token = this.opts.enrollToken;
+    }
+    // 公钥随注册上报：设置中心写进名册（ServiceCard.pubkey），别的服务用它验我们的 hello。
+    if (this.opts.pubkey !== undefined && this.opts.pubkey !== '') payload.pubkey = this.opts.pubkey;
     return payload;
   }
 

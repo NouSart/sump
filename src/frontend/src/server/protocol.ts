@@ -42,6 +42,14 @@ export interface RegisterPayload {
   methods?: MethodSchema[];
   settings?: Setting[];
   heartbeat_ms?: number;
+  /**
+   * 注册令牌明文（来自引导生成的 data/bootstrap/<服务名>.token）。
+   * 鉴权严格时中心用它和登记的哈希做常量时间比对；off 模式下忽略。
+   * 它只出现在注册帧里，**不进名册**（ServiceCard 不带它）。
+   */
+  enroll_token?: string;
+  /** 本服务的 Ed25519 验签公钥：32 字节、无填充 base64url（RFC 8032）。空 = 未提供。 */
+  pubkey?: string;
 }
 
 export interface ServiceCard {
@@ -52,6 +60,24 @@ export interface ServiceCard {
   /** 完整 method 声明（含 input/output JSON Schema）：名册里唯一的能力清单。 */
   methods?: MethodSchema[];
   heartbeat_ms?: number;
+  /** 该服务的 Ed25519 验签公钥（32 字节、无填充 base64url）；空 = 未登记。 */
+  pubkey?: string;
+}
+
+/**
+ * hello 载荷里的连接认证（可选字段 auth 的形状）。
+ *
+ * 签名的字节对象是 utf8(name) || 0x00 || utf8(nonce) || 0x00 || utf8(ts)（见 auth.ts 的
+ * helloSignBytes）；四个字段都必填：缺任一字段在服务端算认证失败，不是「部分认证」。
+ */
+export interface HelloAuth {
+  name: string;
+  /** Unix 秒的十进制 ASCII。 */
+  ts: string;
+  /** 16 字节随机数的无填充 base64url。 */
+  nonce: string;
+  /** Ed25519 签名的无填充 base64url。 */
+  sig: string;
 }
 
 export interface RosterPayload {

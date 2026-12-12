@@ -2,6 +2,16 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createRequestHandler } from './api.ts';
+import {
+  DefaultAuthMode,
+  HelloAuthenticator,
+  decodeBase64URL,
+  loadPortalIdentity,
+  verifyHello,
+  type AuthMode,
+  type HelloContext,
+  type HelloVerifyResult,
+} from './auth.ts';
 import { CenterLink } from './center.ts';
 import {
   DEFAULT_CONVERSATION_ID,
@@ -45,6 +55,15 @@ export interface FrontendConfig {
   /** shell 服务名：终端命令经它执行（缺省 shell）。 */
   shell?: string;
   trustedHosts: string[];
+  /**
+   * 本服务签名密钥文件；缺省 data/keys/<服务名>.key，'-' 表示只放内存（重启换身份）。
+   * 出站连接用它签 hello.auth，注册载荷上报对应公钥。
+   */
+  keyFile?: string;
+  /** 注册令牌文件（data/bootstrap/<服务名>.token）；配了却读不到 → 启动失败。 */
+  enrollFile?: string;
+  /** 入站连接认证模式（缺省 off：过渡期保持现有行为）。 */
+  authMode?: AuthMode;
 }
 
 export interface FrontendHandle {
@@ -115,8 +134,38 @@ function recordTerminal(
     });
 }
 
+// verifyRosterHello 是 strict 模式的入站验签：用名册里 auth.name 的公钥验 hello 签名。
+//
+// 与 Go 骨架的 verifyHelloAuth 同一口径：
+//   1. auth.name 必须等于这条连接声明的 actor 名（hello 的 from.id）；
+//   2. 名册里必须有这个名字且登记了公钥——名册还没包含它时拒绝（fail closed：没有公钥就没有身份，不猜）；
+//   3. 验签通过才返回连接身份 = auth.name。
+// 名册由设置中心推送（roster 事件），门户不自己维护第二份身份来源。
+function verifyRosterHello(link: CenterLink, ctx: HelloContext): HelloVerifyResult {
+  const auth = ctx.auth;
+  if (auth === undefined) return { denied: 'hello.auth 缺失' };
+  if (auth.name !== ctx.actor) {
+    return { denied: `auth.name=${auth.name} 与声明的 actor=${ctx.actor} 不符` };
+  }
+  const card = (link.roster?.services ?? []).find((svc) => svc.name === auth.name);
+  const pub = card?.pubkey === undefined || card.pubkey === '' ? null : decodeBase64URL(card.pubkey);
+  if (pub === null) return { denied: `名册里没有 ${auth.name} 的公钥，无法验签` };
+  if (!verifyHello(pub, auth.name, auth.nonce, auth.ts, auth.sig)) {
+    return { denied: `${auth.name} 的 hello 签名验不过` };
+  }
+  return { peer: auth.name };
+}
+
 export async function startFrontend(cfg: FrontendConfig, log: (m: string) => void): Promise<FrontendHandle> {
   const { host, port } = splitAddr(cfg.addr);
+  // 身份先装配：密钥坏了 / 令牌文件读不到就让启动失败，不带着半套身份跑起来。
+  const identity = loadPortalIdentity({
+    name: cfg.name,
+    keyFile: cfg.keyFile,
+    enrollFile: cfg.enrollFile,
+    log,
+  });
+  const authMode: AuthMode = cfg.authMode ?? DefaultAuthMode;
   const server = createServer();
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
@@ -154,7 +203,16 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     settings: portalSettings(cfg),
     heartbeatMS: cfg.heartbeatMS,
     log,
+    enrollToken: identity.enrollToken,
+    pubkey: identity.key.publicKey,
+    helloAuth: identity.signHelloAuth,
   });
+  // 启动日志说清本次的入站验签口径：off 是过渡期取值，strict 才是最终形态。
+  if (authMode === 'strict') {
+    log('连接认证: strict（入站 hello 验签；帧的 from.id 必须等于连接身份）');
+  } else {
+    log('连接认证: off（过渡期默认）——入站不验签，from 是发送方自称，仅限本机调试');
+  }
 
   server.on(
     'request',
@@ -207,14 +265,31 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     if (card?.addr === undefined || card.addr === '') return 'session 不在名册，无法校验 deliver 归属';
     let res: unknown;
     try {
-      res = await dialSPv2Once(spv2Addr(card.addr), cfg.name, card.name, 'work_get', { work: frame.work }, 5000);
+      res = await dialSPv2Once(
+        spv2Addr(card.addr),
+        cfg.name,
+        card.name,
+        'work_get',
+        { work: frame.work },
+        5000,
+        identity.signHelloAuth,
+      );
     } catch (err) {
       return '校验 deliver 归属失败（fail-closed）: ' + String(err);
     }
     const work = (res as { work?: { agent?: { kind?: string; id?: string }; owner?: { kind?: string; id?: string } } })?.work;
     return checkDeliverAuthority(work, frame.from);
   };
-  const spv2Wss = createSPv2WSS(cfg.name, log, { onDeliver, onTimers, onApproval, onProgress, onTerminal, authorizeDeliver }, portalMethods);
+  // strict 才装配入站验签器：off 时不传，行为与接入连接认证之前完全一致。
+  const helloAuth =
+    authMode === 'strict' ? new HelloAuthenticator({ verifier: (ctx) => verifyRosterHello(link, ctx) }) : undefined;
+  const spv2Wss = createSPv2WSS(
+    cfg.name,
+    log,
+    { onDeliver, onTimers, onApproval, onProgress, onTerminal, authorizeDeliver },
+    portalMethods,
+    helloAuth,
+  );
   attachSPv2Endpoint(server, '/spv2', spv2Wss, trust, log);
   link.start();
 
