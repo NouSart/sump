@@ -7,7 +7,13 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"reflect"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
@@ -16,6 +22,8 @@ import (
 type nativeConn struct {
 	call *spv2.Call
 	name string
+	// connKey 是注册时那条 WS 连接的标识：bye 只接受「注册了该名字的那条连接」。
+	connKey uintptr
 }
 
 func (c *nativeConn) SendEvent(typ string, payload any) error {
@@ -23,6 +31,61 @@ func (c *nativeConn) SendEvent(typ string, payload any) error {
 }
 
 func (c *nativeConn) Close() error { return c.call.Close() }
+
+// ownsConn 判断 key 是否就是注册这条名片的连接。
+func (c *nativeConn) ownsConn(key uintptr) bool { return key != 0 && c.connKey == key }
+
+// callConnKey 返回一次调用所属的底层 WS 连接标识（同一条连接上的所有调用同一个值）。
+//
+// spv2.Call 没有导出连接句柄，这里用反射只读它的 conn 指针（只读、不改值）。
+// B 步 hello 验签会把「连接身份」交给协议层，届时这里换成协议给出的身份——
+// 现在这样做是为了让「bye 只接受注册该名字的连接」在 A 步就真正生效，而不是靠调用方自报 from。
+// 若反射取不到（spv2 改了内部结构），返回 0：所有 bye 都会被拒（fail closed），测试会立刻发现。
+func callConnKey(call *spv2.Call) uintptr {
+	if call == nil {
+		return 0
+	}
+	v := reflect.ValueOf(call)
+	if v.Kind() != reflect.Ptr || v.IsNil() {
+		return 0
+	}
+	f := v.Elem().FieldByName("conn")
+	if !f.IsValid() || f.Kind() != reflect.Ptr || f.IsNil() {
+		return 0
+	}
+	return f.Pointer()
+}
+
+// validatePubkey 校验注册载荷里的 Ed25519 公钥：空 = 未提供（过渡期允许）；
+// 非空时必须是 32 字节、无填充 base64url（RFC 8032）。
+func validatePubkey(pubkey string) error {
+	if pubkey == "" {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(pubkey)
+	if err != nil {
+		return fmt.Errorf("pubkey 不是无填充 base64url: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return fmt.Errorf("pubkey 应为 %d 字节，收到 %d 字节", ed25519.PublicKeySize, len(raw))
+	}
+	return nil
+}
+
+// checkEnrollToken 在 strict 模式下校验注册令牌：用 SHA-256 的十六进制做常量时间比较。
+// 名字未登记与令牌错误都算拒绝（不区分两者，避免把「哪些名字存在」当探测面）。
+func (s *Server) checkEnrollToken(reg protocol.RegisterPayload) error {
+	if s.authMode != AuthModeStrict {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(reg.EnrollToken))
+	got := fmt.Sprintf("%x", sum)
+	want, registered := s.enrollment[reg.Name]
+	if !registered || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return fmt.Errorf("服务名 %q 的注册令牌缺失或与登记不符", reg.Name)
+	}
+	return nil
+}
 
 func newNativeServer(s *Server) (*spv2.Server, error) {
 	methods := selfMethods()
@@ -224,6 +287,7 @@ func serviceCardSchema() map[string]any {
 		"description":  schemaString("功能简介"),
 		"methods":      schemaArrayOf(methodSchema()),
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
+		"pubkey":       schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
 	}, "name", "addr")
 }
 
@@ -243,6 +307,8 @@ func registerSchema() map[string]any {
 		"methods":      schemaArrayOf(methodSchema()),
 		"settings":     schemaArrayOf(settingSchema()),
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
+		"enroll_token": schemaString("注册令牌明文（鉴权严格时必填；中心只保存它的哈希）"),
+		"pubkey":       schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
 	}, "name", "addr")
 }
 
@@ -268,7 +334,15 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		}
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, details)
 	}
-	nc := &nativeConn{call: call, name: reg.Name}
+	// 公钥形状先查（格式错误是参数问题）；鉴权严格时再查注册令牌
+	// （缺失 / 错误一律 permission_denied，且发生在任何名册 / 设置改动之前 → 零副作用）。
+	if err := validatePubkey(reg.Pubkey); err != nil {
+		return call.ReplyError(spv2.CodeInvalidArgument, "register: "+err.Error(), false, nil)
+	}
+	if err := s.checkEnrollToken(reg); err != nil {
+		return call.ReplyError(spv2.CodePermissionDenied, err.Error(), false, nil)
+	}
+	nc := &nativeConn{call: call, name: reg.Name, connKey: callConnKey(call)}
 	roster, changed := s.hub.Register(reg.Card(), nc)
 	declChanged := s.settings.Declare(reg.Name, reg.Settings)
 	if err := call.Reply(roster); err != nil {
@@ -297,6 +371,15 @@ func (s *Server) nativeHeartbeat(_ context.Context, call *spv2.Call) error {
 	_ = call.Frame.DecodeBody(&hb)
 	from := call.Frame.From.ID
 	if hb.Status == "bye" {
+		// 告别只接受「注册了该名字的那条连接」：别的连接发 bye 不能把别人摘下线。
+		// 与鉴权模式无关，永远生效。
+		if !s.ownsName(from, call) {
+			s.logger.Printf("拒绝下线: %q 的 bye 来自未注册该名字的连接", from)
+			if call.Frame.Type == spv2.TypeCall {
+				return call.ReplyError(spv2.CodePermissionDenied, "bye 只能由注册该名字的连接发出", false, nil)
+			}
+			return nil
+		}
 		if roster, changed := s.hub.MarkOffline(from); changed {
 			s.hub.Broadcast(roster)
 			s.logger.Printf("原生下线: %s（告别）", from)
@@ -308,6 +391,16 @@ func (s *Server) nativeHeartbeat(_ context.Context, call *spv2.Call) error {
 		s.hub.Broadcast(roster)
 	}
 	return nil
+}
+
+// ownsName 判断当前调用是否来自注册了 name 的那条连接（无注册连接即否）。
+func (s *Server) ownsName(name string, call *spv2.Call) bool {
+	conn, ok := s.hub.Conn(name)
+	if !ok {
+		return false
+	}
+	owner, ok := conn.(interface{ ownsConn(uintptr) bool })
+	return ok && owner.ownsConn(callConnKey(call))
 }
 
 func (s *Server) nativeReport(_ context.Context, call *spv2.Call) error {
