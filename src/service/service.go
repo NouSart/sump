@@ -52,6 +52,10 @@ type Config struct {
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
 	SecretFile string
+	// EnrollFile 是注册令牌文件路径（引导生成的 data/bootstrap/<服务名>.token）。
+	// 非空时注册载荷带 enroll_token（鉴权严格时中心据此校验）；
+	// 留空 = 不带令牌（过渡期的 off 模式仍可注册）；指定了但读不到 / 为空 → 启动失败。
+	EnrollFile string
 	// MetricsExtra 在 /metrics 与 metrics method 的本地快照后追加外部指标。
 	MetricsExtra func(context.Context) []spv2.Metric
 }

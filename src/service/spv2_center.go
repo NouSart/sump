@@ -5,14 +5,37 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
+// enrollToken 读取注册令牌文件（-enroll 指定的路径）：
+// 空路径 = 不带令牌；指定了但读不到或内容为空 → 返回错误（不静默降级成"无令牌注册"）。
+func (s *Service) enrollToken() (string, error) {
+	if s.cfg.EnrollFile == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(s.cfg.EnrollFile)
+	if err != nil {
+		return "", fmt.Errorf("读注册令牌文件 %s 失败: %w", s.cfg.EnrollFile, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("注册令牌文件 %s 为空", s.cfg.EnrollFile)
+	}
+	return token, nil
+}
+
 // connectAndRegister 建立一条中心连接、注册并启动心跳。
 func (s *Service) connectAndRegister(ctx context.Context) error {
+	enrollToken, err := s.enrollToken()
+	if err != nil {
+		return err
+	}
 	target := spv2Addr(s.cfg.Center)
 	c, err := spv2.Dial(ctx, target,
 		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
@@ -32,6 +55,7 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		Methods:     methods,
 		Settings:    s.declarations(),
 		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
+		EnrollToken: enrollToken,
 	}
 	frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "register", reg)
 	if err != nil {
