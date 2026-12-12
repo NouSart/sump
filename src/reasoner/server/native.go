@@ -164,13 +164,16 @@ func (s *Server) registerNativeMethods() {
 		Description: "补报：异步动作的后续结果，按来源 / trace / item_id 关联",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "补报载荷 {item_id, phase, text?, data?, final?}（异步动作受理之后的进展与终态）",
+			"description": "补报载荷 {item_id, phase, text?, data?, final?, report_id?, report_seq?}（异步动作受理之后的进展与终态）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "受理回执里给出的句柄"},
 				"phase":   map[string]any{"type": "string", "description": "进展阶段（服务自定，如 done / failed）"},
 				"text":    map[string]any{"type": "string"},
 				"data":    map[string]any{"description": "服务自定的结构化补充"},
 				"final":   map[string]any{"type": "boolean", "description": "这是该次受理的最后一条"},
+				// M1 加法字段：工具直报 session 时生成；回退到本服务的补报可不填。
+				"report_id":  map[string]any{"type": "string", "description": "补报幂等标识（重试间稳定；直报账本时由工具生成）"},
+				"report_seq": map[string]any{"type": "integer", "description": "同一 call_id 内单调的补报序号（从 1 开始）"},
 			},
 			"required": []any{"item_id", "phase"},
 		},

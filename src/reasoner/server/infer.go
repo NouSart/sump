@@ -357,7 +357,9 @@ func (s *Server) runToolCall(ctx context.Context, st *taskState, call llm.ToolCa
 	if pending != nil {
 		pending.memCallID = s.openToolCall(ctx, svc, action, st.trace, longRunning)
 	}
-	data, err := s.Call(ctx, svc, action, rawIn, st.trace)
+	// 有 call_id → 帧头带 call_id / report_to / idempotency_key（工具直报 session）；
+	// 没有 call_id → 不带帧头，补报回到本服务入站处理器（回退路径，见 calls.go）。
+	data, err := s.dispatchToolCall(ctx, svc, action, rawIn, st.trace, pending)
 	if err != nil {
 		return "", err // 无回执不代表远端未执行；不重放工具调用。
 	}
@@ -369,9 +371,12 @@ func (s *Server) runToolCall(ctx context.Context, st *taskState, call llm.ToolCa
 		if err := protocol.DecodeRaw(data, &receipt); err != nil || receipt.ItemID == "" || len(receipt.ItemID) > 512 {
 			return "", errors.New("异步受理回执无有效 item_id；执行结果未知")
 		}
-		// 受理回执先 relay（report_seq=1），再交付早到补报：账本里「已受理」必须排在
-		// 「进展」之前，否则早到的终态会把账本关掉、后续 accepted 变成非法转移。
-		s.relayAcceptance(pending, receipt.ItemID, rawToJSONText(data))
+		// 受理回执的账本登记：新路径（有 call_id）由工具直报 accepted 给 session，不再代写；
+		// 回退路径（没有 call_id）保留原代写逻辑（内部无 call_id 时跳过）。代写必须先于
+		// 早到补报交付：账本里「已受理」必须排在「进展」之前，否则早到的终态会把账本关掉。
+		if pending.memCallID == "" {
+			s.relayAcceptance(pending, receipt.ItemID, rawToJSONText(data))
+		}
 		st.mu.Lock()
 		if job, ok := st.pending[call.ID]; ok {
 			job.async = true

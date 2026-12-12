@@ -13,6 +13,10 @@ package server
 //
 // 失败一律可见、且不造假：call_open 失败只记日志 + 指标，派发照常但没有 call_id；
 // 没有 call_id 时**绝不**补报（不拿假 id 去写账本）。
+//
+// 第三步 M1：拿到 call_id 后派发帧头带 call_id / report_to / idempotency_key
+// （见 dispatchToolCall），工具把受理与后续补报直报会话服务，本服务不再代写
+// （relayAcceptance / relayReport 只留在没有 call_id 的回退路径上）。
 
 import (
 	"context"
@@ -25,8 +29,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vmihailenco/msgpack/v5"
+
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/payloads"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -76,9 +83,31 @@ func (s *Server) openToolCall(ctx context.Context, svc, action, trace string, lo
 	return res.CallID
 }
 
+// dispatchToolCall 派发一次工具调用。新路径与回退路径只有帧头不同，派发本身同一份代码：
+//   - 有 call_id（call_open 成功）：帧头带 CallID / ReportTo（会话服务，取 s.sessionName()，
+//     不硬编码服务名）/ IdempotencyKey = call_id。工具按帧头把受理与补报直报会话服务，
+//     由 session 写账本并经 resume 通知本服务；
+//   - 没有 call_id（call_open 失败的回退路径）：不带这些帧头字段，工具的补报回到
+//     本服务的入站 report_result 处理器，走原有路径（含代写账本逻辑）。
+//
+// j 为 nil 表示同步工具（没有异步登记，也就没有账本对象），按不带帧头派发。
+func (s *Server) dispatchToolCall(ctx context.Context, svc, action string, rawIn msgpack.RawMessage, trace string, j *asyncJob) (msgpack.RawMessage, error) {
+	if j == nil || j.memCallID == "" {
+		return s.Call(ctx, svc, action, rawIn, trace)
+	}
+	reportTo := spv2.ServiceRef(s.sessionName())
+	return s.CallWithHeader(ctx, svc, action, rawIn, trace, service.CallHeader{
+		CallID:         j.memCallID,
+		ReportTo:       &reportTo,
+		IdempotencyKey: j.memCallID,
+	})
+}
+
 // relayAcceptance 把 owner 的受理回执作为一条 accepted 补报交给 session：
 // 同时回填 calls.remote_item_id，并给「已受理、结果未到」一个账本状态（exec=running）。
 // 失败不阻塞派发：owner 已经受理，下一次补报仍会带同一个句柄，账本可以自愈。
+// M1 起新路径（有 call_id）不再调用它：accepted 由工具直报 session；
+// 回退路径保留原调用结构（没有 call_id 时内部照旧跳过，绝不拿假 id 写账本）。
 func (s *Server) relayAcceptance(j *asyncJob, item, receiptText string) {
 	if j == nil || j.memCallID == "" || strings.TrimSpace(item) == "" {
 		return

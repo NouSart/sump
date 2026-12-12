@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 )
 
 type asyncKey struct{ source, trace, item string }
@@ -196,7 +198,14 @@ func (s *Server) reportResult(from, to, trace string, body []byte) (any, error) 
 	if from == "" || trace == "" || to != s.cfg.Name {
 		return nil, errors.New("report_result: 来源、trace 或目标无效")
 	}
-	k := asyncKey{from, trace, p.ItemID}
+	return s.ingestReport(asyncKey{from, trace, p.ItemID}, p)
+}
+
+// ingestReport 是补报衔接的共享核心：按 source + trace + item_id 找在途任务并交付；
+// 待回执期间缓存早到补报（数量、体积、寿命有上限）。入站 report_result（回退路径）
+// 与 session 的 resume 通知（新路径）共用这一份，衔接行为完全一致；
+// 是否代写账本由 job 有没有 call_id 决定（见 deliverAsyncLocked）。
+func (s *Server) ingestReport(k asyncKey, p protocol.AsyncResultPayload) (any, error) {
 	s.asyncMu.Lock()
 	s.sweepAsyncLocked(time.Now())
 	j := s.asyncJobs[k]
@@ -249,18 +258,27 @@ func (s *Server) deliverAsyncLocked(k asyncKey, j *asyncJob, p protocol.AsyncRes
 	if !current {
 		return map[string]any{"status": "ignored"}
 	}
-	// R-030：先把补报 relay 到 session 的调用账本，再交付给模型。
-	// relay 失败不阻塞交付（owner 已发出 ACK；账本缺一条由日志 + 指标可见），
-	// 终态且未 relay 时退回旧路径直接记 tool_result。
-	stored, relayErr := s.relayReport(j, reportFingerprint(p.ItemID, p), p.ItemID, p.Phase, p.Final, p.Text, p.Data, true)
-	if relayErr != nil {
-		s.logger.Printf("会话 %s：补报 %s 未写入调用账本（不阻塞交付）: %v", j.cid, p.ItemID, relayErr)
+	// 账本写入按「这个异步任务有没有 call_id」区分（M1）：
+	//   - 有 call_id（新路径）：受理与补报已由工具直报 session 入账（resume 通知只是衔接），
+	//     这里**绝不**代写、也不再向 session 发任何 store；只按现有规则推实况。
+	//   - 没有 call_id（call_open 失败的回退路径）：保留 R-030 原代写逻辑——
+	//     relayReport 内部无 call_id 时跳过（不拿假 id 写账本），终态退回普通 record。
+	ledgered := j.memCallID != ""
+	stored := false
+	if !ledgered {
+		var relayErr error
+		stored, relayErr = s.relayReport(j, reportFingerprint(p.ItemID, p), p.ItemID, p.Phase, p.Final, p.Text, p.Data, true)
+		if relayErr != nil {
+			s.logger.Printf("会话 %s：补报 %s 未写入调用账本（不阻塞交付）: %v", j.cid, p.ItemID, relayErr)
+		}
+	} else {
+		s.pushReportProgress(j, p)
 	}
 	if p.Final {
 		j.final = true
 	}
 	where := s.deliverFollowUp(j, reportText(j, p))
-	if p.Final && !stored && strings.TrimSpace(p.Text) != "" {
+	if !ledgered && p.Final && !stored && strings.TrimSpace(p.Text) != "" {
 		if _, err := s.record(j.cid, j.boss, j.trace, j.taskID, kindToolResult, "tool", p.Text, map[string]any{
 			"tool": j.name, "call_id": j.callID, "item_id": p.ItemID, "phase": p.Phase,
 		}); err != nil {
@@ -335,6 +353,33 @@ func (s *Server) deliverFollowUp(j *asyncJob, text string) string {
 		return "delivery_failed"
 	}
 	return "delivered_original_task"
+}
+
+// pushReportProgress 是新路径（账本由 session 直接写）的实况推送：与旧 relayReport
+// 同口径——入口方声明了 progress 才推，正文按 clampRecord 截断，meta 带工具 / job /
+// 句柄 / phase。差别只在 seq：旧路径用 store 回执的 seq，这里没有 store 回执，
+// 用 nextSeq()（会话内单调微序号）保证实况的先后仍可排序。
+func (s *Server) pushReportProgress(j *asyncJob, p protocol.AsyncResultPayload) {
+	if !s.bossWantsProgress(j.boss) {
+		return
+	}
+	content, truncated := clampRecord(p.Text)
+	metaFields := map[string]any{
+		"tool": j.name, "call_id": j.callID, "item_id": p.ItemID, "phase": p.Phase,
+	}
+	if truncated {
+		metaFields["truncated"] = true
+		metaFields["full_chars"] = len([]rune(p.Text))
+	}
+	meta, err := json.Marshal(metaFields)
+	if err != nil {
+		s.logger.Printf("会话 %s：补报实况 meta 编码失败（不推 progress）: %v", j.cid, err)
+		return
+	}
+	s.Fire(j.boss, "progress", payloads.ProgressPayload{
+		ConversationID: j.cid, TaskID: j.taskID, Seq: s.nextSeq(), Kind: kindToolResult,
+		Content: content, Meta: string(meta), At: time.Now().Format(time.RFC3339Nano),
+	}, j.trace)
 }
 
 // reportText 把一条补报整理成注入消息链的文本（与 [工具结果] 同构：role=user 的外部回报）。

@@ -402,6 +402,10 @@ func TestReportBeforeAcceptanceResponse(t *testing.T) {
 	}}
 	s, boss, mem := startReportEnv(t, sc, fake, func(b *stubBoss, m *stubMemory) {
 		m.setTask(&protocol.Task{ID: "original-task", Name: "早到回报", Status: "active"})
+		// M1 等价修改：本用例验证早到缓存与归属（store / progress 的 task_id），不是账本代写。
+		// 新路径（有 call_id）下补报由 session 入账、reasoner 不再发 store；注入 call_open
+		// 失败走回退路径，终态正文仍由 reasoner 落库并推实况——原有全部断言原样保留。
+		m.setCallOpenError("账本不可用（本用例走回退路径）")
 		b.progress = make(chan payloads.ProgressPayload, 64)
 		sc.mu.Lock()
 		card := sc.cards["stub-boss"]
