@@ -67,6 +67,18 @@ func (f Frame) Validate() error {
 	if err := validateAuthority(f.From); err != nil {
 		return err
 	}
+	// call_id / report_to 是调用账本的两个可选帧头（只增不改，见 Frame 的注释）：
+	//   - 都可省略；未设置时编码后不出现该键（omitempty），旧实现照旧互通；
+	//   - report_to 非空时自身必须自洽：id 必填、kind 取与 from 相同的集合（补报发给调用方一侧）；
+	//   - call_id 不限制格式（非空字符串即可）：它是账本标识，取值空间由账本拥有者决定。
+	// 只有 call 帧会填它们；出现在 reply / event / stream 上按未知字段忽略，不因此拒绝帧——
+	// 协议已有「未知字段必须忽略」的约定（spec §14），拒绝会打断只增不改的互通（例如新实现
+	// 把 call_id 带在进度 event 上），而旧实现根本不会发这两个键，所以不按 type 设限更保守。
+	if f.ReportTo != nil {
+		if !validReplyToKind(f.ReportTo.Kind) || f.ReportTo.ID == "" {
+			return ErrCode(CodeInvalidArgument, "report_to 非法：kind 必须是 human/agent/service/system 且 id 必填", false, nil)
+		}
+	}
 	switch f.Type {
 	case TypeCall:
 		if f.Method == "" {

@@ -33,7 +33,7 @@
 
 ### Frame 与 Ref
 
-- `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。
+- `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `call_id` / `report_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。`call_id`（调用账本标识）与 `report_to`（补报目标，为空 = 回给 `from`）是调用账本的帧头，与 `reply_to` 语义无关，未设置时不出现在线上。
 - `NewCall` / `NewReply` / `NewErrorReply` / `NewEvent` / `NewStreamFrame` / `NewErrorStreamFrame` 负责生成帧并填默认值；`Normalize` 补版本、id、内容类型和 authority。
 - `Marshal` / `Unmarshal` 走 MsgPack；`EncodeBody` / `DecodeBody` 处理 body。`DecodeBody` 按 `content_type` 解到目标：MsgPack/JSON 用通用解码，`text/plain` 只接受 `*string`，`application/octet-stream` 只接受 `*[]byte`。
 - **结构体必须同时带 `msgpack:` 与 `json:` 标签**：msgpack 是默认编解码器，而 msgpack/v5 在缺 `msgpack:` 时退回 Go 字段名——只写 `json:"tool_calls"` 会让线上键名变成 `ToolCalls`，与 JSON 契约不一致。`msgpack_tags_test.go` 直接断言线上键名，不测 Go 结构体之间的自反往返（那种写法漏标签也照样绿）。

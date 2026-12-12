@@ -103,6 +103,8 @@
 ```jsonc
 {
   "reply_to": "01J...",                    // reply / stream
+  "call_id": "01J...",                     // call：调用账本标识，补报原样带回
+  "report_to": { "kind": "service", "id": "session" }, // call：补报目标；缺省 = 回给 from
   "content_type": "application/msgpack",   // 缺省 msgpack
   "schema": "reasoner.message@1",          // 可选
   "idempotency_key": "01J...",             // 重试时
@@ -111,6 +113,12 @@
   "error": { ... }                         // reply / stream end
 }
 ```
+
+`call_id` 与 `report_to` 是调用账本的两个帧头字段（只增不改，与 `reply_to` **不是一回事**）：
+- `call_id`：发起方在派发工具调用时填入；受理方在每条补报的帧头原样带回，账本据此把补报配回那次调用。格式不设限（非空字符串即可），取值空间由账本拥有者决定。
+- `report_to`：补报目标（`Ref`）。受理方应把 `report_result` 发给它；**没有这个键**（为空）表示发给原调用方 `from`。非空时 `id` 必填、`kind` 取与 `from` 相同的集合（`human` / `agent` / `service` / `system`）。
+- **与 `reply_to` 的区别**：`reply_to` 关联「请求与它的响应」（reply / stream 指向被回复的 `call.id`），`call_id` 关联「一次调用与它后续的补报」。两者语义不同，不复用、不互相覆盖；只带 `call_id` 的帧不是任何请求的响应。
+- 只有 `call` 帧会填它们；出现在 `reply` / `event` / `stream` 上按未知字段忽略、不拒绝帧（见 §14 的「未知字段必须忽略」）。
 
 **帧里不得出现**：
 
@@ -194,6 +202,10 @@
 - `to.kind=service` 时，`to.id` 必须是本服务名。
 - `to.kind=agent/work` 只接受 reasoner/session 解析后的目标；解析失败 `not_found`。
 - `from` 在 v2.1 没有认证，是自称；authority 校验是可信内网内的校验，不是安全边界（见 §13）。
+- `call_id` / `report_to` 都可省略；未设置时编码后不得出现该键（与旧实现互通）。设置后按下面校验，非法回 `invalid_argument`：
+  - `report_to` 非空 → `id` 必填，`kind` 必须是 `human` / `agent` / `service` / `system`（与 `from` 同一集合：补报发给调用方一侧），否则拒绝；
+  - `call_id` 非空即可，不校验格式；
+  - 出现 `report_to` / `call_id` 的帧本身仍是合法帧：它们只在 `call` 上有语义，出现在 `reply` / `event` / `stream` 上按未知字段忽略（拒绝会打断只增不改的互通）。
 
 ---
 
@@ -606,6 +618,8 @@ reply body: {
 - method 卡 `long_running:true`；`call` 返回 `accepted` + `work`。
 - 后续进度用 `event`；终态用 `reply` 或 `stream end`。
 - 不需要 `async:true` 标志；work + lease 就是异步语义。
+- **异步补报的目标由帧头决定**：原 `call` 带了 `report_to` → 补报发给它；没有该键 → 发给原调用方（`call.from`）。受理方不认识任何账本服务的名字，只按帧头路由。
+- **补报带回 `call_id`**：原 `call` 带了 `call_id` 就原样带回，账本据此把补报配回那次调用；每条补报只发往一个目标（不双发）。
 
 ### 7.9 工具生成
 

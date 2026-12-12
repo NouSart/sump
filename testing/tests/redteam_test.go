@@ -117,7 +117,8 @@ func testRedTeamImpersonation(t *testing.T) {
 func testRedTeamConceptDrift(t *testing.T) {
 	want := map[string]bool{
 		"v": true, "id": true, "type": true, "work": true, "from": true, "to": true,
-		"method": true, "reply_to": true, "content_type": true, "schema": true,
+		"method": true, "reply_to": true, "call_id": true, "report_to": true,
+		"content_type": true, "schema": true,
 		"idempotency_key": true, "stream": true, "status": true, "error": true, "body": true,
 	}
 	typ := reflect.TypeOf(spv2.Frame{})
@@ -137,7 +138,7 @@ func testRedTeamConceptDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(doc)
-	for _, key := range []string{"reply_to", "content_type", "idempotency_key", "work", "from", "to"} {
+	for _, key := range []string{"reply_to", "call_id", "report_to", "content_type", "idempotency_key", "work", "from", "to"} {
 		if !strings.Contains(text, key) {
 			t.Fatalf("spec 文档里没有线路键 %q（代码与文档不一致）", key)
 		}

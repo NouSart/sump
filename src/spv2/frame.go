@@ -88,6 +88,13 @@ func (e *Error) Error() string {
 }
 
 // Frame 是 SPv2.1 的唯一线上单元。
+//
+// 两个与调用账本相关的可选帧头（未设置时不出现在线上，不破坏与旧实现的互通）：
+//   - CallID（键 call_id）：调用账本标识。发起方在派发工具调用时填入，受理方在补报帧头原样带回；
+//   - ReportTo（键 report_to）：补报目标。受理方应把 report_result 发给它；nil 表示发给原调用方（From）。
+//
+// 二者都不是 ReplyTo：reply_to 关联「请求与它的响应」，call_id 关联「一次调用与它后续的补报」，
+// 语义不同，不复用同一字段。
 type Frame struct {
 	V              string  `msgpack:"v" json:"v"`
 	ID             string  `msgpack:"id" json:"id"`
@@ -97,6 +104,8 @@ type Frame struct {
 	To             Ref     `msgpack:"to" json:"to"`
 	Method         string  `msgpack:"method,omitempty" json:"method,omitempty"`
 	ReplyTo        string  `msgpack:"reply_to,omitempty" json:"reply_to,omitempty"`
+	CallID         string  `msgpack:"call_id,omitempty" json:"call_id,omitempty"`
+	ReportTo       *Ref    `msgpack:"report_to,omitempty" json:"report_to,omitempty"`
 	ContentType    string  `msgpack:"content_type,omitempty" json:"content_type,omitempty"`
 	Schema         string  `msgpack:"schema,omitempty" json:"schema,omitempty"`
 	IdempotencyKey string  `msgpack:"idempotency_key,omitempty" json:"idempotency_key,omitempty"`
