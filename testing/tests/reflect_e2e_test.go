@@ -1,7 +1,7 @@
 // 复盘链的数据流转 e2e：交付之后，一段做过的事要真的变成经验网里的条目。
 //
-// 这条用例守的是一个很容易"看起来做了、其实没接上"的地方：复盘是后台异步的
-// （交付完才跑），任何一环断了都不会有人报错——
+// 这条用例守的是一个很容易"看起来做了、其实没接上"的地方：复盘在交付之后跑
+// （M2 S2-2 起由 stepReflectNow 同步执行，不起后台协程），任何一环断了都不会有人报错——
 //
 //	交付 → 复盘（llm 服务自己的第二次补全）→ 解析 JSON → Fire note → 记忆服务落网
 //
@@ -82,20 +82,17 @@ func startReflectFakeLLM(t *testing.T) *reflectFakeLLM {
 		} else {
 			f.mu.Lock()
 			f.calls++
-			n := f.calls
 			f.mu.Unlock()
-			if n%2 == 1 {
-				// 收尾门禁：交付前必须先判定任务完成情况。
-				msg = map[string]any{
-					"role": "assistant",
-					"tool_calls": []any{map[string]any{
-						"id":       "call_judge",
-						"type":     "function",
-						"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
-					}},
-				}
-			} else {
-				msg = map[string]any{"role": "assistant", "content": "E2E 复盘链路最终答复"}
+			// 无状态单步（M2 S2-3）：判定 + 最终答复合一——只给判定会被停车（judgement_only），
+			// 只给答复缺判定会被催办（missing_judgement），都不交付。
+			msg = map[string]any{
+				"role":    "assistant",
+				"content": "E2E 复盘链路最终答复",
+				"tool_calls": []any{map[string]any{
+					"id":       "call_judge",
+					"type":     "function",
+					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+				}},
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -534,13 +534,16 @@ func (s *Server) stepFinal(ctx context.Context, work string, trigger protocol.Tr
 	s.stepFinishTask(work, base, judgement)
 	// 复盘在交付之后同步跑（不起后台协程）：老板已拿到答复，复盘成不成都不影响他。
 	// 用本步上下文做复盘材料；work 即将终态，故不再经 wake/step_open（终态闸门会拒）。
-	s.stepReflectNow(ctx, work, base, judgement)
+	// 交付的最终答复随本步产出、不在 base.Messages 里，显式传给复盘（否则流水缺「最终答复」）。
+	s.stepReflectNow(ctx, work, base, judgement, text)
 	return map[string]any{"status": "final"}, nil
 }
 
 // stepReflectNow 交付后同步复盘一次：材料取自本步上下文，不带工具、不开任务、
 // 不写历史——就是一次补全。失败只记日志，不影响已完成的交付。
-func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement) {
+// finalText 是本次交付的最终答复：它由本步模型产出并经 step_commit(final) 落账，
+// 不在认领时的 base.Messages 里，须显式带入复盘流水（buildTranscript 的「最终答复」段）。
+func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol.ContextResponse, judgement *protocol.StepJudgement, finalText string) {
 	if !s.reflectOn() || base == nil {
 		return
 	}
@@ -549,7 +552,6 @@ func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol
 		return
 	}
 	msgs := make([]llm.Message, 0, len(base.Messages))
-	finalAnswer := ""
 	for _, m := range base.Messages {
 		lm := llm.Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
@@ -559,11 +561,8 @@ func (s *Server) stepReflectNow(ctx context.Context, work string, base *protocol
 			})
 		}
 		msgs = append(msgs, lm)
-		if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
-			finalAnswer = m.Content
-		}
 	}
-	transcript, _ := buildTranscript(msgs, finalAnswer)
+	transcript, _ := buildTranscript(msgs, finalText)
 	if strings.TrimSpace(transcript) == "" {
 		return
 	}
