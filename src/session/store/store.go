@@ -228,6 +228,9 @@ var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	{"works", "task", `ALTER TABLE works ADD COLUMN task TEXT NOT NULL DEFAULT ''`},
 	{"messages", "work_id", `ALTER TABLE messages ADD COLUMN work_id TEXT NOT NULL DEFAULT ''`},
 	{"messages", "visibility", `ALTER TABLE messages ADD COLUMN visibility TEXT NOT NULL DEFAULT 'work'`},
+	// M2 S1a：触发认领围栏（老库 trigger_states 已存在，CREATE IF NOT EXISTS 不会补列）。
+	{"trigger_states", "claim_id", `ALTER TABLE trigger_states ADD COLUMN claim_id TEXT NOT NULL DEFAULT ''`},
+	{"trigger_states", "lease_until", `ALTER TABLE trigger_states ADD COLUMN lease_until TEXT NOT NULL DEFAULT ''`},
 }
 
 // tableColumns 返回一张表已有的列名集合（PRAGMA table_info）。

@@ -9,6 +9,10 @@ package store
 //
 // P1 带 v2 的落库事实：store/report 回执、call 账本、会话内序号计数器；
 // P2 加 context 快照与触发态（context_snapshots / trigger_states）。
+// M2 S1a 只做加法：trigger_states 补 claim_id / lease_until（认领围栏），
+// 新表 deliveries（交付意图）与 step_calls（(work, trigger, index) 开账去重）。
+// 版本策略沿用本模块惯例：SchemaVersion 不变，新库建表带新列、老库走 migrate 幂等补列，
+// 存量数据直接可用（ bump 版本会把既有库判成「旧库」拒启，违反只增不改）。
 // work_context_grants / image_index（D7）不在 P1–P5 内——没有消费者的表只会成为第二份真相。
 
 import (
@@ -206,9 +210,31 @@ CREATE TABLE IF NOT EXISTS trigger_states (
   state        TEXT NOT NULL,
   snapshot_id  TEXT,
   completed_at TEXT,
+  claim_id     TEXT NOT NULL DEFAULT '',
+  lease_until  TEXT NOT NULL DEFAULT '',
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
   PRIMARY KEY (work, trigger_kind, trigger_item)
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+  deliver_id   TEXT PRIMARY KEY,
+  work         TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL,
+  trigger_item TEXT NOT NULL,
+  payload      BLOB NOT NULL,
+  state        TEXT NOT NULL DEFAULT 'pending',
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  UNIQUE(work, trigger_kind, trigger_item)
+);
+CREATE TABLE IF NOT EXISTS step_calls (
+  work         TEXT NOT NULL,
+  trigger_kind TEXT NOT NULL,
+  trigger_item TEXT NOT NULL,
+  call_index   INTEGER NOT NULL,
+  call_id      TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  PRIMARY KEY (work, trigger_kind, trigger_item, call_index)
 );
 CREATE TABLE IF NOT EXISTS calls (
   id                  TEXT PRIMARY KEY,

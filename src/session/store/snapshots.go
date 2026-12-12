@@ -54,12 +54,16 @@ const (
 	DefaultSnapshotTotalLimit int64 = 2 << 30
 )
 
-// triggerState 是 trigger_states.state 的取值（S-001 §3.9：pending / assembled / completed / expired）。
+// triggerState 是 trigger_states.state 的取值（S-001 §3.9：pending / assembled / completed / expired；
+// M2 S1a 增加 running（已认领，claim_id + lease_until 生效）与 completing（交付已落账、等待入口确认）。
+// 既有 context / trigger_complete 只读投影不认识新状态，行为不变。
 const (
-	TriggerStatePending   = "pending"
-	TriggerStateAssembled = "assembled"
-	TriggerStateCompleted = "completed"
-	TriggerStateExpired   = "expired"
+	TriggerStatePending    = "pending"
+	TriggerStateAssembled  = "assembled"
+	TriggerStateCompleted  = "completed"
+	TriggerStateExpired    = "expired"
+	TriggerStateRunning    = "running"
+	TriggerStateCompleting = "completing"
 )
 
 // MessageRow 是 messages 表的一行投影（按 work / task 查上下文用）。

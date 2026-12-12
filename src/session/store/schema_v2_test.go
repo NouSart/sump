@@ -27,6 +27,9 @@ var v2TableNames = []string{
 	"calls",
 	"call_controls",
 	"seq_counters",
+	// M2 S1a：交付意图与开账去重键（经确认的新增）
+	"deliveries",
+	"step_calls",
 }
 
 // openV2Store 在临时目录开一个新库（避免与其它测试文件里的 helper 重名）。
@@ -131,7 +134,9 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 		"store_receipts":    {"work", "client_item_id", "payload_hash", "item_id", "created_at"},
 		"report_receipts":   {"work", "source_service", "report_id", "payload_hash", "item_id", "call_id", "report_seq", "phase", "final", "data", "created_at"},
 		"context_snapshots": {"snapshot_id", "work", "trigger_kind", "trigger_item", "payload", "schema", "created_at", "expires_at"},
-		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "created_at", "updated_at"},
+		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "created_at", "updated_at"},
+		"deliveries":        {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
+		"step_calls":        {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
 		"calls":             {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "created_at", "updated_at"},
 		"call_controls":     {"control_id", "call_id", "work", "op", "ttl_ms", "observe", "exec", "reason", "created_at", "updated_at"},
 		"seq_counters":      {"conversation_id", "last_seq"},

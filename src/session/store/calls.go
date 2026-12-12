@@ -206,6 +206,14 @@ func canExec(from, to string) bool {
 // 联表解析，不需要调用方声明，也就不存在「调用方声明与账本不一致」这个可撒谎的入口。
 func (s *Store) CreateCall(ctx context.Context, work, service, action, mode string,
 	pausable bool, ttlMS, execDeadlineMS int64) (string, error) {
+	return createCallVia(ctx, s.db, work, service, action, mode, pausable, ttlMS, execDeadlineMS)
+}
+
+// createCallVia 是 CreateCall 的实现，ex 可以是库句柄或事务句柄：
+// step_commit（M2 S1a）在单事务里为每个工具调用开账，必须与消息 / 触发状态同进同退，
+// 不能复制第二份开账逻辑。
+func createCallVia(ctx context.Context, ex execer, work, service, action, mode string,
+	pausable bool, ttlMS, execDeadlineMS int64) (string, error) {
 	work = strings.TrimSpace(work)
 	service = strings.TrimSpace(service)
 	action = strings.TrimSpace(action)
@@ -227,7 +235,7 @@ func (s *Store) CreateCall(ctx context.Context, work, service, action, mode stri
 
 	// calls 没有外键：不查 work 就会留下无主调用（= 第二份真相）。
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM works WHERE id = ?`, work).Scan(&n); err != nil {
+	if err := ex.QueryRowContext(ctx, `SELECT COUNT(*) FROM works WHERE id = ?`, work).Scan(&n); err != nil {
 		return "", fmt.Errorf("call_open: 检查 work %s: %w", work, err)
 	}
 	if n == 0 {
@@ -236,7 +244,7 @@ func (s *Store) CreateCall(ctx context.Context, work, service, action, mode stri
 
 	now := callTimestamp()
 	id := spv2.NewID()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO calls
+	if _, err := ex.ExecContext(ctx, `INSERT INTO calls
 		(id, work, service, action, mode, pausable, ttl_ms, exec_deadline_ms, remote_item_id,
 		 observe_state, exec_state, phase, reason, result_ref, remote_may_continue, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?,NULL,?,?,NULL,'','',0,?,?)`,
