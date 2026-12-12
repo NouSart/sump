@@ -75,28 +75,6 @@ func (s *Server) chatLLMWithUsage(ctx context.Context, req llm.ChatRequest) (llm
 	return res.Message, res.Usage, err
 }
 
-// chatLLMStreamWithUsage 是流式路径的唯一入口：支持 StreamingClient 就用 ChatStream，
-// 否则退回 Chat（同一个指标/用量口径，不另开统计）。
-func (s *Server) chatLLMStreamWithUsage(ctx context.Context, req llm.ChatRequest, onDelta func(string)) (llm.Message, llm.Usage, error) {
-	client := s.llmClient()
-	if client == nil {
-		return llm.Message{}, llm.Usage{}, errors.New("LLM 未配置")
-	}
-	model := req.Model
-	if model == "" {
-		model = s.currentLLMModel()
-	}
-	start := time.Now()
-	if streaming, ok := client.(llm.StreamingClient); ok {
-		res, err := streaming.ChatStream(ctx, req, onDelta)
-		s.recordLLM(model, start, res.Usage, err)
-		return res.Message, res.Usage, err
-	}
-	res, err := client.Chat(ctx, req)
-	s.recordLLM(model, start, res.Usage, err)
-	return res.Message, res.Usage, err
-}
-
 func (s *Server) recordTool(tool string, start time.Time, err error) {
 	recordToolTo(s.metricsRegistry(), tool, time.Since(start), err)
 }

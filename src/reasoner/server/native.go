@@ -140,7 +140,7 @@ func (s *Server) registerNativeMethods() {
 				"reply_to":     map[string]any{"type": "string"},
 				"conversation": map[string]any{"type": "string", "description": "会话标识；空 = default"},
 				"work":         map[string]any{"type": "string", "description": "A2A 目标 work（agent 发给另一个 work 时用；空 = 当前会话任务）"},
-				"stream":       map[string]any{"type": "boolean", "description": "为真时本轮进展与终态以 stream 帧回到同一条 call"},
+				"stream":       map[string]any{"type": "boolean", "description": "流式答复（暂不可用：内存流式管道已随无状态化删除，为真时回 not_supported；待按账本链路另行设计）"},
 				"images":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "随消息投递的图片 id"},
 				"files":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "随消息投递的文件 id"},
 				"notes":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "入口服务附带的停手/操作附注"},
@@ -318,8 +318,10 @@ func (s *Server) nativeMessage(ctx context.Context, call *spv2.Call) error {
 	if err := call.Frame.DecodeBody(&probe); err != nil {
 		return replyNativeError(call, err)
 	}
-	if probe.Stream && (call.Frame.From.Kind == "human" || call.Frame.From.Kind == "service") {
-		return s.streamHumanMessage(ctx, call, probe)
+	if probe.Stream {
+		// M2 S2-3：内存流式管道（streamSink）已随黑板删除；token 级流式不在 M2 范围
+		// （出口标准「不在 M2 范围」）。如实回 not_supported，不假装受理。
+		return call.ReplyError(spv2.CodeNotSupported, "message: stream 流式答复暂不可用（无状态单步下待另行设计）", false, nil)
 	}
 	out, err := s.message(ctx, call.Frame.From, call.Frame.Work, call.Frame.Body)
 	if err != nil {

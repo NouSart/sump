@@ -64,7 +64,6 @@ type taskState struct {
 	closed     bool                  // 已交付 / 被取代：残留事件一律丢弃
 	finishing  bool                  // 正在把最终答复交付给 boss：此时注入的补报会被丢掉，按已收尾处理
 	lastError  string                // 上一轮 LLM 失败的原文（清空即可重试；空 = 没有待重试的失败）
-	stream     *streamSink           // 非 nil = 这个任务在给调用方做 token 级流式答复
 
 	taskID      string           // 这次工作所属的任务（work_open 登记时确定）
 	taskName    string           // 任务名（历史列表的标题）
@@ -114,12 +113,8 @@ func (s *Server) boardGet(cid string) *taskState {
 func (s *Server) boardClose(st *taskState) {
 	st.mu.Lock()
 	st.closed = true
-	sink := st.stream
 	pending := len(st.pending)
 	st.mu.Unlock()
-	if sink != nil {
-		sink.close()
-	}
 	// §17.2 指鹿为马：done 前必须没有在飞工具；否则只能 waiting，不能把"没干完"标成完成。
 	// 在飞工具既包括同步在跑的（st.pending），也包括已受理、尚未终态的异步调用（asyncJobs）——
 	// 后者的结果还要经 session 的 resume 补报回来；提前标 done 会让 session 关闭通知闸门，
@@ -207,19 +202,7 @@ func (s *Server) boardRound(st *taskState) {
 		Tools:    s.rosterTools(),
 		Images:   s.resolveImages(context.Background(), st.trace, snapshot),
 	}
-	var resp llm.Message
-	var usage llm.Usage
-	var err error
-	st.mu.Lock()
-	sink := st.stream
-	st.mu.Unlock()
-	if sink != nil {
-		resp, usage, err = s.chatLLMStreamWithUsage(context.Background(), req, func(delta string) {
-			sink.push(delta)
-		})
-	} else {
-		resp, usage, err = s.chatLLMWithUsage(context.Background(), req)
-	}
+	resp, usage, err := s.chatLLMWithUsage(context.Background(), req)
 	if err != nil {
 		s.logger.Printf("会话 %s：LLM 调用失败: %v（任务保留，可在门户重试）", st.cid, err)
 		st.mu.Lock()

@@ -523,13 +523,8 @@ func (s *Server) fetchContext(ctx context.Context, boss, trace, conversationID s
 }
 
 // startTask 用组装好的上下文开黑板并立即推进一轮（后台跑，入口只等受理）。
+// M2 S2-3：流式答复分支已随 streamSink 删除（token 级流式待另行设计，不在 M2 范围）。
 func (s *Server) startTask(tc protocol.TaskContext, boss, trace string) any {
-	return s.startTaskWithStream(tc, boss, trace, nil, protocol.Trigger{})
-}
-
-// startTaskWithStream 同 startTask；stream 非 nil 时这一轮 LLM 的 token 增量会推给流式答复。
-// trigger 是本轮 context 的触发源，收尾时原样交给 trigger_complete。
-func (s *Server) startTaskWithStream(tc protocol.TaskContext, boss, trace string, stream *streamSink, trigger protocol.Trigger) any {
 	if boss == "" {
 		boss = tc.Boss
 	}
@@ -543,8 +538,6 @@ func (s *Server) startTaskWithStream(tc protocol.TaskContext, boss, trace string
 	}
 	// 任务提示已由 session 的 assemble 写进基座（system），这里不再二次插入。
 	st := s.boardOpen(cid, boss, trace, taskID, taskName, tc.Messages)
-	st.stream = stream
-	st.trigger = trigger
 	// spec §6.8：先把排给这个 work 的 A2A 消息取回并注入（claim→注入→ack），再开轮。
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	queued, claimErr := s.claimA2AMessages(claimCtx, trace)

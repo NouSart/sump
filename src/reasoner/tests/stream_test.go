@@ -14,10 +14,9 @@ import (
 )
 
 func TestMessageStreamsProgressAndEnd(t *testing.T) {
-	// M2 S2-2：入口已切换为无状态单步（work_open + store(wake) 即返回，不再开黑板），
-	// 依赖黑板 streamSink 的 token 级流式答复随之退役。出口标准明确「token 级流式推送到门户
-	// （生产未使用，随黑板一并删除后另行设计）」不在 M2 范围——旧实现保留在 stream.go，
-	// 待黑板删除后重新设计流式链路时再恢复本用例。
+	// M2 S2-3：内存流式管道（stream.go / stream_sink.go）已随黑板删除，stream=true 现在
+	// 如实回 not_supported。出口标准明确「token 级流式推送到门户（生产未使用，随黑板一并
+	// 删除后另行设计）」不在 M2 范围——待按账本链路重新设计流式答复时再恢复本用例。
 	t.Skip("流式答复随黑板退役，待 M2 之后另行设计（出口标准「不在 M2 范围」）")
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "流式答复"}}}
 	s, _, _ := startAttrEnv(t, fake)
