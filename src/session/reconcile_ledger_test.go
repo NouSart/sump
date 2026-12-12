@@ -12,6 +12,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"path/filepath"
@@ -544,9 +545,10 @@ func TestReconcileExecTimeoutDefaultSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	drainResumes(env)
+	base := time.Now() // 期限以开账时间为基准；固定 base 避免环境耗时吃掉边界余量
 
 	// 期限内（3599s < 3600s）：不标败、无超时报告。
-	env.srv.nowFn = func() time.Time { return time.Now().Add(3599 * time.Second) }
+	env.srv.nowFn = func() time.Time { return base.Add(3599 * time.Second) }
 	env.srv.reconcileLedger(ctx)
 	if len(timeoutResumes(drainResumes(env))) != 0 {
 		t.Fatal("期限内不得生成超时报告")
@@ -556,7 +558,7 @@ func TestReconcileExecTimeoutDefaultSetting(t *testing.T) {
 	}
 
 	// 超过兜底期限：timeout 终态 + 唤醒。
-	env.srv.nowFn = func() time.Time { return time.Now().Add(3601 * time.Second) }
+	env.srv.nowFn = func() time.Time { return base.Add(3601 * time.Second) }
 	env.srv.reconcileLedger(ctx)
 	got := timeoutResumes(drainResumes(env))
 	if len(got) != 1 || got[0].Report.CallID != callID {
@@ -750,6 +752,241 @@ func TestReconcileCompletingTerminalWorkNotWoken(t *testing.T) {
 	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Minute) }
 	env.srv.reconcileLedger(ctx)
 	assertNoReconcileResume(t, env)
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 e：闲置 work（running、无在途调用、无存活租约、无交付、触发全部 completed）
+// → 建 continue 触发（item=最近一条消息）并唤醒；第二轮不重复建触发（幂等），
+// 待处理的 continue 触发由 c 兜底重通知。
+func TestReconcileIdleWorkContinue(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-e1"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	// 最近一次触发已 completed、没有交付、没有在途调用：任务未收口的闲置 work。
+	if err := env.st.SetTriggerState(ctx, work, "user", item, store.TriggerStateCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Second) }
+	env.srv.reconcileLedger(ctx)
+
+	got := waitReconcileResume(t, env)
+	if got.Work != work || got.Trigger.Kind != "continue" || got.Trigger.Item != item || got.Phase != "reason" {
+		t.Fatalf("闲置 work 应建 continue 触发并唤醒: %+v", got)
+	}
+	if row := triggerRow(t, env.st, work, "continue", item); row.State != store.TriggerStatePending {
+		t.Fatalf("continue 触发应 pending: %+v", row)
+	}
+	// continue 触发可被 step_open 正常认领为推理。
+	open, err := reconcileStepOpen(t, env, work, "continue", item)
+	if err != nil || !open.Claimed || open.Phase != "reason" {
+		t.Fatalf("continue 触发应可认领推理: %+v err=%v", open, err)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 e 的排除项：stalled / 终态 work 不自动唤醒；有在途调用、有待处理触发、
+// 有交付意图（completing）的 work 不算闲置、不建 continue 触发。
+func TestReconcileIdleWorkExclusions(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := context.Background()
+
+	// stalled：completed 触发 + 消息，但不唤醒。
+	wStalled := "w-rc-e2"
+	itemS := seedReconcileWork(t, env, wStalled)
+	if err := env.st.SetTriggerState(ctx, wStalled, "user", itemS, store.TriggerStateCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.UpdateStatus(ctx, wStalled, spv2.WorkStalled); err != nil {
+		t.Fatal(err)
+	}
+	// 终态：同上。
+	wDone := "w-rc-e3"
+	itemD := seedReconcileWork(t, env, wDone)
+	if err := env.st.SetTriggerState(ctx, wDone, "user", itemD, store.TriggerStateCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.UpdateStatus(ctx, wDone, spv2.WorkDone); err != nil {
+		t.Fatal(err)
+	}
+	// 有在途调用（已开账未受理，无 step_calls 关联）：不算闲置。
+	wCall := "w-rc-e4"
+	seedReconcileWork(t, env, wCall)
+	if _, err := env.st.CreateCall(ctx, wCall, "shell", "run", store.CallModeOnce, false, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 有待处理触发：归 c 唤醒（user 触发），不建 continue。
+	wPending := "w-rc-e5"
+	itemP := seedReconcileWork(t, env, wPending)
+	if _, err := env.st.EnsureTriggerPending(ctx, wPending, "user", itemP, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// 有交付意图（completing，等待期内）：不算闲置。
+	wDeliver := "w-rc-e6"
+	itemF := seedReconcileWork(t, env, wDeliver)
+	open, err := reconcileStepOpen(t, env, wDeliver, "user", itemF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcileStepCommitFinal(t, env, wDeliver, "user", itemF, open.ClaimID, "最终答复")
+
+	env.srv.nowFn = func() time.Time { return time.Now().Add(time.Second) }
+	env.srv.reconcileLedger(ctx)
+
+	got := drainResumes(env)
+	if len(got) != 1 || got[0].Work != wPending || got[0].Trigger.Kind != "user" {
+		t.Fatalf("只应唤醒待处理触发（c），其余不唤醒: %+v", got)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM trigger_states WHERE trigger_kind='continue'`); n != 0 {
+		t.Fatalf("排除项不得建 continue 触发: %d", n)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// ledgerSnapshot 把对账相关账本表拼成可比较的文本（幂等断言用）。
+func ledgerSnapshot(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var b strings.Builder
+	for _, q := range []string{
+		`SELECT work, trigger_kind, trigger_item, state, claim_id, lease_until, redispatch_count FROM trigger_states ORDER BY work, trigger_kind, trigger_item`,
+		`SELECT id, observe_state, exec_state, COALESCE(phase,''), result_ref FROM calls ORDER BY id`,
+		`SELECT id, role, kind, content FROM messages ORDER BY id`,
+		`SELECT work, source_service, report_id, call_id, report_seq, phase, final FROM report_receipts ORDER BY work, source_service, report_id`,
+		`SELECT deliver_id, state FROM deliveries ORDER BY deliver_id`,
+	} {
+		rows, err := st.DB().Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range vals {
+				b.WriteString(stringOf(v))
+				b.WriteByte('|')
+			}
+			b.WriteByte('\n')
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		_ = rows.Close()
+		b.WriteString("----\n")
+	}
+	return b.String()
+}
+
+func stringOf(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "<nil>"
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+// 规则 f：混合场景（a 补派发 + c 待处理 + d 交付重发）同一轮各触发至多唤醒一次；
+// 连续两轮对账账本结果一致（第二轮只有丢失唤醒的兜底通知，无新写入、计数不涨）。
+func TestReconcileTwoRoundsIdempotent(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := context.Background()
+
+	// work1：过期租约 + 未受理调用（受理期限内）→ a 补派发。
+	const w1 = "w-rc-f1"
+	item1, _ := seedExpiredStepWithCalls(t, env, w1)
+	// work2：待处理触发 → c。
+	const w2 = "w-rc-f2"
+	item2 := seedReconcileWork(t, env, w2)
+	if _, err := env.st.EnsureTriggerPending(ctx, w2, "user", item2, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// work3：completing 交付超过等待 → d。
+	const w3 = "w-rc-f3"
+	item3 := seedReconcileWork(t, env, w3)
+	open, err := reconcileStepOpen(t, env, w3, "user", item3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcileStepCommitFinal(t, env, w3, "user", item3, open.ClaimID, "最终答复")
+
+	now := time.Now().Add(20 * time.Second)
+	env.srv.nowFn = func() time.Time { return now }
+
+	// 第一轮：a / c / d 各唤醒一次，同一触发不重复。
+	env.srv.reconcileLedger(ctx)
+	got := drainResumes(env)
+	if len(got) != 3 {
+		t.Fatalf("三个触发应各唤醒一次: %+v", got)
+	}
+	seen := map[string]int{}
+	for _, p := range got {
+		seen[p.Work+"/"+p.Trigger.Kind+"/"+p.Trigger.Item]++
+	}
+	for k, n := range seen {
+		if n != 1 {
+			t.Fatalf("同一触发一轮内唤醒 %d 次: %s", n, k)
+		}
+	}
+	snap1 := ledgerSnapshot(t, env.st)
+
+	// 第二轮（同一当前时间）：账本零变化；只有 c/d 的兜底通知（a 已让位给 pending）。
+	env.srv.reconcileLedger(ctx)
+	snap2 := ledgerSnapshot(t, env.st)
+	if snap1 != snap2 {
+		t.Fatalf("连续两轮对账账本应一致:\n第一轮:\n%s\n第二轮:\n%s", snap1, snap2)
+	}
+	got2 := drainResumes(env)
+	for _, p := range got2 {
+		if p.Work == w1 && p.Trigger.Item == item1 && p.Trigger.Kind == "user" {
+			// w1 的触发已 pending：第二轮由 c 兜底通知（不是再次补派发）。
+			if row := triggerRow(t, env.st, w1, "user", item1); row.RedispatchCount != 1 {
+				t.Fatalf("第二轮不得再计补派发: %+v", row)
+			}
+		}
+	}
+	if row := triggerRow(t, env.st, w1, "user", item1); row.RedispatchCount != 1 {
+		t.Fatalf("补派发计数两轮后应仍为 1: %+v", row)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// 规则 f：超时判定幂等——连续两轮对账不写第二条超时报告、不重复超时唤醒。
+func TestReconcileTimeoutIdempotentTwoRounds(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-rc-f4"
+	item, _ := seedExpiredStepWithCalls(t, env, work)
+	ctx := context.Background()
+	env.srv.nowFn = func() time.Time { return time.Now().Add(61 * time.Second) }
+
+	env.srv.reconcileLedger(ctx)
+	got := timeoutResumes(drainResumes(env))
+	if len(got) != 1 {
+		t.Fatalf("第一轮应生成一次超时唤醒: %+v", got)
+	}
+	snap1 := ledgerSnapshot(t, env.st)
+
+	env.srv.reconcileLedger(ctx)
+	snap2 := ledgerSnapshot(t, env.st)
+	if snap1 != snap2 {
+		t.Fatalf("超时判定应幂等（账本零变化）:\n%s\n%s", snap1, snap2)
+	}
+	if extra := timeoutResumes(drainResumes(env)); len(extra) != 0 {
+		t.Fatalf("第二轮不得重复超时唤醒: %+v", extra)
+	}
+	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted {
+		t.Fatalf("触发应保持 completed: %+v", row)
+	}
 	assertNoBusinessCalls(t, env)
 }
 

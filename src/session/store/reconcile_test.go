@@ -156,6 +156,41 @@ func TestMaxReportSeq(t *testing.T) {
 	}
 }
 
+// TestListWorkIDsByStatusAndCountDeliveries 状态筛选与交付意图计数（闲置 work 判据）。
+func TestListWorkIDsByStatusAndCountDeliveries(t *testing.T) {
+	const work = "w-idle-scan"
+	st, task, conv, item := newStepStore(t, work)
+	ctx := context.Background()
+	ids, err := st.ListWorkIDsByStatus(ctx, "running")
+	if err != nil || len(ids) != 1 || ids[0] != work {
+		t.Fatalf("running 筛选: %+v err=%v", ids, err)
+	}
+	if n, err := st.CountDeliveriesOfWork(ctx, work); err != nil || n != 0 {
+		t.Fatalf("无交付应计 0: %d err=%v", n, err)
+	}
+	claim, err := st.ClaimTrigger(ctx, work, "user", item, time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload")
+	if _, err := st.CommitStepAtomic(ctx, StepCommitInput{
+		Work: work, TriggerKind: "user", TriggerItem: item, ClaimID: claim.ClaimID,
+		ConversationID: conv, TaskID: task, Now: time.Now(),
+		OutcomeKind: "final", Text: "答复", DeliverPayload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.CountDeliveriesOfWork(ctx, work); err != nil || n != 1 {
+		t.Fatalf("final 落账后应计 1: %d err=%v", n, err)
+	}
+	if err := st.UpdateStatus(ctx, work, "stalled"); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := st.ListWorkIDsByStatus(ctx, "running"); err != nil || len(ids) != 0 {
+		t.Fatalf("stalled 不应出现在 running 筛选: %+v err=%v", ids, err)
+	}
+}
+
 // TestTriggerStatesMigrationAddsRedispatchCount 老库（无 redispatch_count 列、
 // 带存量行）Open 后幂等补列，存量行计数 0、原样可用。
 func TestTriggerStatesMigrationAddsRedispatchCount(t *testing.T) {

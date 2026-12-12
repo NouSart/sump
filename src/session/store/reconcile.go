@@ -157,6 +157,34 @@ func (s *Store) CompleteExpiredTrigger(ctx context.Context, work, kind, item str
 	return nil
 }
 
+// ListWorkIDsByStatus 列举某状态的 work id（按 id 稳定排序；对账的闲置 work 扫描用）。只读。
+func (s *Store) ListWorkIDsByStatus(ctx context.Context, status string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM works WHERE status = ? ORDER BY id`, status)
+	if err != nil {
+		return nil, fmt.Errorf("列举状态 %s 的 work: %w", status, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取 work id: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// CountDeliveriesOfWork 统计某 work 的交付意图行数（任意状态；对账判断任务是否
+// 已产出交付用——有交付意图 = 任务已收口或在等入口确认，不算闲置）。只读。
+func (s *Store) CountDeliveriesOfWork(ctx context.Context, work string) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM deliveries WHERE work = ?`, work).Scan(&n); err != nil {
+		return 0, fmt.Errorf("统计 work %s 的交付意图: %w", work, err)
+	}
+	return n, nil
+}
+
 // MaxReportSeq 返回某 (work, source_service, call_id) 已落库的最大补报序号（无记录时 0）。
 // 对账生成的 timeout 报告用它取 max+1：同一 call 内 report_seq 单调，不抢工具已用的号。
 func (s *Store) MaxReportSeq(ctx context.Context, work, source, callID string) (int64, error) {

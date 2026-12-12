@@ -161,6 +161,81 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 		}
 		s.notifyReconcileWake(w, tr, "deliver", woken, metrics)
 	}
+	// e：闲置 work → 建 continue 触发并唤醒。
+	s.reconcileIdleWorks(ctx, now, woken, metrics)
+}
+
+// reconcileIdleWorks 处理闲置 work（规则 e）：状态 running、没有在途调用、没有
+// 存活租约、任务尚未收口 → 创建 continue 触发（item 指向该 work 最近一条消息）
+// 并唤醒。stalled（等人工重试）与终态 work 不自动唤醒（状态筛选已排除）。
+//
+// 「任务尚未收口」以账本能判断的事实为准：无交付意图行（final 已落账 = 收口或
+// 在等入口确认）、无在途调用、无未完成的触发（pending/completing/assembled/running
+// 任一存在都不算闲置——pending 归 c、completing 归 d、running 归 a 或正在进行）。
+// 判定（judgement=done）落任务状态的联动随 S2 收尾链路，这里不猜消息 meta。
+//
+// 幂等：continue 触发经 EnsureTriggerPending 建（同 item 已存在不重复建；已
+// completed 不重开不唤醒）；建出 pending 后本轮若再扫到也经 woken 去重。下一轮
+// 该 work 因存在 pending 触发不再算闲置，由 c 兜底重通知。
+func (s *Server) reconcileIdleWorks(ctx context.Context, now time.Time, woken map[string]bool, metrics *spv2.Registry) {
+	ids, err := s.cfg.Store.ListWorkIDsByStatus(ctx, spv2.WorkRunning)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("账本对账: 列举 running work 失败（本轮跳过闲置判定）: %v", err)
+		}
+		return
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// 重新读触发状态：a/a′ 本轮的重新打开 / 收口要反映到闲置判定里。
+	triggers, err := s.cfg.Store.ListTriggerStates(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("账本对账: 重读触发状态失败（本轮跳过闲置判定）: %v", err)
+		}
+		return
+	}
+	unfinished := map[string]bool{} // 有未完成触发的 work
+	for _, tr := range triggers {
+		switch tr.State {
+		case store.TriggerStatePending, store.TriggerStateCompleting, store.TriggerStateAssembled, store.TriggerStateRunning:
+			unfinished[tr.Work] = true
+		}
+	}
+	for _, id := range ids {
+		if unfinished[id] {
+			continue
+		}
+		n, err := s.cfg.Store.CountInFlightCalls(ctx, id)
+		if err != nil || n > 0 {
+			continue
+		}
+		nd, err := s.cfg.Store.CountDeliveriesOfWork(ctx, id)
+		if err != nil || nd > 0 {
+			continue
+		}
+		msgs, err := s.cfg.Store.RecentMessagesByWork(ctx, id, 1)
+		if err != nil || len(msgs) == 0 {
+			continue // 没有任何消息：没有可组装的触发条目，等第一条输入
+		}
+		item := msgs[len(msgs)-1].ItemID
+		state, err := s.cfg.Store.EnsureTriggerPending(ctx, id, "continue", item, now)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Printf("账本对账: 建 continue 触发失败（work=%s item=%s）: %v", id, item, err)
+			}
+			continue
+		}
+		if state != store.TriggerStatePending {
+			continue // completed = 同一事实已推进过；running/completing 不动既有围栏
+		}
+		w, ok := s.workForReconcile(ctx, id)
+		if !ok {
+			continue
+		}
+		s.notifyReconcileWake(w, store.TriggerStateRow{Work: id, TriggerKind: "continue", TriggerItem: item}, "reason", woken, metrics)
+	}
 }
 
 // triggerLeaseActive 判断触发行是否持有未过期租约（空 / 解析失败按无租约）。

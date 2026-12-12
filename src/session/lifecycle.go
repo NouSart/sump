@@ -31,17 +31,22 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		}
 	}()
+	// 启动即扫一遍（同步）：崩溃恢复后的第一批唤醒在 Start 返回前发出，行为确定、
+	// 不与调用方随后的写入竞态。每个通知自带独立超时，名册缺失 / 连接拒绝立即失败，
+	// 扫描不会长期阻塞启动；之后的周期轮在后台跑。
+	s.reconcileCalls(context.Background())
+	s.reconcileLedger(context.Background())
 	go func() {
 		for {
-			// 每轮独立 ctx：一轮里的 owner 批次各有 ownerStatusTimeout，不会互相拖挂。
-			s.reconcileCalls(context.Background())
-			s.reconcileLedger(context.Background())
 			interval := time.Duration(s.currentReconcileIntervalMS()) * time.Millisecond
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(interval):
 			}
+			// 每轮独立 ctx：一轮里的 owner 批次各有 ownerStatusTimeout，不会互相拖挂。
+			s.reconcileCalls(context.Background())
+			s.reconcileLedger(context.Background())
 		}
 	}()
 	return nil
