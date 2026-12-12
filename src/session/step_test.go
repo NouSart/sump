@@ -84,7 +84,9 @@ func TestStepOpenClaimFenceAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首次认领失败: %v", err)
 	}
-	if !first.Claimed || first.ClaimID == "" || first.Phase != "step" || first.Scope != "task" {
+	// M2 S1c-1：正常推理阶段的 phase 词从 "step" 定为 "reason"（与 wake 的 resume 帧同词，
+	// 消除同一活动两个名字的概念漂移）；断言随词表更新，不是放宽。
+	if !first.Claimed || first.ClaimID == "" || first.Phase != "reason" || first.Scope != "task" {
 		t.Fatalf("首次认领回执不对: %+v", first)
 	}
 	until, err := time.Parse(time.RFC3339Nano, first.LeaseUntil)

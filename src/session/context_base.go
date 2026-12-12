@@ -362,6 +362,8 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 // ---------- trigger_complete ----------
 
 // triggerComplete 标记本轮触发完成（S-001 §3.1.1）：幂等；对 pending 调用必须 conflict。
+// M2 S1c-1：completing（交付已落账）的触发经 store.CompleteTrigger 收口——
+// 交付行标已发送 + 触发置 completed 单事务完成；其它状态行为不变。
 func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (any, error) {
 	var req protocol.TriggerCompletePayload
 	if err := protocol.DecodeRaw(body, &req); err != nil {

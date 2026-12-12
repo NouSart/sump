@@ -18,10 +18,14 @@ package session
 //     进展不能被丢掉，但也不写半真半假的状态。
 //
 // 鉴权（先于任何写入，拒绝零副作用）：
-//   - 调用方必须是服务（from.kind == service 且 ID 非空）；
+//   - 调用方必须是服务或 agent 身份（from.kind == service|agent 且 ID 非空）；
 //   - 帧头 work 必须已登记；
-//   - call_id 对应的 calls 行必须属于该 work，且 calls.service == from.ID
-//     ——只有受理了这个调用的工具才能补报；身份取自帧头，不信载荷自报。
+//   - call_id 对应的 calls 行必须属于该 work，且满足其一：
+//     a) calls.service == from.ID 且 from.kind == service——受理了这个调用的工具；
+//     b) calls.sync == true 且 from.ID == works.agent_id——该 work 的 agent 为
+//     同步调用补报（M2 S1c-1：同步工具由 agent 在本步内执行后走同一入账路径）。
+//     异步调用仍只认受理方工具；其它来源一律 permission_denied。
+//     身份取自帧头与账本（works.agent_id），不信载荷自报。
 //
 // 除此之外仍然拒绝的只有载荷形状：缺 work / call_id / item_id / phase / report_id，
 // 或 report_seq 不从 1 开始（invalid_argument，零副作用）。
@@ -68,7 +72,7 @@ type reportResultReceipt struct {
 func reportResultMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "report_result",
-		Description: "工具直报补报入账（受理/进展/终态；帧头带 work 与 call_id；只有受理该调用的服务可补报；不暴露给模型）",
+		Description: "工具直报补报入账（受理/进展/终态；帧头带 work 与 call_id；受理该调用的服务可补报，同步调用（sync=true）也可由该 work 的 agent 补报；不暴露给模型）",
 		Input: withDesc(objectSchema(map[string]any{
 			"item_id": stringSchema(),
 			"phase":   stringSchema(),
@@ -110,9 +114,10 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 	if work == "" || callID == "" {
 		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument, "report_result: 帧头 work 与 call_id 必填")
 	}
-	// 鉴权 1：只有服务能补报（工具是服务；匿名 / 人类 / agent 身份都不是受理方）。
-	if from.Kind != "service" || strings.TrimSpace(from.ID) == "" {
-		return reportResultReceipt{}, authDenied("report_result", "调用方必须是服务（from.kind=service 且 ID 非空）")
+	// 鉴权 1：服务或 agent 身份才能补报（工具是服务；同步调用由该 work 的 agent 补报，
+	// 见鉴权 3；匿名 / 人类身份一律拒绝）。
+	if (from.Kind != "service" && from.Kind != "agent") || strings.TrimSpace(from.ID) == "" {
+		return reportResultReceipt{}, authDenied("report_result", "调用方必须是服务或 agent（from.kind=service|agent 且 ID 非空）")
 	}
 	reportID := strings.TrimSpace(p.ReportID)
 	if reportID == "" || p.ReportSeq <= 0 {
@@ -137,7 +142,8 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 	if err != nil {
 		return reportResultReceipt{}, mapCallError(err)
 	}
-	// 鉴权 3：call 必须属于该 work，且受理方就是调用方（身份取自帧头，不信载荷自报）。
+	// 鉴权 3：call 必须属于该 work，且调用方是受理方工具或（同步调用时）该 work 的
+	// agent（身份取自帧头与账本，不信载荷自报）。
 	row, err := s.cfg.Store.GetCall(ctx, callID)
 	if err != nil {
 		return reportResultReceipt{}, mapCallError(err)
@@ -145,8 +151,12 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 	if strings.TrimSpace(row.Work) != work {
 		return reportResultReceipt{}, authDenied("report_result", "调用与帧头 work 不一致，拒绝跨 work 补报")
 	}
-	if strings.TrimSpace(row.Service) != strings.TrimSpace(from.ID) {
-		return reportResultReceipt{}, authDenied("report_result", "调用方不是受理该调用的服务")
+	// 受理方工具（service 身份且 ID 与 calls.service 一致），或该 work 的 agent
+	// 为同步调用（sync=true）补报（M2 S1c-1）；异步调用仍只认受理方工具。
+	byOwnerTool := from.Kind == "service" && strings.TrimSpace(row.Service) == strings.TrimSpace(from.ID)
+	byAgentSync := row.Sync && strings.TrimSpace(from.ID) == strings.TrimSpace(w.Agent.ID)
+	if !byOwnerTool && !byAgentSync {
+		return reportResultReceipt{}, authDenied("report_result", "调用方不是受理该调用的服务（同步调用可由该 work 的 agent 补报）")
 	}
 
 	// 构造与 reasoner 代写一致的 store 载荷：归属（会话 / 任务 / 入口）从账本联表取，

@@ -17,7 +17,12 @@ package session
 // M2 S1b 接入：outcome.calls 的工具调用项可带 wake / sync / input 派发选项，
 // 开账时随 calls 行落库（store 层已具备）；step_open 认领时原子领取 A2A 消息进上下文
 // （step_a2a 记录），trigger_complete 时 ack，租约过期由对账回队（releaseA2AForTrigger）。
-// 本小块不做（下一小块）：对账、补派发（Redispatch 只定义类型）。
+//
+// M2 S1c-1 接入：step_open 的 phase 三选一——reason（正常单步推理，与 wake 的 resume
+// 帧同词）/ redispatch（该触发有「已开账、未受理」的调用，回执带 Redispatch[]：
+// 原 call_id、服务、动作、开账时保存的 input，由 reasoner 按原幂等键补派发；上下文照常组装）/
+// deliver（触发处于 completing，只重发同一 deliver_id 的交付，不重新认领为推理）。
+// 对账循环本身在下一小块接入；这里提供认领时的判定与数据来源。
 
 import (
 	"context"
@@ -48,7 +53,7 @@ func (s *Server) registerSteps() {
 func stepOpenMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "step_open",
-		Description: "认领一次触发并按范围组装上下文（claim_id 围栏 + 租约；completed 只回 ACK；租约内他人认领回 conflict）",
+		Description: "认领一次触发并按范围组装上下文（claim_id 围栏 + 租约；phase=reason 推理 / redispatch 补派发未受理调用 / deliver 重发交付；completed 只回 ACK；租约内他人认领回 conflict）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
@@ -183,10 +188,11 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		Claimed:    true,
 		ClaimID:    claim.ClaimID,
 		LeaseUntil: claim.LeaseUntil.UTC().Format(time.RFC3339Nano),
-		Phase:      "step",
+		Phase:      "reason",
 	}
 	if claim.State == store.TriggerStateCompleting {
-		// 交付已落账、等待入口确认：本步只做重发（同一 deliver_id），不重新组装。
+		// 交付已落账、等待入口确认：本步只做重发（同一 deliver_id），不重新组装，
+		// 也不把触发重新认领为推理（认领后状态保持 completing，租约照常发放）。
 		resp.Phase = "deliver"
 		row, err := s.cfg.Store.GetDelivery(ctx, work, kind, item)
 		if err != nil {
@@ -198,6 +204,22 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		}
 		resp.Deliver = &intent
 		return resp, nil
+	}
+
+	// 补派发（M2 S1c-1）：该触发被重新打开（待处理）且 calls 行里有「已开账、未受理」
+	// 的调用时，phase=redispatch，回执带原 call_id / 服务 / 动作 / 开账时保存的 input，
+	// 由 reasoner 按原幂等键重发；上下文照常组装。没有未受理调用 → phase=reason。
+	unaccepted, err := s.cfg.Store.UnacceptedStepCalls(ctx, work, kind, item)
+	if err != nil {
+		return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
+	}
+	if len(unaccepted) > 0 {
+		resp.Phase = "redispatch"
+		for _, r := range unaccepted {
+			resp.Redispatch = append(resp.Redispatch, protocol.RedispatchItem{
+				CallID: r.ID, Service: r.Service, Action: r.Action, Input: r.Input,
+			})
+		}
 	}
 
 	// A2A 并入触发（M2 S1b）：认领成功后原子领取该 work 可领的 A2A 消息进上下文，

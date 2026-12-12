@@ -341,20 +341,21 @@ func insertMessageV2(ctx context.Context, tx *sql.Tx, in V2RecordInput) (string,
 	return strconv.FormatInt(id, 10), seq, false, nil
 }
 
-// loadCallForReport 读一行 call 并返回它的归属、两维状态与已回填的 owner 受理句柄
-// （补报入账前核对用）。remote_item_id 为空表示 owner 尚未受理 / 句柄未回填。
-func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork, service, observe, exec, remote string, err error) {
+// loadCallForReport 读一行 call 并返回它的归属、两维状态、sync 标记与已回填的
+// owner 受理句柄（补报入账前核对用）。remote_item_id 为空表示 owner 尚未受理 / 句柄未回填。
+func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork, service, observe, exec, remote string, sync bool, err error) {
+	var syncInt int
 	err = tx.QueryRowContext(ctx,
-		`SELECT work, service, observe_state, exec_state, COALESCE(remote_item_id, '')
+		`SELECT work, service, observe_state, exec_state, COALESCE(remote_item_id, ''), sync
 		   FROM calls WHERE id = ?`,
-		callID).Scan(&callWork, &service, &observe, &exec, &remote)
+		callID).Scan(&callWork, &service, &observe, &exec, &remote, &syncInt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", "", "", fmt.Errorf("%w: %s", ErrCallNotFound, callID)
+		return "", "", "", "", "", false, fmt.Errorf("%w: %s", ErrCallNotFound, callID)
 	}
 	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("读取 call %s: %w", callID, err)
+		return "", "", "", "", "", false, fmt.Errorf("读取 call %s: %w", callID, err)
 	}
-	return callWork, service, observe, exec, remote, nil
+	return callWork, service, observe, exec, remote, syncInt != 0, nil
 }
 
 // applyReportToCall 按补报的 phase 推进 call 账本（S-001 §5.1 两维状态机）。
@@ -371,7 +372,7 @@ func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork
 //
 // 非法转移一律 ErrCallConflict，整笔回滚：补报不能让已取消的调用「复活成完成」。
 func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, itemID string, remoteMismatch *bool) error {
-	callWork, service, observe, exec, remote, err := loadCallForReport(ctx, tx, r.CallID)
+	callWork, service, observe, exec, remote, sync, err := loadCallForReport(ctx, tx, r.CallID)
 	if err != nil {
 		return err
 	}
@@ -380,8 +381,20 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 			ErrCallConflict, r.CallID, callWork, work)
 	}
 	if strings.TrimSpace(service) != strings.TrimSpace(r.SourceService) {
-		return fmt.Errorf("%w: call %s 的 owner 是 %s，补报却来自 %s",
-			ErrCallConflict, r.CallID, service, r.SourceService)
+		// M2 S1c-1：同步调用（sync=true）允许该 work 的 agent 补报——agent 身份
+		// 从 works 行取（账本事实），不信补报自报；异步调用仍只认受理方工具。
+		allowed := false
+		if sync {
+			var agentID string
+			if err := tx.QueryRowContext(ctx, `SELECT agent_id FROM works WHERE id = ?`, work).Scan(&agentID); err != nil {
+				return fmt.Errorf("读取 work %s 的 agent: %w", work, err)
+			}
+			allowed = strings.TrimSpace(agentID) == strings.TrimSpace(r.SourceService)
+		}
+		if !allowed {
+			return fmt.Errorf("%w: call %s 的 owner 是 %s，补报却来自 %s",
+				ErrCallConflict, r.CallID, service, r.SourceService)
+		}
 	}
 	mismatch, err := applyRemoteItem(ctx, tx, r.CallID, r.RemoteItemID, remote)
 	if err != nil {

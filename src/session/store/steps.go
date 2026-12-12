@@ -551,6 +551,80 @@ func (s *Store) GetDelivery(ctx context.Context, work, kind, item string) (Deliv
 	return getDeliveryVia(ctx, s.db, work, kind, item)
 }
 
+// DeliveryStateSent 是交付意图的「已发送」状态（M2 S1c）：trigger_complete 收口
+// completing 触发时落；pending（建表默认值）表示交付已落账、还没送达入口。
+const DeliveryStateSent = "sent"
+
+// completeDeliveryVia 把 completing 的触发收口为 completed，并把交付意图行标为已发送
+// （M2 S1c：reasoner 交付成功后调 trigger_complete）。单事务：交付行与触发状态同进同退。
+// 已 completed 幂等成功（并发收口 / 重试）；completing 却没有交付意图行是显式冲突
+// （不静默收口一个不存在的交付）；其它状态一律 ErrTriggerConflict 且零副作用。
+func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始交付收口事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return err
+	}
+	if state == TriggerStateCompleted {
+		return nil
+	}
+	if state != TriggerStateCompleting {
+		return fmt.Errorf("触发（%s/%s/%s）当前状态 %s，不能按交付收口: %w", work, kind, item, state, ErrTriggerConflict)
+	}
+	row, err := getDeliveryVia(ctx, tx, work, kind, item)
+	if errors.Is(err, ErrDeliveryNotFound) {
+		return fmt.Errorf("触发（%s/%s/%s）处于 completing 但没有交付意图行: %w", work, kind, item, ErrTriggerConflict)
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE deliveries SET state = ?, updated_at = ? WHERE deliver_id = ?`,
+		DeliveryStateSent, now, row.DeliverID); err != nil {
+		return fmt.Errorf("标交付意图 %s 为已发送: %w", row.DeliverID, err)
+	}
+	// 收口同时释放认领（lease_until 清空；claim_id 保留作审计），与 finishTriggerVia 同口径。
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE trigger_states SET state = ?, completed_at = ?, lease_until = '', updated_at = ?
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ? AND state = ?`,
+		TriggerStateCompleted, now, now, work, kind, item, TriggerStateCompleting); err != nil {
+		return fmt.Errorf("收口触发（%s/%s/%s → completed）: %w", work, kind, item, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交交付收口: %w", err)
+	}
+	return nil
+}
+
+// UnacceptedStepCalls 列举该触发「已开账、未受理」的调用（M2 S1c 补派发的数据来源）：
+// step_calls 去重键联 calls 行，exec 仍停在 created（受理补报会推进 created→running）。
+// 按开账下标排序；返回的 Input 是开账时保存的派发载荷原样，重发不得换 call_id。
+func (s *Store) UnacceptedStepCalls(ctx context.Context, work, kind, item string) ([]CallRow, error) {
+	rows, err := s.db.QueryContext(ctx, selectCallSQL+
+		` JOIN step_calls sc ON sc.call_id = c.id
+		 WHERE sc.work = ? AND sc.trigger_kind = ? AND sc.trigger_item = ? AND c.exec_state = ?
+		 ORDER BY sc.call_index`, work, kind, item, CallExecCreated)
+	if err != nil {
+		return nil, fmt.Errorf("列举触发（%s/%s/%s）的未受理调用: %w", work, kind, item, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CallRow
+	for rows.Next() {
+		r, err := scanCallRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func getDeliveryVia(ctx context.Context, ex execer, work, kind, item string) (DeliveryRow, error) {
 	var out DeliveryRow
 	err := ex.QueryRowContext(ctx,

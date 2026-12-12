@@ -157,6 +157,9 @@ func completedAtFor(state, now string) any {
 // 幂等：已经是 completed 时直接成功；pending / expired / 没有记录都返回 ErrTriggerConflict。
 // 原子性靠单条带 state='assembled' 条件的 UPDATE：并发的两次调用只有一次能改成功，
 // 另一次在回读时看到 completed，按幂等成功返回。
+//
+// M2 S1c：completing（交付已落账、等待入口确认）的触发走 completeDeliveryVia——
+// 交付行标已发送 + 触发置 completed 单事务收口；其它状态行为不变。
 func (s *Store) CompleteTrigger(ctx context.Context, work, kind, item string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	res, err := s.db.ExecContext(ctx,
@@ -178,6 +181,9 @@ func (s *Store) CompleteTrigger(ctx context.Context, work, kind, item string) er
 	}
 	if state == TriggerStateCompleted {
 		return nil
+	}
+	if state == TriggerStateCompleting {
+		return s.completeDeliveryVia(ctx, work, kind, item)
 	}
 	if state == "" {
 		return fmt.Errorf("触发（work=%s kind=%s item=%s）尚未组装，不能标记完成: %w", work, kind, item, ErrTriggerConflict)
