@@ -462,6 +462,15 @@ func (f *recordingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatRes
 	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "已收到命令处理反馈。", ToolCalls: []llm.ToolCall{{ID: "judge", Type: "function", Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`}}}}}, nil
 }
 
+// stubDeliverMethod 是测试入口的 deliver 声明（M2 边界 2）：与真实入口一致声明
+// 幂等 + 保留 1 小时，reasoner 以同一 deliver_id 重发时由骨架重放原回执。
+func stubDeliverMethod() spv2.Method {
+	return spv2.Method{
+		Name: "deliver", Shape: spv2.ShapeCall,
+		Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds(),
+	}
+}
+
 func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
 	f := setup(t)
 	f.approval(t, analysis.PowerShell{Executable: f.exe})
@@ -495,7 +504,7 @@ func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
 	f.start(t, memory)
 	delivered := make(chan struct{}, 32)
 	boss := f.client(t, "user-service-stub")
-	boss.HandleNative(spv2.Method{Name: "deliver", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
+	boss.HandleNative(stubDeliverMethod(), func(_ context.Context, call *spv2.Call) error {
 		select {
 		case delivered <- struct{}{}:
 		default:
@@ -702,7 +711,7 @@ func TestLLMReviewChain(t *testing.T) {
 	f.start(t, memory)
 	delivered := make(chan struct{}, 32)
 	boss := f.client(t, "user-service-stub")
-	boss.HandleNative(spv2.Method{Name: "deliver", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
+	boss.HandleNative(stubDeliverMethod(), func(_ context.Context, call *spv2.Call) error {
 		select {
 		case delivered <- struct{}{}:
 		default:
