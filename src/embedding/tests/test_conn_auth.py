@@ -22,6 +22,19 @@ from test_service import TIMEOUT, StubCenter, make_service, wait_until
 log = logging.getLogger("embedding-conn-auth-test")
 
 
+def _tamper_last_byte(data: bytes) -> bytes:
+    """构造「确实改过一个字节」的篡改版本：翻转末字节的最低位。
+
+    不能用「替换成某个固定字符」来构造变异：原字节恰好等于它时消息没变，
+    验签自然成功，断言就变成靠数据运气（ts 以 0 结尾时正是这种情况）。
+    这里翻转比特，保证构造出的消息与原消息不同，并当场断言这一点。
+    """
+    assert data, "空消息无从篡改"
+    tampered = data[:-1] + bytes([data[-1] ^ 0x01])
+    assert tampered != data, "篡改后的消息必须与原消息至少差一个字节"
+    return tampered
+
+
 def _link(identity: SigningIdentity | None = None, enroll_token: str | None = None) -> CenterLink:
     return CenterLink(
         name="svc-a",
@@ -78,8 +91,8 @@ def test_hello_frame_carries_verifiable_auth() -> None:
     # 独立按协议拼签名对象，再用公钥验签（名字与实现同源，字节对象独立复核）。
     message = auth["name"].encode() + b"\x00" + auth["nonce"].encode() + b"\x00" + auth["ts"].encode()
     assert ed25519.verify(identity.public_key, message, ed25519.b64url_decode(auth["sig"]))
-    # 改任一字段都验不过。
-    assert not ed25519.verify(identity.public_key, message[:-1] + b"0", ed25519.b64url_decode(auth["sig"]))
+    # 改任一字段都验不过：篡改版本由 _tamper_last_byte 构造，保证真的改了字节。
+    assert not ed25519.verify(identity.public_key, _tamper_last_byte(message), ed25519.b64url_decode(auth["sig"]))
 
 
 def test_hello_without_identity_has_no_auth() -> None:
