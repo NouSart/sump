@@ -6,7 +6,6 @@ package tests
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,13 +100,17 @@ func testRedTeamMisdirection(t *testing.T) {
 
 // testRedTeamImpersonation：没有账本事实（不是该 work 的 agent / owner / 入口）就不能控制 work；
 // 帧里自称 runtime / owner 不再授予任何权限（spec §6.5；第四步 B4 的「身份 + 账本事实」口径）。
+//
+// 严格模式（第四步 B）：攻击者身份（mallory / e2e）也是**登记过的合法服务身份**，只是与该
+// work 无关——被拒的原因必须是 permission_denied（身份的账本事实不成立），而不是连不上。
 func testRedTeamImpersonation(t *testing.T) {
-	sessURL := startRedTeamMemory(t)
+	h, sessURL := startStrictRedTeamStack(t)
 	workID := "w-impersonate"
 	// 会话入口是 portal：调用方 e2e 既不是 agent（reasoner）也不是 owner / 入口，取消必须被拒。
 	// 旧口径里 e2e 靠自称 authority 拿到权限——这条旁路已关闭。
-	contextWork(t, sessURL, "rt-impersonate", workID, "portal")
-	c := dialSPV2(t, sessURL)
+	contextWorkStrict(t, h, sessURL, "rt-impersonate", workID, "portal")
+	e2e := h.DialAs(t, "e2e", sessURL)
+	mallory := h.DialAs(t, "mallory", sessURL)
 	ctx := mustCtx(t)
 
 	// 陌生方自称 runtime / owner：authority 不被采信，身份不属于该 work 就拒绝。
@@ -119,7 +122,7 @@ func testRedTeamImpersonation(t *testing.T) {
 		{"自称 owner 的陌生方", spv2.HumanRef("mallory").WithAuthority(spv2.AuthorityOwner)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rp := redTeamCallRef(t, c, tc.ref, "session", "work_cancel", map[string]any{"work": workID}, ctx)
+			rp := redTeamCallRef(t, mallory, tc.ref, "session", "work_cancel", map[string]any{"work": workID}, ctx)
 			if rp.OK {
 				t.Fatal("没有账本事实的身份 cancel 必须被拒（自称的 authority 不能授予权限）")
 			}
@@ -130,7 +133,7 @@ func testRedTeamImpersonation(t *testing.T) {
 	}
 
 	// 普通服务身份（既非 agent / owner 也非入口）同样被拒。
-	if rp := callJumpFrom(t, c, "e2e", "session", "work_cancel", map[string]any{"work": workID}, ctx); rp.OK {
+	if rp := callJumpFrom(t, e2e, "e2e", "session", "work_cancel", map[string]any{"work": workID}, ctx); rp.OK {
 		t.Fatal("普通身份 cancel 必须被拒")
 	} else if !strings.Contains(rp.Error, "permission_denied") {
 		t.Fatalf("cancel 越权错误码错误: %s", rp.Error)
@@ -140,7 +143,7 @@ func testRedTeamImpersonation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Call(ctx, get)
+	resp, err := h.DialAs(t, "reasoner", sessURL).Call(ctx, get)
 	if err != nil {
 		t.Fatalf("work_get 失败: %v", err)
 	}
@@ -248,17 +251,21 @@ func testRedTeamSingleton(t *testing.T) {
 
 // testRedTeamStateMachine：done 后 cancel、stalled 直接 done 都必须 conflict；
 // 状态推进的权限来自账本事实（该 work 的 agent），自称 runtime 的陌生方不能推进。
+//
+// 严格模式（第四步 B）：陌生方 mallory 与 agent reasoner 都是登记过的合法身份，各自用
+// h.DialAs 签名连接——被拒的仍是 permission_denied（不是握手失败）。
 func testRedTeamStateMachine(t *testing.T) {
-	sessURL := startRedTeamMemory(t)
+	h, sessURL := startStrictRedTeamStack(t)
 	workID := "w-statetest"
-	contextWork(t, sessURL, "rt-state", workID, "e2e")
+	contextWorkStrict(t, h, sessURL, "rt-state", workID, "e2e")
 	ctx := mustCtx(t)
-	c := dialSPV2(t, sessURL)
+	reasoner := h.DialAs(t, "reasoner", sessURL)
+	mallory := h.DialAs(t, "mallory", sessURL)
 	// work_open 的调用方是 reasoner，它就是这条 work 的 agent（账本事实）。
 	agentRef := spv2.ServiceRef("reasoner")
 
 	// 自称 runtime 的陌生方：authority 不被采信，permission_denied 且不改状态。
-	stranger := redTeamCallRef(t, c, spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime),
+	stranger := redTeamCallRef(t, mallory, spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime),
 		"session", "work_update", map[string]any{"work": workID, "status": spv2.WorkDone}, ctx)
 	if stranger.OK {
 		t.Fatal("自称 runtime 的陌生方 work_update 必须被拒")
@@ -270,32 +277,32 @@ func testRedTeamStateMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Call(ctx, update); err != nil {
+	if _, err := reasoner.Call(ctx, update); err != nil {
 		t.Fatalf("running→done 应允许（agent 的账本事实）: %v", err)
 	}
 	cancelCall, err := spv2.NewCall(workID, agentRef, spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": workID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Call(ctx, cancelCall); !spv2.IsCode(err, spv2.CodeConflict) {
+	if _, err := reasoner.Call(ctx, cancelCall); !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("done 之后 cancel 应 conflict: %v", err)
 	}
 
 	// 另一条 work：stalled 直接 done 必须 conflict（stalled 只能 renew→running 或 cancel）。
 	workID2 := "w-stalled"
-	contextWork(t, sessURL, "rt-stalled", workID2, "e2e")
+	contextWorkStrict(t, h, sessURL, "rt-stalled", workID2, "e2e")
 	stall, err := spv2.NewCall(workID2, agentRef, spv2.ServiceRef("session"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkStalled})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Call(ctx, stall); err != nil {
+	if _, err := reasoner.Call(ctx, stall); err != nil {
 		t.Fatalf("running→stalled 应允许: %v", err)
 	}
 	done, err := spv2.NewCall(workID2, agentRef, spv2.ServiceRef("session"), "work_update", map[string]any{"work": workID2, "status": spv2.WorkDone})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Call(ctx, done); !spv2.IsCode(err, spv2.CodeConflict) {
+	if _, err := reasoner.Call(ctx, done); !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("stalled→done 应 conflict: %v", err)
 	}
 }
@@ -355,24 +362,29 @@ func waitMetric(t *testing.T, srv *spv2.Server, name string, labels map[string]s
 	t.Fatalf("指标 %s%v 没出现: %+v", name, labels, srv.Metrics().Snapshot())
 }
 
-// startRedTeamMemory 起 设置中心 + session / experience 两进程栈，返回 session URL。
-// 本文件的 work 状态机 / authority 用例只调账本类方法，全部在 session 上。
-func startRedTeamMemory(t *testing.T) string {
+// startStrictRedTeamStack 起严格模式的「设置中心 + session / experience」两进程栈，
+// 返回助手与 session URL。本文件的 work 状态机 / authority 用例只调账本类方法，全部在 session 上。
+//
+// 名字分两类：真服务 session / experience；攻击者与调用方身份 reasoner（该 work 的 agent）、
+// e2e（普通服务身份）、mallory（自称 runtime / owner 的陌生方）。后三者都只是**登记过的
+// 合法身份**（h.DialAs 首次使用时生成密钥并以占位地址登记），红队证的是「有身份、没账本事实
+// → permission_denied」，而不是「连不上」。
+func startStrictRedTeamStack(t *testing.T) (*authHarness, string) {
 	t.Helper()
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
-	scPort := freePort(t)
-	centerURL := spv2URL(scPort)
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
-	waitWSReady(t, centerURL, 60*time.Second)
-	sessURL, _ := startSessionStack(t, centerURL)
-	return sessURL
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "e2e", "mallory")
+	h.Bootstrap(t)
+	centerURL := startRealSettingsCenter(t, h)
+	sessURL, _ := startStrictSessionStack(t, h, centerURL)
+	return h, sessURL
 }
 
-// contextWork 用固定 work id 从 reasoner 身份登记 work / 任务（work_open）。
+// contextWorkStrict 用固定 work id 从 reasoner 身份登记 work / 任务（work_open）。
 // entry 是会话入口（work_open 的 Boss）：它只是账本事实，不授予自称权限。
-func contextWork(t *testing.T, sessURL, cid, workID, entry string) {
+// 严格模式下 reasoner 的身份由 h.DialAs 的签名连接给出（from.id = 连接身份）。
+func contextWorkStrict(t *testing.T, h *authHarness, sessURL, cid, workID, entry string) {
 	t.Helper()
-	c := dialSPV2(t, sessURL)
+	c := h.DialAs(t, "reasoner", sessURL)
 	ctx := mustCtx(t)
 	call, err := spv2.NewCall(workID, spv2.ServiceRef("reasoner"), spv2.ServiceRef("session"), "work_open", protocol.WorkOpenPayload{
 		Work: workID, ConversationID: cid, TaskName: "红队", Boss: entry,

@@ -12,11 +12,17 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// 严格模式（第四步 B）：中心与 experience 用登记身份启动，名片经 hello 取
+// （探针身份先登记再签名连接）。
 func TestExperienceToolExposure(t *testing.T) {
-	centerURL := startRealSettingsCenter(t)
-	experienceURL := startExperienceProc(t, centerURL)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "experience", "e2e-methods-observer")
+	h.Bootstrap(t)
 
-	card := fetchCardViaHello(t, experienceURL, "experience")
+	centerURL := startRealSettingsCenter(t, h)
+	experienceURL := startExperienceProc(t, h, centerURL)
+
+	card := fetchCardViaHello(t, h, "e2e-methods-observer", experienceURL, "experience")
 	tools := map[string]spv2.Method{}
 	for _, m := range card.Methods {
 		if m.Tool {

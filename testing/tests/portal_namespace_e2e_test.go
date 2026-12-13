@@ -15,17 +15,19 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// 严格模式（第四步 B）：中心与 session 用登记身份启动；测试客户端以前端口径的登记身份
+// frontend 签名连接（strict 下帧的 from.id 必须等于连接身份），断言与剧本不变。
 func TestPortalDefaultConversationFreshDBE2E(t *testing.T) {
-	centerURL := startRealSettingsCenter(t)
-	sessionURL := startSessionProc(t, centerURL) // t.TempDir()/memory.db：全新空库
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "frontend")
+	h.Bootstrap(t)
+
+	centerURL := startRealSettingsCenter(t, h)
+	sessionURL := startSessionProc(t, h, centerURL) // t.TempDir()/memory.db：全新空库
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	conn, err := spv2.Dial(ctx, sessionURL)
-	if err != nil {
-		t.Fatalf("连接 session 失败: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
+	conn := h.DialAs(t, "frontend", sessionURL)
 
 	// callAs 用指定身份发一次原生调用；服务端错误 reply 原样返回。
 	callAs := func(from spv2.Ref, id string) ([]byte, error) {

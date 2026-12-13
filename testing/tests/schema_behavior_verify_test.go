@@ -39,16 +39,19 @@ type methodCallTest struct {
 	Note      string         // 特殊说明（如 handler 不强制 required 字段）
 }
 
+// 严格模式（第四步 B）：中心 / session / experience / 各工具服务全部用登记身份启动；
+// 观察者（拉名册）与探针（调工具、取 hello 卡）各自先用 h.Enroll 登记再用 h.DialAs 签名连接。
 func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 	// 起服务栈：settings-center + session/experience + shell + timer + (files 部分) + reasoner
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
-	scPort := freePort(t)
-	centerURL := spv2URL(scPort)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience",
+		"shell", "timer", "batch", "files", "reasoner",
+		"e2e-observer", "verify-1-2c")
+	h.Bootstrap(t)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
-	waitWSReady(t, centerURL, 60*time.Second)
+	centerURL := startRealSettingsCenter(t, h)
 
-	_, _ = startSessionStack(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
 
 	// 构建并启动各工具服务
 	services := map[string]struct {
@@ -84,10 +87,10 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 		services[name] = s
 	}
 
-	// 启动各服务
+	// 启动各服务（严格模式：注册令牌 + 独立密钥 + strict 入站）
 	for name, s := range services {
 		addr := fmt.Sprintf("127.0.0.1:%d", s.port)
-		args := []string{"-addr", addr, "-center", centerURL}
+		args := append(h.Args(name), "-addr", addr, "-center", centerURL)
 		if name == "files" {
 			args = append(args, "-dir", t.TempDir())
 		}
@@ -98,11 +101,11 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 	t.Logf("已启动 %d 个工具服务", len(services))
 
 	// 等名册齐全
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "session", 30*time.Second)
-	waitRosterHas(t, obs, "experience", 30*time.Second)
+	obs := h.DialAs(t, "e2e-observer", centerURL)
+	h.WaitRosterHas(t, "session", 30*time.Second)
+	h.WaitRosterHas(t, "experience", 30*time.Second)
 	for name := range services {
-		waitRosterHas(t, obs, name, 30*time.Second)
+		h.WaitRosterHas(t, name, 30*time.Second)
 	}
 
 	// 获取名册并读取每个工具 method 的 Schema
@@ -164,8 +167,8 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 			fullBody[name] = exampleValue(prop)
 		}
 
-		// 连接目标服务
-		client := dialSPV2(t, tm.addr)
+		// 连接目标服务（严格模式：探针 verify-1-2c 的登记身份签名连接）
+		client := h.DialAs(t, "verify-1-2c", tm.addr)
 		testCtx, testCancel := context.WithTimeout(context.Background(), 15*time.Second)
 
 		// 全字段调用
@@ -298,15 +301,18 @@ func reservedToolAction(action string) bool {
 
 // ---------- U2: 全栈名册核对 ----------
 
+// 严格模式（第四步 B）：中心 / session / experience / 各工具服务用登记身份启动；
+// 观察者与 hello 探针都是登记身份。
 func TestVerifyFullStackRosterAudit(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
-	scPort := freePort(t)
-	centerURL := spv2URL(scPort)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience",
+		"shell", "timer", "batch", "files", "reasoner", "mcp",
+		"e2e-observer", "verify-1-2c")
+	h.Bootstrap(t)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
-	waitWSReady(t, centerURL, 60*time.Second)
+	centerURL := startRealSettingsCenter(t, h)
 
-	_, _ = startSessionStack(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
 
 	// 启动可启动的工具服务
 	type svcInfo struct {
@@ -328,7 +334,7 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 		s := svcInfo{port: freePort(t)}
 		s.bin = buildServiceNamed(t, pkg, "sump-"+name)
 		addr := fmt.Sprintf("127.0.0.1:%d", s.port)
-		args := []string{"-addr", addr, "-center", centerURL}
+		args := append(h.Args(name), "-addr", addr, "-center", centerURL)
 		if name == "files" {
 			args = append(args, "-dir", t.TempDir())
 		}
@@ -340,11 +346,11 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 		started = append(started, name)
 	}
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "session", 30*time.Second)
-	waitRosterHas(t, obs, "experience", 30*time.Second)
+	obs := h.DialAs(t, "e2e-observer", centerURL)
+	h.WaitRosterHas(t, "session", 30*time.Second)
+	h.WaitRosterHas(t, "experience", 30*time.Second)
 	for _, name := range started {
-		waitRosterHas(t, obs, name, 30*time.Second)
+		h.WaitRosterHas(t, name, 30*time.Second)
 	}
 
 	// 列出未启动的服务
@@ -411,7 +417,7 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 			continue
 		}
 
-		client := dialSPV2(t, svc.Addr)
+		client := h.DialAs(t, "verify-1-2c", svc.Addr)
 		helloCtx, helloCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		card, err := client.Hello(helloCtx, spv2.ServiceRef("verify-1-2c"), spv2.ServiceRef(svc.Name))
 		helloCancel()
@@ -466,13 +472,13 @@ func findRosterService(r protocol.RosterPayload, name string) *protocol.ServiceC
 
 // ---------- U3: MCP import 的 input 是对象 Schema ----------
 
+// 严格模式（第四步 B）：中心与 mcp 用登记身份启动，hello 探针是登记身份。
 func TestVerifyMCPImportSchemaIsObjectNotText(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
-	scPort := freePort(t)
-	centerURL := spv2URL(scPort)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "mcp", "e2e-observer", "verify-1-2c")
+	h.Bootstrap(t)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
-	waitWSReady(t, centerURL, 60*time.Second)
+	centerURL := startRealSettingsCenter(t, h)
 
 	mcpBin := buildService(t, "github.com/NouSart/sump/mcp")
 	mcpPort := freePort(t)
@@ -482,19 +488,20 @@ func TestVerifyMCPImportSchemaIsObjectNotText(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "mcp-verify.json")
 	_ = os.WriteFile(configPath, []byte(policy), 0644)
 
-	startProc(t, mcpBin,
+	startProc(t, mcpBin, append(h.Args("mcp"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", mcpPort),
 		"-center", centerURL,
 		"-config", configPath,
 		"-secret-file", "-",
-	)
+	)...)
 	waitWSReady(t, mcpURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "mcp", 30*time.Second)
+	obs := h.DialAs(t, "e2e-observer", centerURL)
+	h.WaitRosterHas(t, "mcp", 30*time.Second)
+	_ = obs
 
 	// 从 mcp 的 hello 卡读取
-	client := dialSPV2(t, mcpURL)
+	client := h.DialAs(t, "verify-1-2c", mcpURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	card, err := client.Hello(ctx, spv2.ServiceRef("verify-1-2c"), spv2.ServiceRef("mcp"))

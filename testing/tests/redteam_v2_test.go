@@ -419,11 +419,12 @@ func startRedTeamV2StackAt(t *testing.T) (sessionURL, dbPath string) {
 // startStrictRedTeamV2StackAt 是本文件用的严格模式版本：设置中心 -auth-mode strict，
 // session / experience 用引导登记的身份启动；返回助手、session URL 与会话库路径。
 // 名字集合固定：真服务 session / experience；纯调用方身份 reasoner-a / reasoner-b /
-// frontend / qq 由 h.DialAs 首次使用时生成密钥并登记进名册。
+// reasoner-v2 / frontend / qq 由 h.DialAs 首次使用时生成密钥并登记进名册
+// （reasoner-v2 是 context_positive_test.go 的 work agent 身份）。
 func startStrictRedTeamV2StackAt(t *testing.T) (h *authHarness, sessionURL, dbPath string) {
 	t.Helper()
 	h = newAuthHarness(t)
-	h.Enroll("settings-center", "session", "experience", "reasoner-a", "reasoner-b", "frontend", "qq")
+	h.Enroll("settings-center", "session", "experience", "reasoner-a", "reasoner-b", "reasoner-v2", "frontend", "qq")
 	h.Bootstrap(t)
 
 	centerBin := buildService(t, "github.com/NouSart/sump/settings-center")

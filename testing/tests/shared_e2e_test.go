@@ -8,6 +8,7 @@
 package tests
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,20 +19,30 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
+// 严格模式（第四步 B）：中心 / session / experience 用登记身份启动；探针（probe）
+// 以登记身份签名连接 session 与 experience（from.id 必须等于连接身份），断言不变。
 func TestSharedExperienceE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "probe")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	scPort := freePort(t)
 	centerURL := spv2URL(scPort)
 
 	dir := t.TempDir()
 	privDB := filepath.Join(dir, "memory.db")
 	sharedDB := filepath.Join(dir, "experience.db")
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	sessURL, expURL := startSessionStackAt(t, centerURL, privDB, sharedDB)
-	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "session", 60*time.Second)
-	waitRosterHas(t, obs, "experience", 60*time.Second)
+	h.AttachCenter(t, centerURL)
+	sessURL, expURL := startStrictSessionStackAt(t, h, centerURL, privDB, sharedDB)
+	h.WaitRosterHas(t, "session", 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
+
+	// 探针的两条连接各建一次（probe 身份），后面的每次调用都复用它们。
+	sessClient := h.DialAs(t, "probe", sessURL)
+	expClient := h.DialAs(t, "probe", expURL)
 
 	const (
 		ownerCid = "qq:private:42"
@@ -40,11 +51,11 @@ func TestSharedExperienceE2E(t *testing.T) {
 	)
 	// 1) A 会话留一条原文（只该待在自己的会话库里）。走完整 context 链路落库，
 	// 这样原文属于 A 的 work，后续 A 自己 recall 时基座里还能看到。
-	if _, err := recallOnce(t, sessURL, expURL, secret, ownerCid); err != nil {
+	if _, err := recallOnceOn(t, sessClient, expClient, secret, ownerCid); err != nil {
 		t.Fatalf("预置 A 会话原文失败: %v", err)
 	}
 	// 2) A 发布摘要（复盘在真实链路里做的同一件事）。
-	rp := experienceCall(t, expURL, "publish_session", protocol.PublishSessionPayload{
+	rp := experienceCallStrict(t, h, expURL, "publish_session", protocol.PublishSessionPayload{
 		ConversationID: ownerCid,
 		TaskID:         "task-e2e-shared",
 		Title:          "排查 embedding",
@@ -57,7 +68,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 3) B 会话 recall：看到摘要，看不到原文。
-	block := recallEventually(t, sessURL, expURL, "继续改门户", otherCid, func(b string) bool {
+	block := recallEventuallyOn(t, sessClient, expClient, "继续改门户", otherCid, func(b string) bool {
 		return strings.Contains(b, "（其他会话）")
 	})
 	if !strings.Contains(block, "QQ「排查 embedding」") {
@@ -90,12 +101,12 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 5) 删掉共享物：B 立刻看不到（而不是等下次复盘）。
-	rp = experienceCall(t, expURL, "shared_forget", map[string]any{"session_id": ownerCid})
+	rp = experienceCallStrict(t, h, expURL, "shared_forget", map[string]any{"session_id": ownerCid})
 	if !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
 	var after sharedSessionsResultMini
-	rp = experienceCall(t, expURL, "shared_sessions", map[string]any{"exclude": otherCid})
+	rp = experienceCallStrict(t, h, expURL, "shared_sessions", map[string]any{"exclude": otherCid})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}
@@ -108,7 +119,9 @@ func TestSharedExperienceE2E(t *testing.T) {
 
 	// 6) 原文并没有丢：A 自己 recall 时基座历史里还在（只是别的会话读不到）。
 	// 这条与上面一起构成"私有 / 共享"的完整对照——不然"看不到原文"可能只是因为它根本没存下来。
-	own, err := contextOnce(t, sessURL, expURL, "继续", ownerCid)
+	own, err := contextOn(t, sessClient, func(ctx context.Context, work string, resp *protocol.ContextResponse) error {
+		return composeExperienceOn(ctx, expClient, "probe", work, resp)
+	}, "继续", ownerCid)
 	if err != nil {
 		t.Fatalf("A 自己的 context 失败: %v", err)
 	}

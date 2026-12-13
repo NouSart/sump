@@ -14,8 +14,11 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
+// 严格模式（第四步 B）：设置中心与 session / experience 用登记身份启动，调用方 from
+// （reasoner-v2）也是登记过的合法身份——红线与剧本不变，只是身份从「帧里自称」改成
+// 「hello 验签后的连接身份」。
 func TestContextPositiveWorksTaskWiring(t *testing.T) {
-	sessURL := startRedTeamV2Stack(t)
+	h, sessURL, _ := startStrictRedTeamV2StackAt(t)
 
 	const (
 		work = "w-v2-pos"
@@ -24,7 +27,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	)
 
 	// 1) 登记 work + 任务（work_open 的 EnsureTask → LinkWorkTask）。
-	openBody, err := redTeamCall(t, sessURL, work, from, "work_open", protocol.WorkOpenPayload{
+	openBody, err := redTeamCallAs(t, h, sessURL, work, from, "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: conv, TaskName: "v2 正向任务", Boss: from,
 	})
 	if err != nil {
@@ -39,7 +42,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 2) 用 v2 store 写一条消息，作为这次触发。
-	storeBody, err := redTeamCall(t, sessURL, work, from, "store", protocol.StorePayload{
+	storeBody, err := redTeamCallAs(t, h, sessURL, work, from, "store", protocol.StorePayload{
 		ConversationID: conv, Work: work, TaskID: opened.TaskID, Role: "user",
 		Content: "第一轮问题", ClientItemID: "ci-v2-pos",
 	})
@@ -58,7 +61,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 3) 首次组装：能组装出任务投影，说明 works.task 已被 work_open 写入。
-	body, err := redTeamCall(t, sessURL, work, from, "context", req)
+	body, err := redTeamCallAs(t, h, sessURL, work, from, "context", req)
 	if err != nil {
 		t.Fatalf("首次 context 组装失败（works.task 未接线时这里是 not_found）: %v", err)
 	}
@@ -78,7 +81,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 
 	// 4) 本轮完成：trigger_complete 幂等回 completed。
 	for i := 0; i < 2; i++ {
-		body, err = redTeamCall(t, sessURL, work, from, "trigger_complete", protocol.TriggerCompletePayload{
+		body, err = redTeamCallAs(t, h, sessURL, work, from, "trigger_complete", protocol.TriggerCompletePayload{
 			Work: work, Trigger: req.Trigger,
 		})
 		if err != nil {
@@ -94,7 +97,7 @@ func TestContextPositiveWorksTaskWiring(t *testing.T) {
 	}
 
 	// 5) completed 后再取：只补 ACK，不带消息链，快照 id 指回首次。
-	body, err = redTeamCall(t, sessURL, work, from, "context", req)
+	body, err = redTeamCallAs(t, h, sessURL, work, from, "context", req)
 	if err != nil {
 		t.Fatalf("completed 后取 context 失败: %v", err)
 	}

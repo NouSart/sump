@@ -36,8 +36,14 @@ func sameStrings(a, b []string) bool {
 	return true
 }
 
+// 严格模式（第四步 B）：中心 / timer / shell 用登记身份启动；观察者（建帧的 from）与
+// 取 hello 卡的探针各自先用 h.Enroll 登记，再用 h.DialAs 以该身份签名连接。
 func TestRosterMethodsMatchHelloCards(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "timer", "shell", "e2e-observer", "e2e-methods-observer")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 	shellBin := buildServiceNamed(t, "github.com/NouSart/sump/shell", "sump-shell")
 
@@ -46,24 +52,26 @@ func TestRosterMethodsMatchHelloCards(t *testing.T) {
 	shellPort := freePort(t)
 	centerURL := spv2URL(scPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// 两个用骨架的服务：一个带异步工具（timer），一个带长命令（shell）。
-	startProc(t, timerBin,
+	startProc(t, timerBin, append(h.Args("timer"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
 		"-center", centerURL,
 		"-portal", "", // 本用例不验快照推送
-	)
-	startProc(t, shellBin,
+	)...)
+	startProc(t, shellBin, append(h.Args("shell"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", shellPort),
 		"-center", centerURL,
 		"-root", t.TempDir(),
-	)
+	)...)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "timer", 60*time.Second)
-	waitRosterHas(t, obs, "shell", 60*time.Second)
+	obs := h.DialAs(t, "e2e-observer", centerURL)
+	h.WaitRosterHas(t, "timer", 60*time.Second)
+	h.WaitRosterHas(t, "shell", 60*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -88,7 +96,8 @@ func TestRosterMethodsMatchHelloCards(t *testing.T) {
 		}
 
 		// 拿 hello 卡对比：名册与 hello 必须来自同一份声明。
-		hc := dialSPV2(t, card.Addr)
+		// 探针以登记身份签名连接该地址（严格模式：连接身份来自 hello 验签）。
+		hc := h.DialAs(t, "e2e-methods-observer", card.Addr)
 		hello, err := hc.Hello(ctx, spv2.ServiceRef("e2e-methods-observer"), spv2.ServiceRef(card.Name))
 		if err != nil {
 			t.Fatalf("%s: hello 取卡失败: %v", card.Name, err)

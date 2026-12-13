@@ -45,7 +45,9 @@ func (b *liveBoss) snapshot() []liveProgress {
 	return append([]liveProgress(nil), b.progress...)
 }
 
-func startLiveBoss(t *testing.T, centerURL string) *liveBoss {
+// startLiveBoss 起实况门户替身并以严格口径登记进名册（签名 hello + 注册令牌 + 公钥）：
+// reasoner 要能解析到它的 deliver / progress 地址。
+func startLiveBoss(t *testing.T, h *authHarness) *liveBoss {
 	t.Helper()
 	b := &liveBoss{delivered: make(chan string, 8)}
 	methods := []spv2.Method{stubDeliverMethod(), {Name: "progress", Shape: spv2.ShapeCall}}
@@ -73,8 +75,8 @@ func startLiveBoss(t *testing.T, centerURL string) *liveBoss {
 		b.mu.Unlock()
 		return call.Reply(map[string]any{"accepted": true})
 	})
-	h := serveStub(t, srv)
-	m1Register(t, centerURL, "e2e-live-boss", wsURL(h), "实况职责端到端门户替身", methods)
+	hs := serveStub(t, srv)
+	h.RegisterStub(t, srv, wsURL(hs))
 	return b
 }
 
@@ -93,24 +95,31 @@ func countToolResults(ps []liveProgress, callID string) int {
 	return n
 }
 
+// 严格模式（第四步 B）：中心 / session / experience / shell / 假审批 / reasoner 全部用
+// 登记身份启动；假门户以 e2e-live-boss 的身份登记（能被投递），测试也用它签名连接 reasoner。
 func TestProgressLiveAsyncToolResultExactlyOnce(t *testing.T) {
 	bash := m1Bash(t)
-	centerURL := m1Center(t)
+
+	h := newAuthHarness(t)
+	m1Enroll(h, "reasoner", "e2e-live-boss")
+	h.Bootstrap(t)
+
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	_, _ = startSessionStackAt(t, centerURL, dbFile, filepath.Join(dir, "experience.db"))
-	m1Approval(t, centerURL)
-	m1StartShell(t, centerURL, dir, bash)
-	boss := startLiveBoss(t, centerURL)
+	centerURL := m1StrictCenter(t, h)
+	_, _ = startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	m1StrictApproval(t, h)
+	m1StrictStartShell(t, h, centerURL, dir, bash)
+	boss := startLiveBoss(t, h)
 
 	llm := m1StartLLM(t, "echo m2-live-ok")
-	reasonerURL, _ := m1StartReasoner(t, centerURL, llm.URL())
+	reasonerURL, _ := m1StrictStartReasoner(t, h, centerURL, llm.URL())
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "shell", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-live-boss", 10*time.Second)
 
 	const work = "w-m2-live"
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -123,7 +132,7 @@ func TestProgressLiveAsyncToolResultExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dialSPV2(t, reasonerURL).Call(ctx, msg); err != nil {
+	if _, err := h.DialAs(t, "e2e-live-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 

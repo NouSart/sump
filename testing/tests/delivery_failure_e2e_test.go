@@ -10,8 +10,15 @@ import (
 	"time"
 )
 
+// 严格模式（第四步 B）：中心 / session / experience / reasoner 全部用登记身份启动，
+// 假门户以 e2e-boss 的身份注册进名册（它能被投递），测试客户端也用同一身份的签名连接发帧
+// ——from.id 必须等于连接身份，交付失败与重试的剧本不变。
 func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "e2e-boss")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	fakeLLM := startFakeDeepSeek(t, false)
 	boss := startE2EBoss(t)
@@ -22,27 +29,28 @@ func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
 	centerURL := spv2URL(scPort)
 	reasonerURL := spv2URL(alPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	_, _ = startSessionStack(t, centerURL)
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
-	startProc(t, alBin,
+	h.AttachCenter(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
+	// 假门户先进名册（严格模式：签名 hello + 注册令牌 + 公钥），reasoner 启动时的名册快照里就有它。
+	boss.registerStrict(t, h)
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false",
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
 
-	rc := dialSPV2(t, reasonerURL)
+	rc := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	const conv = "e2e-deliver-fail"

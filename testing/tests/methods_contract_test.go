@@ -100,64 +100,66 @@ var experienceInternalMethods = map[string]bool{"inject": true, "settings_schema
 // controlPlaneMethods 是服务骨架自带的控制面 method：不在迁移前清单里，三项标志必须全 false。
 var controlPlaneMethods = []string{"hello", "health", "metrics", "configure"}
 
-// startRealSettingsCenter 起一个真实的设置中心进程，返回它的 WS 地址。
-// 服务进程的注册 / 名册都走它，测试里不再用设置中心替身。
-func startRealSettingsCenter(t *testing.T) string {
+// startRealSettingsCenter 起一个真实的设置中心进程（严格模式：引导密钥 + -auth-mode strict），
+// 返回它的 WS 地址。服务进程的注册 / 名册都走它，测试里不再用设置中心替身。
+// 名字（settings-center 与各服务 / 测试客户端身份）必须已由 h.Enroll 登记、h.Bootstrap 过。
+func startRealSettingsCenter(t *testing.T, h *authHarness) string {
 	t.Helper()
-	bin := buildService(t, "github.com/NouSart/sump/settings-center")
+	bin := h.CenterBinary(t)
 	port := freePort(t)
 	url := spv2URL(port)
-	startProc(t, bin, "-addr", fmt.Sprintf("127.0.0.1:%d", port))
+	startProc(t, bin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port), "-settings", "")...)
 	waitWSReady(t, url, 60*time.Second)
+	h.AttachCenter(t, url)
 	return url
 }
 
-// startSessionProc 只起 session 一个服务进程（接入真实设置中心），返回它的 WS 地址。
-func startSessionProc(t *testing.T, centerURL string) string {
+// startSessionProc 只起 session 一个服务进程（接入真实设置中心，严格模式），返回它的 WS 地址。
+func startSessionProc(t *testing.T, h *authHarness, centerURL string) string {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/session/cmd/session")
 	port := freePort(t)
 	url := spv2URL(port)
-	startProc(t, bin,
+	startProc(t, bin, append(h.Args("session"),
 		"-name", "session",
 		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
 		"-center", centerURL,
 		"-db", filepath.Join(t.TempDir(), "memory.db"),
 		"-history", "12",
-	)
+	)...)
 	waitWSReady(t, url, 60*time.Second)
+	h.WaitRosterHas(t, "session", 60*time.Second)
 	return url
 }
 
-// startExperienceProc 只起 experience 一个服务进程（接入真实设置中心），返回它的 WS 地址。
-func startExperienceProc(t *testing.T, centerURL string) string {
+// startExperienceProc 只起 experience 一个服务进程（接入真实设置中心，严格模式），返回它的 WS 地址。
+func startExperienceProc(t *testing.T, h *authHarness, centerURL string) string {
 	t.Helper()
 	bin := buildService(t, "github.com/NouSart/sump/experience/cmd/experience")
 	dir := t.TempDir()
 	port := freePort(t)
 	url := spv2URL(port)
-	startProc(t, bin,
+	startProc(t, bin, append(h.Args("experience"),
 		"-name", "experience",
 		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
 		"-center", centerURL,
 		"-db", filepath.Join(dir, "memory.db"),
 		"-shared-db", filepath.Join(dir, "experience.db"),
-	)
+	)...)
 	waitWSReady(t, url, 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
 	return url
 }
 
-// fetchCardViaHello 通过 WS 连接服务并发送 hello 获取名片。
-func fetchCardViaHello(t *testing.T, wsURL, name string) spv2.Card {
+// fetchCardViaHello 以 probe 的登记身份连接服务并发送 hello 获取名片
+// （严格模式：连接身份来自 hello 验签，探针名字必须已 Enroll 并 Bootstrap 过）。
+func fetchCardViaHello(t *testing.T, h *authHarness, probe, wsURL, name string) spv2.Card {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, wsURL)
-	if err != nil {
-		t.Fatalf("连接 %s 失败: %v", wsURL, err)
-	}
-	defer c.Close()
-	card, err := c.Hello(ctx, spv2.ServiceRef("test"), spv2.ServiceRef(name))
+	c := h.DialAs(t, probe, wsURL)
+	card, err := c.Hello(ctx, spv2.ServiceRef(probe), spv2.ServiceRef(name))
 	if err != nil {
 		t.Fatalf("向 %s 发 hello 取卡失败: %v", name, err)
 	}
@@ -169,21 +171,32 @@ func fetchCardViaHello(t *testing.T, wsURL, name string) spv2.Card {
 
 // ---------- session ----------
 
+// 严格模式（第四步 B）：中心与 session 都用登记身份启动，名片一律经 hello 取
+// （探针 e2e-methods-observer 先用 h.Enroll 登记，再用 h.DialAs 签名连接）。
 func TestSessionMethodsMatchLegacy(t *testing.T) {
-	centerURL := startRealSettingsCenter(t)
-	sessionURL := startSessionProc(t, centerURL)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "e2e-methods-observer")
+	h.Bootstrap(t)
 
-	card := fetchCardViaHello(t, sessionURL, "session")
+	centerURL := startRealSettingsCenter(t, h)
+	sessionURL := startSessionProc(t, h, centerURL)
+
+	card := fetchCardViaHello(t, h, "e2e-methods-observer", sessionURL, "session")
 	assertCardMethodsMatchLegacy(t, "session", card.Methods, legacySessionMethods, sessionInternalMethods, nil)
 }
 
 // ---------- experience ----------
 
+// 严格模式（第四步 B）：同 session 用例，中心与 experience 用登记身份启动。
 func TestExperienceMethodsMatchLegacy(t *testing.T) {
-	centerURL := startRealSettingsCenter(t)
-	experienceURL := startExperienceProc(t, centerURL)
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "experience", "e2e-methods-observer")
+	h.Bootstrap(t)
 
-	card := fetchCardViaHello(t, experienceURL, "experience")
+	centerURL := startRealSettingsCenter(t, h)
+	experienceURL := startExperienceProc(t, h, centerURL)
+
+	card := fetchCardViaHello(t, h, "e2e-methods-observer", experienceURL, "experience")
 	assertCardMethodsMatchLegacy(t, "experience", card.Methods, legacyExperienceMethods, experienceInternalMethods, wantModelTools)
 }
 
