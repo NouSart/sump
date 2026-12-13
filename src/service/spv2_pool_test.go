@@ -95,9 +95,11 @@ func (p *poolProbe) close() {
 }
 
 // startPoolPeer 起一个原生服务端：onCall 非 nil 时由它处理（可以挂住不回包）。
+// strict 下对端要能验调用方的 hello：这里把它记进本测试的骨架集合（互相登记公钥）。
 func startPoolPeer(t *testing.T, name string, onCall func(*spv2.Call)) (string, chan spv2.Frame) {
 	t.Helper()
-	peer := New(Config{Name: name, SecretFile: "-"})
+	peer := New(Config{Name: name, SecretFile: "-", KeyFile: "-"})
+	registerSkeleton(t, peer)
 	in := make(chan spv2.Frame, 1024)
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
@@ -125,6 +127,7 @@ func startPoolPeer(t *testing.T, name string, onCall func(*spv2.Call)) (string, 
 }
 
 // newPoolCaller 建一个已构建服务卡（指标注册表可用）的调用方，用完即 Shutdown。
+// 它也要登记进本测试的骨架集合：strict 下它的出站 hello 才能被对端验过。
 func newPoolCaller(t *testing.T, cfg Config) *Service {
 	t.Helper()
 	if cfg.Name == "" {
@@ -133,10 +136,14 @@ func newPoolCaller(t *testing.T, cfg Config) *Service {
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = "-"
 	}
+	if cfg.KeyFile == "" {
+		cfg.KeyFile = "-"
+	}
 	s := New(cfg)
 	if err := s.buildSPv2(); err != nil {
 		t.Fatalf("buildSPv2: %v", err)
 	}
+	registerSkeleton(t, s)
 	t.Cleanup(s.Shutdown)
 	return s
 }

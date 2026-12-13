@@ -54,14 +54,16 @@ type Config struct {
 	SecretFile string
 	// EnrollFile 是注册令牌文件路径（引导生成的 data/bootstrap/<服务名>.token）。
 	// 非空时注册载荷带 enroll_token（鉴权严格时中心据此校验）；
-	// 留空 = 不带令牌（过渡期的 off 模式仍可注册）；指定了但读不到 / 为空 → 启动失败。
+	// 留空 = 不带令牌（strict 下注册会被拒，只有 off 调试模式还能注册）；
+	// 指定了但读不到 / 为空 → 启动失败。
 	EnrollFile string
 	// KeyFile 是本服务的 Ed25519 私钥种子文件路径（32 字节种子的无填充 base64url）。
 	// 空 = data/keys/<服务名>.key；文件不存在时启动生成，存在时读取；"-" 表示只放内存。
 	// 公钥随 register 载荷上报（RegisterPayload.Pubkey），私钥用于给出站 hello 签名。
 	KeyFile string
-	// AuthMode 是入站连接认证口径：strict / off；空 = TransitionalDefaultAuthMode（过渡期 off）。
-	// off：不验签，from 是发送方自称；strict：hello 必须验签，帧的 from.id 必须等于连接身份。
+	// AuthMode 是入站连接认证口径：strict / off；空 = DefaultAuthMode（strict）。
+	// off：不验签，from 是发送方自称（仅供本地调试，启动日志会打警告）；
+	// strict：hello 必须验签，帧的 from.id 必须等于连接身份。
 	AuthMode string
 	// MetricsExtra 在 /metrics 与 metrics method 的本地快照后追加外部指标。
 	MetricsExtra func(context.Context) []spv2.Metric
@@ -143,7 +145,7 @@ func New(cfg Config) *Service {
 		cfg.IdempotencyTTL = defaultIdempotencyTTL
 	}
 	if cfg.AuthMode == "" {
-		cfg.AuthMode = TransitionalDefaultAuthMode
+		cfg.AuthMode = DefaultAuthMode
 	}
 	po := poolDefaults(cfg)
 	cfg.PoolMaxPerTarget = po.maxPerTarget

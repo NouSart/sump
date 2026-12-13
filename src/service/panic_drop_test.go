@@ -61,7 +61,7 @@ func waitSkeletonCounter(t *testing.T, s *Service, name string, match func(spv2.
 // TestSkeletonPanickingHandlerRepliesInternal 钉住：handler panic 不掀进程、不吞回执。
 func TestSkeletonPanickingHandlerRepliesInternal(t *testing.T) {
 	lg := &syncLogger{}
-	s := New(Config{Name: "victim", Logger: log.New(lg, "", 0), SecretFile: "-"})
+	s := New(Config{Name: "victim", Logger: log.New(lg, "", 0), SecretFile: "-", KeyFile: "-"})
 	s.HandleNative(spv2.Method{Name: "boom", Tool: true}, func(context.Context, *spv2.Call) error {
 		panic("原生处理方炸了")
 	})
@@ -70,11 +70,10 @@ func TestSkeletonPanickingHandlerRepliesInternal(t *testing.T) {
 	})
 	server := startNativeService(t, s)
 
-	client, err := spv2.Dial(context.Background(), nativeURL(server))
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	defer client.Close()
+	// strict：客户端要以登记身份（caller）签名连接。
+	callerID := newTestIdentity(t)
+	trustKey(s, "caller", callerID.pub)
+	client := dialAsTest(t, nativeURL(server), "caller", callerID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

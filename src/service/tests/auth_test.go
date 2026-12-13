@@ -107,7 +107,7 @@ func TestSigningKeyGeneratedAndReused(t *testing.T) {
 	sc := startStubCenter(t)
 	keyPath := filepath.Join(t.TempDir(), "svc-key.key")
 
-	s1 := newAuthService(t, sc, "svc-key-first", service.AuthModeOff, keyPath)
+	s1 := newAuthService(t, sc, "svc-key-first", service.AuthModeStrict, keyPath)
 	startAuthService(t, s1, "svc-key-first")
 	pub1 := s1.PublicKey()
 	rawPub := decodePubkey(t, pub1)
@@ -132,7 +132,7 @@ func TestSigningKeyGeneratedAndReused(t *testing.T) {
 	}
 
 	// 同一文件、另一个服务名：公钥必须复用（不重新生成）。
-	s2 := newAuthService(t, sc, "svc-key-second", service.AuthModeOff, keyPath)
+	s2 := newAuthService(t, sc, "svc-key-second", service.AuthModeStrict, keyPath)
 	startAuthService(t, s2, "svc-key-second")
 	if got := s2.PublicKey(); got != pub1 {
 		t.Fatalf("复用密钥文件时公钥应保持不变：%q → %q", pub1, got)
@@ -146,7 +146,7 @@ func TestSigningKeyGeneratedAndReused(t *testing.T) {
 func TestSigningKeyMemoryOnly(t *testing.T) {
 	sc := startStubCenter(t)
 	const name = "svc-memkey-only"
-	s := newAuthService(t, sc, name, service.AuthModeOff, "-")
+	s := newAuthService(t, sc, name, service.AuthModeStrict, "-")
 	startAuthService(t, s, name)
 	if s.PublicKey() == "" {
 		t.Fatal("内存密钥也应给出公钥")
@@ -165,7 +165,7 @@ func TestSigningKeyInvalidFileFailsStart(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte("not-a-seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := newAuthService(t, sc, "svc-badkey", service.AuthModeOff, keyPath)
+	s := newAuthService(t, sc, "svc-badkey", service.AuthModeStrict, keyPath)
 	err := s.Start(context.Background())
 	if err == nil {
 		s.Shutdown()
@@ -182,7 +182,7 @@ func TestSigningKeyInvalidFileFailsStart(t *testing.T) {
 // TestRegisterCarriesPubkey：register 载荷带本服务公钥（base64url、32 字节）。
 func TestRegisterCarriesPubkey(t *testing.T) {
 	sc := startStubCenter(t)
-	s := newAuthService(t, sc, "svc-pubkey", service.AuthModeOff, filepath.Join(t.TempDir(), "k.key"))
+	s := newAuthService(t, sc, "svc-pubkey", service.AuthModeStrict, filepath.Join(t.TempDir(), "k.key"))
 	startAuthService(t, s, "svc-pubkey")
 
 	regs := sc.Registers()
@@ -202,7 +202,7 @@ func TestRegisterCarriesPubkey(t *testing.T) {
 // name = 本服务名、ts 在窗口内、nonce 是 16 字节 base64url、签名用注册载荷里的公钥验得过。
 func TestOutboundHelloAuthSigned(t *testing.T) {
 	sc := startStubCenterAuth(t)
-	s := newAuthService(t, sc, "svc-signer", service.AuthModeOff, filepath.Join(t.TempDir(), "k.key"))
+	s := newAuthService(t, sc, "svc-signer", service.AuthModeStrict, filepath.Join(t.TempDir(), "k.key"))
 	startAuthService(t, s, "svc-signer")
 
 	regs := sc.Registers()
@@ -382,8 +382,11 @@ func TestStrictRejectsUntrustedConnections(t *testing.T) {
 	}
 }
 
-// TestOffModeKeepsOldBehavior：AuthMode 取默认（off）时，不带 auth 的旧客户端照旧能连、
+// TestOffModeKeepsOldBehavior：显式把 AuthMode 设为 off 时，不带 auth 的旧客户端照旧能连、
 // 处理器能执行；Caller 只把帧里自称的 from.id 转出来，并标明未认证。
+//
+// 这条用例验证的正是 off 模式本身的行为（默认已经是 strict），所以必须显式设置 off：
+// off 只是本地调试口径，不能靠「留空」拿到。
 func TestOffModeKeepsOldBehavior(t *testing.T) {
 	sc := startStubCenter(t)
 	var (
@@ -393,7 +396,8 @@ func TestOffModeKeepsOldBehavior(t *testing.T) {
 	)
 	s := service.New(service.Config{
 		Name: "svc-off", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: time.Second, // AuthMode 留空 = 过渡期默认 off
+		HeartbeatInterval: time.Second,
+		AuthMode:          service.AuthModeOff, // 只能用 off 验证 off 行为
 		KeyFile:           filepath.Join(t.TempDir(), "off.key"),
 		Logger:            log.New(os.Stdout, "[svc-off] ", log.LstdFlags),
 	})

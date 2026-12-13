@@ -16,7 +16,9 @@ import (
 
 func TestCallWithRefHeaderSendsFromAndLedgerFields(t *testing.T) {
 	url, in := startPoolPeer(t, "peer", nil)
-	s := newPoolCaller(t, Config{})
+	// strict：连接身份 = 首帧 from.id，而这里 from 是 agent:reasoner（交付动作的真实形态），
+	// 所以调用方骨架必须就是 reasoner——服务名与 from.id 一致，hello 才签得出来、验得过去。
+	s := newPoolCaller(t, Config{Name: "reasoner"})
 	callerRoster(s, "peer", url)
 
 	from := spv2.AgentRef("reasoner").WithAuthority(spv2.AuthorityRuntime)

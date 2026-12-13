@@ -11,8 +11,8 @@ package service
 //   - 入站连接用名册里 auth.name 的公钥验签，通过后连接身份 = 该名字；
 //   - strict 下入站帧的 from.id 必须等于连接身份，调用方身份统一经 s.Caller 取。
 //
-// 过渡期：Config.AuthMode 默认 off（TransitionalDefaultAuthMode 标明这是过渡期取值）；
-// 测试迁移到「登记身份再连接」之后改为 strict。
+// 默认口径是 strict（DefaultAuthMode）：入站连接必须带可验签的 hello.auth。
+// off 只能显式指定，仅供本地调试（启动日志会打警告），不是部署形态。
 
 import (
 	"context"
@@ -34,15 +34,14 @@ import (
 
 // 入站连接认证的两种模式。
 const (
-	// AuthModeOff 不验签（过渡期默认 / 本机调试）：行为与接入认证之前完全一致，
+	// AuthModeOff 不验签（仅供本地调试，启动日志会打警告）：行为与接入认证之前一致，
 	// 帧里的 from 仍是发送方自称，s.Caller 只把 from.id 转出来并标明未认证。
 	AuthModeOff = "off"
 	// AuthModeStrict 要求每条入站连接都带可验签的 hello.auth，通过后连接身份生效，
 	// 且帧的 from.id 必须等于连接身份（否则 call 回 permission_denied、event 丢弃）。
 	AuthModeStrict = "strict"
-	// TransitionalDefaultAuthMode 是过渡期的默认值：B 步先把密钥、签名、验签与
-	// 连接身份做出来，测试迁移完成后再把这里改成 AuthModeStrict。
-	TransitionalDefaultAuthMode = AuthModeOff
+	// DefaultAuthMode 是入站认证的默认口径：strict。off 只能显式指定。
+	DefaultAuthMode = AuthModeStrict
 )
 
 // helloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
@@ -263,11 +262,11 @@ func (s *Service) validateAuthMode() error {
 }
 
 // logAuthMode 在启动日志里说清本次的入站验签口径：
-// off 是过渡期取值（测试迁移完成后改默认），strict 才是最终形态。
+// strict 是默认与部署形态；off 仅供本地调试，启动时打警告。
 func (s *Service) logAuthMode() {
 	if s.cfg.AuthMode == AuthModeStrict {
 		s.logger.Printf("%s 连接认证: strict（入站 hello 验签；帧的 from.id 必须等于连接身份）", s.cfg.Name)
 		return
 	}
-	s.logger.Printf("%s 连接认证: off（过渡期默认）——入站不验签，from 是发送方自称，仅限本机调试", s.cfg.Name)
+	s.logger.Printf("%s 警告: 连接认证 off（仅供本地调试）——入站不验签，from 是发送方自称，不可对外暴露", s.cfg.Name)
 }

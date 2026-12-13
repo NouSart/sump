@@ -57,10 +57,8 @@ func TestServiceServesHTTPObservabilityEndpoints(t *testing.T) {
 	// 产生一跳真实请求 + 一条错误，让传输/错误/连接指标都出现（spec §12.3/§12.4）。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	client, err := spv2.Dial(ctx, s.WsURL())
-	if err != nil {
-		t.Fatalf("dial self: %v", err)
-	}
+	// strict：以登记身份 obs-probe 签名连接。
+	client := dialAsProbe(t, sc, s, "obs-probe")
 	okCall, err := spv2.NewCall("w-health", spv2.ServiceRef("obs-probe"), spv2.ServiceRef("obs"), "health", nil)
 	if err != nil {
 		t.Fatal(err)

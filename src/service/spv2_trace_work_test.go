@@ -26,7 +26,8 @@ import (
 // bridgePeer 起一个只暴露 echo 的原生服务端，把收到的每一帧投到返回的 channel。
 func bridgePeer(t *testing.T, name string, reply func(*spv2.Call)) (wsURL string, frames chan spv2.Frame) {
 	t.Helper()
-	peer := New(Config{Name: name, SecretFile: "-"})
+	peer := New(Config{Name: name, SecretFile: "-", KeyFile: "-"})
+	registerSkeleton(t, peer)
 	in := make(chan spv2.Frame, 8)
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
@@ -68,10 +69,11 @@ func recvFrame(t *testing.T, frames chan spv2.Frame) spv2.Frame {
 func TestBridgeTraceArrivesAsWork(t *testing.T) {
 	peerURL, frames := bridgePeer(t, "peer", nil)
 
-	caller := New(Config{Name: "caller", SecretFile: "-"})
+	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
 	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "peer", Addr: peerURL + "/spv2"},
 	}})
+	registerSkeleton(t, caller) // strict：对端要能用公开的公钥验这一跳的 hello
 
 	raw, err := caller.Call(context.Background(), "peer", "echo", "hi", "trace-77")
 	if err != nil {
@@ -115,10 +117,11 @@ func TestBridgeTraceArrivesAsWork(t *testing.T) {
 func TestBridgeEmptyTraceGetsGeneratedWork(t *testing.T) {
 	peerURL, frames := bridgePeer(t, "peer", nil)
 
-	caller := New(Config{Name: "caller", SecretFile: "-"})
+	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
 	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "peer", Addr: peerURL + "/spv2"},
 	}})
+	registerSkeleton(t, caller) // strict：对端要能用公开的公钥验这一跳的 hello
 
 	if _, err := caller.Call(context.Background(), "peer", "echo", "hi", ""); err != nil {
 		t.Fatalf("空 trace 的这一跳失败: %v", err)
@@ -137,10 +140,11 @@ func TestBridgeEmptyTraceGetsGeneratedWork(t *testing.T) {
 func TestBridgeWorkSurvivesMultiHop(t *testing.T) {
 	sinkURL, sinkFrames := bridgePeer(t, "sink", nil)
 
-	mid := New(Config{Name: "mid", SecretFile: "-"})
+	mid := New(Config{Name: "mid", SecretFile: "-", KeyFile: "-"})
 	mid.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "sink", Addr: sinkURL + "/spv2"},
 	}})
+	registerSkeleton(t, mid) // strict：sink 要能用 mid 的公钥验第二跳的 hello
 	forwarded := make(chan string, 1)
 	mid.HandleNative(spv2.Method{Name: "forward", Tool: true},
 		func(ctx context.Context, call *spv2.Call) error {
@@ -158,10 +162,11 @@ func TestBridgeWorkSurvivesMultiHop(t *testing.T) {
 	midTS := httptest.NewServer(mid.spv2Srv.Handler())
 	defer midTS.Close()
 
-	caller := New(Config{Name: "caller", SecretFile: "-"})
+	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
 	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "mid", Addr: "ws" + strings.TrimPrefix(midTS.URL, "http") + "/spv2"},
 	}})
+	registerSkeleton(t, caller) // strict：mid 要能用 caller 的公钥验第一跳的 hello
 	if _, err := caller.Call(context.Background(), "mid", "forward", "go", "trace-chain"); err != nil {
 		t.Fatalf("第一跳失败: %v", err)
 	}

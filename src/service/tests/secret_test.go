@@ -67,7 +67,7 @@ func TestSecretAndReadOnly(t *testing.T) {
 	}
 
 	// 秘密下发：回调拿到值、服务侧读得到、落盘（中心那边没有值，服务重启只能靠自己）
-	if err := pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-1"}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-1"}); err != nil {
 		t.Fatalf("秘密下发应成功: %v", err)
 	}
 	if v := s.SettingValue("llm.key"); v != "sk-1" {
@@ -82,7 +82,7 @@ func TestSecretAndReadOnly(t *testing.T) {
 	}
 
 	// 只读项：明确拒绝，生效值不动
-	err = pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "addr", Value: "0.0.0.0:1"})
+	err = pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "addr", Value: "0.0.0.0:1"})
 	if err == nil || !strings.Contains(err.Error(), "只读") {
 		t.Fatalf("只读项应被拒绝: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestSecretAndReadOnly(t *testing.T) {
 	}
 
 	// 空值 = 清除（面板的「清空」走这条）：文件里也不该再留着
-	if err := pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: ""}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: ""}); err != nil {
 		t.Fatalf("清空秘密应成功: %v", err)
 	}
 	if v := s.SettingValue("llm.key"); v != "" {
@@ -102,7 +102,7 @@ func TestSecretAndReadOnly(t *testing.T) {
 	}
 
 	// 再设置一次，然后重启（同一个秘密文件）：Start 时把值带起来并应用
-	if err := pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-2"}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-2"}); err != nil {
 		t.Fatalf("秘密下发应成功: %v", err)
 	}
 	s.Shutdown()

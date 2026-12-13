@@ -102,8 +102,8 @@ func (s *Service) buildSPv2() error {
 	if s.cfg.MetricsExtra != nil {
 		opts = append(opts, spv2.WithMetricsExtra(s.cfg.MetricsExtra))
 	}
-	// 入站连接认证：strict 时 hello 必须验签，通过后连接身份 = 名册里该名字。
-	// off（过渡期默认）不配置 verifier，行为与接入认证之前完全一致。
+	// 入站连接认证：strict（默认）时 hello 必须验签，通过后连接身份 = 名册里该名字。
+	// off（仅供本地调试，启动日志会打警告）不配置 verifier，行为与接入认证之前一致。
 	if s.cfg.AuthMode == AuthModeStrict {
 		opts = append(opts, spv2.WithHelloAuth(s.verifyHelloAuth))
 	}

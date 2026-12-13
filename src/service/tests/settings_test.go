@@ -17,13 +17,10 @@ import (
 )
 
 // pushConfigure 以设置中心身份向服务地址推送一条 configure（单键）并取回执。
-func pushConfigure(t *testing.T, addr, to string, p protocol.ConfigurePayload) error {
+// strict：连接要用替身中心的密钥签 hello（公钥在 settings-center 名片里）。
+func pushConfigure(t *testing.T, sc *stubCenter, addr, to string, p protocol.ConfigurePayload) error {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := dialAsCenter(t, sc, addr)
 	f, err := spv2.NewCall("trace-cfg", spv2.ServiceRef("settings-center"), spv2.ServiceRef(to), "configure", p)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +89,7 @@ func TestSettingConfigure(t *testing.T) {
 	}
 
 	// 正常下发：立即应用并回执。
-	if err := pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "demo.mode", Value: "batch", Default: "each", Overridden: true}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "demo.mode", Value: "batch", Default: "each", Overridden: true}); err != nil {
 		t.Fatalf("configure 应成功: %v", err)
 	}
 	if v := s.SettingValue("demo.mode"); v != "batch" {
@@ -103,7 +100,7 @@ func TestSettingConfigure(t *testing.T) {
 	}
 
 	// 非法值：拒绝、保持旧值。
-	err := pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "demo.mode", Value: "nope", Default: "each", Overridden: true})
+	err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "demo.mode", Value: "nope", Default: "each", Overridden: true})
 	if err == nil || !strings.Contains(err.Error(), "不接受值") || !strings.Contains(err.Error(), "demo.mode") {
 		t.Fatalf("非法值应被拒绝并带上下文: %v", err)
 	}
@@ -115,7 +112,7 @@ func TestSettingConfigure(t *testing.T) {
 	}
 
 	// 未声明键：拒绝。
-	err = pushConfigure(t, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "ghost", Value: "x"})
+	err = pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: "ghost", Value: "x"})
 	if err == nil || !strings.Contains(err.Error(), "未声明的设置项") {
 		t.Fatalf("未声明键应被拒绝: %v", err)
 	}

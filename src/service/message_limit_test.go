@@ -51,7 +51,7 @@ func TestMaxMessageBytesInboundReport(t *testing.T) {
 		{name: "zero_uses_default", size: 65536},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := New(Config{Name: "receiver", MaxMessageBytes: tc.limit, SecretFile: "-"})
+			s := New(Config{Name: "receiver", MaxMessageBytes: tc.limit, SecretFile: "-", KeyFile: "-"})
 			handled := make(chan int, 1)
 			s.HandleNative(spv2.Method{Name: "report_result", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
 				var data string
@@ -65,11 +65,10 @@ func TestMaxMessageBytesInboundReport(t *testing.T) {
 			if got := s.spv2Srv.Card().Limits.MaxBody; got != effectiveLimit(tc.limit) {
 				t.Fatalf("card max_body = %d, want %d", got, effectiveLimit(tc.limit))
 			}
-			client, err := spv2.Dial(context.Background(), nativeURL(server))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
+			// strict：客户端以登记身份 worker 签名连接（公钥先登记进对端名册）。
+			workerID := newTestIdentity(t)
+			trustKey(s, "worker", workerID.pub)
+			client := dialAsTest(t, nativeURL(server), "worker", workerID)
 			frame, err := spv2.NewCall("trace-report", spv2.ServiceRef("worker"), spv2.ServiceRef("receiver"), "report_result", strings.Repeat("x", tc.size))
 			if err != nil {
 				t.Fatal(err)
@@ -116,13 +115,14 @@ func TestMaxMessageBytesOutboundCall(t *testing.T) {
 		{name: "zero_uses_default", size: 65536},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			peer := New(Config{Name: "peer", SecretFile: "-"})
+			peer := New(Config{Name: "peer", SecretFile: "-", KeyFile: "-"})
 			peer.HandleNative(spv2.Method{Name: "read", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
 				return call.Reply(strings.Repeat("x", tc.size))
 			})
 			server := startNativeService(t, peer)
-			s := New(Config{Name: "caller", MaxMessageBytes: tc.limit, SecretFile: "-"})
+			s := New(Config{Name: "caller", MaxMessageBytes: tc.limit, SecretFile: "-", KeyFile: "-"})
 			s.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{Name: "peer", Addr: nativeURL(server)}}})
+			trustSkeleton(t, peer, s) // strict：对端要能用 caller 的公钥验这一跳的 hello
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			raw, err := s.Call(ctx, "peer", "read", nil, "")

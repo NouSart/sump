@@ -107,13 +107,9 @@ func TestVerifyRosterMethodsMatchHelloAcrossMultipleServices(t *testing.T) {
 			t.Fatalf("%s 注册没带 methods", sv.name)
 		}
 
-		// hello 取卡
-		c, err := spv2.Dial(context.Background(), sv.svc.WsURL())
-		if err != nil {
-			t.Fatal(err)
-		}
+		// hello 取卡（strict：以登记身份 verify-probe 签名连接，公钥先登记进对端名册）
+		c := dialAsProbe(t, sc, sv.svc, "verify-probe")
 		card, err := c.Hello(context.Background(), spv2.ServiceRef("verify-probe"), spv2.ServiceRef(sv.name))
-		_ = c.Close()
 		if err != nil {
 			t.Fatalf("%s hello 失败: %v", sv.name, err)
 		}

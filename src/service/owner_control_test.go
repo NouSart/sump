@@ -73,24 +73,22 @@ func (f *fakeOwner) controlSnapshot() (id, op string, ttl time.Duration) {
 	return f.controlID, f.controlOp, f.controlTTL
 }
 
-// startOwnerPeer 起一个只构建了 SPv2 服务端（不连设置中心）的骨架实例，返回一个直连客户端。
+// startOwnerPeer 起一个只构建了 SPv2 服务端（不连设置中心）的骨架实例，
+// 返回一个以 "memory" 身份（strict：hello 带签名，公钥先登记进名册）直连的客户端。
 func startOwnerPeer(t *testing.T, name string, h OwnerControl) (*Service, *spv2.Client) {
 	t.Helper()
-	peer := New(Config{Name: name, SecretFile: "-"})
+	peer := New(Config{Name: name, SecretFile: "-", KeyFile: "-"})
 	if h != nil {
 		peer.SetOwnerControl(h)
 	}
 	if err := peer.buildSPv2(); err != nil {
 		t.Fatal(err)
 	}
+	memoryID := newTestIdentity(t)
+	trustKey(peer, "memory", memoryID.pub)
 	ts := httptest.NewServer(peer.spv2Srv.Handler())
 	t.Cleanup(ts.Close)
-	c, err := spv2.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return peer, c
+	return peer, dialAsTest(t, "ws"+strings.TrimPrefix(ts.URL, "http"), "memory", memoryID)
 }
 
 // ownerCall 以 "memory" 的名义发一次原生 call（内存侧 OwnerClient 的站位），返回成功时的 body。

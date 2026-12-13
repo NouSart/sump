@@ -96,11 +96,8 @@ func TestRegisterCarriesCardMethods(t *testing.T) {
 	}
 
 	// 注册名片上的 methods 与 hello 卡上的 methods 必须来自同一份数据（名称集合完全相等）。
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	// strict：以登记身份 svc-methods-probe 签名连接。
+	c := dialAsProbe(t, sc, s, "svc-methods-probe")
 	card, err := c.Hello(ctx, spv2.ServiceRef("svc-methods-probe"), spv2.ServiceRef("svc-methods"))
 	if err != nil {
 		t.Fatalf("hello 取卡失败: %v", err)

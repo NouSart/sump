@@ -33,8 +33,14 @@ func newIdemServer(t *testing.T, cfg Config, idempotent bool) *idemServer {
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = "-"
 	}
+	if cfg.KeyFile == "" {
+		cfg.KeyFile = "-"
+	}
 	is := &idemServer{}
 	peer := New(cfg)
+	// strict：对端要能用 caller 的公钥验 hello，客户端也要用同一把私钥签名。
+	callerID := newTestIdentity(t)
+	trustKey(peer, "caller", callerID.pub)
 	peer.HandleNative(spv2.Method{
 		Name: "count", Tool: true, Idempotent: idempotent,
 		Input: genericSchema(), Output: genericSchema(),
@@ -48,12 +54,7 @@ func newIdemServer(t *testing.T, cfg Config, idempotent bool) *idemServer {
 	}
 	ts := httptest.NewServer(peer.spv2Srv.Handler())
 	t.Cleanup(ts.Close)
-	c, err := spv2.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http"))
-	if err != nil {
-		t.Fatalf("连接骨架服务端: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	is.client = c
+	is.client = dialAsTest(t, "ws"+strings.TrimPrefix(ts.URL, "http"), "caller", callerID)
 	return is
 }
 

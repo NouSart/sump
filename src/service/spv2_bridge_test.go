@@ -24,7 +24,7 @@ func TestSPv2Addr(t *testing.T) {
 }
 
 func TestNativeMethodInbound(t *testing.T) {
-	peer := New(Config{Name: "peer", SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-", KeyFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
 		Input:  map[string]any{"type": "object"},
@@ -44,11 +44,10 @@ func TestNativeMethodInbound(t *testing.T) {
 	}
 	ts := httptest.NewServer(peer.spv2Srv.Handler())
 	defer ts.Close()
-	c, err := spv2.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	// strict：以登记身份 caller 签名连接（公钥先登记进对端名册）。
+	callerID := newTestIdentity(t)
+	trustKey(peer, "caller", callerID.pub)
+	c := dialAsTest(t, "ws"+strings.TrimPrefix(ts.URL, "http"), "caller", callerID)
 	f, err := spv2.NewCall("w1", spv2.ServiceRef("caller"), spv2.ServiceRef("peer"), "echo", "hi")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +62,7 @@ func TestNativeMethodInbound(t *testing.T) {
 }
 
 func TestCallOutbound(t *testing.T) {
-	peer := New(Config{Name: "peer", SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-", KeyFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "echo", Tool: true,
 		Input:  map[string]any{"type": "object"},
@@ -77,10 +76,11 @@ func TestCallOutbound(t *testing.T) {
 	ts := httptest.NewServer(peer.spv2Srv.Handler())
 	defer ts.Close()
 
-	caller := New(Config{Name: "caller", SecretFile: "-"})
+	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
 	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{
 		Name: "peer", Addr: "ws" + strings.TrimPrefix(ts.URL, "http") + "/spv2",
 	}}})
+	trustSkeleton(t, peer, caller) // strict：对端要能用 caller 的公钥验这一跳的 hello
 	raw, err := caller.Call(context.Background(), "peer", "echo", "hi", "w1")
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestBuildSPv2Card(t *testing.T) {
 }
 
 func TestSPv2NativeHandler(t *testing.T) {
-	peer := New(Config{Name: "peer", SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-", KeyFile: "-"})
 	peer.HandleNative(spv2.Method{
 		Name: "native_echo", Tool: true,
 		Input:  map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
@@ -133,11 +133,10 @@ func TestSPv2NativeHandler(t *testing.T) {
 	}
 	ts := httptest.NewServer(peer.spv2Srv.Handler())
 	defer ts.Close()
-	c, err := spv2.Dial(context.Background(), "ws"+strings.TrimPrefix(ts.URL, "http"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	// strict：以登记身份 caller 签名连接。
+	callerID := newTestIdentity(t)
+	trustKey(peer, "caller", callerID.pub)
+	c := dialAsTest(t, "ws"+strings.TrimPrefix(ts.URL, "http"), "caller", callerID)
 	f, err := spv2.NewCall("w1", spv2.ServiceRef("caller"), spv2.ServiceRef("peer"), "native_echo", map[string]string{"text": "hi"})
 	if err != nil {
 		t.Fatal(err)

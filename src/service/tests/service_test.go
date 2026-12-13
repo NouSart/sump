@@ -3,6 +3,9 @@ package tests
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"log"
 	"net"
 	"net/http"
@@ -38,6 +41,10 @@ type stubCenter struct {
 	rev   int64
 	// hellos 是配置了 hello verifier 时收到的 hello.auth（出站签名测试用）。
 	hellos []spv2.HelloAuth
+	// selfSeed / selfPub 是替身中心自己的签名身份：strict 下各服务用这张名片里的公钥
+	// 验「中心发起的那条连接」（configure 下发走的就是它）。
+	selfSeed []byte
+	selfPub  string
 }
 
 // announceRecord 是中心收到的一条设置回传。
@@ -71,10 +78,16 @@ func newStubCenter(t *testing.T, recordHelloAuth bool) *stubCenter {
 		t.Fatal(err)
 	}
 	url := "ws://" + ln.Addr().String() + "/spv2"
+	selfPub, selfPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sc := &stubCenter{
 		ln: ln, conns: map[*spv2.Call]struct{}{}, rev: 1,
+		selfSeed: selfPriv.Seed(),
+		selfPub:  base64.RawURLEncoding.EncodeToString(selfPub),
 		cards: map[string]protocol.ServiceCard{
-			"settings-center": {Name: "settings-center", Addr: url},
+			"settings-center": {Name: "settings-center", Addr: url, Pubkey: base64.RawURLEncoding.EncodeToString(selfPub)},
 		},
 	}
 	card := spv2.Card{

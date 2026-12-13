@@ -31,11 +31,8 @@ func TestUnknownActionRejected(t *testing.T) {
 	}
 	t.Cleanup(s.Shutdown)
 
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	// strict：客户端以登记身份 caller 连接（公钥先登记进替身中心名册）。
+	c := dialAsProbe(t, sc, s, "caller")
 
 	frame, err := spv2.NewCall("trace-unknown", spv2.ServiceRef("caller"), spv2.ServiceRef("svc-unknown"), "no_such_action", nil)
 	if err != nil {
