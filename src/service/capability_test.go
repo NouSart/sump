@@ -8,11 +8,14 @@ package service
 // 网络那一层（守卫是否真的没执行处理器）在 tests/ 的集成用例里验。
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +225,7 @@ func TestCallerOfCarriesToken(t *testing.T) {
 	}
 }
 
-// TestCapsFor：签发者必须是该 work 的入口服务或设置中心。
+// TestCapsFor：签发者必须是该 work 的入口服务、调用方自己的连接身份或设置中心。
 func TestCapsFor(t *testing.T) {
 	claims := func(iss string) *protocol.CapabilityClaims {
 		return &protocol.CapabilityClaims{Iss: iss, Role: protocol.RoleOwner, Caps: []string{protocol.CapShell}}
@@ -243,6 +246,13 @@ func TestCapsFor(t *testing.T) {
 		{"签发者是无关服务", Caller{Claims: claims("files")}, workAt("frontend"), false},
 		{"work 没有入口：设置中心仍可用", Caller{Claims: claims("settings-center")}, workAt(""), true},
 		{"work 没有入口：别的签发者不可用", Caller{Claims: claims("frontend")}, workAt(""), false},
+		// D 阶段放宽后的第二条口径：没有 work 可参照时，签发者 = 调用方自己的连接身份也算数
+		// （门户 / qq 直接替自己的主体调用服务，例如网页终端直调 shell）。
+		{"调用方自签：帧头不带 work", Caller{ID: "frontend", Authenticated: true, Claims: claims("frontend")}, workAt(""), true},
+		{"调用方自签：work 入口是别人", Caller{ID: "frontend", Authenticated: true, Claims: claims("frontend")}, workAt("reasoner"), true},
+		{"调用方自签：身份与 work 入口相同", Caller{ID: "frontend", Authenticated: true, Claims: claims("frontend")}, workAt("frontend"), true},
+		{"调用方自签：签发者与自称身份不符", Caller{ID: "files", Authenticated: true, Claims: claims("frontend")}, workAt(""), false},
+		{"身份为空串：不会被空签发者蒙混", Caller{ID: "", Claims: claims("")}, workAt(""), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CapsFor(tc.caller, tc.work)
@@ -257,6 +267,155 @@ func TestCapsFor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRequireCap：放行与拒绝（拒绝必须是 permission_denied，且错误/日志里没有令牌内容）。
+//
+// 用 off 口径构造 Caller（连接身份 = 帧里自称的 from.id）：RequireCap 的判定完全复用
+// s.Caller，strict 下连接身份由 hello 验签给出，这里不必再起一条真连接去验证同一件事
+// （那件事在 tests/ 的集成用例里验）。
+func TestRequireCap(t *testing.T) {
+	callerSeed, callerPub := capTestIdentity(t)
+	otherSeed, otherPub := capTestIdentity(t)
+	var logBuf bytes.Buffer
+	s := New(Config{
+		Name: "svc-require-cap", AuthMode: AuthModeOff, KeyFile: "-", SecretFile: "-",
+		Logger: log.New(&logBuf, "", 0),
+	})
+	trustCapIssuer(s, "frontend", callerPub) // 调用方自己的连接身份
+	trustCapIssuer(s, "files", otherPub)     // 无关签发者（名册里有公钥，但不是本次调用方）
+	s.capClock = func() time.Time { return capTestNow }
+
+	claims := func(iss string) protocol.CapabilityClaims {
+		return protocol.CapabilityClaims{
+			V: 1, Iss: iss, Sub: "owner:local", Role: protocol.RoleOwner,
+			Caps: []string{protocol.CapShell}, Exp: capTestNow.Add(time.Minute).Unix(), Jti: "jti-require-" + iss,
+		}
+	}
+	callFrom := func(caller, token string) *spv2.Call {
+		f, err := spv2.NewCall("w1", spv2.ServiceRef(caller), spv2.ServiceRef("svc-require-cap"), "run", []byte("body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Cap = token
+		return &spv2.Call{Frame: f}
+	}
+
+	selfToken := signCapTestToken(t, callerSeed, claims("frontend"))
+	guestToken := signCapTestToken(t, callerSeed, protocol.CapabilityClaims{
+		V: 1, Iss: "frontend", Sub: "guest:42", Role: protocol.RoleGuest, Caps: []string{},
+		Exp: capTestNow.Add(time.Minute).Unix(), Jti: "jti-guest",
+	})
+	noShellToken := signCapTestToken(t, callerSeed, protocol.CapabilityClaims{
+		V: 1, Iss: "frontend", Sub: "owner:local", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapFilesWrite}, Exp: capTestNow.Add(time.Minute).Unix(), Jti: "jti-noshell",
+	})
+	unrelatedToken := signCapTestToken(t, otherSeed, claims("files"))
+
+	// 放行：调用方自签、含 shell 能力。
+	if err := s.RequireCap(callFrom("frontend", selfToken), protocol.CapShell); err != nil {
+		t.Fatalf("调用方自签的 shell 令牌应放行: %v", err)
+	}
+
+	deny := func(name string, call *spv2.Call, want string) {
+		t.Helper()
+		err := s.RequireCap(call, protocol.CapShell)
+		if err == nil {
+			t.Fatalf("%s：应拒绝，实际放行", name)
+		}
+		if !spv2.IsCode(err, spv2.CodePermissionDenied) {
+			t.Fatalf("%s：拒绝的错误码应是 %s，实际 %v", name, spv2.CodePermissionDenied, err)
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s：错误信息应含 %q，实际: %v", name, want, err)
+		}
+		if !strings.Contains(err.Error(), protocol.CapShell) {
+			t.Fatalf("%s：错误信息应点名缺少的能力 %q，实际: %v", name, protocol.CapShell, err)
+		}
+		for _, tok := range []string{selfToken, guestToken, noShellToken, unrelatedToken} {
+			if strings.Contains(err.Error(), tok) {
+				t.Fatalf("%s：错误信息里不得出现令牌内容", name)
+			}
+		}
+	}
+	deny("不带令牌", callFrom("frontend", ""), "没有可用的能力令牌")
+	deny("guest 令牌（caps 为空）", callFrom("frontend", guestToken), "没有授予该能力")
+	deny("owner 令牌但不含 shell", callFrom("frontend", noShellToken), "没有授予该能力")
+	deny("签发者是无关服务", callFrom("frontend", unrelatedToken), "没有可用的能力令牌")
+	deny("令牌想给别的调用方用", callFrom("files", selfToken), "没有可用的能力令牌")
+
+	// 日志同样不得泄露令牌内容（种子/令牌都是凭据）。
+	for _, tok := range []string{selfToken, guestToken, noShellToken, unrelatedToken} {
+		if strings.Contains(logBuf.String(), tok) {
+			t.Fatalf("日志里不得出现令牌内容")
+		}
+	}
+}
+
+// TestPrivateKeySeed：种子入口返回 32 字节副本、与 PublicKey 对得上、落盘文件就是它。
+func TestPrivateKeySeed(t *testing.T) {
+	// 只放内存：同一实例两次返回相等的副本，改返回值不影响下一次。
+	mem := New(Config{Name: "svc-seed-mem", KeyFile: "-", SecretFile: "-",
+		Logger: log.New(io.Discard, "", 0)})
+	seed, err := mem.PrivateKeySeed()
+	if err != nil {
+		t.Fatalf("取内存密钥种子失败: %v", err)
+	}
+	if len(seed) != ed25519.SeedSize {
+		t.Fatalf("种子应为 %d 字节，实际 %d", ed25519.SeedSize, len(seed))
+	}
+	if want := publicKeyForSeed(seed); want != mem.PublicKey() {
+		t.Fatalf("种子推出的公钥应与 PublicKey() 一致: %q != %q", want, mem.PublicKey())
+	}
+	seed[0] ^= 0xFF // 改副本
+	again, err := mem.PrivateKeySeed()
+	if err != nil {
+		t.Fatalf("再次取种子失败: %v", err)
+	}
+	if again[0] == seed[0] {
+		t.Fatal("PrivateKeySeed 应返回副本：改返回值不得影响本服务的密钥")
+	}
+	if want := publicKeyForSeed(again); want != mem.PublicKey() {
+		t.Fatalf("改动返回的副本后本服务密钥变了: 公钥 %q 不再匹配 种子推导的 %q", mem.PublicKey(), want)
+	}
+
+	// 落盘：文件内容就是同一个种子（证明签发方能与 hello 用同一把钥匙）。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "svc-seed-file.key")
+	fromFile := New(Config{Name: "svc-seed-file", KeyFile: path, SecretFile: "-",
+		Logger: log.New(io.Discard, "", 0)})
+	fileSeed, err := fromFile.PrivateKeySeed()
+	if err != nil {
+		t.Fatalf("取文件密钥种子失败: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("启动应生成密钥文件: %v", err)
+	}
+	if strings.TrimSpace(string(raw)) != base64.RawURLEncoding.EncodeToString(fileSeed) {
+		t.Fatal("密钥文件内容应就是 PrivateKeySeed 返回的种子（无填充 base64url）")
+	}
+
+	// 坏密钥文件：报错返回 nil 种子，且绝不静默重新生成（换钥匙 = 悄悄换身份）。
+	bad := filepath.Join(dir, "bad.key")
+	if err := os.WriteFile(bad, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken := New(Config{Name: "svc-seed-bad", KeyFile: bad, SecretFile: "-",
+		Logger: log.New(io.Discard, "", 0)})
+	if got, err := broken.PrivateKeySeed(); err == nil || got != nil {
+		t.Fatalf("坏密钥文件应报错且不返回种子，实际 seed=%v err=%v", got, err)
+	}
+	// 不能因为读失败就把文件改写成新密钥。
+	if raw, err := os.ReadFile(bad); err != nil || string(raw) != "short" {
+		t.Fatalf("坏密钥文件不应被静默重写: %q err=%v", raw, err)
+	}
+}
+
+// publicKeyForSeed 返回种子对应的无填充 base64url 公钥（与生产实现独立地推一遍）。
+func publicKeyForSeed(seed []byte) string {
+	pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub)
 }
 
 // mutatePayload 改坏令牌载荷里的一个字节（保留原签名）。

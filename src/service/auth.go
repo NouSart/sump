@@ -148,6 +148,25 @@ func (s *Service) PublicKey() string {
 	return s.keyPub
 }
 
+// PrivateKeySeed 返回本服务签名密钥的种子副本（32 字节 Ed25519 seed）。
+//
+// 为什么要有这个入口：服务自己签发能力令牌（qq 按发言者签 owner / guest、门户按登录态签
+// owner）用的必须是**和 hello 同一把**私钥——名册里登记的公钥只对应这一把，换一把签出来的
+// 令牌谁也验不过。此前只有 PublicKey()，`-key -`（只放内存）时没有文件可读，签发方只能
+// 复刻密钥文件路径口径，等于在同一件事上留了第二份真相。
+//
+// 返回的是副本：调用方改了也不会影响本服务后续的 hello 签名与公钥。种子是凭据，
+// 调用方不得写进日志、错误信息、事件或任何落盘材料；这里自己也不打印。
+// 密钥在 Start 时加载；New 之后、Start 之前也允许按需加载（测试与工具可用）。
+func (s *Service) PrivateKeySeed() ([]byte, error) {
+	if err := s.ensureSigningKey(); err != nil {
+		return nil, fmt.Errorf("加载签名密钥失败: %w", err)
+	}
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	return append([]byte(nil), s.keySeed...), nil
+}
+
 // signHello 是骨架出站连接的 HelloAuthSigner：用本服务私钥签 hello.auth。
 //
 // nonce 每次握手现生成（16 字节随机数的 base64url），ts 取当前 Unix 秒；

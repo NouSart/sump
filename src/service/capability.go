@@ -136,15 +136,23 @@ func (s *Service) callerOf(call *spv2.Call) (Caller, error) {
 	return c, nil
 }
 
-// CapsFor 返回可用于这次 work 的能力令牌声明，签发者不合规时返回 nil。
+// CapsFor 返回可用于这次调用的能力令牌声明，签发者不合规时返回 nil。
 //
-// 放行口径（出口标准第 5 条）：令牌的 iss 必须**是这次 work 的入口服务**
-// （`work.Entry.ID`），或者是设置中心（它的管理令牌在后续任务里签发）。
+// 放行口径（出口标准第 5 条，D 阶段细则放宽后的版本）：令牌的 iss 必须是
+//  1. 设置中心（它的管理凭据可以用于任意调用）；
+//  2. 调用方自己的连接身份（门户 / qq 直接替自己的主体调用服务、没有 work 的场景，
+//     例如网页终端直调 shell——此时帧头没有 work，唯一能核对的就是「谁在调用」）；
+//  3. 这次 work 的入口服务（`work.Entry.ID`）。
+//
 // 其余情况一律 nil：调用方拿不到声明就不能据此授权，入口按 permission_denied 处理——
-// 「签发者不在这次 work 的链上」不等于「没有能力」，而是这条令牌对本次调用无效。
+// 「签发者不在这条链上」不等于「没有能力」，而是这条令牌对本次调用无效。
 //
-// 注意 work 里没有入口（Entry.ID 为空）时只有设置中心能用；空名字不会与任何
-// 真实签发者相等，因此不会退化成"谁都能用"。
+// work 没有入口（Entry.ID 为空 = 帧头不带 work）时，第 3 条不适用，只剩第 1、2 条；
+// 空名字不会与任何真实签发者相等，因此不会退化成"谁都能用"。
+//
+// 第 2 条在两种认证模式下都只看 Caller.ID：strict 下它是 hello 验签过的连接身份，
+// off 下它是帧里自称的 from.id——而 off 本身已经允许自称任何身份（启动日志会警告），
+// 令牌还必须由该名字的私钥签发才算数，所以这里没有引入新的伪造面。
 //
 // 形参类型是 spv2.Work：work 的权威定义（ID / Entry / Lease …）在 SPv2 参考实现里，
 // 协议包只有业务载荷（没有 Work 类型），不重复定义第二份。
@@ -155,8 +163,42 @@ func CapsFor(c Caller, work spv2.Work) *protocol.CapabilityClaims {
 	if c.Claims.Iss == settingsCenterName {
 		return c.Claims
 	}
+	if c.ID != "" && c.Claims.Iss == c.ID {
+		return c.Claims
+	}
 	if work.Entry.ID != "" && c.Claims.Iss == work.Entry.ID {
 		return c.Claims
 	}
 	return nil
+}
+
+// RequireCap 要求本次调用持有所需能力（cap 是 protocol 的能力名，如 protocol.CapShell）。
+//
+// 判定口径就是 CapsFor，只是把「这次 work 的入口」留空：执行类服务（shell / batch / mcp）
+// 没有 work 账本，解析不出 work 的入口服务，能核对的只有「令牌签发者 = 调用方自己的连接身份」。
+// 真实链路里这两者并不冲突：替主体发起调用的入口服务（门户 / qq / reasoner）自己就带着
+// 自己的连接身份来调用，iss 恰好就是它的连接身份。中间方原样转发别人的令牌（逐跳透传）
+// 需要 work 入口，由后续任务接线，不在这个便捷判断里假装知道。
+//
+// 拒绝方式是返回一个 code = permission_denied 的 *spv2.Error：处理器把它原样 return，
+// spv2 服务端走既有的错误回执路径回 permission_denied 帧。不在这里自己 ReplyError——
+// ReplyError 在"回执已成功发出"时返回 nil，把"已拒绝"和"继续执行"混成同一件事是本步
+// 最容易踩的坑（C 阶段在设置中心踩过一次）。错误信息点名缺少哪项能力、调用方是谁，
+// 不包含令牌内容（令牌是凭据，不进错误与日志）。
+func (s *Service) RequireCap(call *spv2.Call, cap string) error {
+	c := s.Caller(call)
+	claims := CapsFor(c, spv2.Work{})
+	if claims != nil && claims.Has(cap) {
+		return nil
+	}
+	var msg string
+	if claims == nil {
+		msg = fmt.Sprintf("执行 %s 需要能力 %q：本次调用没有可用的能力令牌（未带令牌，或令牌签发者不是调用方 %q）",
+			call.Frame.Method, cap, c.ID)
+	} else {
+		msg = fmt.Sprintf("执行 %s 需要能力 %q：令牌（签发者 %q）没有授予该能力",
+			call.Frame.Method, cap, claims.Iss)
+	}
+	s.logger.Printf("%s: 拒绝 %s：%s", s.cfg.Name, call.Frame.Method, msg)
+	return spv2.ErrCode(spv2.CodePermissionDenied, msg, false, nil)
 }
