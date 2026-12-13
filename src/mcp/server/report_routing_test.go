@@ -137,6 +137,8 @@ func importDispatchFrame(t *testing.T, work, from, callID, idemKey string, repor
 	f.CallID = callID
 	f.ReportTo = reportTo
 	f.IdempotencyKey = idemKey
+	// 第四步 D：导入方法要求 shell 能力（签发者 = 帧头 from 那个连接身份）。
+	f.Cap = testIdentityShellToken(t, from)
 	// 帧是用例自己拼的：先走一遍协议校验，别让 mcp 替用例背锅。
 	if err := f.Validate(); err != nil {
 		t.Fatalf("构造的派发帧不合法: %v", err)

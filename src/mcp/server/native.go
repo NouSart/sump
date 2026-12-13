@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -68,8 +69,16 @@ func (s *Server) registerNativeMethods() {
 
 // nativeImport 返回某个 import method 的原生 handler；method 已在注册时绑定。
 // 帧头 from / work 是归属与链路，call_id / report_to 决定补报路由（第三步 M1）。
+//
+// 协议入口的能力检查（第四步 D）：每个 import method 都会去调远端 MCP 工具（有真实的
+// 外部副作用），调用方必须持 `shell` 能力。拒绝发生在 PrepareBody 之前——不解析输入、
+// 不连远端、不建观察、不回补报（零副作用）。report_result / cancel_import 与导出 /
+// 绑定管理不要求能力：它们是补报回执与本地管理动作，仍按既有身份规则。
 func (s *Server) nativeImport(action string) func(context.Context, *spv2.Call) error {
 	return func(ctx context.Context, call *spv2.Call) error {
+		if err := s.svc.RequireCap(call, protocol.CapShell); err != nil {
+			return err
+		}
 		out, err := s.importCallRouted(ctx, action, call.Frame.Body, importRouteOf(call))
 		if err != nil {
 			code, retryable := nativeImportError(err)

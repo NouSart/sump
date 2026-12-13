@@ -118,6 +118,25 @@ func testIdentityAdminToken(t *testing.T, issuer string) string {
 	return token
 }
 
+// testIdentityShellToken 用测试身份 identity 的私钥签一条含 shell 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 D 起 mcp 的各个导入方法在协议入口要求 shell 能力（它们会调用远端 MCP 工具）。
+// 入口服务替自己的主体调用时，令牌的签发者就是它**自己的连接身份**——测试客户端以某个
+// 身份连接，就用那个身份的密钥签，令牌既合法也不需要伪造别人的身份。
+func testIdentityShellToken(t *testing.T, identity string) string {
+	t.Helper()
+	token, err := protocol.SignCapability(testIdentitySeed(identity), protocol.CapabilityClaims{
+		V: 1, Iss: identity, Sub: "owner:" + identity, Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapShell},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("用 %q 的密钥签发 shell 令牌失败: %v", identity, err)
+	}
+	return token
+}
+
 // dialIdentity 以 name 的身份连接 addr：hello 用该身份的密钥签名，
 // 之后这条连接上的帧都必须以 name 为 from.id（strict 的同一口径）。
 func dialIdentity(t *testing.T, addr, name string) *spv2.Client {

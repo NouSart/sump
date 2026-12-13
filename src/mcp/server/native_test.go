@@ -59,6 +59,8 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 第四步 D：导入方法要求 shell 能力（签发者 = 自己的连接身份）。
+	call.Cap = testIdentityShellToken(t, "probe")
 	var out map[string]any
 	if err := c.CallDecode(ctx, call, &out); err != nil {
 		t.Fatalf("原生 import 调用失败: %v", err)
@@ -68,6 +70,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	}
 
 	bad, _ := spv2.NewCall("work-native-bad", spv2.ServiceRef("probe"), spv2.ServiceRef("mcp"), "remote_lookup", map[string]any{"key": ""})
+	bad.Cap = testIdentityShellToken(t, "probe")
 	if err := c.CallDecode(ctx, bad, &out); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("非法输入错误码 = %v, want %q", err, spv2.CodeInvalidArgument)
 	}
@@ -144,6 +147,7 @@ func TestNativeAsyncImportReceiptAndReport(t *testing.T) {
 	defer cancel()
 
 	call, _ := spv2.NewCall("work-async-native", spv2.ServiceRef("reasoner"), spv2.ServiceRef("mcp"), "remote_lookup", map[string]any{"key": "x"})
+	call.Cap = testIdentityShellToken(t, "reasoner") // 第四步 D：导入方法要求 shell 能力
 	var receipt importReceipt
 	if err := c.CallDecode(ctx, call, &receipt); err != nil {
 		t.Fatalf("原生异步 import 受理失败: %v", err)
