@@ -92,6 +92,8 @@ var sessionInternalMethods = map[string]bool{
 	"message_post": true, "message_claim": true, "message_ack": true, "message_nack": true,
 	"context": true, "staged_pending": true, "staged_mark": true, "staged_retry": true,
 	"settings_schema": true,
+	// 第四步 D 收口：能力令牌的账本裁定（工具交回 work+cap，会话回 ok/caps）。
+	"cap_verify": true,
 }
 
 // experienceInternalMethods 是 experience 的域内 method（同样只在域内可见）。

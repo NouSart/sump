@@ -51,11 +51,12 @@ func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
 	h.WaitRosterHas(t, "e2e-boss", 10*time.Second)
 
 	rc := h.DialAs(t, "e2e-boss", reasonerURL)
+	ownerTok := h.OwnerCap(t, "e2e-boss") // 假门户随帧带自己签发的主人令牌（第四步 D）
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	const conv = "e2e-deliver-fail"
 
-	ack := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", map[string]any{"text": "第一次", "conversation": conv, "sender": map[string]any{"channel": "private", "owner": true}}, ctx)
+	ack := callJumpFromCap(t, rc, "e2e-boss", "reasoner", "message", map[string]any{"text": "第一次", "conversation": conv, "sender": map[string]any{"channel": "private", "owner": true}}, ctx, ownerTok)
 	if !ack.OK {
 		t.Fatalf("message 未被受理: %s", ack.Error)
 	}
@@ -76,7 +77,7 @@ func TestDeliverFailureKeepsTaskRetryableE2E(t *testing.T) {
 	}
 
 	// 失败之后同一会话继续说话：仍应被受理并最终交付。
-	ack2 := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", map[string]any{"text": "第二次", "conversation": conv, "sender": map[string]any{"channel": "private", "owner": true}}, ctx)
+	ack2 := callJumpFromCap(t, rc, "e2e-boss", "reasoner", "message", map[string]any{"text": "第二次", "conversation": conv, "sender": map[string]any{"channel": "private", "owner": true}}, ctx, ownerTok)
 	if !ack2.OK {
 		t.Fatalf("失败后的第二条 message 未被受理: %s", ack2.Error)
 	}

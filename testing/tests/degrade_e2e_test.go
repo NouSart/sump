@@ -92,14 +92,16 @@ func TestExperienceAbsentSoftDegradeE2E(t *testing.T) {
 	}
 
 	// 假门户以自己登记的身份连接 reasoner 发起一轮对话（from 就是结果归属方）。
+	// 第四步 D：门户随帧带自己签发的主人令牌（reasoner 原样转发、会话落账、工具经账本裁定）。
 	rc := h.DialAs(t, "e2e-boss", reasonerURL)
+	ownerTok := h.OwnerCap(t, "e2e-boss")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	ack := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
+	ack := callJumpFromCap(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
 		Text:         "你好",
 		Conversation: "e2e-degrade-experience",
 		Sender:       &protocol.Sender{Channel: "private", Owner: true},
-	}, ctx)
+	}, ctx, ownerTok)
 	if !ack.OK {
 		t.Fatalf("experience 缺席时 message 应照常受理，实际失败: %s", ack.Error)
 	}
@@ -192,11 +194,11 @@ func TestSessionAbsentHardFailE2E(t *testing.T) {
 	rc := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ack := callJumpFrom(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
+	ack := callJumpFromCap(t, rc, "e2e-boss", "reasoner", "message", protocol.MessagePayload{
 		Text:         "你好",
 		Conversation: "e2e-degrade-session",
 		Sender:       &protocol.Sender{Channel: "private", Owner: true},
-	}, ctx)
+	}, ctx, h.OwnerCap(t, "e2e-boss"))
 
 	// ① 入口当场明确失败（不是受理，也不是静默停住）。
 	if ack.OK {

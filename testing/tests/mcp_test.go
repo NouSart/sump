@@ -170,6 +170,11 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	for _, name := range []string{"files", "timer", "batch", "mcp"} {
 		h.WaitRosterHas(t, name, 30*time.Second)
 	}
+	// 第四步 D：执行 / 写入类方法在协议入口要求能力。测试客户端 e2e-observer 扮演入口
+	// （网页终端 / 门户），直调时带自己签发的令牌：mcp 的导入方法与 batch.run 要 shell，
+	// files 的 save 要 files.write。
+	shellTok := h.Cap(t, "e2e-observer", protocol.CapShell)
+	filesWriteTok := h.Cap(t, "e2e-observer", protocol.CapFilesWrite)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for key, value := range map[string]string{"http.token": token, "remote.catalog.token": remoteToken} {
@@ -195,10 +200,10 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"lookup", "async_lookup"} {
-		rp := callJump(t, batchClient, "batch", "run", map[string]any{
+		rp := callJumpFromCap(t, batchClient, "e2e-observer", "batch", "run", map[string]any{
 			"service": "mcp", "action": action,
 			"items": []map[string]any{{"input": batchInput}},
-		}, ctx)
+		}, ctx, shellTok)
 		if rp.OK || !strings.Contains(rp.Error, "BATCH_NOT_BATCHABLE") {
 			t.Fatalf("batch accepted undeclared MCP capability %s: %+v", action, rp)
 		}
@@ -276,7 +281,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	}
 	fc := h.DialAs(t, "e2e-observer", "ws://"+files+"/spv2")
 	const sample = "真实文件 hello 世界"
-	savedReply := callJump(t, fc, "files", "save", protocol.FileSavePayload{Filename: "sample.txt", Data: base64.StdEncoding.EncodeToString([]byte(sample))}, ctx)
+	savedReply := callJumpFromCap(t, fc, "e2e-observer", "files", "save", protocol.FileSavePayload{Filename: "sample.txt", Data: base64.StdEncoding.EncodeToString([]byte(sample))}, ctx, filesWriteTok)
 	if !savedReply.OK {
 		t.Fatal(savedReply.Error)
 	}
@@ -303,6 +308,8 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// 导入方法执行外部动作，入口要求 shell 能力（第四步 D）。
+		call.Cap = shellTok
 		reply, err := bc.Call(ctx, call)
 		if err != nil {
 			t.Fatal(err)
@@ -319,7 +326,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 			t.Fatalf("import output: %+v %v", out, err)
 		}
 	}
-	if failure := callJump(t, bc, "mcp", "offline_lookup", map[string]any{"query": "x"}, ctx); failure.OK || !strings.Contains(failure.Error, "not submitted") {
+	if failure := callJumpFromCap(t, bc, "e2e-observer", "mcp", "offline_lookup", map[string]any{"query": "x"}, ctx, shellTok); failure.OK || !strings.Contains(failure.Error, "not submitted") {
 		t.Fatalf("offline target: %+v", failure)
 	}
 	callLookup("并发框架")
@@ -420,7 +427,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	// work is not serialized behind slow, without a latency threshold assertion.
 	asyncCall := func(query string) string {
 		t.Helper()
-		rp := callJump(t, bc, "mcp", "async_lookup", map[string]any{"query": query}, ctx)
+		rp := callJumpFromCap(t, bc, "e2e-observer", "mcp", "async_lookup", map[string]any{"query": query}, ctx, shellTok)
 		var receipt struct {
 			ItemID string `msgpack:"item_id"`
 			Phase  string `msgpack:"phase"`
@@ -581,6 +588,9 @@ func startStrictObserverProbe(t *testing.T, h *authHarness) (*spv2.Client, *sett
 		protocol.RegisterPayload{
 			Name: name, Addr: p.URL(), Description: desc,
 			EnrollToken: h.token(t, name), Pubkey: h.pubkey(t, name),
+			// 这个替身扮演入口（网页终端 / 门户）：名片声明 portal，它自签的能力令牌
+			// 才构成能力（第四步 D 收紧，见 service.RequireCap）。
+			Capabilities: []string{protocol.CapPortal},
 		})
 	if err != nil {
 		t.Fatal(err)

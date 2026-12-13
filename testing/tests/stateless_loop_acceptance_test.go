@@ -463,6 +463,8 @@ func s4ResolveAddr(ctx context.Context, c *spv2.Client, name string) (string, er
 // ---------- 消息 / 唤醒 / 等待 ----------
 
 // s4SendMessage 以门户（e2e-boss）登记身份发起一轮对话（from 即结果归属方；帧头 work 即 work id）。
+// 第四步 D：门户随帧带自己签发的主人令牌——reasoner 把它原样转发给会话落账，
+// 后续步骤的 step_open 回执再带回，工具调用由账本裁定（cap_verify）。
 func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -473,6 +475,7 @@ func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text s
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, f); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
@@ -482,7 +485,7 @@ func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text s
 // 用途：message 的 store(wake:true) 会同步唤醒 reasoner 跑第一步（模型调用在唤醒内），
 // 要把首个模型调用停住并在「租约持有中」插入重复唤醒，就不能让发消息阻塞测试主流程。
 // 连接由调用方在测试主 goroutine 里用 h.DialAs 建好（h.DialAs 失败要能直接判失败）。
-func s4SendMessageAsync(t *testing.T, c *spv2.Client, work, conv, text string) <-chan error {
+func s4SendMessageAsync(t *testing.T, c *spv2.Client, work, conv, text, token string) <-chan error {
 	t.Helper()
 	ch := make(chan error, 1)
 	go func() {
@@ -495,6 +498,7 @@ func s4SendMessageAsync(t *testing.T, c *spv2.Client, work, conv, text string) <
 			ch <- err
 			return
 		}
+		f.Cap = token
 		_, err = c.Call(ctx, f)
 		ch <- err
 	}()
@@ -871,7 +875,7 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 	const work = "w-s4-once"
 	db := openLedgerDB(t, dbFile)
 	// 异步发消息：store(wake:true) 同步唤醒第一步，首个模型调用被 gate 停住（租约持有中）。
-	msgDone := s4SendMessageAsync(t, h.DialAs(t, "e2e-boss", reasonerURL), work, "s4-once-conv", "跑一条命令，验证重复唤醒恰好一次")
+	msgDone := s4SendMessageAsync(t, h.DialAs(t, "e2e-boss", reasonerURL), work, "s4-once-conv", "跑一条命令，验证重复唤醒恰好一次", h.OwnerCap(t, "e2e-boss"))
 	select {
 	case <-llm.arrived:
 	case <-time.After(30 * time.Second):

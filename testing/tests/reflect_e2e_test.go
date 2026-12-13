@@ -173,7 +173,7 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	ac := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	ack := callJumpFrom(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "把并发写的序号问题修一下", "conversation": "e2e-reflect", "sender": map[string]any{"channel": "private", "owner": true}}, ctx)
+	ack := callJumpFromCap(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "把并发写的序号问题修一下", "conversation": "e2e-reflect", "sender": map[string]any{"channel": "private", "owner": true}}, ctx, h.OwnerCap(t, "e2e-boss"))
 	if !ack.OK {
 		t.Fatalf("message 未被受理: %s", ack.Error)
 	}

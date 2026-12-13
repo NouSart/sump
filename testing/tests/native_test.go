@@ -48,10 +48,18 @@ func callJump(t *testing.T, c *spv2.Client, to, action string, input any, ctx co
 // SPv2 没有 boss 字段，from 就是结果归属方。
 func callJumpFrom(t *testing.T, c *spv2.Client, from, to, action string, input any, ctx context.Context) callResult {
 	t.Helper()
+	return callJumpFromCap(t, c, from, to, action, input, ctx, "")
+}
+
+// callJumpFromCap 与 callJumpFrom 相同，但帧头带一枚能力令牌（第四步 D 的直调用例用：
+// 执行类服务在协议入口要求 shell / files.write / approve 等能力，令牌由调用方身份自签）。
+func callJumpFromCap(t *testing.T, c *spv2.Client, from, to, action string, input any, ctx context.Context, token string) callResult {
+	t.Helper()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatalf("构造 %s→%s.%s 调用失败: %v", from, to, action, err)
 	}
+	call.Cap = token
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return callResult{Error: err.Error()}
@@ -63,10 +71,18 @@ func callJumpFrom(t *testing.T, c *spv2.Client, from, to, action string, input a
 // 帧头 work 与载荷 work 一致）。
 func callWorkFrom(t *testing.T, c *spv2.Client, work, from, to, action string, input any, ctx context.Context) callResult {
 	t.Helper()
+	return callWorkFromCap(t, c, work, from, to, action, input, ctx, "")
+}
+
+// callWorkFromCap 同 callWorkFrom，但帧头带一枚能力令牌（第四步 D：
+// 跨会话读写 / 替调用方写会话的直调用例用）。
+func callWorkFromCap(t *testing.T, c *spv2.Client, work, from, to, action string, input any, ctx context.Context, token string) callResult {
+	t.Helper()
 	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatalf("构造 %s→%s.%s 调用失败: %v", from, to, action, err)
 	}
+	call.Cap = token
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return callResult{Error: err.Error()}

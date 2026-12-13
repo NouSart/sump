@@ -24,6 +24,10 @@ import (
 )
 
 // startSessionStack 起 session + experience 两进程（临时库）并返回各自的 WS URL。
+//
+// 第四步 B 起服务默认 strict（入站 hello 验签），而本函数配的是**不做身份登记的替身中心**：
+// 用它起的栈只适用于验 method / 记忆行为的用例（客户端裸拨号 + 自报 from）。
+// 需要验连接认证 / 能力令牌的用例请用 startStrictSessionStack（登记身份 + 真令牌）。
 func startSessionStack(t *testing.T, centerURL string) (sessionURL, experienceURL string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -61,6 +65,9 @@ func startSessionStackProcs(t *testing.T, centerURL string, dbFile, sharedFile s
 		"-center", centerURL,
 		"-db", dbFile,
 		"-history", "12",
+		// 替身中心不登记身份公钥：入站认证只能是 off（客户端裸拨号、from 即自称）。
+		// 验连接认证的用例走 startStrictSessionStack。
+		"-auth-mode", "off",
 	)
 	waitWSReady(t, sessionURL, 60*time.Second)
 
@@ -71,6 +78,7 @@ func startSessionStackProcs(t *testing.T, centerURL string, dbFile, sharedFile s
 		"-center", centerURL,
 		"-db", dbFile,
 		"-shared-db", sharedFile,
+		"-auth-mode", "off",
 	)
 	waitWSReady(t, experienceURL, 60*time.Second)
 

@@ -178,11 +178,14 @@ func TestShellHotPathE2E(t *testing.T) {
 	}
 
 	// 断言 b：受理即回执——回执立刻返回，且只表示“已入队列”。
+	// 第四步 D：run 在协议入口要求 shell 能力。测试客户端扮演入口（网页终端直调 shell），
+	// 令牌由它自己签发（iss = 它的连接身份，名片带 portal 标签）。
 	caller := h.DialAs(t, "e2e-observer", shellURL)
+	shellTok := h.Cap(t, "e2e-observer", protocol.CapShell)
 	ctxB, cancelB := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelB()
 	start := time.Now()
-	rp := callJump(t, caller, "shell", "run", map[string]any{"command": "echo hi"}, ctxB)
+	rp := callJumpFromCap(t, caller, "e2e-observer", "shell", "run", map[string]any{"command": "echo hi"}, ctxB, shellTok)
 	if !rp.OK {
 		t.Fatalf("run 未被受理: %s", rp.Error)
 	}
@@ -219,10 +222,10 @@ func TestShellHotPathE2E(t *testing.T) {
 	// 断言 d：工作目录越界 → 同步拒绝（不入队列、无补报）。
 	ctxD, cancelD := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelD()
-	if rp := callJump(t, caller, "shell", "run", map[string]any{
+	if rp := callJumpFromCap(t, caller, "e2e-observer", "shell", "run", map[string]any{
 		"command":  "echo hi",
 		"work_dir": "..",
-	}, ctxD); rp.OK {
+	}, ctxD, shellTok); rp.OK {
 		t.Fatal("越界的工作目录应被同步拒绝")
 	}
 }

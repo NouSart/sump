@@ -186,6 +186,8 @@ func TestCallLedgerE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账）。
+	call.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := ac.Call(ctx, call); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}

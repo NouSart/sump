@@ -330,6 +330,8 @@ func TestInferChainE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账）。
+	userCall.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := ac.Call(ctx, userCall); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
@@ -471,7 +473,7 @@ func TestInferChainE2E(t *testing.T) {
 	}
 
 	// ---------- 第二轮对话：长期记忆召回（remember 的条目应被注入） ----------
-	ack2 := callJumpFrom(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "给我推荐点美式咖啡吧", "conversation": "e2e-conv", "sender": map[string]any{"channel": "private", "owner": true}}, ctx)
+	ack2 := callJumpFromCap(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "给我推荐点美式咖啡吧", "conversation": "e2e-conv", "sender": map[string]any{"channel": "private", "owner": true}}, ctx, h.OwnerCap(t, "e2e-boss"))
 	if !ack2.OK {
 		t.Fatalf("第二轮 message 未被受理: %s", ack2.Error)
 	}

@@ -209,6 +209,52 @@ func (h *authHarness) AttachCenter(t *testing.T, centerURL string) {
 	}
 }
 
+// Cap 用已登记的 issuer 的私钥签发一枚带指定能力的能力令牌（10 分钟）。
+//
+// 第四步 D 收口后执行类服务（shell / batch / mcp / files 写 / approval）在协议入口要求
+// 相应能力；以测试客户端身份**直调**这些方法的用例必须带一枚这样的令牌。issuer 必须
+// 事先 Enroll（它的公钥会在名册里，接收方据此验签），并且它在名册上的名片必须声明
+// portal 能力标签——「只有门户可以替自己的主体签发令牌」是第四步 D 收紧的口径，
+// 纯调用方身份经 DialAs 登记时已带 portal（测试客户端演的就是门户 / 网页终端）。
+//
+// 不带令牌的拒绝路径请**不要**用它：显式把帧头 cap 留空。
+func (h *authHarness) Cap(t *testing.T, issuer string, caps ...string) string {
+	t.Helper()
+	return h.capToken(t, issuer, protocol.RoleOwner, "owner:e2e", caps...)
+}
+
+// capToken 是 Cap 的通用形态（角色与主体标识由调用方给）。
+func (h *authHarness) capToken(t *testing.T, issuer, role, sub string, caps ...string) string {
+	t.Helper()
+	h.requireEnrolled(issuer)
+	claims := protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: sub, Role: role,
+		Caps: caps, Exp: time.Now().Add(10 * time.Minute).Unix(),
+		Jti: "jti-cap-" + spv2.NewID(),
+	}
+	token, err := protocol.SignCapability(h.keySeed(t, issuer), claims)
+	if err != nil {
+		t.Fatalf("用 %q 的密钥签发能力令牌失败: %v", issuer, err)
+	}
+	return token
+}
+
+// OwnerCap 是「门户主人令牌」的测试等价物：与真实门户一致，owner 令牌带全部能力
+// （shell / files.write / admin / approve / session.read / session.write）。
+// 假门户（e2e-boss / e2e-portal …）发 message、网页终端直调工具时用它。
+func (h *authHarness) OwnerCap(t *testing.T, issuer string) string {
+	t.Helper()
+	return h.Cap(t, issuer, protocol.CapShell, protocol.CapFilesWrite, protocol.CapAdmin,
+		protocol.CapApprove, protocol.CapSessionRead, protocol.CapSessionWrite)
+}
+
+// GuestCap 签发一枚**群友（guest）令牌**：caps 为空——群聊里非主人群友那一侧的形状。
+// 用户裁决（第四步 D 收口）：群友触发需要能力的操作必须被协议入口拒绝，且零副作用。
+func (h *authHarness) GuestCap(t *testing.T, issuer string) string {
+	t.Helper()
+	return h.capToken(t, issuer, protocol.RoleGuest, "guest:e2e", nil...)
+}
+
 // AdminToken 用已登记的 issuer 的私钥签发一条**含 admin 能力的 owner 令牌**。
 //
 // 第四步 C 起，set_setting / reset_setting 与各服务的 configure 只接受持 admin 能力的
@@ -262,13 +308,16 @@ func (h *authHarness) RegisterStub(t *testing.T, srv *spv2.Server, addr string) 
 	if h.isRegistered(name) {
 		t.Fatalf("替身 %q 已经登记过（一个名字只登记一次）", name)
 	}
+	// 测试替身同时扮演入口（假门户 / 假审批）：名片声明 portal，它自签的能力令牌
+	// 才构成能力（第四步 D 收紧，见 service.RequireCap）。
 	h.register(t, protocol.RegisterPayload{
-		Name:        name,
-		Addr:        addr,
-		Description: card.Description,
-		Methods:     card.Methods,
-		EnrollToken: h.token(t, name),
-		Pubkey:      h.pubkey(t, name),
+		Name:         name,
+		Addr:         addr,
+		Description:  card.Description,
+		Methods:      card.Methods,
+		EnrollToken:  h.token(t, name),
+		Pubkey:       h.pubkey(t, name),
+		Capabilities: []string{protocol.CapPortal},
 	})
 }
 
@@ -290,13 +339,16 @@ func (h *authHarness) DialAs(t *testing.T, name, url string) *spv2.Client {
 		t.Fatalf("DialAs(%q) 读取名册失败: %v", name, err)
 	}
 	// 名册里没有该名字：服务没启动（或尚未注册），助手生成密钥并登记为纯调用方身份。
+	// 名片声明 portal：测试客户端扮演的是**入口**（门户 / 网页终端），它自签的能力令牌
+	// 才构成能力（第四步 D 收紧：普通服务自签的令牌不算能力，见 service.RequireCap）。
 	if !rosterHasCard(roster, name) {
 		if _, err := h.register(t, protocol.RegisterPayload{
-			Name:        name,
-			Addr:        authCallerPlaceholderAddr,
-			Description: "测试纯调用方身份（占位地址，不可投递）",
-			EnrollToken: h.token(t, name),
-			Pubkey:      h.pubkey(t, name),
+			Name:         name,
+			Addr:         authCallerPlaceholderAddr,
+			Description:  "测试纯调用方身份（占位地址，不可投递）",
+			EnrollToken:  h.token(t, name),
+			Pubkey:       h.pubkey(t, name),
+			Capabilities: []string{protocol.CapPortal},
 		}); err != nil {
 			t.Fatalf("以 %q 身份登记纯调用方失败: %v", name, err)
 		}

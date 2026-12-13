@@ -115,6 +115,10 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("拉取名册失败: %s", rp.Error)
 	}
+	// 第四步 D：探针扮演入口（网页终端直调工具），带自己签发的全能力令牌——
+	// 否则执行 / 写入类 method 会在能力闸门就被拒，本用例验的 Schema 行为就失去判别力。
+	probeTok := h.Cap(t, "verify-1-2c", protocol.CapShell, protocol.CapFilesWrite,
+		protocol.CapAdmin, protocol.CapApprove, protocol.CapSessionRead, protocol.CapSessionWrite)
 	var roster protocol.RosterPayload
 	if err := protocol.DecodeRaw(rp.Data, &roster); err != nil {
 		t.Fatalf("解码名册失败: %v", err)
@@ -172,7 +176,7 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 		testCtx, testCancel := context.WithTimeout(context.Background(), 15*time.Second)
 
 		// 全字段调用
-		fullRP := callJumpFrom(t, client, "verify-1-2c", tm.service, tm.method.Name, fullBody, testCtx)
+		fullRP := callJumpFromCap(t, client, "verify-1-2c", tm.service, tm.method.Name, fullBody, testCtx, probeTok)
 		fullOK := fullRP.OK
 		fullNote := ""
 		if !fullRP.OK {
@@ -188,7 +192,7 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 			}
 			partialBody[name] = exampleValue(prop)
 		}
-		partialRP := callJumpFrom(t, client, "verify-1-2c", tm.service, tm.method.Name, partialBody, testCtx)
+		partialRP := callJumpFromCap(t, client, "verify-1-2c", tm.service, tm.method.Name, partialBody, testCtx, probeTok)
 		partialOK := partialRP.OK
 		partialNote := ""
 		if !partialRP.OK {

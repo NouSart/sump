@@ -361,15 +361,17 @@ func (p *m1Portal) assertQuiet(t *testing.T, window time.Duration) {
 
 // m1OpenCall 走正规流程拿真实 call_id：work_open 登记 work（调用方即 agent/entry），
 // 再 call_open 开一条 shell.run 的调用账本。严格模式下调用方是登记过的连接身份。
-func m1OpenCall(t *testing.T, h *authHarness, sessURL, work, from string) string {
+// token 是入口（from）签发的能力令牌：work_open 把它落到 works.cap_token，
+// 随后派发帧带同一枚，shell 经账本（cap_verify）裁定能力（第四步 D 收口）。
+func m1OpenCall(t *testing.T, h *authHarness, sessURL, work, from, token string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	c := h.DialAs(t, from, sessURL)
 	var opened protocol.WorkOpenResult
-	rp := callWorkFrom(t, c, work, from, "session", "work_open", protocol.WorkOpenPayload{
+	rp := callWorkFromCap(t, c, work, from, "session", "work_open", protocol.WorkOpenPayload{
 		Work: work, ConversationID: "conv-" + work, TaskName: "M1 契约测试",
-	}, ctx)
+	}, ctx, token)
 	if !rp.OK {
 		t.Fatalf("work_open 失败: %s", rp.Error)
 	}
@@ -390,7 +392,7 @@ func m1OpenCall(t *testing.T, h *authHarness, sessURL, work, from string) string
 }
 
 // m1RunFrame 构造一帧 shell.run 派发：call_id / report_to / idempotency_key 由用例决定。
-func m1RunFrame(t *testing.T, work, from, callID string, reportTo *spv2.Ref, command string) spv2.Frame {
+func m1RunFrame(t *testing.T, work, from, callID string, reportTo *spv2.Ref, command, token string) spv2.Frame {
 	t.Helper()
 	f, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("shell"), "run",
 		protocol.ShellRunPayload{Command: command})
@@ -399,6 +401,7 @@ func m1RunFrame(t *testing.T, work, from, callID string, reportTo *spv2.Ref, com
 	}
 	f.CallID = callID
 	f.ReportTo = reportTo
+	f.Cap = token
 	if callID != "" {
 		f.IdempotencyKey = callID
 	}
@@ -606,15 +609,16 @@ func TestM1DuplicateDispatchExecutesOnce(t *testing.T) {
 	h.WaitRosterHas(t, "session", 10*time.Second)
 
 	const work = "w-m1-idem"
-	callID := m1OpenCall(t, h, sessURL, work, "e2e-contract")
+	contractTok := h.OwnerCap(t, "e2e-contract")
+	callID := m1OpenCall(t, h, sessURL, work, "e2e-contract", contractTok)
 	marker := filepath.Join(dir, "runs.txt")
 	command := fmt.Sprintf("printf 'x\\n' >> '%s'", filepath.ToSlash(marker))
 	reportTo := spv2.ServiceRef("session")
 
 	caller := h.DialAs(t, "e2e-contract", shellURL)
-	first := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command))
+	first := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command, contractTok))
 	// 重试帧：新帧、新帧 id，同样的幂等键与内容（真实重试就是这样）。
-	second := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command))
+	second := m1Dispatch(t, caller, m1RunFrame(t, work, "e2e-contract", callID, &reportTo, command, contractTok))
 	if second != first {
 		t.Fatalf("同一幂等键的重复派发应拿回同一份受理回执: first=%+v second=%+v", first, second)
 	}
@@ -701,6 +705,8 @@ func TestM1ReasonerRestartKeepsInflightResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账、工具经账本裁定）。
+	msg.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
@@ -770,7 +776,9 @@ func TestM1NoReportToFallsBackToCaller(t *testing.T) {
 
 	const work = "w-m1-fallback"
 	// 假门户以自己登记的身份直调 shell：不带 report_to、不带 call_id（旧调用方形状）。
-	res := m1Dispatch(t, h.DialAs(t, "e2e-portal", shellURL), m1RunFrame(t, work, "e2e-portal", "", nil, "echo m1-fallback-ok"))
+	// 这是不带 work 的账本分支：shell 只认调用方自己签发的能力令牌（第四步 D）。
+	res := m1Dispatch(t, h.DialAs(t, "e2e-portal", shellURL),
+		m1RunFrame(t, work, "e2e-portal", "", nil, "echo m1-fallback-ok", h.Cap(t, "e2e-portal", protocol.CapShell)))
 
 	approved := portal.waitPhase(t, "approved", 30*time.Second)
 	if approved.payload.ItemID != res.ItemID || approved.payload.Final {
@@ -840,6 +848,8 @@ func TestM1DirectReportChainConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账、工具经账本裁定）。
+	msg.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}

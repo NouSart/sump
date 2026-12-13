@@ -132,6 +132,8 @@ func TestProgressLiveAsyncToolResultExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账、工具经账本裁定）。
+	msg.Cap = h.OwnerCap(t, "e2e-live-boss")
 	if _, err := h.DialAs(t, "e2e-live-boss", reasonerURL).Call(ctx, msg); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
