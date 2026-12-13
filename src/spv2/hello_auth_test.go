@@ -504,6 +504,92 @@ func TestServerHelloAuthBadSignatureRejected(t *testing.T) {
 	}
 }
 
+// 带理由的 verifier：拒绝时把理由原样带给客户端（code / message 都用它），连接照旧关闭；
+// 不给理由时仍回到默认的笼统文案。签名的判定不由这里做，这里只钉「理由怎么上线」。
+func TestServerHelloAuthReasonCarriedToClient(t *testing.T) {
+	clk := newHelloTestClock()
+	seed, _ := helloAuthKey(t)
+	const rosterText = "名册里还没有该身份的公钥（测试理由）"
+
+	cases := []struct {
+		name     string
+		reason   *Error
+		wantCode string
+		wantMsg  string
+	}{
+		{"名册未就绪", ErrCode(CodePermissionDenied, rosterText, false, nil), CodePermissionDenied, rosterText},
+		{"签名不匹配（不给理由）", nil, CodePermissionDenied, "hello.auth 验签失败"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			card := wsTestCard(wsTestMethod("echo"))
+			var handled int32
+			srv, url := wsStartServer(t, card, WithHelloAuthReason(func(HelloRequest) (string, *Error) {
+				return "", tc.reason
+			}), WithHelloAuthClock(clk.now))
+			srv.Handle("echo", func(_ context.Context, c *Call) error {
+				atomic.AddInt32(&handled, 1)
+				return c.Reply("ok")
+			})
+
+			conn := wsDialRaw(t, url)
+			resp := wsHelloWithAuth(t, conn, ServiceRef(wsTestService), seed, wsTestService, "nonce-"+tc.name, clk.now().Unix())
+			if resp.Status != StatusError || resp.Error == nil {
+				t.Fatalf("被拒的 hello 回执 = %+v, want error", resp)
+			}
+			if resp.Error.Code != tc.wantCode {
+				t.Fatalf("错误码 = %q, want %q（拒绝仍是 permission_denied，不因为带理由而变）", resp.Error.Code, tc.wantCode)
+			}
+			// 回执文案的 message 取自 err.Error()（含 code 前缀，既有行为，本次未改），
+			// 所以这里只钉「理由那一段逐字到了客户端」。
+			if !strings.Contains(resp.Error.Message, tc.wantMsg) {
+				t.Fatalf("错误文案 = %q, want 含 %q", resp.Error.Message, tc.wantMsg)
+			}
+			if resp.Error.Retryable {
+				t.Fatal("被拒的握手不应标 retryable（等不等由调用方决定，服务端不承诺）")
+			}
+			wsExpectClosed(t, conn)
+			if n := atomic.LoadInt32(&handled); n != 0 {
+				t.Fatalf("被拒的连接上处理器被执行了 %d 次", n)
+			}
+		})
+	}
+}
+
+// 带理由的 verifier 通过时行为与 HelloAuth 一致：连接身份 = 返回的 peer。
+func TestServerHelloAuthReasonAccepts(t *testing.T) {
+	clk := newHelloTestClock()
+	seed, pub := helloAuthKey(t)
+	card := wsTestCard(wsTestMethod("echo"))
+	srv, url := wsStartServer(t, card, WithHelloAuthReason(func(req HelloRequest) (string, *Error) {
+		if req.Auth == nil || !VerifyHello(pub, req.Auth.Name, req.Auth.Nonce, req.Auth.TS, req.Auth.Sig) {
+			return "", nil
+		}
+		return req.Auth.Name, nil
+	}), WithHelloAuthClock(clk.now))
+	peers := make(chan string, 1)
+	srv.Handle("echo", func(_ context.Context, c *Call) error {
+		peers <- c.Peer()
+		return c.Reply("ok")
+	})
+	conn := wsDialRaw(t, url)
+	if resp := wsHelloWithAuth(t, conn, ServiceRef(wsTestService), seed, wsTestService, "nonce-reason-ok", clk.now().Unix()); resp.Status != StatusOK {
+		t.Fatalf("合法 hello 应通过，回执 = %+v", resp)
+	}
+	wsWriteFrame(t, conn, helloAuthEchoCall(t, ServiceRef(wsTestService)))
+	if resp := wsReadFrame(t, conn); resp.Status != StatusOK {
+		t.Fatalf("握手后的 echo 回执 = %+v, want ok", resp)
+	}
+	select {
+	case got := <-peers:
+		if got != wsTestService {
+			t.Fatalf("Call.Peer() = %q, want %q", got, wsTestService)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("处理器没有收到调用")
+	}
+}
+
 // 配置 verifier 但不带 auth：同样 permission_denied + 关闭（不放行成未认证连接）。
 func TestServerHelloAuthMissingRejected(t *testing.T) {
 	_, pub := helloAuthKey(t)

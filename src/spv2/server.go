@@ -51,6 +51,9 @@ type ServerOptions struct {
 	// HelloAuth 启用连接认证：hello 带 auth 时必须通过它，通过后连接身份 = 它返回的 peer。
 	// nil（默认）表示不校验 auth，行为与旧实现完全一致。
 	HelloAuth HelloAuthVerifier
+	// HelloAuthReason 是 HelloAuth 的加法版本：拒绝时可以交回理由（见 HelloAuthReasonVerifier）。
+	// 两者同时配置时以 HelloAuthReason 为准；都不配置时行为与旧实现一致。
+	HelloAuthReason HelloAuthReasonVerifier
 	// HelloAuthClock 是 hello 认证用的「当前时间」（ts 窗口与 nonce 窗口共用；nil = time.Now）。
 	HelloAuthClock func() time.Time
 }
@@ -843,11 +846,12 @@ func (s *Server) handleHello(_ context.Context, c *Call) error {
 		return ErrCode(CodeInvalidArgument, "protocol 不匹配: "+req.Protocol, false, nil)
 	}
 	// 连接认证（可选）：只在服务端配了 verifier 时生效，未配置时行为与旧实现完全一致。
-	if s.opts.HelloAuth != nil {
+	if s.opts.HelloAuth != nil || s.opts.HelloAuthReason != nil {
 		peer, err := s.authenticateHello(req)
 		if err != nil {
 			// 先回执再关闭连接：反过来回执写不出去，调用方只看到连接断了，看不出为什么。
 			// 回 permission_denied 是「你这条连接没拿到身份」；不回成功卡，也不把它当握手完成。
+			// 文案取自 authenticateHello 返回的错误（默认笼统，verifier 可以给更准确的理由）。
 			_ = c.ReplyError(codeOf(err), err.Error(), false, nil)
 			if c.conn != nil {
 				_ = c.conn.Close()

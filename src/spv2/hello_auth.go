@@ -110,7 +110,22 @@ type HelloAuthSigner func(req HelloRequest) (*HelloAuth, error)
 // 通过后连接身份 = 返回的 peer，此后该连接上的 Call.Peer() 都是它；ok=false 或 peer 为空
 // 都算拒绝（没有身份就不是认证通过，fail closed）。「auth.name 是否就是该连接该有的身份」
 // 只有掌握名册的一方（即 verifier）能判定，spv2 不替它猜。
+//
+// 拒绝时客户端一律只看到「hello.auth 验签失败」——这个接口没有理由位；需要把「名册里还
+// 没有这个身份的公钥」与「签名不匹配」区分开（例如测试助手要有界等待名册广播）时，用
+// WithHelloAuthReason。
 type HelloAuthVerifier func(req HelloRequest) (peer string, ok bool)
+
+// HelloAuthReasonVerifier 是 HelloAuthVerifier 的加法版本：拒绝时把理由交回 spv2。
+//
+// 返回 (peer, nil) = 通过（peer 为空也按拒绝处理，理由用默认文案）；返回 reason != nil =
+// 拒绝，spv2 把 reason 原样作为错误回执的 code / message，并照旧关闭连接。
+//
+// **说多少由服务自己决定**：默认文案对「名册里还没有该身份的公钥」与「签名不匹配」一视
+// 同仁，调用方无从判断该等一等还是该查密钥；但把名册信息无条件写进回执，等于给攻击者一个
+// 探测「这个名字有没有登记」的通道。所以骨架只用它给**一种**可操作理由（名册里还没有公钥，
+// 名册广播是异步的、稍后重试即可），签名不匹配仍用默认笼统文案。
+type HelloAuthReasonVerifier func(req HelloRequest) (peer string, reason *Error)
 
 // WithHelloAuth 启用服务端连接认证。
 //
@@ -118,6 +133,12 @@ type HelloAuthVerifier func(req HelloRequest) (peer string, ok bool)
 // 配置后：hello 必须带合法 auth，验签失败回 permission_denied 并关闭连接。
 func WithHelloAuth(v HelloAuthVerifier) ServerOption {
 	return func(o *ServerOptions) { o.HelloAuth = v }
+}
+
+// WithHelloAuthReason 启用带理由的服务端连接认证（与 WithHelloAuth 二选一；同时配置时以它
+// 为准）。判定口径与 WithHelloAuth 完全一致，区别只在拒绝时能把理由带回给客户端。
+func WithHelloAuthReason(v HelloAuthReasonVerifier) ServerOption {
+	return func(o *ServerOptions) { o.HelloAuthReason = v }
 }
 
 // WithHelloAuthClock 注入 hello 认证使用的「当前时间」（ts 窗口与 nonce 窗口共用；默认 time.Now）。
@@ -139,7 +160,8 @@ func (s *Server) helloNow() time.Time {
 //
 // 所有失败都回 permission_denied（同一个错误码）：调用方要知道的是「这条连接没拿到身份」。
 // 消息里写明是字段缺失、时序超窗还是验签不过，方便排障（时钟偏差是真实运维问题），
-// 但不写「这个名字有没有登记」这类名册信息——那不该从错误消息里被探测出来。
+// 但不写「这个名字有没有登记」这类名册信息——那不该从错误消息里被探测出来；唯一例外是
+// verifier 用 WithHelloAuthReason 显式交回的理由（见该类型的说明）。
 func (s *Server) authenticateHello(req HelloRequest) (string, error) {
 	a := req.Auth
 	if a == nil {
@@ -158,6 +180,18 @@ func (s *Server) authenticateHello(req HelloRequest) (string, error) {
 	}
 	if s.nonces.replay(a.Nonce) {
 		return "", ErrCode(CodePermissionDenied, "hello.auth.nonce 在 "+HelloAuthNonceTTL.String()+" 内已经出现过", false, nil)
+	}
+	// 带理由的 verifier 优先：它可以给「名册里还没有公钥」这类可操作理由，其它拒绝不给理由，
+	// 退回下面那句默认文案（口径与 HelloAuthVerifier 一致，fail closed）。
+	if s.opts.HelloAuthReason != nil {
+		peer, reason := s.opts.HelloAuthReason(req)
+		if reason != nil {
+			return "", reason
+		}
+		if peer == "" {
+			return "", ErrCode(CodePermissionDenied, "hello.auth 验签失败", false, nil)
+		}
+		return peer, nil
 	}
 	peer, ok := s.opts.HelloAuth(req)
 	if !ok || peer == "" {
