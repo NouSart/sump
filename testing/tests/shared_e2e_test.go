@@ -23,7 +23,9 @@ import (
 // 以登记身份签名连接 session 与 experience（from.id 必须等于连接身份），断言不变。
 func TestSharedExperienceE2E(t *testing.T) {
 	h := newAuthHarness(t)
-	h.Enroll("settings-center", "session", "experience", "probe")
+	// qq 是「入口」这一侧的真实身份：目录里要显示它的展示名，就得有一个登记过的 qq
+	// 在名册里把展示名声明出来（没有它，目录只能原样显示服务名，见下面的桩服务）。
+	h.Enroll("settings-center", "session", "experience", "probe", "qq")
 	h.Bootstrap(t)
 
 	scBin := h.CenterBinary(t)
@@ -36,6 +38,19 @@ func TestSharedExperienceE2E(t *testing.T) {
 	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
 	h.AttachCenter(t, centerURL)
+
+	// 入口（qq）的展示名由它自己在名册名片上声明，经验服务只按名册渲染（src/experience/
+	// share.go 的 entryLabel）：名册里没有带 title 的 qq 时原样显示服务名，目录里就是
+	// 「qq「…」」。所以这里让栈里真的有一个 qq——走与真实服务相同的注册路径（登记身份 +
+	// 注册令牌 + 验签公钥 + 门户标签），名片上声明展示名「QQ」。与模块内集成用例
+	// （src/experience/tests 的 declareEntry）同一口径。
+	//
+	// 必须在 session / experience 之前注册：两个服务的初始名册直接来自各自 register 的
+	// 回执（src/service/spv2_center.go 的 setRoster），这样注入时名册里已经有 qq，不必赌
+	// 后续广播的到达时机。
+	qqStub := newStubServer(t, "qq", "QQ 入口替身（只在名片上声明展示名，不参与业务链路）")
+	h.RegisterStubAs(t, qqStub, wsURL(serveStub(t, qqStub)), "QQ")
+
 	sessURL, expURL := startStrictSessionStackAt(t, h, centerURL, privDB, sharedDB)
 	h.WaitRosterHas(t, "session", 60*time.Second)
 	h.WaitRosterHas(t, "experience", 60*time.Second)

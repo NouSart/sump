@@ -305,6 +305,18 @@ const settingsCenterIssuer = "settings-center"
 // addr 是替身的真实 /spv2 地址（能被别的服务投递）。
 func (h *authHarness) RegisterStub(t *testing.T, srv *spv2.Server, addr string) {
 	t.Helper()
+	h.RegisterStubAs(t, srv, addr, "")
+}
+
+// RegisterStubAs 与 RegisterStub 相同，但额外在注册载荷里声明名片的展示名（title）。
+//
+// 为什么需要它：「入口显示给人看叫什么」现在只有一个来源——名册名片声明的 title
+// （见 src/experience/share.go 的 entryLabel、src/session/entry_titles.go），而
+// spv2.Card 没有 title 字段，title 只能由注册载荷给（真实服务骨架就是这样做的，见
+// src/service/spv2_center.go 的 connectAndRegister）。要演一个「带展示名的入口」，
+// 替身就必须能往注册载荷里塞 title；空 title = 与 RegisterStub 完全一样（不声明展示名）。
+func (h *authHarness) RegisterStubAs(t *testing.T, srv *spv2.Server, addr, title string) {
+	t.Helper()
 	card := srv.Card()
 	name := card.Name
 	h.requireEnrolled(name)
@@ -316,6 +328,7 @@ func (h *authHarness) RegisterStub(t *testing.T, srv *spv2.Server, addr string) 
 	h.register(t, protocol.RegisterPayload{
 		Name:         name,
 		Addr:         addr,
+		Title:        strings.TrimSpace(title),
 		Description:  card.Description,
 		Methods:      card.Methods,
 		EnrollToken:  h.token(t, name),
