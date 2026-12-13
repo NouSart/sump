@@ -138,7 +138,10 @@ func (h *authHarness) Bootstrap(t *testing.T) {
 	bin := h.CenterBinary(t)
 	args := []string{"-bootstrap", "-data", h.dataDir}
 	if len(names) > 0 {
-		args = append(args, "-services", strings.Join(names, ","))
+		// 测试身份演的就是入口（门户 / 网页终端 / qq）：DialAs / RegisterStub 注册的名片声明
+		// portal 标签，而设置中心的注册准入要求该名字在引导清单里登记为门户——所以把全部
+		// 已登记名字都标成门户。非门户自签被拒的口径由各模块测试钉住，e2e 不重复构造。
+		args = append(args, "-services", strings.Join(names, ","), "-portal", strings.Join(names, ","))
 	}
 	out, err := exec.Command(bin, args...).CombinedOutput()
 	if err != nil {
