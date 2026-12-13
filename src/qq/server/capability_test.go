@@ -8,11 +8,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"os"
-	"path/filepath"
 	"sort"
 	"testing"
 	"time"
@@ -20,20 +19,16 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
-// newTestTokenSigner 建一个指向临时密钥文件的签发器：种子写进文件，公钥由种子推出
-// （与骨架登记给名册的那把一致）。
+// newTestTokenSigner 建一个指向内存种子的签发器：种子只在进程内，公钥由种子推出
+// （与骨架报出的公钥一致）。
 func newTestTokenSigner(t *testing.T, now func() time.Time) (*tokenSigner, []byte) {
 	t.Helper()
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "qq.key")
-	if err := os.WriteFile(path, []byte(base64.RawURLEncoding.EncodeToString(seed)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	s := newTokenSigner("qq",
-		func() string { return path },
+		func() ([]byte, error) { return append([]byte(nil), seed...), nil },
 		func() string { return publicKeyText(seed) },
 		log.New(io.Discard, "", 0), now)
 	return s, seed
@@ -167,28 +162,27 @@ func TestTokenSignerUnavailable(t *testing.T) {
 	now := func() time.Time { return time.Unix(1_800_000_000, 0) }
 	logger := log.New(io.Discard, "", 0)
 
-	for _, tc := range []struct {
-		name    string
-		keyPath string
-	}{
-		{"只放内存", "-"},
-		{"文件不存在", filepath.Join(t.TempDir(), "nope.key")},
-	} {
-		s := newTokenSigner("qq", func() string { return tc.keyPath },
-			func() string { return publicKeyText(seed) }, logger, now)
-		if tok := s.tokenFor("12345", true); tok != "" {
-			t.Fatalf("%s：应拒绝签发，实际签出 %q", tc.name, tok)
-		}
+	// 骨架取种子失败（密钥未就绪 / 只放内存但加载出错）：不签。
+	broken := newTokenSigner("qq",
+		func() ([]byte, error) { return nil, errors.New("骨架没有可用的签名种子") },
+		func() string { return publicKeyText(seed) }, logger, now)
+	if tok := broken.tokenFor("12345", true); tok != "" {
+		t.Fatalf("取不到种子时应拒绝签发，实际签出 %q", tok)
 	}
 
-	// 文件里是一把钥匙、骨架登记的是另一把：拒绝签发（宁可不带令牌，也不签名册不认的令牌）。
-	path := filepath.Join(t.TempDir(), "qq.key")
-	if err := os.WriteFile(path, []byte(base64.RawURLEncoding.EncodeToString(seed)), 0o600); err != nil {
-		t.Fatal(err)
+	// 种子长度不对（不是 32 字节的 Ed25519 种子）：不签。
+	short := newTokenSigner("qq",
+		func() ([]byte, error) { return seed[:16], nil },
+		func() string { return publicKeyText(seed) }, logger, now)
+	if tok := short.tokenFor("12345", true); tok != "" {
+		t.Fatalf("种子长度不对时应拒绝签发，实际签出 %q", tok)
 	}
+
+	// 种子推出的公钥与骨架报出的公钥不一致：拒绝签发（宁可不带令牌，也不签名册不认的令牌）。
 	other := make([]byte, ed25519.SeedSize)
 	other[0] = 1
-	mismatch := newTokenSigner("qq", func() string { return path },
+	mismatch := newTokenSigner("qq",
+		func() ([]byte, error) { return seed, nil },
 		func() string { return publicKeyText(other) }, logger, now)
 	if tok := mismatch.tokenFor("12345", true); tok != "" {
 		t.Fatalf("公钥对不上时应拒绝签发，实际签出 %q", tok)
@@ -198,5 +192,53 @@ func TestTokenSignerUnavailable(t *testing.T) {
 	s, _ := newTestTokenSigner(t, now)
 	if tok := s.tokenFor("  ", true); tok != "" {
 		t.Fatalf("空主体不应签发令牌: %q", tok)
+	}
+}
+
+// TestTokenSignerInMemorySeed 种子只放内存（`-key -`，没有密钥文件可读）时也能签发：
+// 种子取自骨架的 PrivateKeySeed()，与 hello 用的是同一把私钥。
+func TestTokenSignerInMemorySeed(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s, seed := newTestTokenSigner(t, func() time.Time { return now })
+	token := s.tokenFor("2271917353", true)
+	if token == "" {
+		t.Fatal("种子只在内存里时应能签发主人令牌")
+	}
+	claims := parseWithSeed(t, seed, token)
+	if claims.Sub != "2271917353" || claims.Role != protocol.RoleOwner {
+		t.Fatalf("令牌载荷不符: %+v", claims)
+	}
+}
+
+// TestQQSignsWithSkeletonSeed 真实 Server（KeyFile = "-"：密钥只放内存）：
+// capabilityFor 签出的令牌能用骨架报出的公钥验过——即 qq 与骨架共用同一把私钥。
+func TestQQSignsWithSkeletonSeed(t *testing.T) {
+	s := New(Config{
+		Name: "qq", Listen: "127.0.0.1:0", Center: "ws://127.0.0.1:1/spv2",
+		KeyFile: "-", Owner: "2271917353", SecretFile: "-",
+	}, log.New(io.Discard, "", 0))
+
+	ownerTok := s.capabilityFor("2271917353", true)
+	guestTok := s.capabilityFor("12345", false)
+	if ownerTok == "" || guestTok == "" {
+		t.Fatal("KeyFile=- （密钥只放内存）时也应能签发令牌")
+	}
+	pub, err := base64.RawURLEncoding.DecodeString(s.Service.PublicKey())
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		t.Fatalf("骨架公钥不是 32 字节 base64url: %q err=%v", s.Service.PublicKey(), err)
+	}
+	owner, err := protocol.ParseCapability(pub, ownerTok)
+	if err != nil {
+		t.Fatalf("骨架公钥验不过能力令牌（签发种子不是同一把？）: %v", err)
+	}
+	if owner.Iss != "qq" || owner.Role != protocol.RoleOwner || owner.Sub != "2271917353" {
+		t.Fatalf("主人令牌载荷不符: %+v", owner)
+	}
+	guest, err := protocol.ParseCapability(pub, guestTok)
+	if err != nil {
+		t.Fatalf("群友令牌验签失败: %v", err)
+	}
+	if guest.Role != protocol.RoleGuest || len(guest.Caps) != 0 {
+		t.Fatalf("群友令牌应为无能力的 guest: %+v", guest)
 	}
 }

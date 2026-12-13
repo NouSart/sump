@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,9 +136,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 都取自下面的 deliver 声明。
 		Logger: logger,
 	})
-	// 能力令牌的签发者就是本服务：种子从骨架用的同一个密钥文件读，
-	// 并用骨架登记的公钥自证（见 capability.go）。
-	s.cap = newTokenSigner(cfg.Name, s.keyFilePath, s.Service.PublicKey, logger, nil)
+	// 能力令牌的签发者就是本服务：种子取骨架的 PrivateKeySeed()（与 hello 同一把私钥，
+	// `-key -` 只放内存时也能签），并用骨架的公钥自证（见 capability.go）。
+	s.cap = newTokenSigner(cfg.Name, s.Service.PrivateKeySeed, s.Service.PublicKey, logger, nil)
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
 	s.HandleSetting("owner", cfg.Owner, func(v string) error {
 		v = strings.TrimSpace(v)
@@ -258,19 +257,6 @@ func New(cfg Config, logger *log.Logger) *Server {
 	s.HandleReadOnly("addr", cfg.Listen)
 	s.HandleReadOnly("center", cfg.Center)
 	return s
-}
-
-// keyFilePath 返回本服务签名密钥文件的路径，口径与骨架一致（service.Config.KeyFile）：
-// 启动参数 `-key` 优先，留空 = data/keys/<服务名>.key，"-" = 只放内存。
-//
-// 为什么 qq 要自己算一遍：骨架没有导出「取私钥种子」的入口，签发能力令牌只能读同一个
-// 文件；路径口径必须与骨架完全一致，读到的种子才和名册里的公钥对得上（读错了会在
-// tokenSigner 里被公钥自证拦下，不会签出无效令牌）。
-func (s *Server) keyFilePath() string {
-	if s.cfg.KeyFile != "" {
-		return s.cfg.KeyFile
-	}
-	return filepath.Join("data", "keys", s.cfg.Name+".key")
 }
 
 // capabilityFor 返回这条发言该带的能力令牌：主人 owner（12h）、群友 guest（1h）。
