@@ -17,6 +17,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/payloads"
+	"github.com/NouSart/sump/service/authtest"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -948,7 +949,21 @@ func (m *stubMemory) notifyResume(work, kind, item string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		// 严格模式下 reasoner 验 hello：以本替身的服务名签名（名册里注册的公钥与之一致）。
-		c, err := spv2.Dial(ctx, url, spv2.WithHelloAuthSigner(testSigner(name)))
+		// 名册广播是异步的，所以经共享助手等「对端名册里出现该身份」再发帧：等不到就放弃
+		// 这一帧（best-effort，对账兜底语义不变），而不是发一条注定被 fail-closed 拒的连接。
+		c, err := authtest.DialUntilKnownCtx(ctx, func() (*spv2.Client, error) {
+			c, err := spv2.Dial(ctx, url, spv2.WithHelloAuthSigner(testSigner(name)))
+			if err != nil {
+				return nil, err
+			}
+			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+			defer hcancel()
+			if _, herr := c.Hello(hctx, spv2.ServiceRef(name), spv2.ServiceRef("reasoner")); herr != nil {
+				_ = c.Close()
+				return nil, herr
+			}
+			return c, nil
+		})
 		if err != nil {
 			return
 		}

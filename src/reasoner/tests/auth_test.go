@@ -6,6 +6,10 @@ package tests
 // 为什么需要：strict 下骨架用名册里该名字的公钥验 hello，通过后连接身份生效、帧的
 // from.id 必须等于它。测试不能再「裸拨号 + 在帧里自称 from」；一条连接的身份在握手时
 // 确定，所以每个 from 都有自己的一条签名连接（见 dialAs）。
+//
+// 名册广播是异步的：登记完公钥不等于对端名册里已经有它（对端按 fail-closed 拒握手）。
+// 所以「等对端名册出现该身份」这件事统一交给共享助手 authtest.DialUntilKnown——它是
+// 测试侧对可观察前置条件的有界等待，不是生产骨架里的名册等待。
 
 import (
 	"context"
@@ -22,13 +26,15 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/server"
+	"github.com/NouSart/sump/service/authtest"
 	"github.com/NouSart/sump/spv2"
 )
 
 const (
 	// testHelloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
 	testHelloNonceBytes = 16
-	// testHandshakeWait 是等「身份进入被测服务的名册」的上限（名册广播是异步的）。
+	// testHandshakeWait 是**单次** hello 调用的上限；「等对端名册里出现该身份」的总期限
+	// 由共享助手 authtest.DialUntilKnown 给（有界，且只对「名册还没到」这一类失败重试）。
 	testHandshakeWait = 5 * time.Second
 )
 
@@ -116,39 +122,34 @@ func enrollIdentity(name string) {
 // dialAs 以 name 身份连接 addr（目标服务名 target），返回完成握手的客户端。
 //
 // 先登记公钥再拨号：strict 对端要在自己的名册里查到 name 的公钥才验得过 hello。
-// 名册广播是异步的，握手错误在客户端是粘住的，所以重试时每次换一条新连接。
-// 业务调用的错误一律交给用例断言，助手只重试握手。
+// 名册广播是异步的，所以整段经 authtest.DialUntilKnown 包一层——它等的就是这个可观察
+// 前置条件（对端名册里出现该身份），不放宽断言、也不重试业务调用；其它握手错误立即失败。
 func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.Client {
 	t.Helper()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	deadline := time.Now().Add(testHandshakeWait)
-	for {
+	c, err := authtest.DialUntilKnownCtx(ctx, func() (*spv2.Client, error) {
 		// 每次重试都重新登记一次：假中心的名册广播是「先拍快照、后异步发送」，
 		// 先拍快照的旧广播可能覆盖掉刚补的公钥；重新广播能让名册收敛到最后状态。
 		enrollIdentity(name)
 		c, err := spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(testSigner(name)))
 		if err != nil {
-			t.Fatalf("以 %q 身份连接 %s 失败: %v", name, addr, err)
+			return nil, err
 		}
 		hctx, cancel := context.WithTimeout(ctx, testHandshakeWait)
-		_, herr := c.Hello(hctx, spv2.ServiceRef(name), spv2.ServiceRef(target))
-		cancel()
-		if herr == nil {
-			t.Cleanup(func() { _ = c.Close() })
-			return c
+		defer cancel()
+		if _, herr := c.Hello(hctx, spv2.ServiceRef(name), spv2.ServiceRef(target)); herr != nil {
+			_ = c.Close()
+			return nil, herr
 		}
-		_ = c.Close()
-		if time.Now().After(deadline) {
-			t.Fatalf("以 %q 身份连接 %s（目标 %q）握手失败: %v", name, addr, target, herr)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("以 %q 身份连接 %s 被取消: %v", name, addr, ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
+		return c, nil
+	})
+	if err != nil {
+		t.Fatalf("以 %q 身份连接 %s（目标 %q）握手失败: %v", name, addr, target, err)
 	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 // testAdminToken 用测试身份 issuer 的私钥签一条含 admin 能力的 owner 令牌（10 分钟）。
