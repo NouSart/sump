@@ -421,7 +421,12 @@ type StepOpenRequest struct {
 //     deliver（触发处于 completing，重发同一 deliver_id 的交付，Deliver 带原交付意图）；
 //   - CompletedAck=true：触发已 completed，只补 ACK，不重新组装（Claimed=false）；
 //   - Redispatch：已开账未受理、需要按原幂等键补派发的调用（原 call_id / 服务 /
-//     动作 / 开账时保存的 input / sync；sync=true 的调用由 agent 本步内执行并补报）。
+//     动作 / 开账时保存的 input / sync；sync=true 的调用由 agent 本步内执行并补报）；
+//   - Cap：这枚 work 当前保存的帧头能力令牌原文（第四步 D3-2）。reasoner 是无状态单步，
+//     触发后续步骤的唤醒里没有令牌，只能由账本（work_open / 用户消息入账时存入）带回；
+//     agent 派发工具、代表用户读写会话时按原样带上，自己不增权也不改写。省略 = 该 work
+//     没有保存过令牌（帧头不带 cap，高危动作会在对端协议入口被拒）。
+//     只在认领成功的回执里出现：completed-ack 没有要推进的步骤，也就不扩散令牌。
 type StepOpenResponse struct {
 	Claimed      bool             `msgpack:"claimed" json:"claimed"`
 	ClaimID      string           `msgpack:"claim_id,omitempty" json:"claim_id,omitempty"`
@@ -433,6 +438,7 @@ type StepOpenResponse struct {
 	CompletedAck bool             `msgpack:"completed_ack,omitempty" json:"completed_ack,omitempty"`
 	Deliver      *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
 	Warnings     []string         `msgpack:"warnings,omitempty" json:"warnings,omitempty"`
+	Cap          string           `msgpack:"cap,omitempty" json:"cap,omitempty"`
 }
 
 // RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），

@@ -109,6 +109,35 @@ func TestStepPayloadsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestStepOpenResponseCapRoundTrip cap 是第四步 D3-2 的加法字段（随任务落账的帧头令牌）：
+// 有值时原样往返（令牌是凭据原文，不做任何规范化），省略时线上不出现该键。
+func TestStepOpenResponseCapRoundTrip(t *testing.T) {
+	const token = "eyJ2IjoxfQ.c2ln" // 形状与真实令牌一致：base64url(payload).base64url(sig)
+	raw, err := EncodePayload(StepOpenResponse{Claimed: true, Phase: "reason", Cap: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back StepOpenResponse
+	if err := DecodeRaw(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Cap != token {
+		t.Fatalf("step_open 回执的 cap 往返变形: %q，期望 %q", back.Cap, token)
+	}
+	// 省略（该 work 没有保存过令牌）：键不上线，老读者行为不变。
+	raw, err = EncodePayload(StepOpenResponse{Claimed: true, Phase: "reason"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	if err := DecodeRaw(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wire["cap"]; ok {
+		t.Fatalf("没有令牌时 cap 不应上线: %+v", wire)
+	}
+}
+
 // TestRedispatchItemSyncRoundTrip 补派发项的 sync 加法字段（M2 S2-2）往返保真：
 // sync=true 原样带回；省略 / false 不上线（omitempty，旧读者不受影响）。
 func TestRedispatchItemSyncRoundTrip(t *testing.T) {
