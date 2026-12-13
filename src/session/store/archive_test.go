@@ -85,3 +85,43 @@ func TestArchivedOnlyLeavesTheDefaultList(t *testing.T) {
 		t.Errorf("取消归档后默认列表 = %v，c2 应回来", listIDs(got))
 	}
 }
+
+// TestArchivedOnlyLeavesTheDefaultEntryList 钉住「按入口过滤」那条列表：
+// ListConversations 的 all=false 分支（WHERE entry = ?）也必须把归档会话挡在外面。
+//
+// 上一条用例走的是 all=true 分支（全量列表），两条 SQL 各写了一遍归档过滤；
+// 只钉住 all=true 时，把 all=false 分支的 `if !includeArchived` 改成永不成立
+// 照样全绿——归档会话于是从门户的默认列表（按入口过滤）里冒回来。两半分开钉。
+func TestArchivedOnlyLeavesTheDefaultEntryList(t *testing.T) {
+	s := openTemp(t)
+	for _, id := range []string{"c1", "c2"} {
+		if err := s.EnsureConversation(id, "", "frontend"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 别的入口的会话：entry 过滤本身也要有效，不能靠"没有别的会话"蒙混过去。
+	if err := s.EnsureConversation("c-qq", "", "qq"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetConversationStatus("c2", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 不带「包含归档」：归档的 c2 不得出现，别的入口的会话也不得出现。
+	got, err := s.ListConversations(10, false, false, "frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := listIDs(got); !hasID(ids, "c1") || hasID(ids, "c2") || hasID(ids, "c-qq") {
+		t.Errorf("按入口过滤的默认列表 = %v，想要只含 c1（归档的 c2 与别的入口都不许出现）", ids)
+	}
+
+	// 带「包含归档」：同一个 entry 过滤下 c2 要回来（归档不是删除），c-qq 仍不出现。
+	all, err := s.ListConversations(10, true, false, "frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := listIDs(all); !hasID(ids, "c1") || !hasID(ids, "c2") || hasID(ids, "c-qq") {
+		t.Errorf("按入口过滤的含归档列表 = %v，想要 c1 与 c2 都在、c-qq 不在", ids)
+	}
+}
