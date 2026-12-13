@@ -4,6 +4,7 @@ go 1.26
 
 require (
 	github.com/NouSart/sump/protocol v0.0.0
+	github.com/NouSart/sump/service v0.0.0
 	github.com/NouSart/sump/spv2 v0.0.0
 )
 
@@ -26,5 +27,7 @@ require (
 )
 
 replace github.com/NouSart/sump/protocol => ../../src/protocol
+
+replace github.com/NouSart/sump/service => ../../src/service
 
 replace github.com/NouSart/sump/spv2 => ../../src/spv2

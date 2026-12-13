@@ -468,7 +468,7 @@ var guards = []guard{
 		old: `		if p.Sender == nil {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "service 必须带 sender（入口不能冒充人类）")}
 		}
-		return s.humanMessage(ctx, from.ID, trace, p)`,
+		return s.entryMessage(ctx, from, ident, trace, p)`,
 		new: `		if p.Sender == nil {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "service 必须带 sender（入口不能冒充人类）")}
 		}
@@ -541,12 +541,10 @@ var guards = []guard{
 	{
 		name: "qq deliver 放行任意 agent",
 		file: "src/qq/server/server.go",
-		old: `	if from.Kind == "agent" && from.Authority == spv2.AuthorityRuntime && from.ID == work.Agent.ID {
-		return true
-	}`,
-		new: `	if from.Kind == "agent" {
-		return true
-	}`,
+		old: `	case "agent":
+		return id == strings.TrimSpace(work.Agent.ID)`,
+		new: `	case "agent":
+		return true`,
 	},
 	// ---------- deliver 归属（src/reasoner · spec §6.5）----------
 	{
@@ -590,20 +588,25 @@ var guards = []guard{
 	},
 	// ---------- message 权限矩阵（src/reasoner · spec §6.5/§7.1）----------
 	{
-		name: "human 不带 owner 也放行",
+		name: "入口发送方不是 work.entry 也放行（human/service 越权）",
 		file: "src/reasoner/server/message.go",
-		old:  `	if from.Authority != spv2.AuthorityOwner {`,
-		new:  `	if false && from.Authority != spv2.AuthorityOwner {`,
+		old: `	if strings.TrimSpace(entry) != ident {
+		return fmt.Errorf("message: 发送方不是这条链路的入口（work.entry 与身份不符），本轮不启动")
+	}`,
+		new: `	if false && strings.TrimSpace(entry) != ident {
+		return fmt.Errorf("message: 发送方不是这条链路的入口（work.entry 与身份不符），本轮不启动")
+	}`,
 	},
 	{
-		name: "agent 带 runtime 也放行",
+		name: "agent 带 runtime 就进人类主链（采信 authority）",
 		file: "src/reasoner/server/message.go",
-		old: `	if from.Authority != spv2.AuthorityNone {
-			return nil, &permissionError{msg: fmtMessageDenied(from, "agent 的 message 永远 authority=none")}
-`,
-		new: `	if false && from.Authority != spv2.AuthorityNone {
-			return nil, &permissionError{msg: fmtMessageDenied(from, "agent 的 message 永远 authority=none")}
-`,
+		old: `	switch from.Kind {
+	case "human":`,
+		new: `	if from.Authority == spv2.AuthorityRuntime {
+		return s.entryMessage(ctx, from, ident, trace, p)
+	}
+	switch from.Kind {
+	case "human":`,
 	},
 	// M2 S2-3 移除：旧「agent 没有任务也注入」守卫（message.go 的 injectAgentMessage）
 	// 随内存注入路径删除——agent 消息改经 session 队列入队，「终态 work 拒绝入队」
@@ -726,13 +729,15 @@ var guards = []guard{
 	},
 	{
 		name: "work 控制权不再校验",
-		file: "src/session/work.go",
-		old: `	if from.ID != "" && (from.ID == w.Agent.ID || from.ID == w.Owner.ID || from.ID == w.Entry.ID) {
+		file: "src/session/authorize.go",
+		old: `func authorizeWork(w spv2.Work, id string) error {
+	if workMember(w, id) {
 		return nil
-	}
-	return spv2.ErrCode(spv2.CodePermissionDenied, "无权控制 work "+w.ID, false, nil)`,
-		new: `	_ = w
-	return nil`,
+	}`,
+		new: `func authorizeWork(w spv2.Work, id string) error {
+	if true {
+		return nil
+	}`,
 	},
 	{
 		name: "stalled work 仍可扣租约",
@@ -1050,22 +1055,24 @@ var guards = []guard{
 
 	// ---------- V2 新增：v2 入口的归属授权（src/session/authorize.go）----------
 	{
-		name: "V2 authorize 匿名 from 也能顶替 owner（空 ID 被当匹配）",
+		name: "V2 authorize 匿名身份也能控制 work（空 ID 被当匹配）",
 		file: "src/session/authorize.go",
-		old: `	if fromID == "" {
-		return spv2.Work{}, authDenied(op, "调用方身份为空，拒绝操作")
+		old: `func authorizeWork(w spv2.Work, id string) error {
+	if workMember(w, id) {
+		return nil
 	}`,
-		new: `	if false && fromID == "" {
-		return spv2.Work{}, authDenied(op, "调用方身份为空，拒绝操作")
+		new: `func authorizeWork(w spv2.Work, id string) error {
+	if workMember(w, id) || strings.TrimSpace(id) == "" {
+		return nil
 	}`,
 	},
 	{
-		name: "V2 authorize 不再要求调用方就是目标 work（同 agent 跨 work 读写）",
+		name: "V2 authorize 不再要求调用方 work 与目标 work 一致（同 agent 跨 work 读写）",
 		file: "src/session/authorize.go",
-		old: `	if strings.TrimSpace(callerWork) != strings.TrimSpace(w.ID) {
+		old: `	if cw := strings.TrimSpace(c.work); cw != "" && cw != strings.TrimSpace(w.ID) && c.identity() != strings.TrimSpace(w.Owner.ID) {
 		return spv2.Work{}, authDenied(op, "调用方 work 与目标 work 不一致")
 	}`,
-		new: `	if false && strings.TrimSpace(callerWork) != strings.TrimSpace(w.ID) {
+		new: `	if cw := strings.TrimSpace(c.work); false && cw != "" && cw != strings.TrimSpace(w.ID) && c.identity() != strings.TrimSpace(w.Owner.ID) {
 		return spv2.Work{}, authDenied(op, "调用方 work 与目标 work 不一致")
 	}`,
 	},

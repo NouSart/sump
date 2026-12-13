@@ -8,6 +8,7 @@ package runner
 //	go test -short ./...
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/evals/fakeopenai"
+	"github.com/NouSart/sump/spv2"
 )
 
 func TestStackRoundTrip(t *testing.T) {
@@ -96,6 +98,20 @@ func TestStackRoundTrip(t *testing.T) {
 	// 工作区目录必须真的建好（文件类断言相对它解析）。
 	if _, err := os.Stat(stack.WorkDir()); err != nil {
 		t.Fatalf("工作区不存在: %v", err)
+	}
+
+	// 对照：strict 真的生效——服务不再接受裸连接（不带 hello.auth）。
+	// 没有这条，「评测器以登记身份访问成功」也可能只是服务落在过渡期 off 模式。
+	bare, err := spv2.Dial(context.Background(), stack.ReasonerURL)
+	if err != nil {
+		t.Fatalf("裸连接拨号失败: %v", err)
+	}
+	defer bare.Close()
+	hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, herr := bare.Hello(hctx, spv2.ServiceRef(evalBossName), spv2.ServiceRef("reasoner"))
+	hcancel()
+	if !spv2.IsCode(herr, spv2.CodePermissionDenied) || !strings.Contains(herr.Error(), "hello.auth") {
+		t.Fatalf("strict 下裸连接应被拒（permission_denied / hello.auth），实际: %v", herr)
 	}
 
 	// 进程清理：Close 之后这些子进程必须退出，否则下一次 run 会撞端口。
