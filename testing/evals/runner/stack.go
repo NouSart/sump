@@ -851,6 +851,9 @@ func registerBoss(h *authtest.Harness, centerURL string, boss *bossServer) error
 		Methods:     evalBossMethods(),
 		EnrollToken: token,
 		Pubkey:      pubkeyOf(seed),
+		// 评测器扮演的是入口（门户）：名片声明 portal，它自签的能力令牌才构成能力
+		// （第四步 D 收紧：普通服务自签的令牌不算能力，见 service.RequireCap）。
+		Capabilities: []string{protocol.CapPortal},
 	})
 	if err != nil {
 		_ = c.Close()
@@ -989,6 +992,9 @@ func (s *Stack) History(conversationID string) ([]HistoryEntry, error) {
 // Send 向 reasoner 发一条用户消息（评测的入口动作）。
 // SPv2 没有 boss 字段：发件方（from.id）就是结果归属方，所以这里用已登记的 eval-boss
 // 身份发起（strict 下 from.id 必须等于 hello 验签得到的连接身份）。
+//
+// 第四步 D：评测器是入口，随帧带自己签发的主人令牌（能力全给，与真实门户一致）——
+// reasoner 把它原样转发给会话落账，剧本里 shell__run 等工具调用再由账本裁定。
 func (s *Stack) Send(conversationID, text string) error {
 	c, err := s.h.DialAs(context.Background(), evalBossName, s.ReasonerURL)
 	if err != nil {
@@ -1000,6 +1006,13 @@ func (s *Stack) Send(conversationID, text string) error {
 	if err != nil {
 		return err
 	}
+	token, err := authtest.Token(s.h, evalBossName, protocol.RoleOwner,
+		protocol.CapShell, protocol.CapFilesWrite, protocol.CapAdmin,
+		protocol.CapApprove, protocol.CapSessionRead, protocol.CapSessionWrite)
+	if err != nil {
+		return err
+	}
+	call.Cap = token
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var out struct {

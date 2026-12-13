@@ -468,7 +468,7 @@ var guards = []guard{
 		old: `		if p.Sender == nil {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "service 必须带 sender（入口不能冒充人类）")}
 		}
-		return s.entryMessage(ctx, from, ident, trace, p)`,
+		return s.entryMessage(ctx, from, ident, token, trace, p)`,
 		new: `		if p.Sender == nil {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "service 必须带 sender（入口不能冒充人类）")}
 		}
@@ -488,7 +488,7 @@ var guards = []guard{
 	{
 		name: "agent 带目标 work 的消息不入队",
 		file: "src/reasoner/server/message.go",
-		old:  `		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace)`,
+		old:  `		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace, token)`,
 		new:  `		bodyRef, err := int64(0), error(nil) // 异变：跳过入队`,
 	},
 	// M2 S2-3 重定向：A2A 领取进上下文已从 reasoner 开任务（startTask，已删除）移交
@@ -603,7 +603,7 @@ var guards = []guard{
 		old: `	switch from.Kind {
 	case "human":`,
 		new: `	if from.Authority == spv2.AuthorityRuntime {
-		return s.entryMessage(ctx, from, ident, trace, p)
+		return s.entryMessage(ctx, from, ident, token, trace, p)
 	}
 	switch from.Kind {
 	case "human":`,
