@@ -69,6 +69,8 @@ func startApprovalForCard(t *testing.T) protocol.ServiceCard {
 	s, err := New(Config{
 		Name: "approval", Listen: "127.0.0.1:0", Center: center.URL(),
 		Engine: e, PolicyJSON: policy.DefaultJSON, Logger: log.New(io.Discard, "", 0),
+		// 显式 strict（默认也是它）；密钥只放内存，测试不往仓库目录写文件。
+		AuthMode: "strict", KeyFile: "-",
 	})
 	if err != nil {
 		t.Fatal(err)

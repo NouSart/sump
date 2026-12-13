@@ -71,7 +71,7 @@ func serve(ctx context.Context, args []string) error {
 	name := fs.String("name", "approval", "服务名")
 	enrollFile := fs.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
 	keyFile := fs.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
-	authMode := fs.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 骨架的过渡期默认）")
+	authMode := fs.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 默认 strict；off 仅供本地调试）")
 	path := fs.String("policy", "", "本地 JSON 规则包；中心 policy.json 可覆盖")
 	portal := fs.String("portal", "frontend", "能裁决的门户服务名（空 = 关闭第二层，非白名单直接按未通过返回）")
 	ttl := fs.Duration("review-ttl", 60*time.Second, "一条待审命令最多挂多久（必须与 shell 的 approval.timeout_ms 对齐，否则用户批准的是已放弃等待的命令）")

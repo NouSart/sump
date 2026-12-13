@@ -87,6 +87,10 @@ func (c *nativeTestCenter) handleRegister(_ context.Context, call *spv2.Call) er
 // TestNativeSPv2Methods 验证四条原生 method 的卡片与调用路径。
 func TestNativeSPv2Methods(t *testing.T) {
 	center := startNativeTestCenter(t)
+	// strict：调用方（tester）与越权方（intruder）都得是名册里有公钥的合法身份，
+	// 各自用自己的密钥签 hello；帧的 from.id 必须等于连接身份。
+	center.enrollIdentity("tester")
+	center.enrollIdentity("intruder")
 	exe := filepath.Join(t.TempDir(), "pwsh.exe")
 	e, err := engine.New(echoParser{path: exe}, policy.DefaultJSON)
 	if err != nil {
@@ -96,6 +100,8 @@ func TestNativeSPv2Methods(t *testing.T) {
 		Name: "approval", Listen: "127.0.0.1:0", Center: center.URL(),
 		Engine: e, PolicyJSON: policy.DefaultJSON, Logger: log.New(io.Discard, "", 0),
 		Portal: "tester", ReviewTTL: 2 * time.Second,
+		// 显式 strict（默认也是它）；密钥只放内存，测试不往仓库目录写文件。
+		AuthMode: "strict", KeyFile: "-",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -107,11 +113,7 @@ func TestNativeSPv2Methods(t *testing.T) {
 	}
 	defer s.Shutdown()
 
-	conn, err := spv2.Dial(ctx, s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := dialIdentity(t, s.WsURL(), "tester")
 
 	card, err := conn.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("approval"))
 	if err != nil {
@@ -218,12 +220,14 @@ func TestNativeSPv2Methods(t *testing.T) {
 	}
 
 	// 非门户不能裁决 / 拉取（原生路径同样要过权限闸门）。
+	// strict：intruder 以自己的登记身份连接——越权判定靠权限闸门，而不是靠连接认证。
 	intruder := spv2.ServiceRef("intruder")
+	intruderConn := dialIdentity(t, s.WsURL(), "intruder")
 	badList, err := spv2.NewCall("w-native", intruder, spv2.ServiceRef("approval"), protocol.ApprovalListAction, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.CallDecode(ctx, badList, &list); !isNativeCode(err, spv2.CodeInvalidArgument) {
+	if err := intruderConn.CallDecode(ctx, badList, &list); !isNativeCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("非门户拉取应回 invalid_argument，实际: %v", err)
 	}
 	badDecide, err := spv2.NewCall("w-native", intruder, spv2.ServiceRef("approval"), protocol.ApprovalDecideAction,
@@ -231,7 +235,7 @@ func TestNativeSPv2Methods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.CallDecode(ctx, badDecide, &map[string]any{}); !isNativeCode(err, spv2.CodeInvalidArgument) {
+	if err := intruderConn.CallDecode(ctx, badDecide, &map[string]any{}); !isNativeCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("非门户裁决应回 invalid_argument，实际: %v", err)
 	}
 
