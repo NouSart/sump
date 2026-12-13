@@ -4,10 +4,12 @@ import (
 	"context"
 	"io"
 	"log"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 	"github.com/NouSart/sump/timer/payloads"
 	"github.com/NouSart/sump/timer/server"
@@ -20,6 +22,9 @@ func TestTimerNativeSPv2(t *testing.T) {
 	s := server.New(server.Config{
 		Name: "timer", Listen: "127.0.0.1:0", Center: sc.URL(),
 		MaxDuration: time.Minute, MaxPending: 8,
+		// 第四步 B：显式严格模式 + 临时目录里的签名密钥。
+		AuthMode: service.AuthModeStrict,
+		KeyFile:  filepath.Join(t.TempDir(), "timer.key"),
 	}, logger)
 	defer s.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -28,11 +33,8 @@ func TestTimerNativeSPv2(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := s.WsURL()
-	c, err := spv2.Dial(ctx, addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	// strict：以已登记的 tester 身份连接（帧的 from.id 必须等于连接身份）。
+	c := sc.dialAs(t, "tester", addr)
 
 	call, err := spv2.NewCall("w-timer", spv2.ServiceRef("tester"), spv2.ServiceRef("timer"), "sleep",
 		protocol.TimerSleepPayload{MS: 5000, Note: "native"})

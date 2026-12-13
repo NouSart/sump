@@ -86,7 +86,7 @@ func TestSleepRoutesReportsToReportTo(t *testing.T) {
 	origin := startCaller(t, sc, "origin")        // 派发来源：只该收到受理回执，不该收到任何补报
 	target := startCaller(t, sc, "ledger-target") // 补报目标：帧头 report_to 指到它
 	startTimer(t, sc, server.Config{})
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "origin", "ws://"+listenAddr(t, sc))
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	res := dispatchSleep(t, cl, sleepFrame(t, "w-ledger", "origin", "call-t1", "", &reportTo,
@@ -134,7 +134,7 @@ func TestSleepWithoutReportToKeepsLegacyPath(t *testing.T) {
 	sc := startStubCenter(t)
 	c := startCaller(t, sc, "caller")
 	startTimer(t, sc, server.Config{})
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "caller", "ws://"+listenAddr(t, sc))
 
 	// 带 call_id 但没有 report_to：证明「发不发 accepted」由 report_to 决定，不看 call_id。
 	res := dispatchSleep(t, cl, sleepFrame(t, "w-plain", "caller", "call-t2", "", nil,
@@ -158,7 +158,7 @@ func TestDuplicateSleepDispatchAcceptsOnce(t *testing.T) {
 	sc := startStubCenter(t)
 	c := startCaller(t, sc, "caller")
 	startTimer(t, sc, server.Config{})
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "caller", "ws://"+listenAddr(t, sc))
 
 	payload := protocol.TimerSleepPayload{MS: 400, Note: "只该响一次"}
 	first := dispatchSleep(t, cl, sleepFrame(t, "w-idem", "caller", "call-idem-1", "call-idem-1", nil, payload))

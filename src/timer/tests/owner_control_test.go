@@ -66,12 +66,14 @@ func TestOwnerStatusAndControl(t *testing.T) {
 	sc := startStubCenter(t)
 	c := startCaller(t, sc, "caller")
 	startTimer(t, sc, server.Config{})
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "caller", "ws://"+listenAddr(t, sc))
+	// strict 下 owner 控制面的调用方是另一个登记身份（memory），要单独一条连接。
+	oc := sc.dialAs(t, "memory", "ws://"+listenAddr(t, sc))
 
 	res, _ := sleep(t, cl, "caller", protocol.TimerSleepPayload{MS: 5000, Note: "别等"})
 
 	// status：在计时器 = running；不认识的 id 不出现在 states 里；recovery_complete 显式 true。
-	st := ownerTimerStatus(t, cl, res.ItemID, "never-seen")
+	st := ownerTimerStatus(t, oc, res.ItemID, "never-seen")
 	if !st.RecoveryComplete {
 		t.Fatalf("recovery_complete 应为 true（计时只在内存里，没有待恢复账本）: %+v", st)
 	}
@@ -84,7 +86,7 @@ func TestOwnerStatusAndControl(t *testing.T) {
 
 	// pause / resume：计时没有这个概念 → not_supported，错误信息指明对象。
 	for _, op := range []string{protocol.OwnerOpPause, protocol.OwnerOpResume} {
-		_, err := ownerTimerControl(t, cl, res.ItemID, op)
+		_, err := ownerTimerControl(t, oc, res.ItemID, op)
 		if !spv2.IsCode(err, spv2.CodeNotSupported) {
 			t.Fatalf("%s 应回 not_supported，实际 %v", op, err)
 		}
@@ -94,7 +96,7 @@ func TestOwnerStatusAndControl(t *testing.T) {
 	}
 
 	// cancel：复用撤销路径 → 确认 cancelled，且原调用方照旧收到 final 补报。
-	ctl, err := ownerTimerControl(t, cl, res.ItemID, protocol.OwnerOpCancel)
+	ctl, err := ownerTimerControl(t, oc, res.ItemID, protocol.OwnerOpCancel)
 	if err != nil {
 		t.Fatalf("cancel 失败: %v", err)
 	}
@@ -107,13 +109,13 @@ func TestOwnerStatusAndControl(t *testing.T) {
 	noReport(t, c, "done", res.ItemID, 300*time.Millisecond)
 
 	// 撤销后：不再认识这个句柄；重复 cancel / 不认识的 id 都回 not_found。
-	if _, ok := ownerTimerStatus(t, cl, res.ItemID).States[res.ItemID]; ok {
+	if _, ok := ownerTimerStatus(t, oc, res.ItemID).States[res.ItemID]; ok {
 		t.Fatal("撤销后不该再认识这个句柄")
 	}
-	if _, err := ownerTimerControl(t, cl, res.ItemID, protocol.OwnerOpCancel); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := ownerTimerControl(t, oc, res.ItemID, protocol.OwnerOpCancel); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("重复 cancel 应回 not_found，实际 %v", err)
 	}
-	if _, err := ownerTimerControl(t, cl, "never-seen", protocol.OwnerOpCancel); !spv2.IsCode(err, spv2.CodeNotFound) {
+	if _, err := ownerTimerControl(t, oc, "never-seen", protocol.OwnerOpCancel); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("不认识的句柄应回 not_found，实际 %v", err)
 	}
 }

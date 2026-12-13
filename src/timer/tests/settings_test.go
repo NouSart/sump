@@ -19,7 +19,7 @@ func TestSettingsKindsAndPortalHotChange(t *testing.T) {
 	portalB := startPortalStub(t, sc, "portal-b")
 	srv := startTimer(t, sc, server.Config{Portal: "portal-a", MaxDuration: time.Hour, MaxPending: 64})
 	startCaller(t, sc, "e2e-caller")
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "e2e-caller", "ws://"+listenAddr(t, sc))
 
 	set := func(key, value string) outcome {
 		return request(t, cl, "e2e-caller", "configure", protocol.ConfigurePayload{Key: key, Value: value})

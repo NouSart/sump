@@ -14,7 +14,7 @@ func TestCancelRequiresItemID(t *testing.T) {
 	sc := startStubCenter(t)
 	startCaller(t, sc, "caller")
 	startTimer(t, sc, server.Config{})
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "caller", "ws://"+listenAddr(t, sc))
 
 	rp := request(t, cl, "caller", "cancel", protocol.TimerCancelPayload{})
 	if rp.OK || !strings.Contains(rp.Error, "item_id 必填") {
