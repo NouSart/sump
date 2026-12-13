@@ -68,7 +68,7 @@ func TestReportToRoutesAcceptedAndTerminalToTarget(t *testing.T) {
 	origin := startCaller(t, sc, "origin")        // 派发来源：只该收到受理回执，不该收到任何补报
 	target := startCaller(t, sc, "ledger-target") // 补报目标：帧头 report_to 指到它
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "origin", s.WsURL())
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	res := dispatch(t, c, ledgerFrame(t, "w-ledger", "origin", "call-A", "", &reportTo,
@@ -130,7 +130,7 @@ func TestNoReportToFallsBackToCallerWithoutAccepted(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
 
 	// 带 call_id 但没有 report_to：证明「发不发 accepted」由 report_to 决定，不看 call_id。
 	res := dispatch(t, c, ledgerFrame(t, "w-plain", "caller", "call-B", "",
@@ -198,7 +198,7 @@ func TestDuplicateDispatchRunsOnce(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: root, Shell: shellExe, Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
 	payload := protocol.ShellRunPayload{Command: command}
 
 	first := dispatch(t, c, ledgerFrame(t, "w-idem", "caller", "call-idem-1", "call-idem-1", nil, payload))
@@ -234,7 +234,7 @@ func TestDuplicateDispatchRunsOnce(t *testing.T) {
 func TestRunCardDeclaresDispatchIdempotency(t *testing.T) {
 	sc := startStubCenter(t)
 	s := startShell(t, sc, server.Config{Root: t.TempDir()})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "tester", s.WsURL())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("shell"))

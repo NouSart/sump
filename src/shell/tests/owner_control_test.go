@@ -101,13 +101,15 @@ func TestOwnerStatusAndCancelRunningCommand(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Shell: sh, Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
+	// strict 下 owner 控制面的调用方是另一个登记身份（memory），要单独一条连接。
+	oc := sc.dialAs(t, "memory", s.WsURL())
 
 	res := run(t, c, sleepCmd, "")
-	waitOwnerExec(t, c, res.ItemID, protocol.OwnerExecRunning, 5*time.Second)
+	waitOwnerExec(t, oc, res.ItemID, protocol.OwnerExecRunning, 5*time.Second)
 
 	// status：认识的句柄给执行维，不认识的 id 不出现在 states 里；recovery_complete 显式 true。
-	st := ownerStatus(t, c, res.ItemID, "never-accepted")
+	st := ownerStatus(t, oc, res.ItemID, "never-accepted")
 	if !st.RecoveryComplete {
 		t.Fatalf("recovery_complete 应为 true（shell 不持久化受理记录）: %+v", st)
 	}
@@ -120,7 +122,7 @@ func TestOwnerStatusAndCancelRunningCommand(t *testing.T) {
 
 	// pause / resume 仍没有执行面：not_supported，且错误信息指明对象。
 	for _, op := range []string{protocol.OwnerOpPause, protocol.OwnerOpResume} {
-		_, err := ownerRequest(t, c, "owner_control", protocol.OwnerControlPayload{ID: res.ItemID, Op: op})
+		_, err := ownerRequest(t, oc, "owner_control", protocol.OwnerControlPayload{ID: res.ItemID, Op: op})
 		if !spv2.IsCode(err, spv2.CodeNotSupported) {
 			t.Fatalf("%s 没有实现路径，应回 not_supported，实际 %v", op, err)
 		}
@@ -131,7 +133,7 @@ func TestOwnerStatusAndCancelRunningCommand(t *testing.T) {
 
 	// cancel 在跑的命令：命令睡 5 秒，取消必须在远早于自然结束前确认终止。
 	start := time.Now()
-	ctl := ownerControl(t, c, res.ItemID, protocol.OwnerOpCancel)
+	ctl := ownerControl(t, oc, res.ItemID, protocol.OwnerOpCancel)
 	if ctl.Exec != protocol.OwnerExecCancelled || ctl.Reason != "" {
 		t.Fatalf("取消成功应回 exec=cancelled（reason 空），实际 %+v", ctl)
 	}
@@ -156,7 +158,7 @@ func TestOwnerStatusAndCancelRunningCommand(t *testing.T) {
 	}
 
 	// 账本与补报一致：终态是 cancelled；执行名额已归还（执行路径确实收尾了）。
-	if got := ownerStatus(t, c, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecCancelled {
+	if got := ownerStatus(t, oc, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecCancelled {
 		t.Fatalf("取消后执行维应为 cancelled，实际 %q", got)
 	}
 	if n := s.RunningCount(); n != 0 {
@@ -170,19 +172,20 @@ func TestOwnerControlCancelFinishedJob(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
+	oc := sc.dialAs(t, "memory", s.WsURL())
 
 	res := run(t, c, echoCommand("sump-shell-done"), "")
 	waitReportItem(t, cl, "done", res.ItemID)
 
-	ctl := ownerControl(t, c, res.ItemID, protocol.OwnerOpCancel)
+	ctl := ownerControl(t, oc, res.ItemID, protocol.OwnerOpCancel)
 	if ctl.Exec != protocol.OwnerExecDone {
 		t.Fatalf("已结束的命令应如实回 done，实际 %+v", ctl)
 	}
 	if ctl.Reason != "already_terminal" {
 		t.Fatalf("应说明没有可取消的执行（already_terminal），实际 reason=%q", ctl.Reason)
 	}
-	if got := ownerStatus(t, c, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecDone {
+	if got := ownerStatus(t, oc, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecDone {
 		t.Fatalf("cancel 不该改写已终态的执行维，实际 %q", got)
 	}
 }
@@ -191,9 +194,9 @@ func TestOwnerControlCancelFinishedJob(t *testing.T) {
 func TestOwnerControlCancelUnknownID(t *testing.T) {
 	sc := startStubCenter(t)
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	oc := sc.dialAs(t, "memory", s.WsURL())
 
-	if _, err := ownerRequest(t, c, "owner_control", protocol.OwnerControlPayload{
+	if _, err := ownerRequest(t, oc, "owner_control", protocol.OwnerControlPayload{
 		ID: "never-accepted", Op: protocol.OwnerOpCancel,
 	}); !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("不认识的句柄应回 not_found，实际 %v", err)
@@ -219,7 +222,8 @@ func TestOwnerControlCancelDuringApproval(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: approver, ApprovalTimeout: 30 * time.Second})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
+	oc := sc.dialAs(t, "memory", s.WsURL())
 
 	res := run(t, c, echoCommand("must-not-run"), "")
 	select {
@@ -229,7 +233,7 @@ func TestOwnerControlCancelDuringApproval(t *testing.T) {
 	}
 
 	start := time.Now()
-	ctl := ownerControl(t, c, res.ItemID, protocol.OwnerOpCancel)
+	ctl := ownerControl(t, oc, res.ItemID, protocol.OwnerOpCancel)
 	if ctl.Exec != protocol.OwnerExecCancelled {
 		t.Fatalf("审批中的取消应回 cancelled，实际 %+v", ctl)
 	}
@@ -241,7 +245,7 @@ func TestOwnerControlCancelDuringApproval(t *testing.T) {
 	if !strings.Contains(p.Text, "未执行") {
 		t.Fatalf("审批阶段取消应说明命令未执行: %q", p.Text)
 	}
-	if got := ownerStatus(t, c, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecCancelled {
+	if got := ownerStatus(t, oc, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecCancelled {
 		t.Fatalf("取消后执行维应为 cancelled，实际 %q", got)
 	}
 }

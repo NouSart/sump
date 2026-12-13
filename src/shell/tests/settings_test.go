@@ -17,7 +17,7 @@ func TestSettingsValidation(t *testing.T) {
 	sc := startStubCenter(t)
 	startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: root, Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
 
 	cases := []struct {
 		key   string
@@ -66,7 +66,7 @@ func TestOutputLimitSnapshotOncePerRun(t *testing.T) {
 	s := startShell(t, sc, server.Config{
 		Root: t.TempDir(), Shell: sh, Approver: allowAll{}, MaxOutputBytes: 64 << 10,
 	})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
 
 	// 输出 70000+ 字节（> 64KB 上限 → 必截断）后停 1 秒：给测试留出“执行途中改设置”的窗口。
 	run(t, c, "yes | head -c 70000; sleep 1", "")
@@ -106,7 +106,7 @@ func TestOutputLimitTakesEffectLive(t *testing.T) {
 	sc := startStubCenter(t)
 	cl := startCaller(t, sc, "caller")
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
-	c := dial(t, s.WsURL())
+	c := sc.dialAs(t, "caller", s.WsURL())
 
 	if rp := jump(t, c, "shell", "configure", protocol.ConfigurePayload{Key: "exec.max_output_kb", Value: "1"}); !rp.OK {
 		t.Fatalf("下发 exec.max_output_kb=1 失败: %s", rp.Error)
