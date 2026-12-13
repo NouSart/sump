@@ -33,9 +33,11 @@ import (
 const (
 	// testHelloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
 	testHelloNonceBytes = 16
-	// testHandshakeWait 是**单次** hello 调用的上限；「等对端名册里出现该身份」的总期限
-	// 由共享助手 authtest.DialUntilKnown 给（有界，且只对「名册还没到」这一类失败重试）。
+	// testHandshakeWait 是**单次** hello 调用的上限。
 	testHandshakeWait = 5 * time.Second
+	// testDialWait 是「等对端名册里出现该身份」的上限，**明确小于**本包用例的整体超时
+	// （10~15 秒），留出时间给断言与清理；真正的重试语义与期限在 authtest.DialUntilKnown 里。
+	testDialWait = 8 * time.Second
 )
 
 // testAuthSeeds 是包内测试身份的 Ed25519 种子（进程内缓存，不落盘）。
@@ -122,14 +124,21 @@ func enrollIdentity(name string) {
 // dialAs 以 name 身份连接 addr（目标服务名 target），返回完成握手的客户端。
 //
 // 先登记公钥再拨号：strict 对端要在自己的名册里查到 name 的公钥才验得过 hello。
-// 名册广播是异步的，所以整段经 authtest.DialUntilKnown 包一层——它等的就是这个可观察
-// 前置条件（对端名册里出现该身份），不放宽断言、也不重试业务调用；其它握手错误立即失败。
+// 名册广播是异步的，所以整段经 authtest.DialUntilKnownCtx 包一层——它**只**等
+// 「对端名册里出现该身份」这一个可观察前置条件（回执里带「名册里没有」那段理由），
+// 签名不匹配等其它拒绝立即失败；不放宽断言、也不重试业务调用。
+//
+// 只用于「本测试自己登记的身份」：拒绝为预期的用例不要走这里（那会把明确的拒绝变成
+// 延迟后的失败），用 authtest.DialOnce 或裸 spv2.Dial。
 func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.Client {
 	t.Helper()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	c, err := authtest.DialUntilKnownCtx(ctx, func() (*spv2.Client, error) {
+	// 期限小于用例整体超时：等不到就带着最后一次原始错误（含尝试次数 / 耗时）失败。
+	dctx, dcancel := context.WithTimeout(ctx, testDialWait)
+	defer dcancel()
+	c, err := authtest.DialUntilKnownCtx(dctx, func() (*spv2.Client, error) {
 		// 每次重试都重新登记一次：假中心的名册广播是「先拍快照、后异步发送」，
 		// 先拍快照的旧广播可能覆盖掉刚补的公钥；重新广播能让名册收敛到最后状态。
 		enrollIdentity(name)
