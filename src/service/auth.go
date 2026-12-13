@@ -29,13 +29,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
 // 入站连接认证的两种模式。
 const (
-	// AuthModeOff 不验签（仅供本地调试，启动日志会打警告）：行为与接入认证之前一致，
-	// 帧里的 from 仍是发送方自称，s.Caller 只把 from.id 转出来并标明未认证。
+	// AuthModeOff 不验 hello 签名（仅供本地调试，启动日志会打警告）：帧里的 from 仍是
+	// 发送方自称，s.Caller 只把 from.id 转出来并标明未认证。
+	// 注意它只关掉「连接身份」这一层：帧带的能力令牌（cap）在两种模式下都必须验得过
+	// （坏令牌是攻击，不是"没有令牌"，见 guardHandler）。
 	AuthModeOff = "off"
 	// AuthModeStrict 要求每条入站连接都带可验签的 hello.auth，通过后连接身份生效，
 	// 且帧的 from.id 必须等于连接身份（否则 call 回 permission_denied、event 丢弃）。
@@ -212,41 +215,65 @@ func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, bool) {
 //
 // strict：ID 是连接身份（hello 验签通过的名字），Authenticated 为真；
 // off：ID 仍是帧里自称的 from.id，Authenticated 为假——调用方不该把它当认证过的身份。
-// 帧里自带的 authority 不在这里、也不被骨架采信（后续由能力令牌在服务端推导）。
+// 帧里自带的 authority 不在这里、也不被骨架采信。
+//
+// 能力令牌（第四步 D）：
+//   - Token 是入站帧 cap 里那条令牌的原文（验签通过才有值），供本次调用逐跳透传——
+//     中间服务不改写、不增权，下一跳照原样带上；
+//   - Claims 是验签通过的载荷；帧不带 cap 时为 nil（行为与接入令牌之前一致）。
+//
+// 令牌无效的帧在守卫处就被拒（见 guardHandler），处理器不会执行，
+// 所以处理器看到的 Claims 要么 nil、要么有合法令牌撑腰。
 type Caller struct {
 	ID            string
 	Authenticated bool
+	Token         string
+	Claims        *protocol.CapabilityClaims
 }
 
-// Caller 返回这次调用的调用方身份；处理器统一从这里取，不自己读 from / authority。
+// Caller 返回这次调用的调用方身份与能力令牌；处理器统一从这里取，
+// 不自己读 from / authority / 帧头 cap。
 func (s *Service) Caller(call *spv2.Call) Caller {
-	if call == nil {
-		return Caller{}
+	c, err := s.callerOf(call)
+	if err != nil {
+		// 守卫已经拒绝了坏令牌的调用，走到这里只可能是有人绕开守卫直接读帧：
+		// 记一行日志并返回"没有能力"的身份，绝不放行。
+		s.logger.Printf("%s: 能力令牌无效（调用方 %q），按无能力处理: %v", s.cfg.Name, c.ID, err)
 	}
-	if s.cfg.AuthMode == AuthModeStrict {
-		peer := call.Peer()
-		return Caller{ID: peer, Authenticated: peer != ""}
-	}
-	return Caller{ID: call.Frame.From.ID}
+	return c
 }
 
-// guardHandler 在 strict 下把「帧的 from 以连接身份为准」落实到每个入站 method：
-// 不执行处理器之前先比对 from.id 与连接身份；call 回 permission_denied，event 丢弃并记日志。
-// off 模式原样返回处理器（行为与接入认证之前完全一致）。
+// guardHandler 在入站 method 之前做两层守卫（与 from 守卫同一处）：
+//   - strict 下帧的 from.id 必须等于连接身份；不一致时 call 回 permission_denied、event 丢弃；
+//   - 帧带 cap 时令牌必须验得过（strict 与 off 一致）：坏令牌是攻击，一律拒绝，
+//     处理器不执行——「关掉连接认证」不等于「接受假令牌」。
+//
+// 两层都通过才执行处理器；off 模式且不带 cap 时行为与接入认证之前完全一致。
 func (s *Service) guardHandler(name string, h spv2.Handler) spv2.Handler {
-	if s.cfg.AuthMode != AuthModeStrict {
-		return h
-	}
 	return func(ctx context.Context, call *spv2.Call) error {
-		peer := call.Peer()
-		if peer == "" || call.Frame.From.ID != peer {
-			if call.Frame.Type == spv2.TypeEvent {
-				s.logger.Printf("%s: 丢弃 event %q：from.id=%q 与连接身份 %q 不一致",
-					s.cfg.Name, name, call.Frame.From.ID, peer)
-				return nil
+		if s.cfg.AuthMode == AuthModeStrict {
+			peer := call.Peer()
+			if peer == "" || call.Frame.From.ID != peer {
+				if call.Frame.Type == spv2.TypeEvent {
+					s.logger.Printf("%s: 丢弃 event %q：from.id=%q 与连接身份 %q 不一致",
+						s.cfg.Name, name, call.Frame.From.ID, peer)
+					return nil
+				}
+				return call.ReplyError(spv2.CodePermissionDenied,
+					fmt.Sprintf("from.id=%q 与连接身份 %q 不符，拒绝执行 %s", call.Frame.From.ID, peer, name), false, nil)
 			}
-			return call.ReplyError(spv2.CodePermissionDenied,
-				fmt.Sprintf("from.id=%q 与连接身份 %q 不符，拒绝执行 %s", call.Frame.From.ID, peer, name), false, nil)
+		}
+		if call.Frame.Cap != "" {
+			if _, err := s.verifyCapability(call.Frame.Cap); err != nil {
+				if call.Frame.Type == spv2.TypeEvent {
+					// event 没有回执：丢弃并记日志（不执行处理器，不中断连接）。
+					s.logger.Printf("%s: 丢弃 event %q：能力令牌无效: %v", s.cfg.Name, name, err)
+					return nil
+				}
+				s.logger.Printf("%s: 拒绝调用 %q：能力令牌无效: %v", s.cfg.Name, name, err)
+				return call.ReplyError(spv2.CodePermissionDenied,
+					fmt.Sprintf("能力令牌无效，拒绝执行 %s: %v", name, err), false, nil)
+			}
 		}
 		return h(ctx, call)
 	}

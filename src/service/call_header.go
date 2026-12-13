@@ -14,14 +14,17 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// CallHeader 是一次调用的可选账本帧头（零值 = 三个字段都不上线，与 Call 完全一致）。
+// CallHeader 是一次调用的可选账本帧头（零值 = 全部字段都不上线，与 Call 完全一致）。
 //   - CallID：调用账本标识（来自 session 的 call_open），受理方在补报帧头原样带回；
 //   - ReportTo：补报目标；nil 表示不设（受理方回退发给原调用方 from）；
 //   - IdempotencyKey：派发幂等键，由 SPv2 服务端的重放缓存保证同键只执行一次。
+//   - Cap：能力令牌（入站帧 cap 的原文，来自 Caller.Token）。逐跳透传：中间服务不改写、
+//     不增权，下一跳的入口按自己的名册再验一次签。
 type CallHeader struct {
 	CallID         string
 	ReportTo       *spv2.Ref
 	IdempotencyKey string
+	Cap            string
 }
 
 // CallWithHeader 与 Call 相同（from=本服务、连接按目标地址从池里借、送达后不重试），
@@ -58,6 +61,7 @@ func applyCallHeader(f *spv2.Frame, hdr CallHeader) error {
 		f.ReportTo = &rt
 	}
 	f.IdempotencyKey = hdr.IdempotencyKey
+	f.Cap = hdr.Cap
 	return f.Validate()
 }
 

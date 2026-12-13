@@ -123,6 +123,10 @@ type Service struct {
 	keyPub   string // 公钥（32 字节，无填充 base64url）
 	keyReady bool   // keySeed / keyPub 是否已加载
 
+	// capClock 是能力令牌 exp 判定用的「当前时间」；nil = time.Now。
+	// 只供测试注入（见 capability.go 的 capabilityNow），生产不设置。
+	capClock func() time.Time
+
 	httpSrv      *http.Server
 	healthChecks []spv2.HealthChecker // 依赖探针（AddHealthCheck 注入；Start 前）
 }
