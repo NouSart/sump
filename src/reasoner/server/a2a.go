@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
 )
 
 // a2aHooks 是同包测试注入点（生产为 nil）。
@@ -23,19 +24,23 @@ type a2aHooks struct {
 // postA2AMessage 把 agent 消息入队到目标 work，返回正文落库的 messages.id（body_ref）。
 // body_ref 可作为 wake{kind:message} 的 trigger.item（会话服务把 A2A 正文行的 work_id
 // 记为目标 work，见 session/store/a2a.go）；0 表示拿不到（测试注入或回执无该字段）。
-func (s *Server) postA2AMessage(ctx context.Context, work, text, trace string) (int64, error) {
+//
+// token 是调用方（发消息的 agent / 入口）的令牌原文，原样放在帧头 cap 上：这是替调用方
+// 往会话里写的一条消息，与 work_open / store 同一口径（第四步 D3-2 收口）；空串不带。
+// 随后的 wake 是 reasoner 自己的账本动作，不带令牌。
+func (s *Server) postA2AMessage(ctx context.Context, work, text, trace, token string) (int64, error) {
 	if work == "" {
 		return 0, fmt.Errorf("A2A 消息缺少目标 work")
 	}
 	if s.a2a != nil && s.a2a.post != nil {
 		return s.a2a.post(ctx, work, text, trace)
 	}
-	raw, err := s.Call(ctx, s.sessionName(), "message_post", map[string]any{
+	raw, err := s.CallWithHeader(ctx, s.sessionName(), "message_post", map[string]any{
 		"work":   work,
 		"to":     map[string]any{"kind": "agent", "id": s.cfg.Name},
 		"method": "message",
 		"body":   text,
-	}, trace)
+	}, trace, service.CallHeader{Cap: token})
 	if err != nil {
 		return 0, fmt.Errorf("A2A 入队失败（不假装已送达）: %w", err)
 	}

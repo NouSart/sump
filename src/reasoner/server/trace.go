@@ -16,6 +16,7 @@ import (
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
 	"github.com/NouSart/sump/reasoner/payloads"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -43,9 +44,11 @@ func clampRecord(text string) (string, bool) {
 // meta 只放**给人看**的附加信息（工具名、命令、call_id…），不放正文。
 // wake=true 时 store 载荷带 Wake：会话服务落库 kind=user 消息后创建 user 触发并唤醒
 // work.agent（M2 S2-2 入口只登记+唤醒，由账本驱动后续步骤）。
+// token 是调用方（入口）的令牌原文：入口代用户讲话的那一跳原样转发，会话服务据此刷新
+// works.cap_token（第四步 D3-2）；空串不带。reasoner 自己的账本写入（step 轨迹）不走这里。
 // 返回 store 回执里的 item_id；落库失败时返回错误（调用方决定是否中断）。
 // （M2 S2-3：旧 record / recordTask / recordNamed 包装已随黑板删除——单步轨迹走 stepRecord。）
-func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content string, meta map[string]any, wake bool) (string, error) {
+func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content string, meta map[string]any, wake bool, token string) (string, error) {
 	if strings.TrimSpace(content) == "" {
 		return "", nil
 	}
@@ -71,11 +74,11 @@ func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content s
 	seq := time.Now().UnixMicro()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	data, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{
+	data, err := s.CallWithHeader(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid, Work: trace, TaskID: taskID, Boss: boss, Role: role,
 		Content: clamped, Kind: kind, Meta: metaJSON, Seq: seq,
 		ClientItemID: s.clientItemID(boss, kind), Wake: wake,
-	}, trace)
+	}, trace, service.CallHeader{Cap: token})
 	if err != nil {
 		s.logger.Printf("会话 %s：store(%s/%s) 失败: %v", cid, kind, role, err)
 		return "", fmt.Errorf("store(%s/%s) 失败: %w", kind, role, err)

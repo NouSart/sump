@@ -61,7 +61,7 @@ func TestMessageAuthorityMatrix(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := s.message(context.Background(), tc.from, tc.ident, "w1", raw)
+			_, err := s.message(context.Background(), tc.from, tc.ident, "", "w1", raw)
 			if err == nil {
 				t.Fatal("应被拒绝")
 			}
@@ -76,7 +76,7 @@ func TestMessageAuthorityMatrix(t *testing.T) {
 	}
 	// agent 分支不因 authority 变成人类消息：带 runtime 的 agent 仍走 A2A 入队
 	// （这里没有 session，入队如实失败——不会退化成「代人类发言」）。
-	_, err = s.message(context.Background(), spv2.AgentRef("a").WithAuthority(spv2.AuthorityRuntime), "a", "w1", raw)
+	_, err = s.message(context.Background(), spv2.AgentRef("a").WithAuthority(spv2.AuthorityRuntime), "a", "", "w1", raw)
 	if err == nil || !strings.Contains(err.Error(), "A2A") {
 		t.Fatalf("agent 消息应走 A2A 入队路径，实际: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestHumanMessageFailsLoudlyWithoutSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.message(context.Background(), spv2.Ref{Kind: "human", ID: "owner"}, "owner", "w1", raw)
+	_, err = s.message(context.Background(), spv2.Ref{Kind: "human", ID: "owner"}, "owner", "", "w1", raw)
 	if err == nil {
 		t.Fatal("读不到账本 / 登记不了 work 时必须显式失败（不能返回假 accepted）")
 	}
@@ -109,7 +109,7 @@ func TestServiceMessageWithSenderEntersHumanChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.message(context.Background(), spv2.ServiceRef("entry"), "entry", "w1", raw); err == nil {
+	if _, err := s.message(context.Background(), spv2.ServiceRef("entry"), "entry", "", "w1", raw); err == nil {
 		t.Fatal("没有 session 时人类主链应失败（不能返回假 accepted）")
 	}
 }

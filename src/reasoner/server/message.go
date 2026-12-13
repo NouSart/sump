@@ -23,8 +23,13 @@ import (
 )
 
 // message 是 message method 的共享实现：from 是帧头归属（kind 说明代谁发言），
-// ident 是连接身份（骨架 s.Caller 给的 id：严格模式下由 hello 验签得到）。
-func (s *Server) message(ctx context.Context, from spv2.Ref, ident, trace string, body []byte) (any, error) {
+// ident 是连接身份（骨架 s.Caller 给的 id：严格模式下由 hello 验签得到），
+// token 是入站帧 cap 的原文（s.Caller(call).Token；没有令牌就是空串）。
+//
+// 令牌只在「reasoner 替调用方写会话」的那几跳上原样转发（第四步 D3-2 收口）：
+// work_open / store（用户消息）/ A2A 入队；reasoner 自己的账本操作（step_* / wake /
+// trigger_complete / report_result …）仍不带令牌，见 step_run.go 的转发范围说明。
+func (s *Server) message(ctx context.Context, from spv2.Ref, ident, token, trace string, body []byte) (any, error) {
 	var p protocol.MessagePayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
@@ -39,14 +44,14 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, ident, trace string
 	switch from.Kind {
 	case "human":
 		// 人类消息走唯一主链（没有第二套入口）。
-		return s.entryMessage(ctx, from, ident, trace, p)
+		return s.entryMessage(ctx, from, ident, token, trace, p)
 	case "service":
 		// 入口服务是人类的代理：service + sender 必填，才能进人类主链；
 		// 结果归属方 = 入口服务（from），deliver 沿 from 回去。
 		if p.Sender == nil {
 			return nil, &permissionError{msg: fmtMessageDenied(from, "service 必须带 sender（入口不能冒充人类）")}
 		}
-		return s.entryMessage(ctx, from, ident, trace, p)
+		return s.entryMessage(ctx, from, ident, token, trace, p)
 	case "agent":
 		// A2A（M2 S2-2）：经 session 队列入队，并 wake{kind:message} 唤醒目标 work
 		// （原来只在开任务时领取、从不唤醒）。目标 work 为空时落到当前链路的 work。
@@ -54,7 +59,7 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, ident, trace string
 		if target == "" {
 			target = trace
 		}
-		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace)
+		bodyRef, err := s.postA2AMessage(ctx, target, p.Text, trace, token)
 		if err != nil {
 			return nil, err
 		}
@@ -73,13 +78,13 @@ func (s *Server) message(ctx context.Context, from spv2.Ref, ident, trace string
 //   - 已登记但入口不符：拒绝，并按既有入口失败口径把原因通知结果归属方（不落消息）；
 //   - 账本读不到（会话服务不可用）：无法核对归属，交给创建路径——work_open 会当场
 //     失败并按既有口径通知结果归属方；消息是否落库仍由会话服务自己的 work 归属判定把关。
-func (s *Server) entryMessage(ctx context.Context, from spv2.Ref, ident, trace string, p protocol.MessagePayload) (any, error) {
+func (s *Server) entryMessage(ctx context.Context, from spv2.Ref, ident, token, trace string, p protocol.MessagePayload) (any, error) {
 	entry, registered, err := s.entryOfWork(ctx, trace)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Printf("message: 入口归属校验读账本失败（%v），交给 work_open 判定", err)
 		}
-		return s.humanMessage(ctx, ident, trace, p)
+		return s.humanMessage(ctx, ident, trace, token, p)
 	}
 	if err := entrySenderAuthorized(registered, entry, ident); err != nil {
 		cid := p.Conversation
@@ -89,7 +94,7 @@ func (s *Server) entryMessage(ctx context.Context, from spv2.Ref, ident, trace s
 		s.notifyEntryFailure(ident, trace, cid, err)
 		return nil, &permissionError{msg: err.Error()}
 	}
-	return s.humanMessage(ctx, ident, trace, p)
+	return s.humanMessage(ctx, ident, trace, token, p)
 }
 
 // entrySenderAuthorized 是入口发送方判定的纯函数形态（便于单测）：

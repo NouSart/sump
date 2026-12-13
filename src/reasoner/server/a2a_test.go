@@ -24,7 +24,7 @@ func TestA2APostHook(t *testing.T) {
 			return 0, nil
 		},
 	}
-	if _, err := s.postA2AMessage(context.Background(), "w1", "hi", "t1"); err != nil {
+	if _, err := s.postA2AMessage(context.Background(), "w1", "hi", "t1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if postedWork != "w1" || postedText != "hi" {
@@ -44,7 +44,7 @@ func TestMessageAgentWithTargetWorkQueues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := s.message(context.Background(), spv2.AgentRef("A"), "A", "w-src", raw)
+	out, err := s.message(context.Background(), spv2.AgentRef("A"), "A", "", "w-src", raw)
 	if err != nil {
 		t.Fatalf("agent message 入队失败: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -336,7 +337,11 @@ func (s *Server) resolveImages(ctx context.Context, trace string, messages []llm
 // 不再调 fetchContext、不再开黑板、不再起任何后台协程：后续单步推理完全由账本唤醒驱动
 // （session 的 resume → stepRun）。失败通知口径保持：任务没开起来 / 消息没落库时，先把
 // 原因直达结果归属方，再把错误回给入口。
-func (s *Server) humanMessage(parent context.Context, boss, trace string, p protocol.MessagePayload) (any, error) {
+//
+// token 是调用方（入口）入站帧 cap 的原文，只有这两跳（work_open / store）原样转发
+// （第四步 D3-2 收口）：reasoner 在这里是**替调用方写会话**，会话据此把令牌落到
+// works.cap_token，后续步骤的 step_open 回执再把它带回给派发。没有令牌就不带。
+func (s *Server) humanMessage(parent context.Context, boss, trace, token string, p protocol.MessagePayload) (any, error) {
 	if strings.TrimSpace(p.Text) == "" && len(p.Images) == 0 {
 		return nil, errors.New("message: text 与 images 至少必填其一")
 	}
@@ -357,7 +362,7 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	opened, err := s.openWork(ctx, boss, trace, cid, taskName)
+	opened, err := s.openWork(ctx, boss, trace, cid, taskName, token)
 	if err != nil {
 		// 任务没开起来：先把原因直达结果归属方，再照旧把错误回给入口。
 		s.notifyEntryFailure(boss, trace, cid, err)
@@ -367,7 +372,7 @@ func (s *Server) humanMessage(parent context.Context, boss, trace string, p prot
 	// 触发并唤醒 agent——入口到此返回，推理在后续被唤醒的单步里进行。
 	// 结构化来源与附件 id 一并落库：与 qq「只记录」路径同一个形状（protocol.MessageMeta）。
 	itemID, err := s.recordNamedWake(cid, boss, trace, opened.TaskID, "user", "user", text,
-		protocol.MessageMeta(p.Sender, p.Images, p.Files), true)
+		protocol.MessageMeta(p.Sender, p.Images, p.Files), true, token)
 	if err != nil {
 		cause := fmt.Errorf("记录用户消息失败（本轮不启动）: %w", err)
 		s.notifyEntryFailure(boss, trace, cid, cause)
@@ -403,13 +408,15 @@ func (s *Server) notifyEntryFailure(boss, trace, cid string, cause error) {
 }
 
 // openWork 在 session 里登记 work 与它所属的任务（建链前唯一登记点）。
-func (s *Server) openWork(ctx context.Context, boss, trace, cid, taskName string) (protocol.WorkOpenResult, error) {
-	data, err := s.Call(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
+// token 是调用方（入口）的令牌：原样放在帧头 cap 上——会话服务据此把令牌落到
+// works.cap_token（works 上的授权属于「用户那一侧」，不是 reasoner 自己的）。空串不带。
+func (s *Server) openWork(ctx context.Context, boss, trace, cid, taskName, token string) (protocol.WorkOpenResult, error) {
+	data, err := s.CallWithHeader(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
 		Work:           trace,
 		ConversationID: cid,
 		TaskName:       taskName,
 		Boss:           boss,
-	}, trace)
+	}, trace, service.CallHeader{Cap: token})
 	if err != nil {
 		return protocol.WorkOpenResult{}, fmt.Errorf("session work_open 失败（本轮不启动）: %w", err)
 	}

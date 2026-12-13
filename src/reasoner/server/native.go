@@ -325,7 +325,9 @@ func (s *Server) nativeMessage(ctx context.Context, call *spv2.Call) error {
 	}
 	// 调用方身份取骨架的 Caller（严格模式 = hello 验签得到的连接身份）；帧里的
 	// authority 不参与判定，kind 仍按协议既有的「代谁发言」规则读帧头。
-	out, err := s.message(ctx, call.Frame.From, s.Caller(call).ID, call.Frame.Work, call.Frame.Body)
+	// 令牌（Caller.Token）只由入口写会话的那几跳原样转发，见 message.go 的说明。
+	caller := s.Caller(call)
+	out, err := s.message(ctx, call.Frame.From, caller.ID, caller.Token, call.Frame.Work, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
 	}
