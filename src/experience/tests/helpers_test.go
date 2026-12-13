@@ -87,10 +87,7 @@ func (sc *stubCenter) enrollIdentity(name, pubkey string) {
 	if !ok {
 		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
 	}
-	if card.Pubkey == pubkey {
-		sc.mu.Unlock()
-		return
-	}
+	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
 	card.Pubkey = pubkey
 	sc.cards[name] = card
 	roster := sc.snapshotLocked()
