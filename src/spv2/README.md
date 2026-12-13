@@ -163,8 +163,9 @@ if err := client.CallDecode(ctx, call, &out); err != nil {
 阶段、范围、文件地图与待办以 [IMPLEMENTATION.md](IMPLEMENTATION.md) 为准；README 只记录当前代码事实。
 
 - 已落地：帧/卡片/校验、call/reply/event/stream、WS client/server、hello/health/metrics、HTTP `/healthz` `/readyz` `/metrics`（含健康探针与就绪语义）、`MemStore`（work/lease/queue/sweep/renew）、可选幂等缓存、`ref/` 参考链路。
+- 连接认证与能力令牌：`hello_auth.go` 提供 `hello.auth = {name, ts, nonce, sig}` 的签名 / 验签与「ts ±300 秒 + nonce 10 分钟去重」的重放防护，连接身份经 `Call.Peer()` 给出；`Frame.Cap` 是可选的帧头能力令牌（逐跳原样透传，本模块**不解析、不验签**）。判定口径与各入口要求见 [protocol.md §10](../../docs/concepts/protocol.md#10-鉴权连接身份与能力令牌)。
 - SQLite：`sqlitestore.go` 有 `SQLiteStore` / `NewSQLiteStore` 和 `sqlitestore_test.go`，测试已通过；但参考链路与默认测试仍用 `MemStore`，生产 memory 尚未接入，不把参考实现当成迁移完成。
-- 未接入：auth/tenant/capability、spawn/cross-owner；`cancel` 只在 `ref/memory` 有 handler，`renew` 只有 Store 方法，生产 method 未接。
+- 未接入：tenant、`to.kind=capability` 的 handle、spawn/cross-owner；`cancel` 只在 `ref/memory` 有 handler，`renew` 只有 Store 方法，生产 method 未接。
 - 测试缺口：没有 reconnect/heartbeat、stream 缺口/重复、专门的并发压测；`go test -race` 已通过。
 - 迁移顺序：frontend → reasoner → memory → tools；v3 触发条件见 [spec §19](../../docs/concepts/spv2.md#19-实现顺序与-v3-触发)。
 

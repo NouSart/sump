@@ -16,6 +16,12 @@
 - 交付到该 work 的入口（`deliver`，帧头 `idempotency_key = deliver_id`、`from` = agent + runtime）；交付失败不收口，由 session 对账以 deliver 阶段重发。交付收口后**同步**复盘写经验网（`reflect.on`，不起后台协程）。
 - 实况唯一责任点：`reasoning` / `tool_call` / 同步 `tool_result` 经 `pushProgress` 推向声明了 `progress` 的入口；异步终态 `tool_result` 由 session 入账后推（两侧互不重叠）。
 
+## 身份与能力令牌
+
+- **连接认证**：`-key <文件>`（缺省 `data/keys/reasoner.key`）、`-enroll <文件>`、`-auth-mode strict|off`（缺省 strict）。入站连接在 `hello` 验签通过后才有身份，帧的 `from.id` 必须等于它；`resume` 只接受会话服务的连接身份（帧头 `work` 须与载荷一致）。`off` 仅供本地调试。
+- **能力令牌转发**：单步认领（`step_open`）的回执带回账本里这枚令牌（`cap`），reasoner 只把**本次这一步**的令牌原样写进派发给工具的帧头（异步派发、同步执行、补派发同一枚）；中间不改写、不增权。交付 `deliver`、账本类调用（`step_commit` / `store` / `trigger_complete` / `wake` / `work_get` / `lease_*`）、`report_result` 与 `progress` **不转发**令牌——它们按 work 的 agent 身份授权。入口 `message` 收到调用方令牌时，替调用方写会话的 `work_open` / `store` / `message_post` 会原样带上它（令牌随 work 落进 `works.cap_token`）。
+- 令牌原文不进日志、不进错误信息（派发失败只记 work / call / 服务名）。规则见 [protocol.md §10.3](../concepts/protocol.md#103-能力令牌帧头-cap)。
+
 ## 端口
 
 默认 `127.0.0.1:9101`（`scripts/run-local.ps1` 的 `-ReasonerAddr`）。

@@ -50,8 +50,8 @@ npm start            # 启动（需先 build）：node dist/server/index.js -add
 | `-enroll <文件>` | 空（注册载荷不带 `enroll_token`） | 注册令牌文件（`data/bootstrap/frontend.token`，由 `settings-center -bootstrap` 幂等生成）；配了却读不到 / 为空 → 启动失败，不静默降级成无令牌注册 |
 | `-auth-mode strict\|off` | `strict` | 入站验签口径。`strict` 要求 hello 带可验签的 `auth`（ts ±300 秒、nonce 10 分钟内不重复、名册里该名字的公钥验签、`auth.name` 必须等于声明的 actor）；失败回 `permission_denied` 并断开。**`off` 只能显式指定，仅供本地调试**：入站不验签、`from` 是发送方自称，启动日志会打警告，不可对外暴露 |
 
-`run-local.ps1` 起门户时会显式传这三个参数（密钥在 `data/keys/`，令牌在 `data/bootstrap/`）。
-主人令牌文件（`-owner-token`）的启动行还没加进 `run-local.ps1`——见「主人登录与能力令牌」末尾的「未做」。
+`run-local.ps1` 起门户时会显式传这三个参数（密钥在 `data/keys/`，令牌在 `data/bootstrap/`），
+并用 `-owner-token` 指向引导生成的 `data/bootstrap/owner.token`；门户名字由脚本的 `-portal` 登记为门户。
 
 ## 主人登录与能力令牌（第四步 D）
 
@@ -75,8 +75,7 @@ npm start            # 启动（需先 build）：node dist/server/index.js -add
 - `-owner-token`：主人令牌文件，缺省 `data/bootstrap/owner.token`；传空串（`-owner-token ''`）显式关闭门禁，
   仅供本地调试（启动日志打警告）。文件在**登录时**重读，轮换令牌不必重启；读不到 → 登录接口回 503 并指出文件。
 
-**未做**：`run-local.ps1` 的门户启动行尚未传 `-owner-token`，一键启动下门户会落到缺省路径
-（`src/frontend/data/bootstrap/owner.token`，通常不存在）而无法登录；临时用法是手工给门户加该参数。
+**边界**：门户是单主人入口，登录凭据就是主人令牌文件；它只有 `HttpOnly` Cookie（不设 `Secure`，因为门户在本机跑 http）。同机管理员能读令牌文件即等同主人，威胁模型见 [docs/concepts/protocol.md](../../docs/concepts/protocol.md) §10.4。`POST /api/logout` 不会断开已经打开的 SSE 事件流（下一次 HTTP 请求才会被 401 送回登录页）。
 
 
 ## 结构

@@ -1,6 +1,6 @@
 # 快速开始
 
-> **读者**：想在本机把 SUMP 跑起来的人 ｜ **读完能做**：起全栈、打开门户、跑通测试 ｜ **最后校验**：2026-12-11
+> **读者**：想在本机把 SUMP 跑起来的人 ｜ **读完能做**：起全栈、登录门户、跑通测试 ｜ **最后校验**：2026-12-13
 
 ## 0. 先看要求
 
@@ -33,6 +33,29 @@ cd sump
 $env:DEEPSEEK_API_KEY='sk-...'
 .\scripts\run-local.ps1
 ```
+
+### 1.1 引导、主人令牌与门户登录
+
+首次运行 `run-local.ps1` 会自动跑一次设置中心的引导（`settings-center -bootstrap -data data -services … -portal qq,frontend`），在 `data/bootstrap/` 下生成：
+
+| 文件 | 是什么 |
+| --- | --- |
+| `enrollment.json` | 服务名 → 注册令牌的 SHA-256 + 「是不是门户」（**不存明文**） |
+| `<服务名>.token` | 该服务的注册令牌明文，启动时由 `-enroll` 读取 |
+| `owner.token` | **主人令牌**明文：门户登录凭据 |
+
+- **主人令牌文件**：`data/bootstrap/owner.token`（脚本启动时会打印它的绝对路径）。
+- **门户登录**：打开 <http://127.0.0.1:9501/> → 未登录会被带到 `/login` → 把 `owner.token` 里的字符串粘进输入框提交。谁拿到这个文件谁就是这台机器的主人；它只在本机明文存放（目录 0700 / 文件 0600，Windows 上只能设只读位）。
+- 只想本地调试、不登录：给门户传 `-owner-token ''` 显式关掉门禁（启动日志会警告，**不可对外暴露**）。
+- **服务间连接认证默认 strict**：每个服务一把 `data/keys/<服务名>.key`（首次生成，之后复用），出站 hello 签名、入站用名册公钥验签，注册要带 `-enroll` 的令牌；`-auth-mode off` 只能显式打开、仅供本地调试。口径见 [concepts/protocol.md](concepts/protocol.md) §10。
+
+**新增服务时怎么登记**：把它加进 `scripts/run-local.ps1` 的 `$serviceNames`（门户类服务同时加进 `$portalNames`），脚本下次启动会幂等补跑一次引导（已登记的名字与令牌保留，只补新的）。手工补登记等价于：
+
+```powershell
+src\settings-center\settings-center.exe -bootstrap -data data -services "session,experience,新服务名" -portal "frontend,qq"
+```
+
+带 `-portal` 时**必须以它为准**：没列进去的名字会被标成非门户，所以原有的门户名要一起写上。之后给新服务传 `-enroll data\bootstrap\<服务名>.token`（`-key` / `-auth-mode` 缺省即按严格口径）。接法细节见 [guides/add-a-service.md](guides/add-a-service.md)「让服务接入身份与能力」。
 
 ## 2. 端口一览
 

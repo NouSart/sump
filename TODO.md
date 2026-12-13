@@ -25,6 +25,9 @@
 - [ ] **共享库里的仓库相对路径还没人管** — `data/experience.db` 现存 15 行含 `src/` `data/` `scripts/` `frontend/` 这类可定位到本仓库的相对路径（`memories` 5/6/8/9/10/11 + `mem_entries` 28/40/41/58/67/76/103/113/117，2026-11-07 复测，含 `data/qq-secret.json` 这种指向凭据文件的位置）；清洗前后都是 15 行，因为 `redact` 的路径规则只认带盘符与绝对前缀的形态、`audit` 四路探针也不看这一类，两把尺都不认这一形态（`-audit` 也不为它点火）。初版清单记成 12 行的漏因：扫描的前缀集合里没有 `frontend/`——`memories` 8/9 因同格还含 `scripts/`，在行级判定中照样命中，所以这个缺口只在「`frontend/` 是该行唯一相对路径」的行上暴露，正是 `mem_entries` 58/67/117。先定口径（相对路径算不算违例、整段遮还是只遮文件名、仓库内路径是否放行），再谈规则与测试；别顺手加正则——那等于把「宁可过掩」的偏置扩大到一个从没校准过的面。
 - [ ] **`-audit` 的高熵串会报出 redact 洗不掉的形状** — 这类纯字母驼峰串是标识符不是凭据：都能在源码里 `git grep -F` 命中，而同格里那条 19 位串熵只有 3.83、本就没进探针（负对照，用包内 `entropyOf` 复算过，别把"看起来像"当成"报出来了"）。写入边界够不着：没有关键词上下文也没有分隔符特征，遮掉只会把提炼物读成乱码。2026-11-06 决定保留探针、记下本条；2026-11-07 起这些形状已逐处读过并登记成摘要白名单 [src/experience/audit/adjudicated.json](src/experience/audit/adjudicated.json)——具体是哪几格、几段、多长、熵多少**只记在那份文件里**（含理由），别在这里抄一遍。所以 `-audit` 的口径是「未裁定归零」而不是无条件 0；真要闭嘴的杠杆是给 `redact` 加值判别器，那需要新一轮全库校准。
 - [ ] **`-audit` 在缺表的库上先报错，白名单那条路走不到** — `Scan` 对 scope 里每张表直接 `SELECT`，库里没有这张表就当场失败（2026-11-07 用一个只有无关表的库实测：`独立复检失败: 扫描 memories.content 失败: no such table: memories`，exit 1，且这是本批之前就有的行为）。于是「换一份库抄 key / 跑闸门」目前只在 schema 齐的库上成立，`RowSet` 的「表不存在返回 false 而不是报错」今天只有单元测试直接钉着、CLI 走不到。要真走通，得先决定 `Scan` 缺表时是跳过还是出声——那是改口径，单独定，别顺路改。
+- [ ] **`RequireCap` 的账本裁定用 5 秒有界后台上下文** — `service.RequireCap(call, cap)` 的签名没有 `ctx`，`cap_verify` 那次调用用 `context.WithTimeout(context.Background(), 5s)` 派生（`src/service/capability.go` 的 `capVerifyTimeout`）。后果：调用方已断开时，工具仍可能等最多 5 秒才拒绝。要彻底对齐得把 `RequireCap` 改成收 `ctx`，shell / batch / mcp / files / approval 的调用点各加一个参数（第四步 D 收口 §7 第 1 条）。
+- [ ] **令牌在有效期内被经手的已登记服务重放不在防护范围** — 能力令牌逐跳原样透传，协议没有吊销清单、也没有「这枚令牌只属于哪个主体 / 哪条连接」的绑定：拿到令牌的中间服务可以在 `exp` 前重放它，接收方只验签与能力名，看不出来。现状只能用短有效期缓解（门户 12 小时、qq 群友 1 小时）。要收口得设计吊销 + 主体绑定，属协议加法。威胁模型登记在 [docs/concepts/protocol.md §10.4](docs/concepts/protocol.md#104-威胁模型)。
+- [ ] **两条 memory 用例以 `-auth-mode off` 起栈** — `testing/tests/memory_native_test.go` 的 `TestMemoryNativeSPv2` 与 `TestRememberRecallInjection`（`session_stack_test.go` 的 `startSessionStack` 里写死 `-auth-mode off`）验的是 method 行为与记忆注入，用的是「裸拨号 + 帧里自称 `from.id`」的旧身份模型。要升级到严格模式得整体迁到 `authHarness` 并重写身份断言（第四步 D 收口 §7 第 8 条）。
 
 ## 部署与生态
 
@@ -41,7 +44,7 @@
 - [ ] **`examples/`** — 最小可跑服务，用来验证 roadmap 的「外部开发者一天内接入」；目录尚未建
 - [ ] **连接时长自适应** — 连接已按目标地址复用（`src/service` 出站连接池：每目标最多 4 条、空闲 60s 到期回收、名册变化即回收，见 [protocol.md §3](docs/concepts/protocol.md)）；但「热保留 / 冷回落」的自适应阈值与公式仍未定，按服务下发连接时长设置项也未做（实现前不声明设置项）
 - [ ] **连接池没有应用层保活** — 池内连接不发 ping、不设读截止：对端静默消失（没有 RST）时，复用到的半开连接要等调用方 ctx 超时才失败，目前只靠 60s 空闲回收兜底；SPv2 也没有 ping 帧，要补得先做协议加法
-- [ ] **连接池按地址分键、不按调用方身份分键** — 出站池以目标地址为键，一条连接可被不同 `from` 的帧共用（今天对端不校验 `hello.actor`）；等连接身份认证落地（执行记录里的 WP-4.2）后必须改为按身份分键，否则身份与连接不绑定
+- [ ] **连接池按地址分键、不按调用方身份分键** — 出站池以目标地址为键，一条连接可被同一服务的多次调用共用。严格模式下每条连接以本服务名签名、对端要求帧的 `from.id` 等于这个连接身份，所以今天不会出现「一条连接替多个身份说话」；但池本身仍不认识身份，将来若要代表另一个身份出站（或要按身份隔离连接），仍得改成按身份分键。
 - [ ] **链级失败** — 幂等键机制已落地（[spv2.md §9.1](docs/concepts/spv2.md)，`src/spv2` 按名片声明门控，`src/service` 骨架统一启用重放缓存），四个异步受理 method 已声明 `idempotent: true` + 保留时长（shell `run` / timer `sleep` / batch `run` / mcp 异步 import）；链级重试策略与失败上报结果归属方（降级回复）仍未定
 - [ ] **门户「暂停 / 继续」未接线到协议** — 停手协议侧已就绪：reasoner `user_hold` 对 `paused_items` 逐个 `call_control{op:cancel}` 并把 work 推进 cancelled（`src/reasoner/server/hold.go`；用例 `server/hold_test.go`、`tests/async_hold_test.go`）；门户的「暂停 / 继续」仍是前端本地状态，没有调用 `user_hold`。接线属门户侧工作（M2 出口标准明确不扩 UI）。
 - [ ] **token 级流式推送待重新设计** — 内存流式管道已随无状态化删除：`message` 的 `stream=true` 如实回 `not_supported`（`src/reasoner/server/native.go`），`src/reasoner/tests/stream_test.go` 暂跳过；llm 客户端的 `ChatStream` 能力保留。待按账本链路另行设计流式推送（M2 出口标准明确不在范围）。

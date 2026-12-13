@@ -144,7 +144,50 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 
 会话服务只做账本状态机与事件唤醒，不介入你的提示词、工具列表与模型推理。完整运行时语义（触发与唤醒词汇、对账兜底、超时收口、交付精确一次）见 [agent-loop.md §1](../concepts/agent-loop.md)。
 
-## 3. 设置中心提供的 method
+## 3. 让服务接入身份与能力
+
+服务间连接认证默认 **strict**（协议口径见 [protocol.md §10](../concepts/protocol.md#10-鉴权连接身份与能力令牌)）。Go 骨架已经做完了三件事：加载签名密钥、给出站 hello 签名、入站验签并接管「帧的 `from.id` 必须等于连接身份」。新服务要补的只有启动参数、注册令牌，以及需要时的一道能力闸门。
+
+### 3.1 三个启动参数
+
+| 参数 | 语义 | 缺省 |
+| --- | --- | --- |
+| `-key <文件>` | Ed25519 私钥种子文件（32 字节、无填充 base64url）。不存在则生成、存在则读取；内容坏了 → 启动失败，不静默重建（换钥匙 = 悄悄换身份，名册里的公钥就对不上） | `data/keys/<服务名>.key`；`-` = 只放内存（仅本地调试） |
+| `-enroll <文件>` | 注册令牌文件（`data/bootstrap/<服务名>.token`，由 `settings-center -bootstrap` 生成）。配了却读不到 / 为空 → 启动失败，不静默降级成无令牌注册 | 空 = 不带令牌（strict 中心会拒） |
+| `-auth-mode strict\|off` | 入站验签口径。`strict` 要求 `hello.auth` 可验签、且 `from.id` 等于连接身份；`off` 只关掉「连接身份」这一层 | 空 = 骨架默认 strict；`off` 仅供本地调试，启动日志会打警告 |
+
+名字必须先在引导清单里登记（`settings-center -bootstrap -services …,<服务名>`），否则 strict 中心按「名字未登记 / 令牌不符」回 `permission_denied`。注册载荷里的 `pubkey` 由骨架自动带上（`PublicKey()`），未设置时线上不出现该键。
+
+### 3.2 需要能力时
+
+高危动作（执行命令、写文件、改设置、裁决审批、跨会话读写）要在**处理器第一行**收口——拒绝发生在解析载荷与任何副作用之前：
+
+```go
+func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
+	if err := s.RequireCap(call, protocol.CapShell); err != nil {
+		return err // 原样 return：spv2 走既有错误回执路径回 permission_denied
+	}
+	// …真正执行
+}
+```
+
+- 能力名只从 `protocol` 包的常量取（`CapShell` / `CapFilesWrite` / `CapAdmin` / `CapApprove` / `CapSessionRead` / `CapSessionWrite`），别自己拼字符串。
+- **不要**用 `call.ReplyError(...)` 表示拒绝：它在「回执已成功发出」时返回 `nil`，会把「已拒绝」和「继续执行」混成同一件事（设置中心踩过一次）。
+- 判定有两条路，骨架已封装：带 `work` + `report_to` 的调用交回账本 `cap_verify` 裁定（工具不猜签发者）；不带 `work` 的直调要求签发者 = 调用方自己的连接身份，且该名字的名片声明了 `portal` 标签。实现在 `src/service/capability.go`，用例 `src/service/capability_test.go` 的 `TestRequireCap` / `TestRequireCapViaLedger`。
+- 中间服务替调用方转发时，从 `service.Caller(call).Token` 取令牌原文填进 `service.CallHeader{Cap: …}`：**不改写、不增权**，没有令牌就不带（线上与接入令牌之前一致）。
+- 令牌不进日志、不进错误信息；错误只说「缺哪项能力、是哪一步拒绝的」。
+
+### 3.3 门户怎么被登记为 `portal`
+
+「可以替自己的主体签发能力令牌」不是自称，是**准入**：只有引导清单里标了门户的名字，才能在注册名片的 `capabilities` 里声明 `portal`。
+
+1. 引导时用 `-portal` 登记：`settings-center -bootstrap -data data -services "…,frontend" -portal "frontend,qq"`（显式传入以它为准，未列出的名字标为非门户，所以原有门户名要一起写）。
+2. 注册载荷带 `capabilities: ["portal"]`。非门户声明标签 → `permission_denied`，名册与 revision 不变；清单里是门户但名片不声明标签是允许的（门户可以以后放弃标签）。
+3. 反向也不放宽：声明了标签仍要有能签 hello 的密钥与匹配的注册令牌，否则注册照样失败。
+
+用例：`src/settings-center/tests/portal_admission_test.go` 的 `TestPortalTagRequiresBootstrapPortal`。
+
+## 4. 设置中心提供的 method
 
 | method（call 到 `settings-center`） | body | reply body |
 | --- | --- | --- |
@@ -159,7 +202,7 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **服务侧接收（骨架通用）**：Go 骨架提供 `HandleSetting(键, 预设, 校验+应用回调)`——声明进名片、统一承接 `configure`、注册成功后**异步拉取一次**作兜底（只应用覆盖项；与下发幂等）；另暴露 `RefreshSettings()` 手动拉取。预设值由**服务自己决定**；非 Go 服务照此实现。
 - **离线一致性**：服务离线期间的变更**不排队补发**——其下次注册时全量对齐（幂等收敛）。
 
-## 4. 三类设置项
+## 5. 三类设置项
 
 - **普通项**：值由中心保管（覆盖值落盘中心），注册时全量对齐下发。
 - **秘密项**（`secret: true`，如 API key、token）：值**不进中心**——中心不落盘、不回显（`list_settings` 里 `value` 恒空），只在面板提交那一次把值**转发**给服务；由**用它的服务自己**持久化（骨架 `HandleSecret` + `Config.SecretFile`，默认 `data/<名>-secret.json`，`-` = 不落盘；`Start()` 时自己加载并应用）。名片里 `set` 只说明「服务侧当前有没有值」（面板据此显示「已设置」，值本身永不上线）；**注册对齐不含秘密项**；`reset_setting` = 推空值过去让服务自己清。一句话：**谁消费谁持有**。
@@ -170,7 +213,7 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **安全边界（说清楚，不假装）**：秘密文件是**明文**（本机单用户场景，等同 `.env`；写时目录 0700、文件 0600、原子替换）；面板提交那一次的值走的是中心 ↔ 服务之间既有的本机 WS 通道（与其它协议流量同级）。中心侧全程不留值：不落盘、不回显、日志掩码、`settings` 事件不带值。
 - 不做 `env:` 之类二级引用写法：**不叠机制**，要换值就在面板覆盖一次。
 
-## 5. 服务自报：服务侧的值自己变了
+## 6. 服务自报：服务侧的值自己变了
 
 控制方向只有一条（中心 → 服务 `configure`）；反方向的 `report_setting` **只报事实**：
 
@@ -184,14 +227,14 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - `seq` 服务内单调递增：中心丢弃比已记下更小的旧报（回传与补报的到达顺序都不保证）。
 - 服务侧实际值是**运行时态**：不落盘（中心重启后为空，等服务下次回传或注册对齐）。
 
-## 6. 测试要求
+## 7. 测试要求
 
 - 服务自带 `tests/`：起真实服务 + 真实 WS，覆盖自己的 method（含错误路径）。
 - `testing/tests/`：跨服务**真进程**端到端（新增链路时补一条）。
 - 测试**不得依赖外网**：用假 LLM（OpenAI 兼容替身）/ 假对端；真模型只在显式开关下跑冒烟。
 - 测试里构造消息建议**手写字段**（当「只读规范的第三方」），而不是复用生产结构体——这样契约漂移会立刻被测试抓住。
 
-## 7. 别做的事
+## 8. 别做的事
 
 - 管理 / 调试类 method（改配置、清库、发号施令型代理）暴露给 LLM。
 - 直接读写别的服务的库表或目录。

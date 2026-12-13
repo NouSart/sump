@@ -13,15 +13,17 @@
 - hello / health / metrics；HTTP /healthz / readyz / metrics；
 - WorkStore：内存实现 + SQLite 实现（work/lease/queue/sweep/renew）；
 - 幂等缓存、authority 辅助、content_type 解码、错误终态 stream；
+- 连接认证钩子（`hello.auth` 的签名 / 验签、ts 窗口、nonce 去重、`Call.Peer()`）与帧头可选能力令牌 `cap`（只透传，不解析）；
 - 参考链路：entry → reasoner → memory.context → tool → deliver。
 
-不包含：生产服务内部改用本模块的 work/lease 模型、认证/tenant/capability、spawn/跨 owner、企业多实例。它们按 spec §18 标 not designed。
+不包含：生产服务内部改用本模块的 work/lease 模型、tenant、`to.kind=capability` 的 handle、spawn/跨 owner、企业多实例。它们按 spec §18 标 not designed（认证与能力令牌已作为可选钩子实现，规则在 [protocol.md §10](../../docs/concepts/protocol.md#10-鉴权连接身份与能力令牌)）。
 
 ## 2. 文件地图
 
 | 文件 | 作用 |
 |---|---|
 | frame.go | Frame/Ref/Stream/Error 与构造函数 |
+| hello_auth.go | `hello.auth` 的签名 / 验签、ts 窗口、nonce 去重、连接身份钩子 |
 | card.go | 服务卡、method、limits、observability |
 | work.go | Work、Lease、状态机、默认租约 |
 | validate.go | 帧校验、authority、目标校验 |
@@ -72,7 +74,7 @@
 ## 5. 已知未做
 
 - 本模块 work/lease 模型接入生产（未做，非本轮目标）；
-- auth/tenant/capability；
+- tenant、`to.kind=capability` 的 handle（认证与能力令牌已实现为可选钩子，见上）；
 - spawn/cross-owner；
 - stream credit window；
 - schema codegen；

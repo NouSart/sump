@@ -19,6 +19,8 @@
 
 克隆、起全栈、跑测试的完整步骤见 [docs/quickstart.md](./docs/quickstart.md)。
 
+首次运行会在 `data/bootstrap/` 生成引导材料：各服务的注册令牌与**主人令牌**（`owner.token`，门户登录凭据）。服务间连接认证默认严格（每服务一把 `data/keys/<服务名>.key`，`hello` 验签 + 注册令牌），`-auth-mode off` 仅供本地调试；接新服务时先登记名字，步骤见 [docs/quickstart.md §1.1](./docs/quickstart.md)。
+
 单模块测试的通用形式：`cd <模块>; go test ./... -count=1`。Go 模块 18 个（即 `go.work` 登记的全部）：protocol / spv2 / service / settings-center / reasoner / session / experience / images / files / qq / shell / timer / batch / approval / mcp / tests / evals / approval-integration；另有 embedding（Python，`cd embedding; python -m pytest tests -q`）与 frontend（TS，`cd frontend; npm test`）。`experiments/judgeexp` 有独立 go.mod 但不在 `go.work` 里，也不进 CI。
 
 测试**不依赖外网**（LLM 用假客户端；真模型冒烟测试仅在显式开关下跑）。
