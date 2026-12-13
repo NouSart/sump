@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/shell/server"
 )
 
@@ -40,7 +39,8 @@ func TestSettingsValidation(t *testing.T) {
 		{"unknown.key", "1", false}, // 未声明的设置项
 	}
 	for _, tc := range cases {
-		rp := jump(t, c, "shell", "configure", protocol.ConfigurePayload{Key: tc.key, Value: tc.value})
+		// 改设置要持 admin 能力（第四步 C）：带中心签发的管理令牌，才能走到校验逻辑。
+		rp := configureAsCaller(t, sc, c, tc.key, tc.value)
 		if rp.OK != tc.ok {
 			t.Errorf("configure %s=%q: ok=%v, want %v（err=%s）", tc.key, tc.value, rp.OK, tc.ok, rp.Error)
 		}
@@ -72,7 +72,7 @@ func TestOutputLimitSnapshotOncePerRun(t *testing.T) {
 	run(t, c, "yes | head -c 70000; sleep 1", "")
 	waitReport(t, cl, "approved")
 	time.Sleep(300 * time.Millisecond)
-	if rp := jump(t, c, "shell", "configure", protocol.ConfigurePayload{Key: "exec.max_output_kb", Value: "1"}); !rp.OK {
+	if rp := configureAsCaller(t, sc, c, "exec.max_output_kb", "1"); !rp.OK {
 		t.Fatalf("下发 exec.max_output_kb=1 失败: %s", rp.Error)
 	}
 
@@ -108,7 +108,7 @@ func TestOutputLimitTakesEffectLive(t *testing.T) {
 	s := startShell(t, sc, server.Config{Root: t.TempDir(), Approver: allowAll{}})
 	c := sc.dialAs(t, "caller", s.WsURL())
 
-	if rp := jump(t, c, "shell", "configure", protocol.ConfigurePayload{Key: "exec.max_output_kb", Value: "1"}); !rp.OK {
+	if rp := configureAsCaller(t, sc, c, "exec.max_output_kb", "1"); !rp.OK {
 		t.Fatalf("下发 exec.max_output_kb=1 失败: %s", rp.Error)
 	}
 	run(t, c, echoCommand(strings.Repeat("y", 3000)), "")

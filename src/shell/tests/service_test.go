@@ -199,6 +199,25 @@ func signHelloAs(name string, seed []byte) spv2.HelloAuthSigner {
 // pubkey 返回替身名字的公钥（登记名册条目时带上）。
 func (sc *stubCenter) pubkey(name string) string { return sc.ids.pubkey(name) }
 
+// adminToken 用替身中心自己的密钥签一条含 admin 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 C 起 configure 只接受「持 admin 能力的调用方」或「设置中心自己的连接身份」；
+// 以普通身份（caller）下发设置的用例必须带上这样一条令牌。签发者是名册里的
+// settings-center（名册条目带它的公钥），被测服务据此验签。
+func (sc *stubCenter) adminToken(t *testing.T) string {
+	t.Helper()
+	token, err := protocol.SignCapability(sc.ids.seed("settings-center"), protocol.CapabilityClaims{
+		V: 1, Iss: "settings-center", Sub: "owner:shell-test", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("签发管理令牌失败: %v", err)
+	}
+	return token
+}
+
 // dialAs 以已登记身份 name 连接 shell 的 /spv2，返回可用于收发帧的客户端（测试结束自动关闭）。
 //
 // 名册是异步广播的：刚补登记的身份可能还没到对端，所以这里只重试**握手**（握手错误在客户端
@@ -435,10 +454,17 @@ type outcome struct {
 // jump 对 shell 发起一次原生 call 并返回结果。
 func jump(t *testing.T, c *spv2.Client, to, action string, input any) outcome {
 	t.Helper()
+	return jumpCap(t, c, "", to, action, input)
+}
+
+// jumpCap 与 jump 相同，但把能力令牌填进帧头 cap（改设置类 method 用）。
+func jumpCap(t *testing.T, c *spv2.Client, cap, to, action string, input any) outcome {
+	t.Helper()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("caller"), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = cap
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	resp, err := c.Call(ctx, call)
@@ -446,6 +472,13 @@ func jump(t *testing.T, c *spv2.Client, to, action string, input any) outcome {
 		return outcome{Error: err.Error()}
 	}
 	return outcome{OK: true, Data: resp.Body}
+}
+
+// configureAsCaller 以 caller 身份下发一条 shell 设置（带中心签发的管理令牌）。
+// 第四步 C 起 configure 必须持 admin 能力，所以走 jumpCap 而不是 jump。
+func configureAsCaller(t *testing.T, sc *stubCenter, c *spv2.Client, key, value string) outcome {
+	t.Helper()
+	return jumpCap(t, c, sc.adminToken(t), "shell", "configure", protocol.ConfigurePayload{Key: key, Value: value})
 }
 
 // run 发起一次 run 并断言受理回执的形状（受理即回执：state=queued + 句柄非空）。
