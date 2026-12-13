@@ -85,6 +85,20 @@ func (rs *reportSink) URL() string {
 	return "ws" + strings.TrimPrefix(rs.http.URL, "http") + "/spv2"
 }
 
+// startLedgerSink 起补报目标替身，并等被测 batch 的名册真的收到它再返回。
+//
+// 为什么必须等：带 work + report_to 的派发会让 batch 把这一帧交回 report_to 指向的账本问
+// cap_verify（service.RequireCap 的账本分支），而目标地址是从 batch 自己的名册里解析的——
+// 名册广播是异步事件，骨架从不等待名册（service.Resolve 查不到就立即「未知目标服务」，
+// fail-closed）。注册调用返回只代表设置中心收下了，不代表 batch 已经收到 roster 事件；
+// 不等就派发，用例会随机撞上「账本无法裁定」。
+func startLedgerSink(t *testing.T, s *server.Server, sc *stubCenter, name string) *reportSink {
+	t.Helper()
+	rs := startReportSink(t, sc, name)
+	waitRoster(t, s.Service, name)
+	return rs
+}
+
 // waitPhase 等指定阶段的一条补报（补报按发送顺序到达：accepted → 进展 → 终态）。
 func (rs *reportSink) waitPhase(t *testing.T, phase string) observedReport {
 	t.Helper()
@@ -158,7 +172,7 @@ func TestReportToRoutesAcceptedAndTerminalToTarget(t *testing.T) {
 	s := startBatchWithCenter(t, sc)
 	originReports := make(chan protocol.AsyncResultPayload, 64)
 	origin := startCaller(t, sc, "origin", s.WsURL(), originReports) // 派发来源：不该收到任何补报
-	target := startReportSink(t, sc, "ledger-target")
+	target := startLedgerSink(t, s, sc, "ledger-target")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	res := dispatchRun(t, origin.client, runFrame(t, "w-ledger", "origin", "call-b1", "", &reportTo,
@@ -216,7 +230,7 @@ func TestProgressReportGoesToReportTo(t *testing.T) {
 	startTarget(t, sc)
 	s := startBatchWithCenter(t, sc)
 	origin := startCaller(t, sc, "origin", s.WsURL(), nil)
-	target := startReportSink(t, sc, "ledger-target")
+	target := startLedgerSink(t, s, sc, "ledger-target")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	list := []payloads.BatchItem{
@@ -284,7 +298,7 @@ func TestDuplicateRunDispatchCreatesOneJob(t *testing.T) {
 	tg := startTarget(t, sc)
 	s := startBatchWithCenter(t, sc)
 	origin := startCaller(t, sc, "origin", s.WsURL(), nil)
-	target := startReportSink(t, sc, "ledger-target")
+	target := startLedgerSink(t, s, sc, "ledger-target")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	payload := payloads.BatchRunPayload{Service: "worker", Action: "ok", Items: items(2), Concurrency: 2}
@@ -325,7 +339,7 @@ func TestDuplicateResidentDispatchCreatesOneJob(t *testing.T) {
 	tg := startTarget(t, sc)
 	s := startBatchWithCenter(t, sc)
 	origin := startCaller(t, sc, "origin", s.WsURL(), nil)
-	target := startReportSink(t, sc, "ledger-target")
+	target := startLedgerSink(t, s, sc, "ledger-target")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	payload := payloads.BatchRunPayload{Service: "worker", Action: "ok", Items: items(3),
