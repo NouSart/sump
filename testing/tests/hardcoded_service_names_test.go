@@ -31,14 +31,10 @@ var hardcodedNameCoreDirs = []string{
 // hardcodedForbiddenNames 是明确禁止的具体门户名：诊断文档点名的是这两个。
 var hardcodedForbiddenNames = []string{"frontend", "qq"}
 
-// hardcodedLegacy 是四步重构后仍残留的存量命中（键 = 仓库相对路径|字面量）。
+// hardcodedLegacy 是仍残留的存量命中（键 = 仓库相对路径|字面量）。
 // 每条都必须是「非测试代码 + 确实还没解耦」，并在 TODO.md 有对应条目；修好后连同登记一起删。
 var hardcodedLegacy = map[string]string{
 	"src/session/store/conversations.go|frontend": "门户命名空间一次性迁移常量 PortalEntry（存量数据订正还没改成由配置驱动，TODO「核心服务里残留的门户名硬编码」）",
-	"src/session/assemble/render.go|frontend":     "entryLabel 把入口服务名翻成人话（应改成能力标签，TODO「核心服务里残留的门户名硬编码」）",
-	"src/session/assemble/render.go|qq":           "entryLabel 把入口服务名翻成人话（应改成能力标签，TODO「核心服务里残留的门户名硬编码」）",
-	"src/experience/share.go|frontend":            "entryLabel 与 session 同口径的人话映射（应改成能力标签，TODO「核心服务里残留的门户名硬编码」）",
-	"src/experience/share.go|qq":                  "entryLabel 与 session 同口径的人话映射（应改成能力标签，TODO「核心服务里残留的门户名硬编码」）",
 }
 
 // hardcodedHit 是一个命中的字符串字面量（带位置，失败信息要能直接点过去）。
