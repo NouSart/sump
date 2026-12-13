@@ -89,11 +89,7 @@ func waitSecretSet(t *testing.T, url, service, key string, want bool, timeout ti
 // TestSecretAndReadOnly 秘密项不回显不落盘、只读项只读。
 func TestSecretAndReadOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0", SettingsPath: path}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenterOpts(t, newLogger(), func(cfg *server.Config) { cfg.SettingsPath = path }, "svc-s")
 	url := centerURL(s)
 
 	svc := startStubService(t, "svc-s")

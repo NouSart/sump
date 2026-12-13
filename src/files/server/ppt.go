@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 const (
@@ -399,7 +399,7 @@ func (d *pptxDoc) save() ([]byte, error) {
 
 // pptOpHandler 是单个编辑操作的处理函数：就地修改 doc 并返回本次替换条数。
 // 新增 op 类型时只需实现一个 handler 并注册进 pptOpHandlers，动作协议无需改动。
-type pptOpHandler func(doc *pptxDoc, op protocol.PptEditOperation) (int, error)
+type pptOpHandler func(doc *pptxDoc, op payloads.PptEditOperation) (int, error)
 
 var pptOpHandlers = map[string]pptOpHandler{
 	"replace": pptOpReplace,
@@ -407,7 +407,7 @@ var pptOpHandlers = map[string]pptOpHandler{
 
 // pptOpReplace 实现 op="replace"：在所有幻灯片的 <a:t> 文本节点内把 old 替换为 new。
 // 不能对整段 XML 做字符串替换——那会打到 <a:t> 这类标签名上（#15）。
-func pptOpReplace(doc *pptxDoc, op protocol.PptEditOperation) (int, error) {
+func pptOpReplace(doc *pptxDoc, op payloads.PptEditOperation) (int, error) {
 	if strings.TrimSpace(op.Old) == "" {
 		return 0, fmt.Errorf("old 不能为空")
 	}
@@ -436,7 +436,7 @@ func pptOpReplace(doc *pptxDoc, op protocol.PptEditOperation) (int, error) {
 
 // editPptx 对 .pptx 的所有幻灯片执行操作列表，返回新字节和替换条数。
 // 所有操作成功后才统一写回（save），任一失败即整体报错，保证原子性。
-func editPptx(data []byte, ops []protocol.PptEditOperation, budget int64) ([]byte, int, error) {
+func editPptx(data []byte, ops []payloads.PptEditOperation, budget int64) ([]byte, int, error) {
 	doc, err := openPptxDoc(data, budget)
 	if err != nil {
 		return nil, 0, err

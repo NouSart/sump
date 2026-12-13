@@ -10,6 +10,7 @@ import (
 	"log"
 	"testing"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
 	"github.com/NouSart/sump/spv2"
 )
@@ -42,18 +43,24 @@ func TestChargeBeforeToolPropagatesFailure(t *testing.T) {
 	}
 }
 
-func TestBoardClosePushesWorkDone(t *testing.T) {
+// TestStepFinishTaskPushesWorkDone：任务收尾（stepFinishTask）推进 work done。
+// （原 TestBoardClosePushesWorkDone 的被测对象 boardClose 已删除；无状态单步的
+// 收尾等价位置是 stepFinishTask。异步在途不得标 done 的断言由
+// TestStepRunAsyncDispatchAndStateless 的 waiting 检查覆盖。）
+func TestStepFinishTaskPushesWorkDone(t *testing.T) {
 	s := newServerForTest()
 	var got [][2]string
 	s.workStatusHook = func(trace, status string) { got = append(got, [2]string{trace, status}) }
-	st := &taskState{cid: "conv-1", trace: "w1"}
-	s.board[st.cid] = st
-	s.boardClose(st)
+	base := &protocol.ContextResponse{
+		Task: protocol.Task{ID: "task-1", Name: "任务"},
+		Work: protocol.WorkView{ID: "w1", Entry: "portal"},
+	}
+	s.stepFinishTask(context.Background(), "w1", base, &protocol.StepJudgement{Status: "done", Title: "新标题"})
 	if len(got) != 1 || got[0] != [2]string{"w1", "done"} {
-		t.Fatalf("boardClose 应推进 work done: %v", got)
+		t.Fatalf("stepFinishTask 应推进 work done: %v", got)
 	}
 
-	// LLM 失败 → waiting（可重试，不是终态）。
+	// 在途异步调用 → waiting（可重试，不是终态）。
 	s.workStatusHook = func(trace, status string) { got = append(got, [2]string{trace, status}) }
 	s.updateWorkStatus("w2", "waiting")
 	if len(got) != 2 || got[1] != [2]string{"w2", "waiting"} {
@@ -94,18 +101,6 @@ func TestChargeTokenLease(t *testing.T) {
 	s.tokenChargeHook = func(context.Context, string, int) error { return errors.New("预算不足") }
 	if err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{PromptTokens: 1}); err == nil {
 		t.Fatal("token 扣减失败必须返回错误")
-	}
-}
-
-func TestBoardCloseWithPendingToolIsWaiting(t *testing.T) {
-	s := newServerForTest()
-	var got [][2]string
-	s.workStatusHook = func(trace, status string) { got = append(got, [2]string{trace, status}) }
-	st := &taskState{cid: "conv-1", trace: "w1", pending: map[string]pendingJob{"call-1": {name: "slow__work"}}}
-	s.board[st.cid] = st
-	s.boardClose(st)
-	if len(got) != 1 || got[0] != [2]string{"w1", "waiting"} {
-		t.Fatalf("有在飞工具时不能标 done: %v", got)
 	}
 }
 

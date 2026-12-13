@@ -13,6 +13,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -144,15 +145,15 @@ func TestWriteXlsx(t *testing.T) {
 	id := saveXlsx(t, srv.WsURL(), "报表.xlsx", orig)
 
 	// 编辑：A1 姓名→姓名改、B2 30→31。
-	rp := call(t, srv.WsURL(), "write", protocol.FileWritePayload{
+	rp := call(t, srv.WsURL(), "write", payloads.FileWritePayload{
 		ID:    id,
 		Sheet: "Sheet1",
-		Edits: []protocol.FileWriteEdit{{Cell: "A1", Value: "姓名改"}, {Cell: "B2", Value: "31"}},
+		Edits: []payloads.FileWriteEdit{{Cell: "A1", Value: "姓名改"}, {Cell: "B2", Value: "31"}},
 	})
 	if !rp.OK {
 		t.Fatalf("write 失败: %s", rp.Error)
 	}
-	var wr protocol.FileWriteResult
+	var wr payloads.FileWriteResult
 	if err := protocol.DecodeRaw(rp.Data, &wr); err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +171,11 @@ func TestWriteXlsx(t *testing.T) {
 	}
 
 	// fetch：二进制已变化（权威副本就地更新）。
-	rp2 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: id})
+	rp2 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: id})
 	if !rp2.OK {
 		t.Fatalf("fetch 失败: %s", rp2.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp2.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -187,16 +188,16 @@ func TestWriteXlsx(t *testing.T) {
 	}
 
 	// sheet 不存在：报错附可用清单。
-	bad1 := call(t, srv.WsURL(), "write", protocol.FileWritePayload{
-		ID: id, Sheet: "不存在", Edits: []protocol.FileWriteEdit{{Cell: "A1", Value: "x"}},
+	bad1 := call(t, srv.WsURL(), "write", payloads.FileWritePayload{
+		ID: id, Sheet: "不存在", Edits: []payloads.FileWriteEdit{{Cell: "A1", Value: "x"}},
 	})
 	if bad1.OK || !strings.Contains(bad1.Error, "Sheet1") || !strings.Contains(bad1.Error, "数据") {
 		t.Fatalf("sheet 不存在应报错并附可用清单: %+v", bad1)
 	}
 
 	// 非法坐标。
-	bad2 := call(t, srv.WsURL(), "write", protocol.FileWritePayload{
-		ID: id, Sheet: "Sheet1", Edits: []protocol.FileWriteEdit{{Cell: "!", Value: "x"}},
+	bad2 := call(t, srv.WsURL(), "write", payloads.FileWritePayload{
+		ID: id, Sheet: "Sheet1", Edits: []payloads.FileWriteEdit{{Cell: "!", Value: "x"}},
 	})
 	if bad2.OK || !strings.Contains(bad2.Error, "非法") {
 		t.Fatalf("非法坐标应报错: %+v", bad2)
@@ -204,15 +205,15 @@ func TestWriteXlsx(t *testing.T) {
 
 	// 非 xlsx 文件：拒绝。
 	txtID := saveText(t, srv.WsURL(), "a.txt", "文本")
-	bad3 := call(t, srv.WsURL(), "write", protocol.FileWritePayload{
-		ID: txtID, Sheet: "Sheet1", Edits: []protocol.FileWriteEdit{{Cell: "A1", Value: "x"}},
+	bad3 := call(t, srv.WsURL(), "write", payloads.FileWritePayload{
+		ID: txtID, Sheet: "Sheet1", Edits: []payloads.FileWriteEdit{{Cell: "A1", Value: "x"}},
 	})
 	if bad3.OK || !strings.Contains(bad3.Error, "仅支持编辑 .xlsx") {
 		t.Fatalf("非 xlsx 应拒绝: %+v", bad3)
 	}
 
 	// 空 edits。
-	bad4 := call(t, srv.WsURL(), "write", protocol.FileWritePayload{ID: id, Sheet: "Sheet1"})
+	bad4 := call(t, srv.WsURL(), "write", payloads.FileWritePayload{ID: id, Sheet: "Sheet1"})
 	if bad4.OK || !strings.Contains(bad4.Error, "edits 至少一条") {
 		t.Fatalf("空 edits 应报错: %+v", bad4)
 	}

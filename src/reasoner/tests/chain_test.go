@@ -1,7 +1,8 @@
 package tests
 
-// M5 全链测试（异步工具 + 完全启动）：message → memory.context → 工具派发
-// （即时受理回执）→ boardKick 开轮 → LLM 调 wait 阻塞至结果入账 → 收尾轮 → deliver 直达 boss。
+// 全链测试（M2 S2-2 无状态单步）：message → work_open + store(wake) → session 唤醒
+// → step_open 组装上下文 → 工具派发（帧头带 call_id / report_to）→ 补报入账唤醒
+// → 下一步判定 + 最终答复 → deliver 直达 boss。
 
 import (
 	"context"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -24,7 +26,7 @@ import (
 // 只有在这里落了记录才谈得上断言（见 native_test.go 的 TestReasonerNativeUserMessageBoss）。
 type stubBoss struct {
 	delivered chan protocol.DeliverPayload
-	progress  chan protocol.ProgressPayload
+	progress  chan payloads.ProgressPayload
 	delay     atomic.Int64 // 交付响应前的停顿：把补报卡在「正在交付」的窗口里（见 TestReportResultNotSwallowedWhileDelivering）
 
 	trMu  sync.Mutex
@@ -66,7 +68,7 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 	t.Helper()
 	b := &stubBoss{delivered: make(chan protocol.DeliverPayload, 4), trs: map[string][]string{}}
 	e := newStubEndpoint(t, "stub-boss",
-		spv2.Method{Name: "deliver", Shape: spv2.ShapeCall},
+		stubDeliverMethod(),
 		spv2.Method{Name: "progress", Shape: spv2.ShapeCall},
 	)
 	e.handle("deliver", func(_ context.Context, call *spv2.Call) error {
@@ -87,7 +89,7 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 		return call.Reply(map[string]any{"ok": true})
 	})
 	e.handle("progress", func(_ context.Context, call *spv2.Call) error {
-		var p protocol.ProgressPayload
+		var p payloads.ProgressPayload
 		_ = call.Frame.DecodeBody(&p)
 		b.noteWork("progress", call.Frame.Work)
 		if b.progress != nil {
@@ -99,11 +101,12 @@ func startStubBoss(t *testing.T, center *stubCenter) *stubBoss {
 		return call.Reply(map[string]any{"ok": true})
 	})
 	// 把 boss 名片注册进中心（reasoner 从 roster 解析它的地址）。
+	// 动作声明只来自替身自己的 method 表（不再另抄一份清单）。
 	registerStub(t, center, protocol.RegisterPayload{
 		Name:        "stub-boss",
 		Addr:        e.URL(),
 		Description: "老板测试替身",
-		Provides:    []protocol.Provide{{Action: "deliver", Input: "{text}", Output: "回执"}},
+		Methods:     e.srv.Card().Methods,
 	})
 	return b
 }
@@ -121,23 +124,19 @@ func TestInferChain(t *testing.T) {
 			ID: "call_1", Type: "function",
 			Function: llm.FunctionCall{Name: "stub-center__ping", Arguments: `{}`},
 		}}},
-		// 第二轮调 wait：阻塞到 ping 结果入账（让时序与断言可预期）。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_wait", Type: "function",
-			Function: llm.FunctionCall{Name: "wait", Arguments: `{}`},
-		}}},
-		{Role: "assistant", Content: "最终答复：你好！"},
+		// 无状态单步：ping 同步执行入账后唤醒，判定+最终答复合一即交付（无 wait）。
+		{Role: "assistant", Content: "最终答复：你好！", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[chain-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -171,8 +170,10 @@ func TestInferChain(t *testing.T) {
 	if len(completes) == 0 {
 		t.Fatal("收尾后应调用 trigger_complete")
 	}
-	if c := completes[0]; c.Work == "" || c.Trigger.Kind != "user" || c.Trigger.Item == "" {
-		t.Fatalf("trigger_complete 应带建链时的 work/trigger: %+v", c)
+	// M2 S2-2：交付步由补报唤醒，trigger_complete 收口的是该步的触发（report）；
+	// user 触发已在 step_commit(calls) 时收口。这里守 work 与建链一致、触发条目非空。
+	if c := completes[0]; c.Work == "" || c.Trigger.Kind == "" || c.Trigger.Item == "" {
+		t.Fatalf("trigger_complete 应带 work/trigger: %+v", c)
 	}
 	opened := mem.Works("work_open")
 	if len(opened) == 0 || completes[0].Work != opened[0] {
@@ -184,14 +185,14 @@ func TestInferChain(t *testing.T) {
 		}
 	}
 
-	// 校验异步工具链：派发轮（回执）→ wait 轮（阻塞等待）→ 收尾轮——Fake 共收到 3 次请求。
-	if fake.CallCount() != 3 {
-		t.Fatalf("Fake LLM 调用次数 = %d, want 3", fake.CallCount())
+	// 无状态单步：派工具步 → 结果入账后的判定+交付步——Fake 共收到 2 次请求。
+	if fake.CallCount() != 2 {
+		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
 	first := fake.Requests[0]
 	// 名册动作映射为工具：显式声明 tool:true 的跨服务动作在列表中；未声明的动作、
-	// 调试动作（echo / debug_call）不暴露；内置 wait 恒在。
-	var hasPing, hasWait, hasEcho, hasDebug, hasHidden bool
+	// 调试动作（echo / debug_call）不暴露；无状态单步不再暴露内置 wait。
+	var hasPing, hasWait, hasEcho, hasDebug, hasHidden, hasJudge bool
 	for _, tool := range first.Tools {
 		switch tool.Function.Name {
 		case "stub-center__ping":
@@ -204,82 +205,61 @@ func TestInferChain(t *testing.T) {
 			hasDebug = true
 		case "stub-center__hidden_no_tool":
 			hasHidden = true
+		case "task_status":
+			hasJudge = true
 		}
 	}
 	if !hasPing {
 		t.Fatalf("第一轮请求应包含 stub-center__ping 工具: %+v", first.Tools)
 	}
-	if !hasWait {
-		t.Fatalf("工具列表应包含内置 wait: %+v", first.Tools)
+	if hasWait {
+		t.Fatalf("无状态单步工具列表不应含内置 wait: %+v", first.Tools)
+	}
+	if !hasJudge {
+		t.Fatalf("工具列表应含内置 task_status: %+v", first.Tools)
 	}
 	if hasEcho || hasDebug || hasHidden {
 		t.Fatalf("未声明 tool / 调试动作不应暴露为工具: %+v", first.Tools)
 	}
-	// 完全启动链：请求必须携带记忆块（由 resume 注入）。
+	// 完全启动链：请求必须携带记忆块（experience 软注入）。
 	if !hasMemoryBlock(first.Messages) {
 		t.Fatalf("第一轮请求应含记忆块: %+v", first.Messages)
 	}
-	// 第二轮请求：ping 已受理——回执（tool 消息）占住 tool_calls 的配对位。
+	// 第二步请求：ping 同步执行的结果已作为配对 tool 消息回灌（含 pong）。
 	second := fake.Requests[1]
-	hasAck := false
-	for _, m := range second.Messages {
-		if m.Role == "tool" && strings.Contains(m.Content, "已受理") && strings.Contains(m.Content, "call_1") {
-			hasAck = true
-		}
-	}
-	if !hasAck {
-		t.Fatalf("第二轮请求应包含 ping 的受理回执: %+v", second.Messages)
-	}
-	// 第三轮请求（wait 返回后）：ping 结果已作为 [工具结果] 消息注入。
-	third := fake.Requests[2]
 	hasResult := false
-	for _, m := range third.Messages {
+	for _, m := range second.Messages {
 		if strings.Contains(m.Content, "错误") {
 			t.Fatalf("工具执行出错: %s", m.Content)
 		}
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") && strings.Contains(m.Content, "pong") {
+		if m.Role == "tool" && strings.Contains(m.Content, "pong") {
 			hasResult = true
 		}
 	}
 	if !hasResult {
-		t.Fatalf("第三轮请求应包含 ping 的 [工具结果] 消息: %+v", third.Messages)
+		t.Fatalf("第二步请求应包含 ping 的工具结果（pong）: %+v", second.Messages)
 	}
-	if !hasMemoryBlock(third.Messages) {
-		t.Fatalf("第三轮请求应含记忆块: %+v", third.Messages)
+	if !hasMemoryBlock(second.Messages) {
+		t.Fatalf("第二步请求应含记忆块: %+v", second.Messages)
 	}
 
-	// 记忆写入：用户消息（链入口）、工具轨迹（命令 + 输出）与最终答复（交付后）都会记一条。
+	// 入口用户消息落账（带 work 与幂等键）；assistant/工具轨迹由 step_commit 落账（session 侧）。
 	stores := waitStoresUntil(t, mem, func(ss []protocol.StorePayload) bool {
 		for _, s := range ss {
-			if s.Content == "最终答复：你好！" {
+			if s.Role == "user" && strings.Contains(s.Content, "你好") {
 				return true
 			}
 		}
 		return false
 	}, 5*time.Second)
-	var gotUser, gotAssistant, gotCall, gotResult bool
-	var seqUser, seqAssistant, seqCall, seqResult int64
+	gotUser := false
 	for _, s := range stores {
-		switch {
-		case s.Role == "user" && s.Kind == "user" && strings.Contains(s.Content, "你好"):
-			gotUser, seqUser = true, s.Seq
-		case s.Role == "assistant" && s.Kind == "assistant" && s.Content == "最终答复：你好！":
-			gotAssistant, seqAssistant = true, s.Seq
-		case s.Kind == "tool_call" && s.Content != "":
-			gotCall, seqCall = true, s.Seq
-		case s.Kind == "tool_result" && s.Content != "":
-			gotResult, seqResult = true, s.Seq
+		if s.Role == "user" && s.Kind == "user" && strings.Contains(s.Content, "你好") {
+			gotUser = true
 		}
 	}
-	if !gotUser || !gotAssistant || !gotCall || !gotResult {
-		t.Fatalf("store 内容不符（user=%v assistant=%v tool_call=%v tool_result=%v）: %+v",
-			gotUser, gotAssistant, gotCall, gotResult, stores)
-	}
-	// 到达顺序不是契约：reasoner 用 Fire 并发投递，memory 侧按 seq 排序落库与读取
-	// （见 memory/tests/net_resilience_test.go）。这里守的是 seq 体现了因果顺序。
-	if !(seqUser < seqCall && seqCall < seqResult && seqResult < seqAssistant) {
-		t.Fatalf("seq 应体现因果顺序 user<call<result<assistant，实际 user=%d call=%d result=%d assistant=%d: %+v",
-			seqUser, seqCall, seqResult, seqAssistant, stores)
+	if !gotUser {
+		t.Fatalf("入口用户消息应落账: %+v", stores)
 	}
 }
 
@@ -296,23 +276,19 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 			// 保留动作 + 借 debug_call 伪造一次交付（“万能遥控”的典型用法）。
 			Function: llm.FunctionCall{Name: "reasoner__debug_call", Arguments: `{"to":"stub-boss","action":"deliver","input":{"text":"绕过"}}`},
 		}}},
-		// 第二轮调 wait：阻塞到上面那次调用（应被拒）入账。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_wait", Type: "function",
-			Function: llm.FunctionCall{Name: "wait", Arguments: `{}`},
-		}}},
-		{Role: "assistant", Content: "已被拒绝"},
+		// 无状态单步：被拒调用补报 failed 入账后唤醒，判定+答复合一交付（无 wait）。
+		{Role: "assistant", Content: "已被拒绝", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[gate-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := s.Start(ctx); err != nil {
@@ -338,20 +314,19 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 
-	if fake.CallCount() != 3 {
-		t.Fatalf("Fake LLM 调用次数 = %d, want 3", fake.CallCount())
+	if fake.CallCount() != 2 {
+		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
-	// 被拒的调用以“错误”形态进入 [工具结果]。
-	third := fake.Requests[2]
+	// 被拒的调用以 failed 补报入账，第二步上下文里以错误形态回灌（含「不可用」）。
+	second := fake.Requests[1]
 	hasReject := false
-	for _, m := range third.Messages {
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") &&
-			strings.Contains(m.Content, "reasoner__debug_call") && strings.Contains(m.Content, "不可用") {
+	for _, m := range second.Messages {
+		if strings.Contains(m.Content, "不可用") {
 			hasReject = true
 		}
 	}
 	if !hasReject {
-		t.Fatalf("第三轮请求应包含被拒的 [工具结果]: %+v", third.Messages)
+		t.Fatalf("第二步请求应包含被拒调用的错误结果: %+v", second.Messages)
 	}
 }
 
@@ -393,9 +368,12 @@ func waitStoresUntil(t *testing.T, m *stubMemory, ok func([]protocol.StorePayloa
 	return nil
 }
 
-// TestResumeMethodRemoved 验证旧链已删：resume 回调不再存在，调用必须 not_found，
-// 不能被悄悄接住（否则等于留了个兼容层）。
-func TestResumeMethodRemoved(t *testing.T) {
+// TestResumeMethodContract：旧链的 resume 回调（context 载荷）已删，不能被悄悄接住。
+// M1 等价修改（2026-12-11 出口标准第 3 条）：resume 以经确认的新增方法重新引入——
+// 账本唤醒（protocol.ResumePayload），与旧回调完全不同。旧断言「调用必须 not_found」
+// 改为新契约的两条拒绝路径：非会话来源 permission_denied（鉴权先于解码）；
+// 会话来源带旧式 context 载荷 invalid_argument（形状不符，绝不悄悄接住）。
+func TestResumeMethodContract(t *testing.T) {
 	sc := startStubCenter(t)
 	s := startReasoner(t, sc.URL())
 
@@ -403,11 +381,19 @@ func TestResumeMethodRemoved(t *testing.T) {
 	defer cancel()
 	c := dialReasoner(t, s)
 
-	rp := jump(t, c, "resume", map[string]any{"context": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}}, ctx)
+	legacy := map[string]any{"context": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "x"}}}}
+	rp := jump(t, c, "resume", legacy, ctx)
 	if rp.OK {
-		t.Fatal("resume 已删除，调用应 not_found")
+		t.Fatal("非会话来源的 resume 应被拒绝")
 	}
-	if !strings.Contains(rp.Error, "not_found") {
-		t.Fatalf("resume 删除后应回 not_found: %s", rp.Error)
+	if !strings.Contains(rp.Error, "permission_denied") {
+		t.Fatalf("非会话来源应回 permission_denied: %s", rp.Error)
+	}
+	rp = callFrom(t, dialAs(t, ctx, s.WsURL(), "reasoner", "session"), "session", "w-resume", "resume", legacy, ctx)
+	if rp.OK {
+		t.Fatal("旧式 context 载荷不应被新 resume 接住")
+	}
+	if !strings.Contains(rp.Error, "invalid_argument") {
+		t.Fatalf("旧式载荷应回 invalid_argument: %s", rp.Error)
 	}
 }

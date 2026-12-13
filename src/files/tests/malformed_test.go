@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -31,7 +32,7 @@ func TestMalformedFilesFailWithoutChangingAuthority(t *testing.T) {
 			name: "docx", filename: "坏.docx", mime: "application/octet-stream",
 			valid: makeDocx(t, "原文"), action: "edit_word",
 			payload: func(id string) any {
-				return protocol.FileWordEditPayload{ID: id, Operations: []protocol.WordEditOperation{
+				return payloads.FileWordEditPayload{ID: id, Operations: []payloads.WordEditOperation{
 					{Op: "replace", Old: "原文", New: "改"},
 				}}
 			},
@@ -40,15 +41,15 @@ func TestMalformedFilesFailWithoutChangingAuthority(t *testing.T) {
 			name: "xlsx", filename: "坏.xlsx", mime: "application/octet-stream",
 			valid: makeXlsx(t), action: "write",
 			payload: func(id string) any {
-				return protocol.FileWritePayload{ID: id, Sheet: "Sheet1",
-					Edits: []protocol.FileWriteEdit{{Cell: "A1", Value: "改"}}}
+				return payloads.FileWritePayload{ID: id, Sheet: "Sheet1",
+					Edits: []payloads.FileWriteEdit{{Cell: "A1", Value: "改"}}}
 			},
 		},
 		{
 			name: "pptx", filename: "坏.pptx", mime: "application/octet-stream",
 			valid: makePptx(t, []string{"原文"}), action: "edit_ppt",
 			payload: func(id string) any {
-				return protocol.FilePptEditPayload{ID: id, Operations: []protocol.PptEditOperation{
+				return payloads.FilePptEditPayload{ID: id, Operations: []payloads.PptEditOperation{
 					{Op: "replace", Old: "原文", New: "改"},
 				}}
 			},
@@ -59,7 +60,7 @@ func TestMalformedFilesFailWithoutChangingAuthority(t *testing.T) {
 			valid:  makePdf(t, "BT /F1 24 Tf 72 720 Td ("+strings.Repeat("A", 4096)+") Tj ET"),
 			action: "edit_pdf",
 			payload: func(id string) any {
-				return protocol.FilePdfEditPayload{ID: id, Operations: []protocol.PdfEditOperation{
+				return payloads.FilePdfEditPayload{ID: id, Operations: []payloads.PdfEditOperation{
 					{Op: "rotate", Degrees: 90},
 				}}
 			},
@@ -120,8 +121,8 @@ func TestMalformedFilesFailWithoutChangingAuthority(t *testing.T) {
 		if rp := call(t, srv.WsURL(), "read", protocol.FileReadPayload{ID: sr.ID}); rp.OK {
 			t.Fatal("扩展名伪装成 docx 的 xlsx 不应按 docx 读成功")
 		}
-		if rp := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{ID: sr.ID,
-			Operations: []protocol.WordEditOperation{{Op: "replace", Old: "张三", New: "改"}}}); rp.OK {
+		if rp := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{ID: sr.ID,
+			Operations: []payloads.WordEditOperation{{Op: "replace", Old: "张三", New: "改"}}}); rp.OK {
 			t.Fatal("扩展名伪装成 docx 的 xlsx 不应按 docx 编辑成功")
 		}
 		if !bytes.Equal(before, fetchBytes(t, srv.WsURL(), sr.ID)) {

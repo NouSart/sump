@@ -18,19 +18,14 @@ func nativeServerURL(s *Server) string {
 	return s.WsURL()
 }
 
-func dialNativeMCP(t *testing.T, s *Server) *spv2.Client {
+// dialNativeMCP 以 identity 的登记身份连 mcp 的原生 /spv2（strict：hello 带签名，
+// 之后帧的 from.id 必须等于 identity）。
+func dialNativeMCP(t *testing.T, s *Server, identity string) *spv2.Client {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := spv2.Dial(ctx, nativeServerURL(s))
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialIdentity(t, nativeServerURL(s), identity)
 }
 
-// /spv2 的 import method 直接解 Frame.Body，卡片声明来自动态 provides。
+// /spv2 的 import method 直接解 Frame.Body，卡片声明来自 import 配置生成的 method。
 func TestNativeImportMethodAndCall(t *testing.T) {
 	remote := importFixture(t, lookupTool(), func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var arg struct {
@@ -41,7 +36,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	})
 	policy, _ := json.Marshal(exportPolicy{Exports: []string{}, Remotes: []RemoteConfig{{ID: "demo", URL: remote.URL}}, Imports: []ImportConfig{lookupImport()}})
 	s := startGateway(t, Config{}, nil, string(policy))
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "probe")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -54,7 +49,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 		t.Fatalf("原生卡片缺少 import method: %+v", card.Methods)
 	}
 	if !method.Tool || method.LongRunning || method.Input["type"] != "object" || method.Output["type"] != "object" {
-		t.Fatalf("import method 未映射 provide: %+v", method)
+		t.Fatalf("import method 的标志不符合契约: %+v", method)
 	}
 	if _, ok := method.Input["properties"].(map[string]any)["key"]; !ok {
 		t.Fatalf("输入 schema 未沿用审查过的契约: %+v", method.Input)
@@ -64,6 +59,8 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 第四步 D：导入方法要求 shell 能力（签发者 = 自己的连接身份）。
+	call.Cap = testIdentityShellToken(t, "probe")
 	var out map[string]any
 	if err := c.CallDecode(ctx, call, &out); err != nil {
 		t.Fatalf("原生 import 调用失败: %v", err)
@@ -73,6 +70,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	}
 
 	bad, _ := spv2.NewCall("work-native-bad", spv2.ServiceRef("probe"), spv2.ServiceRef("mcp"), "remote_lookup", map[string]any{"key": ""})
+	bad.Cap = testIdentityShellToken(t, "probe")
 	if err := c.CallDecode(ctx, bad, &out); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("非法输入错误码 = %v, want %q", err, spv2.CodeInvalidArgument)
 	}
@@ -81,7 +79,9 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 // report_result / cancel_import 同样走原生 method，不合成 v1 信封。
 func TestNativeReportAndCancelImport(t *testing.T) {
 	s := startGateway(t, Config{}, nil, `{}`)
-	c := dialNativeMCP(t, s)
+	// strict：一条连接只有一个身份——补报以 timer 发、取消以 reasoner 发，各用各的登记连接。
+	timerConn := dialNativeMCP(t, s, "timer")
+	reasonerConn := dialNativeMCP(t, s, "reasoner")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -96,7 +96,7 @@ func TestNativeReportAndCancelImport(t *testing.T) {
 	report, _ := spv2.NewCall(trace, spv2.ServiceRef("timer"), spv2.ServiceRef("mcp"), "report_result",
 		protocol.AsyncResultPayload{ItemID: "item-1", Phase: "done", Text: "ok", Final: true})
 	var reportOut map[string]any
-	if err := c.CallDecode(ctx, report, &reportOut); err != nil {
+	if err := timerConn.CallDecode(ctx, report, &reportOut); err != nil {
 		t.Fatalf("原生 report_result 失败: %v", err)
 	}
 	if reportOut["accepted"] != true {
@@ -109,7 +109,7 @@ func TestNativeReportAndCancelImport(t *testing.T) {
 
 	cancelCall, _ := spv2.NewCall("work-cancel", spv2.ServiceRef("reasoner"), spv2.ServiceRef("mcp"), "cancel_import", map[string]any{"item_id": "missing"})
 	var cancelOut map[string]any
-	if err := c.CallDecode(ctx, cancelCall, &cancelOut); err != nil {
+	if err := reasonerConn.CallDecode(ctx, cancelCall, &cancelOut); err != nil {
 		t.Fatalf("原生 cancel_import 失败: %v", err)
 	}
 	if cancelOut["status"] != "unknown" {
@@ -142,11 +142,12 @@ func TestNativeAsyncImportReceiptAndReport(t *testing.T) {
 	config.Async = true
 	policy, _ := json.Marshal(exportPolicy{Exports: []string{}, Remotes: []RemoteConfig{{ID: "demo", URL: remote.URL}}, Imports: []ImportConfig{config}})
 	s := startGateway(t, Config{AsyncTimeout: 5 * time.Second}, []protocol.ServiceCard{{Name: "reasoner", Addr: caller.URL()}}, string(policy))
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "reasoner")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	call, _ := spv2.NewCall("work-async-native", spv2.ServiceRef("reasoner"), spv2.ServiceRef("mcp"), "remote_lookup", map[string]any{"key": "x"})
+	call.Cap = testIdentityShellToken(t, "reasoner") // 第四步 D：导入方法要求 shell 能力
 	var receipt importReceipt
 	if err := c.CallDecode(ctx, call, &receipt); err != nil {
 		t.Fatalf("原生异步 import 受理失败: %v", err)

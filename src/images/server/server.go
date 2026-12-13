@@ -36,6 +36,11 @@ type Config struct {
 	// （httptest 对端都在 127.0.0.1）。重定向跳永远按严格口径检查，私有/链路本地等照旧拒绝。
 	// 生产默认必须为 false——详见 fetchsafe 包头的说明。
 	FetchAllowLoopback bool
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // 默认单图上限（32MiB）。
@@ -73,16 +78,15 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		ActionTimeout:     60 * time.Second, // save 含下载，放宽动作超时
 		// 入站 body 装的是 base64 图片（约为原始字节的 4/3），上限须随单图上限放宽；
 		// 否则一张合法大小的图会在协议层被 1MiB 默认读限直接断开。
 		MaxMessageBytes: cfg.MaxBytes/3*4 + 1<<20,
 		Description:     "图片服务：保存图片（URL/base64），按需转 base64 发回调用方",
-		Provides: []protocol.Provide{
-			{Action: "save", Tool: true, Input: "{url} 或 {data(base64), mime}", Output: "{id, mime, size}"},
-			{Action: "fetch", Tool: true, Input: "{id, x1?,y1?,x2?,y2?, max_side?}（不带坐标 = 缩略图，长边 ≤ max_side 默认 768；给矩形 = 该区域的原图，坐标是原图像素）", Output: "{id, mime, data(base64), size, original_width, original_height, width, height, x1,y1,x2,y2, downscaled, data_bytes}（原图尺寸与本次窗口都回传，方便平移）"},
-			{Action: "fetch_full", Input: "{id}", Output: "{id, mime, data(base64), size}（原图，不做任何处理；服务间调用专用，不给模型）"},
-		},
+		// 名片不在这里声明：名册条目里的 methods 就是下面注册的这份声明。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
@@ -99,45 +103,43 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("超过这个大小的图片会被拒绝"),
 		service.As("number"),
 		service.Unit("MB"))
+	// 名片：method 声明是唯一来源——名册条目里的 methods 就是下面这份（Tool / LongRunning /
+	// Batchable 直接读同名标志；给模型看的说明取 Schema 顶层 description）。
+	// 三个动作都同步回包（LongRunning=false）；批量调用没有契约也没有测试（Batchable=false）。
 	s.HandleNative(spv2.Method{
-		Name: "save", Tool: true,
-		Description: "保存图片（URL 或 base64）",
-		Input: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"url":  map[string]any{"type": "string"},
-				"data": map[string]any{"type": "string"},
-				"mime": map[string]any{"type": "string"},
-			},
-		},
-		Output: map[string]any{"type": "object"},
+		Name: "save", Tool: true, LongRunning: false, Batchable: false,
+		Description: "保存图片（URL 或 base64）→ {id, mime, size}",
+		Input: describedObjectSchema("{url} 或 {data(base64), mime}", map[string]any{
+			"url":  stringSchema("图片下载地址（与 data 二选一）"),
+			"data": stringSchema("图片内容的 base64，不含 data: 前缀（与 url 二选一）"),
+			"mime": stringSchema("MIME 类型，缺省时按内容探测"),
+		}),
+		Output: describedObjectSchema("{id, mime, size}", map[string]any{
+			"id":   stringSchema("图片 id（凭它 fetch / fetch_full）"),
+			"mime": stringSchema("最终 MIME 类型"),
+			"size": integerSchema("原图字节数"),
+		}, "id", "mime", "size"),
 	}, s.nativeSave)
 	s.HandleNative(spv2.Method{
-		Name: "fetch", Tool: true,
-		Description: "取缩略图/矩形窗口，base64 返回",
-		Input: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"id":       map[string]any{"type": "string"},
-				"x1":       map[string]any{"type": "integer"},
-				"y1":       map[string]any{"type": "integer"},
-				"x2":       map[string]any{"type": "integer"},
-				"y2":       map[string]any{"type": "integer"},
-				"max_side": map[string]any{"type": "integer"},
-			},
-			"required": []any{"id"},
-		},
-		Output: map[string]any{"type": "object"},
+		Name: "fetch", Tool: true, LongRunning: false, Batchable: false,
+		Description: "取缩略图/矩形窗口（base64 返回），永远不给原图",
+		Input: describedObjectSchema("{id, x1?,y1?,x2?,y2?, max_side?}（不带坐标 = 缩略图，长边 ≤ max_side 默认 768；给矩形 = 该区域的原图，坐标是原图像素）", map[string]any{
+			"id":       stringSchema("图片 id"),
+			"x1":       integerSchema("窗口左上角 x（原图像素）"),
+			"y1":       integerSchema("窗口左上角 y（原图像素）"),
+			"x2":       integerSchema("窗口右下角 x（原图像素，左闭右开）"),
+			"y2":       integerSchema("窗口右下角 y（原图像素，左闭右开）"),
+			"max_side": integerSchema("返回图长边上限（像素），0 = 默认 768"),
+		}, "id"),
+		Output: imageFetchResultSchema("{id, mime, data(base64), size, original_width, original_height, width, height, x1,y1,x2,y2, downscaled, data_bytes}（原图尺寸与本次窗口都回传，方便平移）"),
 	}, s.nativeFetch)
 	s.HandleNative(spv2.Method{
-		Name:        "fetch_full",
-		Description: "原图，服务间专用",
-		Input: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"id": map[string]any{"type": "string"}},
-			"required":   []any{"id"},
-		},
-		Output: map[string]any{"type": "object"},
+		Name: "fetch_full", Tool: false, LongRunning: false, Batchable: false,
+		Description: "原图（不做任何处理），服务间调用专用，不给模型",
+		Input: describedObjectSchema("{id}", map[string]any{
+			"id": stringSchema("图片 id"),
+		}, "id"),
+		Output: imageFetchResultSchema("{id, mime, data(base64), size}（原图，不做任何处理；服务间调用专用，不给模型）"),
 	}, s.nativeFetchFull)
 	// 只读项：启动参数带起来的（换它要重启服务）。db/dir 是存储身份——运行中换库/换目录
 	// 意味着一批在途读写换个落点，不做（宁可不给旋钮，也不给一个会撕开的旋钮）。
@@ -290,7 +292,7 @@ func (s *Server) fetch(body []byte) (any, error) {
 }
 
 // nativeFetchFull 原样发回整张图（服务间调用：reasoner 内联用户刚发的图）。
-// 不进工具列表（provides 里不带 tool:true）：模型拿不到这条逃逸通道，才不会一把撑爆上下文。
+// 不进工具列表（method 的 Tool=false）：模型拿不到这条逃逸通道，才不会一把撑爆上下文。
 func (s *Server) nativeFetchFull(_ context.Context, call *spv2.Call) error {
 	out, err := s.fetchFull(call.Frame.Body)
 	if err != nil {
@@ -315,4 +317,74 @@ func (s *Server) fetchFull(body []byte) (any, error) {
 		ID: p.ID, Mime: mime, Data: base64.StdEncoding.EncodeToString(data), Size: int64(len(data)),
 		DataBytes: len(data),
 	}, nil
+}
+
+// ---------- JSON Schema 小工具 ----------
+
+func stringSchema(desc string) map[string]any {
+	m := map[string]any{"type": "string"}
+	if desc != "" {
+		m["description"] = desc
+	}
+	return m
+}
+
+func integerSchema(desc string) map[string]any {
+	m := map[string]any{"type": "integer"}
+	if desc != "" {
+		m["description"] = desc
+	}
+	return m
+}
+
+func booleanSchema(desc string) map[string]any {
+	m := map[string]any{"type": "boolean"}
+	if desc != "" {
+		m["description"] = desc
+	}
+	return m
+}
+
+func objectSchema(properties map[string]any, required ...string) map[string]any {
+	m := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		req := make([]any, len(required))
+		for i, name := range required {
+			req[i] = name
+		}
+		m["required"] = req
+	}
+	return m
+}
+
+// describedObjectSchema 是带顶层 description 的对象 Schema。
+// 给模型看的「这个动作接受什么/回什么」取自这里（Schema 顶层 description，读法见
+// protocol.SchemaDescription），所以只写一次：写进 Schema，不再另写名片。
+func describedObjectSchema(desc string, properties map[string]any, required ...string) map[string]any {
+	m := objectSchema(properties, required...)
+	if desc != "" {
+		m["description"] = desc
+	}
+	return m
+}
+
+// imageFetchResultSchema 是 fetch / fetch_full 共用的结果形态（protocol.ImageFetchResult 的全部字段）。
+// fetch_full 只填 id / mime / data / size / data_bytes，窗口与缩放字段留零值。
+func imageFetchResultSchema(desc string) map[string]any {
+	return describedObjectSchema(desc, map[string]any{
+		"id":              stringSchema("图片 id"),
+		"mime":            stringSchema("本次返回内容的 MIME 类型"),
+		"data":            stringSchema("图片内容的 base64，不含 data: 前缀"),
+		"size":            integerSchema("原图字节数（存储里的那份）"),
+		"original_width":  integerSchema("原图宽（像素）"),
+		"original_height": integerSchema("原图高（像素）"),
+		"width":           integerSchema("本次返回图宽（像素）"),
+		"height":          integerSchema("本次返回图高（像素）"),
+		"x1":              integerSchema("本次返回窗口左上角 x（原图像素）"),
+		"y1":              integerSchema("本次返回窗口左上角 y（原图像素）"),
+		"x2":              integerSchema("本次返回窗口右下角 x（原图像素）"),
+		"y2":              integerSchema("本次返回窗口右下角 y（原图像素）"),
+		"downscaled":      booleanSchema("true = 返回图被缩小过"),
+		"data_bytes":      integerSchema("本次返回内容的字节数（base64 之前）"),
+	}, "id", "mime", "data", "size")
 }

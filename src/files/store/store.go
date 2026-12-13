@@ -177,12 +177,22 @@ func (s *Store) Load(id string) ([]byte, Meta, error) {
 	return data, m, nil
 }
 
-// replaceFile 在同一目录写临时文件再原子替换目标，避免读者看到半份内容。
+// replaceFile 在同一目录写临时文件、落盘后再原子替换目标，避免读者看到半份内容。
+//
+// Windows 语义：os.Rename 走 MoveFileEx(MOVEFILE_REPLACE_EXISTING)，而 Go 打开的
+// 文件句柄只带 FILE_SHARE_READ|FILE_SHARE_WRITE（无 FILE_SHARE_DELETE，见
+// syscall_windows.go 的 sharemode）。只要目标或临时文件此刻被杀毒 / 索引器 /
+// 其他进程打开，rename 就会返回 ERROR_ACCESS_DENIED 或 ERROR_SHARING_VIOLATION。
+// 实测这类占用是瞬态的（几毫秒内释放；Go 工具链自身也用 cmd/internal/robustio
+// 对这两类错误做有限重试，见 golang/go#31247、#32188），因此对占用类错误做
+// 有上限的指数退避重试；重试耗尽后如实报错，不静默吞掉。
 func replaceFile(path string, data []byte) error {
 	st, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
+	// 每次写入用唯一临时名（CreateTemp 随机后缀）：即使多个 Store 实例或进程
+	// 共享同一数据目录，也不会互相截断对方的临时文件；失败路径由 defer 清理。
 	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
 		return err
@@ -203,15 +213,47 @@ func replaceFile(path string, data []byte) error {
 	} else if n != len(data) {
 		return fmt.Errorf("短写：写入了 %d/%d 字节", n, len(data))
 	}
+	// 原子替换前必须落盘：这里存的是权威数据，崩溃 / 断电后不能出现空文件或半截文件。
 	if err := f.Sync(); err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameReplaceWithRetry(tmp, path); err != nil {
 		return err
 	}
 	ok = true
 	return nil
+}
+
+// rename 占用重试的上限：总时长约 2s（对齐 Go robustio 的 arbitraryTimeout），
+// 退避从 1ms 翻倍、封顶 256ms。超限后返回带耗时的可读错误。
+const (
+	renameRetryBudget = 2 * time.Second
+	renameInitDelay   = time.Millisecond
+	renameMaxDelay    = 256 * time.Millisecond
+)
+
+// renameReplaceWithRetry 原子替换目标；仅对「文件被占用」类错误做有界退避重试，
+// 其他错误（权限配置错、路径不存在等）立即返回，重试不会掩盖它们。
+func renameReplaceWithRetry(tmp, path string) error {
+	start := time.Now()
+	delay := renameInitDelay
+	for {
+		err := os.Rename(tmp, path)
+		if err == nil {
+			return nil
+		}
+		if !isFileOccupied(err) {
+			return err
+		}
+		waited := time.Since(start)
+		if waited+delay >= renameRetryBudget {
+			return fmt.Errorf("重命名 %s 覆盖 %s：文件仍被其他句柄占用，重试 %v 后放弃: %w",
+				tmp, path, waited.Round(time.Millisecond), err)
+		}
+		time.Sleep(delay)
+		delay = min(delay*2, renameMaxDelay)
+	}
 }

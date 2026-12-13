@@ -39,6 +39,9 @@ func newNativePeer(t *testing.T, name string, methods []string, fn func(call *sp
 	for _, method := range methods {
 		card.Methods = append(card.Methods, spv2.Method{Name: method, Shape: spv2.ShapeCall})
 	}
+	// 每个对端同时扮演账本：带 work + report_to 的派发会让 mcp 来问 cap_verify
+	// （第四步 D 收口：能力由账本裁定，工具有 work 时不再自己猜签发者）。
+	card.Methods = append(card.Methods, spv2.Method{Name: "cap_verify", Shape: spv2.ShapeCall})
 	srv, err := spv2.NewServer(card)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +55,14 @@ func newNativePeer(t *testing.T, name string, methods []string, fn func(call *sp
 			return call.Reply(out)
 		})
 	}
+	srv.Handle("cap_verify", func(_ context.Context, call *spv2.Call) error {
+		// 替身不读会话库：带了令牌就回「账本确认、具备 shell」
+		// （这些用例验的是补报路由 / 幂等，不是能力口径）。
+		if call.Frame.Cap == "" {
+			return call.Reply(protocol.CapVerifyResult{OK: false})
+		}
+		return call.Reply(protocol.CapVerifyResult{OK: true, Caps: []string{protocol.CapShell}})
+	})
 	p := &nativePeer{}
 	p.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(p.http.Close)
@@ -63,11 +74,46 @@ func (p *nativePeer) URL() string {
 	return "ws" + strings.TrimPrefix(p.http.URL, "http") + "/spv2"
 }
 
+// registerLog 收集 mcp 向设置中心注册的名片载荷（methods 契约断言用）。
+type registerLog struct {
+	mu       sync.Mutex
+	payloads []protocol.RegisterPayload
+}
+
+func (l *registerLog) add(p protocol.RegisterPayload) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.payloads = append(l.payloads, p)
+}
+
+func (l *registerLog) last() (protocol.RegisterPayload, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.payloads) == 0 {
+		return protocol.RegisterPayload{}, false
+	}
+	return l.payloads[len(l.payloads)-1], true
+}
+
 func startGateway(t *testing.T, cfg Config, cards []protocol.ServiceCard, exports string) *Server {
 	t.Helper()
+	s, _ := startGatewayCaptured(t, cfg, cards, exports)
+	return s
+}
+
+// startGatewayCaptured 与 startGateway 相同，但把注册名片载荷留一份给断言用。
+func startGatewayCaptured(t *testing.T, cfg Config, cards []protocol.ServiceCard, exports string) (*Server, *registerLog) {
+	t.Helper()
+	regs := &registerLog{}
 	center := newNativePeer(t, "settings-center", []string{"register", "report"}, func(call *spv2.Call) (any, error) {
 		if call.Frame.Method == "register" {
-			return protocol.RosterPayload{Services: cards, Revision: 1}, nil
+			var reg protocol.RegisterPayload
+			if err := call.Frame.DecodeBody(&reg); err != nil {
+				return nil, err
+			}
+			regs.add(reg)
+			// strict：名册要带上各测试身份的公钥，入站 hello 才验得过。
+			return testRoster(cards), nil
 		}
 		return map[string]any{"ok": true}, nil
 	})
@@ -78,6 +124,13 @@ func startGateway(t *testing.T, cfg Config, cards []protocol.ServiceCard, export
 	cfg.SecretFile = filepath.Join(dir, "secret.json")
 	cfg.ConfigPath = filepath.Join(dir, "mcp.json")
 	cfg.Logger = log.New(io.Discard, "", 0)
+	// 显式 strict（默认也是它）；密钥只放内存，测试不往仓库目录写文件。
+	if cfg.AuthMode == "" {
+		cfg.AuthMode = "strict"
+	}
+	if cfg.KeyFile == "" {
+		cfg.KeyFile = "-"
+	}
 	if err := os.WriteFile(cfg.ConfigPath, []byte(exports), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +146,7 @@ func startGateway(t *testing.T, cfg Config, cards []protocol.ServiceCard, export
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	return s
+	return s, regs
 }
 
 func gatewayClient(t *testing.T, s *Server, token string) *mcp.ClientSession {
@@ -133,7 +186,7 @@ func TestGatewayToolContractAndRevocation(t *testing.T) {
 		}
 		return protocol.FileReadResult{ID: "sample", Filename: "sample.txt", Text: strings.Repeat("你好\n<", 10000)}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}, {Name: "shell", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "run", LongRunning: true, Tool: false}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}, {Name: "shell", Addr: peer.URL(), Methods: []spv2.Method{{Name: "run", LongRunning: true, Tool: false}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	list, err := c.ListTools(t.Context(), nil)
 	if err != nil || len(list.Tools) != 1 || list.Tools[0].Name != "files__read" {
@@ -181,7 +234,7 @@ func TestGatewayFileReadContinuation(t *testing.T) {
 			Total: 30, Next: 22, Warnings: []string{"sheet 2 failed"},
 		}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "f", "offset": 10, "limit": 12})
 	if r.IsError {
@@ -211,7 +264,7 @@ func TestGatewayCallLimitAndRecovery(t *testing.T) {
 		<-release
 		return protocol.FileReadResult{ID: "x", Text: "ok"}, nil
 	})
-	s := startGateway(t, Config{MaxCalls: 1, MaxCallsPerPrincipal: 1}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{MaxCalls: 1, MaxCallsPerPrincipal: 1}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -246,7 +299,7 @@ func TestGatewayTimeoutNeverReplays(t *testing.T) {
 		<-release
 		return protocol.FileReadResult{ID: "x", Text: "finished after caller timeout"}, nil
 	})
-	s := startGateway(t, Config{CallTimeout: 50 * time.Millisecond}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{CallTimeout: 50 * time.Millisecond}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	defer close(release)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "x"})
@@ -263,7 +316,7 @@ func TestGatewaySecretRotationAndErrorRedaction(t *testing.T) {
 	peer := newNativePeer(t, "files", []string{"read"}, func(*spv2.Call) (any, error) {
 		return nil, errors.New("backend error " + gatewayToken)
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	c := gatewayClient(t, s, gatewayToken)
 	r := gatewayCall(t, c, "files__read", map[string]any{"id": "x"})
 	raw, _ := json.Marshal(r)
@@ -328,7 +381,9 @@ func TestFailedSecretPersistenceDoesNotAuthorizeToken(t *testing.T) {
 	}
 	// The secret destination is deliberately a directory: atomic rename must
 	// fail, without depending on OS-specific permission or administrator rules.
-	c, err := spv2.Dial(t.Context(), s.WsURL())
+	// strict：configure 的调用方是设置中心，连接用它的登记身份签名；第四步 C 起改设置
+	// 还要持 admin 能力——替身名册里中心名片是占位地址，服务反查不到中心身份，所以带令牌。
+	c, err := spv2.Dial(t.Context(), s.WsURL(), spv2.WithHelloAuthSigner(testIdentitySigner("settings-center")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,10 +394,14 @@ func TestFailedSecretPersistenceDoesNotAuthorizeToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = testIdentityAdminToken(t, "settings-center")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if _, err = c.Call(ctx, call); err == nil {
-		t.Fatal("secret persistence unexpectedly succeeded")
+	_, err = c.Call(ctx, call)
+	// 断言不能只看「有错误」：被鉴权拒掉也会返回错误，那样这条用例就测不到落盘失败了。
+	// 这里要求错误来自秘密落盘（configure 已经过鉴权、走到了持久化那一步）。
+	if err == nil || !strings.Contains(err.Error(), "秘密落盘失败") {
+		t.Fatalf("configure 应因秘密落盘失败被拒（不是鉴权拒绝）: %v", err)
 	}
 	if _, err = s.verifyToken(ctx, replacement, nil); err == nil {
 		t.Fatal("rejected credential was authorized")
@@ -359,7 +418,7 @@ func TestGatewayRevocationBeforeDispatch(t *testing.T) {
 		dispatched.Add(1)
 		return protocol.FileReadResult{ID: "x", Text: "ok"}, nil
 	})
-	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Provides: []protocol.Provide{{Action: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
+	s := startGateway(t, Config{}, []protocol.ServiceCard{{Name: "files", Addr: peer.URL(), Methods: []spv2.Method{{Name: "read", Tool: true}}}}, `{"exports":["files__read"]}`)
 	identity, err := s.verifyToken(t.Context(), gatewayToken, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +457,7 @@ func TestPolicyImportsRequireRestartWithoutPartialApply(t *testing.T) {
 	if err = s.ReloadPolicy(); err == nil {
 		t.Fatal("runtime import replacement accepted")
 	}
-	if !s.policy.Load().allows("files__read") || s.imports.Provides()[0].Action != "remote_lookup" {
+	if !s.policy.Load().allows("files__read") || s.imports.NativeMethods()[0].Name != "remote_lookup" {
 		t.Fatal("mixed config partially applied")
 	}
 	fresh, err := New(Config{ConfigPath: path, SecretFile: "-"})
@@ -406,7 +465,7 @@ func TestPolicyImportsRequireRestartWithoutPartialApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fresh.Close()
-	if fresh.policy.Load().allows("files__read") || fresh.imports.Provides()[0].Action != "replacement_lookup" {
+	if fresh.policy.Load().allows("files__read") || fresh.imports.NativeMethods()[0].Name != "replacement_lookup" {
 		t.Fatal("restart did not load new declarations")
 	}
 }

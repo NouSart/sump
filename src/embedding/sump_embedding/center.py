@@ -6,7 +6,9 @@
 - 首次注册同步完成；失败即抛错（引导配置错误要立刻可见——不像前端面板那样持续等待）；
 - 读循环在后台任务里跑（connect_and_register 不阻塞在连接上）；
 - watch() 负责自愈：会话结束 → 1s 快速重连；拨号/注册失败 → 指数退避（1s → 30s 上限）；
-- 心跳写失败即断开连接（触发自愈）；关停前发一条 status="bye" 的心跳。
+- 心跳写失败即断开连接（触发自愈）；关停前发一条 status="bye" 的心跳；
+- 连接认证（第四步 B）：register 载荷带本服务公钥（配了令牌文件时再带 enroll_token），
+  每次握手的 hello 载荷带 auth={name, ts, nonce, sig}，签名用本服务的 Ed25519 私钥。
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import logging
 import websockets
 
 from . import spv2
+from .identity import SigningIdentity
 from .protocol import new_id
 
 REGISTER_TIMEOUT = 10.0
@@ -40,19 +43,27 @@ class CenterLink:
         center_url: str,
         self_url: str,
         description: str,
-        provides: list[dict],
         settings: list[dict],
         heartbeat_ms: int,
         log: logging.Logger,
+        methods: list[dict] | None = None,
+        identity: SigningIdentity | None = None,
+        enroll_token: str | None = None,
     ) -> None:
         self.name = name
         self.center_url = center_url
         self.self_url = self_url
         self.description = description
-        self.provides = provides
+        # methods 是完整 method 声明（含 input/output JSON Schema），也是名册里唯一的能力清单；
+        # 由 NativeEndpoint._build_card() 生成，注册与 hello 卡共用同一份。
+        self.methods = methods or []
         self.settings = settings
         self.heartbeat_ms = heartbeat_ms
         self.log = log
+        # 连接认证：identity 给出公钥（注册载荷）与 hello.auth 的签名；enroll_token 只在
+        # 配了令牌文件时出现（None = 不带该键，老中心看到的载荷形状不变）。
+        self.identity = identity
+        self.enroll_token = enroll_token
 
         self.roster: dict[str, dict] = {}
         self.registered = False
@@ -123,15 +134,23 @@ class CenterLink:
 
     def register_payload(self) -> dict:
         """注册名片（RegisterPayload）：原生 register call 的 body。"""
-        return {
+        payload = {
             "name": self.name,
             "addr": self.self_url,
             "title": "向量",
             "description": self.description,
-            "provides": self.provides,
             "settings": self.settings,
             "heartbeat_ms": self.heartbeat_ms,
         }
+        # 与 Go 侧 omitempty 一致：没有 methods 时键不出现，老载荷形状不变。
+        if self.methods:
+            payload["methods"] = self.methods
+        # 连接认证的加法字段：公钥始终上报（设置中心写进名册），令牌只在配了文件时出现。
+        if self.identity is not None:
+            payload["pubkey"] = self.identity.public_key_b64
+        if self.enroll_token:
+            payload["enroll_token"] = self.enroll_token
+        return payload
 
     def register_frame(self) -> spv2.Frame:
         """原生注册帧：body 即注册名片（对齐 Go 侧 connectAndRegisterSPv2）。"""
@@ -156,17 +175,26 @@ class CenterLink:
     # ---------- 连接 + 注册 ----------
 
     def hello_frame(self) -> spv2.Frame:
-        """§5.1 握手帧：连接后的第一帧必须是 hello。"""
+        """§5.1 握手帧：连接后的第一帧必须是 hello；有签名身份时在载荷里带 auth。
+
+        auth = {name, ts, nonce, sig}，签名的字节对象是原名 || 0x00 || nonce || 0x00 || ts
+        （见 ed25519.hello_sign_bytes）。签名失败就抛错、握手失败——绝不退化成
+        「不带认证的 hello」：那会在要求认证的中心上变成一条未认证连接，把配错的
+        密钥伪装成「对端不需要认证」。
+        """
+        body: dict = {
+            "protocol": spv2.PROTOCOL_VERSION,
+            "actor": self._actor.wire(),
+            "capabilities": ["msgpack", "json", "stream"],
+        }
+        if self.identity is not None:
+            body["auth"] = self.identity.hello_auth()
         return spv2.new_call(
             work=new_id(),
             from_=self._actor,
             to=self._center,
             method="hello",
-            body={
-                "protocol": spv2.PROTOCOL_VERSION,
-                "actor": self._actor.wire(),
-                "capabilities": ["msgpack", "json", "stream"],
-            },
+            body=body,
         )
 
     async def _connect_and_register_spv2(self) -> None:

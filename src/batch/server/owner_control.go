@@ -9,7 +9,7 @@ package server
 //   - cancel：终态——未开始的项作废，在飞的项跑完。
 //
 // 「不假装」的落点：cancel 被受理时在飞项还在跑，账本仍是 running，此时回 exec=running
-// 并给出 reason（memory 会据此标 remote_may_continue）；等到账本真的转 cancelled，
+// 并给出 reason（session（调用账本）会据此标 remote_may_continue）；等到账本真的转 cancelled，
 // 下一次对账才会看到 cancelled。
 //
 // recoveryComplete 在 recoverAfterRestart 完成前为 false（启动早期）：那时「不认识」不能
@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -28,17 +29,17 @@ import (
 // 未知阶段回 unknown（显式说出"不知道"），不猜 done / failed。
 func batchExecOfPhase(phase string) string {
 	switch phase {
-	case protocol.BatchPhaseAccepted:
+	case payloads.BatchPhaseAccepted:
 		return protocol.OwnerExecCreated
-	case protocol.BatchPhaseRunning:
+	case payloads.BatchPhaseRunning:
 		return protocol.OwnerExecRunning
-	case protocol.BatchPhasePaused:
+	case payloads.BatchPhasePaused:
 		return protocol.OwnerExecPaused
-	case protocol.BatchPhaseDone:
+	case payloads.BatchPhaseDone:
 		return protocol.OwnerExecDone
-	case protocol.BatchPhaseFailed:
+	case payloads.BatchPhaseFailed:
 		return protocol.OwnerExecFailed
-	case protocol.BatchPhaseCancelled:
+	case payloads.BatchPhaseCancelled:
 		return protocol.OwnerExecCancelled
 	default:
 		return protocol.OwnerExecUnknown
@@ -111,11 +112,11 @@ func (s *Server) OwnerControl(_ context.Context, id, op string, _ time.Duration)
 	var bop, want string
 	switch op {
 	case protocol.OwnerOpPause:
-		bop, want = protocol.BatchOpPause, protocol.OwnerExecPaused
+		bop, want = payloads.BatchOpPause, protocol.OwnerExecPaused
 	case protocol.OwnerOpResume:
-		bop, want = protocol.BatchOpResume, protocol.OwnerExecRunning
+		bop, want = payloads.BatchOpResume, protocol.OwnerExecRunning
 	case protocol.OwnerOpCancel:
-		bop, want = protocol.BatchOpCancel, protocol.OwnerExecCancelled
+		bop, want = payloads.BatchOpCancel, protocol.OwnerExecCancelled
 	default:
 		return "", "", spv2.ErrCode(spv2.CodeInvalidArgument, "未知 op "+op+": "+id, false, nil)
 	}

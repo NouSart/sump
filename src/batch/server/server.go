@@ -18,10 +18,15 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/batch/store"
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/spv2"
 )
+
+// defaultIdempotencyTTL 是 run 在名片上声明的派发幂等保留时长：一次派发及其受理回执
+// 在这么久内可按同一幂等键重放（骨架的 SPv2 重放缓存负责，声明与实现同值）。
+const defaultIdempotencyTTL = time.Hour
 
 // Config 是 batch 的启动配置（引导只靠它：自己的名字/地址 + 设置中心地址 + 上限 + 落盘）。
 type Config struct {
@@ -40,6 +45,12 @@ type Config struct {
 	PreviewBytes       int           // 每项摘要上限（默认 2048）
 	JobTTL             time.Duration // 终态任务可查询时长（默认 1h）
 	ResumeOnStart      bool          // 重启后是否自动恢复被转暂停的任务（默认 false）
+
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 batch 服务实例（服务骨架 + 内存里的活动任务 + 落盘账本）。
@@ -124,42 +135,15 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		Description:       "批处理：一次声明 N 项工作 + 并发度 + 唤醒时机；受理即回执，跑完推一条汇总",
-		Provides: []protocol.Provide{
-			{
-				Action:      "run",
-				Tool:        true,
-				LongRunning: true,
-				Input: "{service, action, items:[{input, key?, tag?}], concurrency?, on_error?, timeout_ms?, kind?, wake?}——" +
-					"对目标服务的某个动作批量执行；key 标记关键项，wake.mode=key 时关键项全部结束会提前叫你",
-				Output: "受理回执 {item_id, total, phase, kind}；之后最多三条补报（key 唤醒 / 首次失败 / 终态）",
-			},
-			{
-				Action: "status",
-				Tool:   true,
-				Input:  "{item_id}——run 回执里的句柄",
-				Output: "{phase, total, ok, failed, skipped, pending, key_total, key_done, woken, elapsed_ms}",
-			},
-			{
-				Action: "result",
-				Tool:   true,
-				Input:  "{item_id, offset?, limit?, status?}——分页取明细；status 可只看 ok / failed / skipped / pending",
-				Output: "{matched, items:[{seq, tag, key, status, error, preview, size, ms}]}",
-			},
-			{
-				Action: "list",
-				Tool:   true,
-				Input:  "{phase?, limit?, caller?}——查任务队列（模型与前端共用）",
-				Output: "{jobs:[...], counts:{running, paused, done, failed}}",
-			},
-			{
-				Action: "control",
-				Tool:   true,
-				Input:  "{op: pause|resume|cancel, scope?: one|all, item_id?}——暂停可恢复，停止是终态",
-				Output: "{op, scope, affected, paused, running}",
-			},
-		},
+		// 名片声明不手写：registerNativeMethods 注册的 method 就是名册的声明面
+		//（见 native.go 的 Input/Output 顶层 description）。
 		Logger: logger,
+		// 幂等重放由骨架统一做（run 名片上声明了 idempotent:true）；保留时长与名片声明同值。
+		IdempotencyTTL: defaultIdempotencyTTL,
 	})
 	s.declareSettings()
 	s.registerNativeMethods()
@@ -401,8 +385,8 @@ func (s *Server) recoverAfterRestart() {
 			s.logger.Printf("任务 %s：%d 项因服务重启中断（结果未知）", j.ItemID, n)
 			// 计数按项的真实状态重算——只改 items 不改 jobs 会让面板显示成 0 失败。
 			if counts, err := s.store.CountByStatus(j.ItemID); err == nil {
-				if err := s.store.SetCounts(j.ItemID, counts[protocol.BatchItemOK],
-					counts[protocol.BatchItemFailed], counts[protocol.BatchItemSkipped]); err != nil {
+				if err := s.store.SetCounts(j.ItemID, counts[payloads.BatchItemOK],
+					counts[payloads.BatchItemFailed], counts[payloads.BatchItemSkipped]); err != nil {
 					s.logger.Printf("重算任务 %s 计数失败: %v", j.ItemID, err)
 				}
 			} else {
@@ -419,7 +403,7 @@ func (s *Server) recoverAfterRestart() {
 		if autoResume {
 			if rj, err := s.rebuildJob(j); err != nil {
 				s.logger.Printf("恢复任务 %s 失败: %v", j.ItemID, err)
-				if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 				}
 			} else if s.reserve(rj.reserved) {
@@ -434,13 +418,13 @@ func (s *Server) recoverAfterRestart() {
 				}
 			} else {
 				s.logger.Printf("恢复任务 %s 失败：全局槽位不足，转暂停", j.ItemID)
-				if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 				}
 			}
 			continue
 		}
-		if err := s.store.SetPhase(j.ItemID, protocol.BatchPhasePaused); err != nil {
+		if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
 			s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
 			continue
 		}
@@ -473,15 +457,15 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 	}
 	onError := j.OnError
 	switch onError {
-	case protocol.BatchOnErrorStop:
+	case payloads.BatchOnErrorStop:
 	default:
-		onError = protocol.BatchOnErrorContinue
+		onError = payloads.BatchOnErrorContinue
 	}
 	wakeMode := j.WakeMode
 	switch wakeMode {
-	case protocol.BatchWakeKey:
+	case payloads.BatchWakeKey:
 	default:
-		wakeMode = protocol.BatchWakeAll
+		wakeMode = payloads.BatchWakeAll
 	}
 	rj := &runningJob{
 		id: j.ItemID, service: j.Service, action: j.Action,
@@ -491,6 +475,15 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 		ok: j.Ok, failed: j.Failed, skipped: j.Skipped,
 		keyTotal: j.KeyTotal, keyDone: j.KeyDone, woken: j.Woken,
 		failures: map[string][]string{},
+	}
+	// 补报路由从账本读回来：走账本的任务重启后补报仍发往原目标；没存过的（旧调用方）
+	// 回退到原调用方，行为与改动前一致。
+	rj.callID = j.CallID
+	if j.ReportToID != "" {
+		rj.ledger = true
+		rj.reportTo = spv2.Ref{Kind: j.ReportToKind, ID: j.ReportToID}
+	} else {
+		rj.reportTo = spv2.ServiceRef(j.Caller)
 	}
 	for _, it := range items {
 		if len(it.Input) == 0 {
@@ -535,8 +528,8 @@ func (s *Server) previewValue() int {
 
 // kindOf 归一化任务类别。
 func kindOf(v string) string {
-	if strings.EqualFold(strings.TrimSpace(v), protocol.BatchKindResident) {
-		return protocol.BatchKindResident
+	if strings.EqualFold(strings.TrimSpace(v), payloads.BatchKindResident) {
+		return payloads.BatchKindResident
 	}
-	return protocol.BatchKindOnce
+	return payloads.BatchKindOnce
 }

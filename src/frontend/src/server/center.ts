@@ -2,8 +2,8 @@
 // 注册 / 心跳 / 断线自愈（重连 + 重注册）/ 名册广播接收 / 跳转调用。
 // 控制面只走 SPv2.1 原生 /spv2：register 是 call，heartbeat 是 event，roster / settings 是事件推送；
 // 与 Go 侧 service/ 骨架同语义（本服务是 TS，等价实现其中这一个子集）。
-import type { Provide, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
-import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr } from './spv2.ts';
+import type { MethodSchema, RegisterPayload, RosterPayload, Setting, SettingsEventView } from './protocol.ts';
+import { SPv2RemoteError, SPv2Session, dialSPv2Once, spv2Addr, type HelloSigner } from './spv2.ts';
 import type { SPv2NativeEvent } from './spv2.ts';
 
 export interface CenterOptions {
@@ -13,10 +13,27 @@ export interface CenterOptions {
   centerURL: string;
   selfURL: string;
   description: string;
-  provides: Provide[];
+  /** 完整 method 声明（含 input/output JSON Schema）；缺省时注册名片不带 methods。 */
+  methods?: MethodSchema[];
   settings: Setting[];
   heartbeatMS: number;
   log: (msg: string) => void;
+  /** 注册令牌明文（data/bootstrap/<服务名>.token）；缺省时注册载荷不带 enroll_token。 */
+  enrollToken?: string;
+  /** 本服务 Ed25519 验签公钥（无填充 base64url）；随注册载荷上报、由中心写进名册。 */
+  pubkey?: string;
+  /**
+   * 名册卡片上的能力标签（第四步 D）：门户声明 "portal"——表示「可以替自己的主体签发
+   * 能力令牌」。缺省时注册载荷不带 capabilities 键（老中心/老测试看到的形状不变）。
+   */
+  capabilities?: string[];
+  /** 出站连接的 hello.auth 签名器（每条连接每次握手现签）；缺省时 hello 不带 auth。 */
+  helloAuth?: HelloSigner;
+  /**
+   * 出站帧要带的能力令牌（第四步 D）：由门户按**当前请求的会话**提供，缺省时帧不带 cap。
+   * 取返回值而不是固定字符串：后台调用没有请求上下文，必须让它们如实「不带令牌」。
+   */
+  cap?: () => string | undefined;
 }
 
 export type CenterEvent =
@@ -89,13 +106,14 @@ export class CenterLink {
 
   // call 经中心执行一个控制面动作（等响应；未注册时立即失败）。
   // 中心明确回 status=error 时映射为 RemoteError，API 层据此回 400。
+  // 帧头带上当前请求会话的能力令牌（set_setting 之类要 admin）；后台调用没有上下文时不带。
   async call(action: string, input?: unknown, timeoutMS: number = callTimeoutDefault): Promise<unknown> {
     const native = this.native;
     if (native === null || !this.connectedFlag) {
       throw new Error('未连接到设置中心');
     }
     try {
-      return await native.call(action, input, timeoutMS);
+      return await native.call(action, input, timeoutMS, this.opts.cap?.());
     } catch (err) {
       if (err instanceof SPv2RemoteError) throw new RemoteError(err.message);
       throw err;
@@ -104,11 +122,21 @@ export class CenterLink {
 
   // callService 按名册解析地址，以本服务身份调用另一个服务并等响应。
   // 帧的 from 带发起方自己：结果归属就是发起的服务（对方最终经 deliver 直达 from）。
+  // 帧头 cap = 当前请求会话的能力令牌（request 里的这次调用在这里带上；后台调用不带）。
   async callService(to: string, action: string, input?: unknown, timeoutMS: number = callTimeoutDefault): Promise<unknown> {
     const card = this.rosterValue?.services?.find((c) => c.name === to);
     if (!card || !card.addr) throw new Error(`未知目标服务: ${to}（不在名册里）`);
     try {
-      return await dialSPv2Once(spv2Addr(card.addr), this.opts.name, card.name, action, input, timeoutMS);
+      return await dialSPv2Once(
+        spv2Addr(card.addr),
+        this.opts.name,
+        card.name,
+        action,
+        input,
+        timeoutMS,
+        this.opts.helloAuth,
+        this.opts.cap?.(),
+      );
     } catch (err) {
       if (err instanceof SPv2RemoteError) throw new RemoteError(err.message);
       throw err;
@@ -119,17 +147,23 @@ export class CenterLink {
     if (this.closed) return;
     const attempt = ++this.attempts;
     const addr = spv2Addr(this.opts.centerURL);
-    void SPv2Session.dial(addr, this.opts.name, 'settings-center', {
-      onEvent: (ev) => {
-        if (attempt === this.attempts) this.onNativeEvent(ev);
+    void SPv2Session.dial(
+      addr,
+      this.opts.name,
+      'settings-center',
+      {
+        onEvent: (ev) => {
+          if (attempt === this.attempts) this.onNativeEvent(ev);
+        },
+        onClose: () => {
+          if (attempt === this.attempts) this.onNativeClose();
+        },
+        onError: (err) => {
+          this.opts.log(`设置中心（SPv2）连接出错: ${err.message}`);
+        },
       },
-      onClose: () => {
-        if (attempt === this.attempts) this.onNativeClose();
-      },
-      onError: (err) => {
-        this.opts.log(`设置中心（SPv2）连接出错: ${err.message}`);
-      },
-    })
+      this.opts.helloAuth,
+    )
       .then((session) => {
         if (this.closed || attempt !== this.attempts) {
           session.close('服务已关闭');
@@ -146,15 +180,28 @@ export class CenterLink {
 
   // 注册名片：原生 register call 的 body。
   private registerPayload(): RegisterPayload {
-    return {
+    const payload: RegisterPayload = {
       name: this.opts.name,
       title: this.opts.title,
       addr: this.opts.selfURL,
       description: this.opts.description,
-      provides: this.opts.provides,
       settings: this.opts.settings,
       heartbeat_ms: this.opts.heartbeatMS,
     };
+    // 只增不改：没有 methods 时连键都不出现，老中心/老测试看到的载荷形状不变。
+    if (this.opts.methods !== undefined && this.opts.methods.length > 0) payload.methods = this.opts.methods;
+    // 注册令牌（数据来自引导生成的令牌文件）只走注册帧，不进名册；没配令牌文件时不带该键。
+    if (this.opts.enrollToken !== undefined && this.opts.enrollToken !== '') {
+      payload.enroll_token = this.opts.enrollToken;
+    }
+    // 公钥随注册上报：设置中心写进名册（ServiceCard.pubkey），别的服务用它验我们的 hello。
+    if (this.opts.pubkey !== undefined && this.opts.pubkey !== '') payload.pubkey = this.opts.pubkey;
+    // 能力标签随注册公开（第四步 D）：门户是入口，替自己的主体签发能力令牌，
+    // 所以名片声明 portal——不带 work 的直调（网页终端直调 shell）只认这种服务自签的令牌。
+    if (this.opts.capabilities !== undefined && this.opts.capabilities.length > 0) {
+      payload.capabilities = this.opts.capabilities;
+    }
+    return payload;
   }
 
   private async registerNative(session: SPv2Session): Promise<void> {

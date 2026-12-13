@@ -63,7 +63,9 @@ type WorkOpenResult struct {
 // ---------- context 组装（S-001 §3.1 / §3.1.1） ----------
 
 // Trigger 是一次 context 组装的触发源（S-001 §3.1）。
-// Kind 取 user / tool_result / timer / resume / spawn；Item 是已落库的触发条目 id。
+// Kind 取 user / tool_result / timer / resume / spawn / report（report 是第三步 M1
+// 新增的补报唤醒触发，见 ResumePayload）；M2 S1b 起 wake / step_open 还接受
+// retry / reflect / reminder 等账本触发词汇。Item 是已落库的触发条目 id。
 type Trigger struct {
 	Kind string `msgpack:"kind" json:"kind"`
 	Item string `msgpack:"item" json:"item"`
@@ -80,20 +82,34 @@ type Degraded struct {
 
 // LLMToolCall 是 assembled context 里 assistant 发起的一次工具调用（S-001 §3.1）。
 // 与旧 Message 的 ToolCall 同形但更扁平：模型侧只需要 id / name / arguments。
+//
+// Wake / Sync / Input 是 M2 S1b 的加法字段，只在 step_commit 的
+// outcome.calls.tool_calls 里由 agent 填写（开账时随 calls 行落库）；
+// context 组装的回灌消息不填它们，零值不上线，旧载荷形状不变。
 type LLMToolCall struct {
 	ID        string `msgpack:"id" json:"id"`
 	Name      string `msgpack:"name" json:"name"`
 	Arguments string `msgpack:"arguments" json:"arguments"`
+	// Wake 是补报唤醒策略：each（每条非重复补报即唤醒，缺省）/ batch
+	// （该 work 的在途调用全部终态才唤醒）。
+	Wake string `msgpack:"wake,omitempty" json:"wake,omitempty"`
+	// Sync 标记同步调用（agent 在本步内执行并用 report_result 补报）。
+	Sync bool `msgpack:"sync,omitempty" json:"sync,omitempty"`
+	// Input 是派发载荷原样（msgpack 字节），供对账补派发时按原幂等键重发。
+	Input msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
 }
 
 // LLMMessage 是 context 响应里的模型消息（S-001 §3.1）：只承载模型输入所需字段。
 // Role 取 system / user / assistant / tool；ToolCalls 仅 assistant 用；ToolCallID 仅 tool 用，指回对应调用。
+// ImageIDs 是 M2 S2-2 的加法字段：用户消息随附的图片 id（来自落库 meta.images），
+// 供 agent 取原图内联给模型；省略 = 无图。
 type LLMMessage struct {
 	Role       string        `msgpack:"role" json:"role"`
 	Content    string        `msgpack:"content,omitempty" json:"content,omitempty"`
 	ToolCalls  []LLMToolCall `msgpack:"tool_calls,omitempty" json:"tool_calls,omitempty"`
 	ToolCallID string        `msgpack:"tool_call_id,omitempty" json:"tool_call_id,omitempty"`
 	Name       string        `msgpack:"name,omitempty" json:"name,omitempty"`
+	ImageIDs   []string      `msgpack:"image_ids,omitempty" json:"image_ids,omitempty"`
 }
 
 // WorkView 是 context 响应里当前 work 的投影（S-001 §2.1 / §3.1 / §3.9）。
@@ -193,6 +209,15 @@ type CallOpenPayload struct {
 	Pausable       bool   `msgpack:"pausable,omitempty" json:"pausable,omitempty"`
 	TTLMS          int64  `msgpack:"ttl_ms,omitempty" json:"ttl_ms,omitempty"`
 	ExecDeadlineMS int64  `msgpack:"exec_deadline_ms,omitempty" json:"exec_deadline_ms,omitempty"`
+	// Wake 是补报唤醒策略（M2 S1b 加法字段）：each（每条非重复补报即唤醒，缺省）/
+	// batch（该 work 的在途调用全部终态才唤醒）。随 calls 行落库，report_result 入账后据此评估。
+	Wake string `msgpack:"wake,omitempty" json:"wake,omitempty"`
+	// Sync 标记同步调用（M2 S1b 加法字段）：agent 在本步内执行并用 report_result 补报。
+	// 本小块只落库；「允许 agent 为同步调用补报」的鉴权放宽随后续小块接入。
+	Sync bool `msgpack:"sync,omitempty" json:"sync,omitempty"`
+	// Input 是派发载荷原样（M2 S1b 加法字段，msgpack 字节不改写）：
+	// 供对账补派发时按原幂等键重发（RedispatchItem.Input 的来源）。
+	Input msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
 }
 
 // CallOpenResult 是 call_open 的回执：memory 分配并持有的 call_id。
@@ -327,4 +352,197 @@ type ResidentListPayload struct {
 type ResidentListResult struct {
 	Items []ResidentItem `msgpack:"items" json:"items"`
 	Next  string         `msgpack:"next,omitempty" json:"next,omitempty"`
+}
+
+// ---------- session → agent 的补报唤醒（第三步 M1；M1 与 M2 共用同一份线协议） ----------
+
+// ResumePayload 是 session 发给 work.agent 的 resume 帧载荷：
+// 通知 agent「有新事实入账，该继续推进了」。补报唤醒（M1）的 Trigger.Kind 是 "report"，
+// Trigger.Item 是刚落库的账本消息 id；wake / store(wake:true) 的唤醒（M2 S1b）
+// 带对应的触发 kind/item 与 Phase="reason"，不带 Report。
+// agent 据此经 step_open / context / history 取权威记录，通知本身不是第二份真相。
+// Work 是执行单元 id（与帧头 work 一致）。
+type ResumePayload struct {
+	Work    string        `msgpack:"work" json:"work"`
+	Trigger Trigger       `msgpack:"trigger" json:"trigger"`
+	Report  *ResumeReport `msgpack:"report,omitempty" json:"report,omitempty"`
+	// Phase 是本帧通知 agent 去做什么（M2 S1b 加法字段）：reason = 单步推理
+	// （step_open 认领后按回执的 phase 行事）；deliver 预留给对账的交付重发。
+	// 省略 = M1 的补报通知语义（旧 reasoner 不认识该字段，忽略即可）。
+	Phase string `msgpack:"phase,omitempty" json:"phase,omitempty"`
+}
+
+// WakePayload 是 wake 的入参（M2 S1b）：把一次触发持久化为待处理并尽力通知 work.agent。
+// 已存在的触发不重复建；completed 的触发不重新打开。Kind 取既有触发词汇
+// （user / report / retry / reflect / reminder …），Item 是已落库的触发条目 id。
+type WakePayload struct {
+	Work    string  `msgpack:"work" json:"work"`
+	Trigger Trigger `msgpack:"trigger" json:"trigger"`
+}
+
+// WakeResult 是 wake 的回执：Pending=true 表示触发已登记为待处理（新建或既有），
+// 并已尽力通知 agent（通知失败不影响该事实，对账兜底）；
+// Pending=false 表示触发已 completed，不重新打开、不再通知。
+type WakeResult struct {
+	Pending bool `msgpack:"pending" json:"pending"`
+}
+
+// ResumeReport 是唤醒帧携带的补报摘要（与 report_receipts 落库的那条一致）：
+// Phase 用账本词汇（accepted / approved / done / failed / timeout / cancelled），
+// Final 标记终态；Data 是 owner 自定结构化补充解出的对象（解不出对象时省略，
+// 权威字节仍在 report_receipts.data）。RemoteItemID 是 owner 的受理句柄（可空）。
+type ResumeReport struct {
+	SourceService string         `msgpack:"source_service" json:"source_service"`
+	RemoteItemID  string         `msgpack:"remote_item_id,omitempty" json:"remote_item_id,omitempty"`
+	CallID        string         `msgpack:"call_id" json:"call_id"`
+	Phase         string         `msgpack:"phase" json:"phase"`
+	Text          string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	Data          map[string]any `msgpack:"data,omitempty" json:"data,omitempty"`
+	Final         bool           `msgpack:"final,omitempty" json:"final,omitempty"`
+}
+
+// ---------- 单步认领与提交（第三步 M2 S1a：step_open / step_commit） ----------
+
+// StepOpenRequest 是 step_open 的入参：agent 认领一次触发并按范围取上下文。
+// 触发不存在时由 session 按 kind 建为待处理；completed 只回 ACK；
+// 他人持有未过期租约回 conflict。
+type StepOpenRequest struct {
+	Work    string  `msgpack:"work" json:"work"`
+	Trigger Trigger `msgpack:"trigger" json:"trigger"`
+}
+
+// StepOpenResponse 是 step_open 的回执。
+//   - Claimed=true：本次原子认领成功，ClaimID 是提交围栏（step_commit 必须原样带回），
+//     LeaseUntil 是租约到期时间（RFC3339Nano）；
+//   - Scope：上下文组装范围——入口根 work（无父 work）按任务（task），子 work 仍按 work；
+//     Context 与 context 方法回执同类型（ContextResponse），来源范围说明在其 warnings 里；
+//   - Phase：本步该做什么——reason（正常单步推理）/ redispatch（有已开账未受理的
+//     调用，按原幂等键补派发，Redispatch 带原 call_id / 服务 / 动作 / input / sync）/
+//     deliver（触发处于 completing，重发同一 deliver_id 的交付，Deliver 带原交付意图）；
+//   - CompletedAck=true：触发已 completed，只补 ACK，不重新组装（Claimed=false）；
+//   - Redispatch：已开账未受理、需要按原幂等键补派发的调用（原 call_id / 服务 /
+//     动作 / 开账时保存的 input / sync；sync=true 的调用由 agent 本步内执行并补报）；
+//   - Cap：这枚 work 当前保存的帧头能力令牌原文（第四步 D3-2）。reasoner 是无状态单步，
+//     触发后续步骤的唤醒里没有令牌，只能由账本（work_open / 用户消息入账时存入）带回；
+//     agent 派发工具、代表用户读写会话时按原样带上，自己不增权也不改写。省略 = 该 work
+//     没有保存过令牌（帧头不带 cap，高危动作会在对端协议入口被拒）。
+//     只在认领成功的回执里出现：completed-ack 没有要推进的步骤，也就不扩散令牌。
+type StepOpenResponse struct {
+	Claimed      bool             `msgpack:"claimed" json:"claimed"`
+	ClaimID      string           `msgpack:"claim_id,omitempty" json:"claim_id,omitempty"`
+	LeaseUntil   string           `msgpack:"lease_until,omitempty" json:"lease_until,omitempty"`
+	Scope        string           `msgpack:"scope,omitempty" json:"scope,omitempty"`
+	Context      *ContextResponse `msgpack:"context,omitempty" json:"context,omitempty"`
+	Phase        string           `msgpack:"phase" json:"phase"`
+	Redispatch   []RedispatchItem `msgpack:"redispatch,omitempty" json:"redispatch,omitempty"`
+	CompletedAck bool             `msgpack:"completed_ack,omitempty" json:"completed_ack,omitempty"`
+	Deliver      *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
+	Warnings     []string         `msgpack:"warnings,omitempty" json:"warnings,omitempty"`
+	Cap          string           `msgpack:"cap,omitempty" json:"cap,omitempty"`
+}
+
+// RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），
+// Input 是 call_open 时保存的派发载荷原样。
+// Sync 是 M2 S2-2 的加法字段：该调用开账时保存的同步标志（calls.sync）。
+// 为真时 reasoner 在补派发阶段于本步内直接执行并用 report_result 入账
+// （与首次派发时同步工具的做法一致），而不是重发派发帧——同步工具没有远端
+// 受理方，重发帧无人补报。省略 / false = 异步调用，按原幂等键重发派发帧。
+type RedispatchItem struct {
+	CallID  string             `msgpack:"call_id" json:"call_id"`
+	Service string             `msgpack:"service" json:"service"`
+	Action  string             `msgpack:"action,omitempty" json:"action,omitempty"`
+	Input   msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
+	Sync    bool               `msgpack:"sync,omitempty" json:"sync,omitempty"`
+}
+
+// StepCommitRequest 是 step_commit 的入参：单事务落账本步结果并释放认领。
+// ClaimID 必须等于该触发当前存活租约的 claim_id，否则 conflict 且零副作用。
+// Reasoning 是模型的思考文本（可选，落为 reasoning 消息）；Outcome 三选一。
+type StepCommitRequest struct {
+	Work      string      `msgpack:"work" json:"work"`
+	Trigger   Trigger     `msgpack:"trigger" json:"trigger"`
+	ClaimID   string      `msgpack:"claim_id" json:"claim_id"`
+	Reasoning *LLMMessage `msgpack:"reasoning,omitempty" json:"reasoning,omitempty"`
+	Outcome   StepOutcome `msgpack:"outcome" json:"outcome"`
+}
+
+// StepOutcome 是本步结果，三选一（恰好一个非空，多填 / 全空都非法）：
+// calls（还要派工具）/ final（最终交付）/ parked（停车，等后续事件）。
+type StepOutcome struct {
+	Calls  *StepCalls  `msgpack:"calls,omitempty" json:"calls,omitempty"`
+	Final  *StepFinal  `msgpack:"final,omitempty" json:"final,omitempty"`
+	Parked *StepParked `msgpack:"parked,omitempty" json:"parked,omitempty"`
+}
+
+// StepCalls：assistant 消息 + 工具调用轨迹 + calls 行；触发置 completed，
+// 后续由补报唤醒下一步。ToolCalls 里的 ID 由调用方给（模型侧配对位），
+// 账本 call_id 由 session 在落账时分配并随回执返回。
+type StepCalls struct {
+	Text      string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	ToolCalls []LLMToolCall  `msgpack:"tool_calls" json:"tool_calls"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+}
+
+// StepFinal：assistant 消息 + 交付意图行（deliver_id 由 (work, trigger) 确定），
+// 触发置 completing 等入口确认；Silent=true 时不建交付意图，直接收口（completed）。
+type StepFinal struct {
+	Text      string         `msgpack:"text" json:"text"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+	Silent    bool           `msgpack:"silent,omitempty" json:"silent,omitempty"`
+}
+
+// StepParked：文本落为 reasoning 消息；缺判定时 session 登记催办触发
+// （kind=reminder，同一 work 最多两次，超过后按「继续」记账）；触发置 completed。
+type StepParked struct {
+	Text      string         `msgpack:"text,omitempty" json:"text,omitempty"`
+	Reason    string         `msgpack:"reason" json:"reason"`
+	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+}
+
+// StepJudgement 是模型对任务完成情况的判定（并入 outcome；形状参照 reasoner
+// 现有 task_status 的参数：status 取 done / continue，title / note / silent 可选）。
+type StepJudgement struct {
+	Status string `msgpack:"status" json:"status"`
+	Title  string `msgpack:"title,omitempty" json:"title,omitempty"`
+	Note   string `msgpack:"note,omitempty" json:"note,omitempty"`
+	Silent bool   `msgpack:"silent,omitempty" json:"silent,omitempty"`
+}
+
+// StepCommitResponse 是 step_commit 的回执：
+// Calls 逐个工具调用给出账本 call_id 与状态（new=本次开账 / exists=同触发重放命中既有行）；
+// Deliver 只在 final 且非静默时出现（reasoner 据此向入口 deliver，幂等键 = deliver_id）。
+type StepCommitResponse struct {
+	Calls   []CallCommitItem `msgpack:"calls,omitempty" json:"calls,omitempty"`
+	Deliver *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
+}
+
+// CallCommitItem 是一次工具调用的开账回执。Index 对应请求里 tool_calls 的下标；
+// State 取 new / exists（去重键 (work, trigger, index)，同触发重放不重复开账）。
+type CallCommitItem struct {
+	Index  int    `msgpack:"index" json:"index"`
+	CallID string `msgpack:"call_id" json:"call_id"`
+	State  string `msgpack:"state" json:"state"`
+}
+
+// DeliveryIntent 是交付意图（deliveries 表的一行投影）：DeliverID 由
+// (work, trigger) 确定，重发同一触发永远是同一个 id；Payload 是 deliver 的载荷。
+type DeliveryIntent struct {
+	DeliverID string         `msgpack:"deliver_id" json:"deliver_id"`
+	Payload   DeliverPayload `msgpack:"payload" json:"payload"`
+}
+
+// ---------- A2A 消息（待 WP-3.1 账本契约定稿后随 C 类搬迁） ----------
+
+// A2AMessage 是 memory work_messages 的一行（读取视图，正文来自 messages 表）。
+type A2AMessage struct {
+	ID     string   `msgpack:"id" json:"id"`
+	WorkID string   `msgpack:"work_id,omitempty" json:"work_id,omitempty"`
+	From   ActorRef `msgpack:"from,omitempty" json:"from,omitempty"`
+	Body   string   `msgpack:"body,omitempty" json:"body,omitempty"`
+}
+
+// ActorRef 是线上的 actor 引用（与 spv2.Ref 同形，避免 protocol 依赖 spv2）。
+type ActorRef struct {
+	Kind string `msgpack:"kind,omitempty" json:"kind,omitempty"`
+	ID   string `msgpack:"id,omitempty" json:"id,omitempty"`
 }

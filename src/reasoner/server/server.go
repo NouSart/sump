@@ -1,9 +1,9 @@
 package server
 
 // reasoner 服务的核心：把单步推理相关动作注册到服务骨架（注册 / 心跳 /
-// 名册 / 断线自愈 / 告别见 service 包）。任务上下文与在跑工具由内存黑板持有
-// （board.go），窗口 = 任务在跑期；轮次由事件驱动（派发 / 结果注入 / 等待 /
-// 收尾门禁），轮次间在进程内直接衔接——服务本身不驻留循环。
+// 名册 / 断线自愈 / 告别见 service 包）。生产路径是无状态单步 stepRun
+// （step_run.go）：每次账本唤醒认领一步、调一次模型、落账派发 / 交付即释放
+// 全部上下文；后续步骤由会话服务的唤醒驱动，服务不驻留循环、不持有会话状态。
 
 import (
 	"context"
@@ -29,18 +29,25 @@ type Config struct {
 	Listen            string        // 监听地址 host:port
 	Center            string        // 设置中心 WS 地址
 	HeartbeatInterval time.Duration // 心跳间隔（默认 15s）
-	Memory            string        // 记忆服务名（默认 memory——“完全启动”链的另一半）
+	Session           string        // 会话服务名（默认 session——对话历史、工作、任务、调用账本）
+	Experience        string        // 经验服务名（默认 experience——长期记忆、经验网、共享目录）
 	Images            string        // 图片服务名（默认 images——推理前取图内联）
 	LLM               llm.Client    // 初始 LLM 客户端（测试注入 Fake 用；启动 Key 非空时由服务按 LLMBase/LLMKey/LLMModel 重建）
 	LLMBase           string        // LLM API 地址（llm.base 的启动值）
 	LLMModel          string        // LLM 模型名（llm.model 的启动值）
 	LLMKey            string        // LLM API Key 的启动值（-llm-key / 环境变量；空 = 未配置）
-	ToolConcurrency   int           // 单会话工具并发上限（默认 10；负值 = 不限制；同一服务可并发重复）
+	ToolConcurrency   int           // 单步内工具并发上限（默认 10；负值 = 不限制；信号量随请求生灭）
 	ToolTimeout       time.Duration // 单个工具调用的执行超时（默认 60s）
+	ExperienceTimeout time.Duration // 单次 experience 注入的超时（默认 2s；长期记忆是软依赖，超时只降级）
 	NotifyMode        string        // 工具结果通知模式："each"（逐条唤醒，默认）/ "batch"（攒批唤醒）；设置中心 tool.notify_mode 覆盖此项
 	Reflect           bool          // 交付后是否复盘写经验（零值关闭；main.go 打开。测试默认不打开：复盘会多花一次模型调用）
 	Share             bool          // 复盘时是否把任务摘要发布到共享经验库（零值关闭；main.go 默认打开）
 	SecretFile        string        // 秘密项（llm.key）的本地持久化路径（空 = data/<name>-secret.json；"-" = 不落盘）
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 reasoner 服务实例（服务骨架 + 推理配置）。
@@ -50,22 +57,6 @@ type Server struct {
 	cfg    Config
 	logger *log.Logger
 
-	semsMu sync.Mutex               // 工具并发信号量表锁
-	sems   map[string]chan struct{} // 会话 → 工具并发信号量（懒创建）
-
-	boardMu sync.Mutex            // 黑板锁
-	board   map[string]*taskState // 会话 → 进行中的任务（窗口 = 任务在跑期）
-
-	asyncMu      sync.Mutex // 异步登记、待回执及早到补报共用锁（见 async.go）
-	asyncJobs    map[asyncKey]*asyncJob
-	asyncPending map[*asyncJob]bool
-	asyncEarly   map[asyncKey][]protocol.AsyncResultPayload
-	asyncDone    map[asyncKey]time.Time
-	holdMu       sync.Mutex // user hold state; see hold.go
-	holds        map[string]*holdState
-
-	retryFrom func(string) bool // 测试注入：retry 的来源校验（名册在 service 包里，测试拿不到 setter）
-
 	// 测试注入（生产不设置）：租约扣减 / work 状态推进的同包断言用。
 	a2a *a2aHooks // A2A 最小闭环的测试注入点（生产 nil）
 
@@ -73,28 +64,31 @@ type Server struct {
 	tokenChargeHook func(ctx context.Context, trace string, tokens int) error
 	workStatusHook  func(trace, status string)
 
-	memSeq int64 // 会话记录的单调序号（atomic）：并发调用（多轮/补报）也按真实先后落库
-
 	setMu   sync.Mutex    // 运行时可设项锁（设置下发 / 拉取即时生效）
 	notify  string        // 工具结果通知模式（each / batch）
-	conc    int           // 单会话工具并发上限（-1 = 不限制）
+	conc    int           // 单步内工具并发上限（-1 = 不限制；信号量随请求生灭）
 	timeout time.Duration // 单个工具调用的执行超时
+	expTime time.Duration // 单次 experience 注入的超时（长期记忆是软依赖）
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
 	share   bool          // 复盘摘要是否进共享经验库（share.on）
 
-	liveMu   sync.RWMutex // 可热改运行配置快照锁（LLM 客户端 / 记忆与图片服务名）
-	llm      llm.Client   // 当前 LLM 客户端（llm.base/model/key 任一变化即重建；Key 为空 = nil）
-	llmBase  string       // 当前 LLM API 地址（重建用）
-	llmModel string       // 当前 LLM 模型名（重建用）
-	llmKey   string       // 当前 LLM API Key（重建用；空 = 无 Key）
-	memory   string       // 当前记忆服务名
-	images   string       // 当前图片服务名
+	liveMu     sync.RWMutex // 可热改运行配置快照锁（LLM 客户端 / 服务名）
+	llm        llm.Client   // 当前 LLM 客户端（llm.base/model/key 任一变化即重建；Key 为空 = nil）
+	llmBase    string       // 当前 LLM API 地址（重建用）
+	llmModel   string       // 当前 LLM 模型名（重建用）
+	llmKey     string       // 当前 LLM API Key（重建用；空 = 无 Key）
+	session    string       // 当前会话服务名
+	experience string       // 当前经验服务名
+	images     string       // 当前图片服务名
 }
 
 // New 创建实例并注册动作。
 func New(cfg Config, logger *log.Logger) *Server {
-	if cfg.Memory == "" {
-		cfg.Memory = "memory"
+	if cfg.Session == "" {
+		cfg.Session = "session"
+	}
+	if cfg.Experience == "" {
+		cfg.Experience = "experience"
 	}
 	if cfg.Images == "" {
 		cfg.Images = "images"
@@ -105,29 +99,27 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = 60 * time.Second
 	}
+	if cfg.ExperienceTimeout <= 0 {
+		cfg.ExperienceTimeout = 2 * time.Second
+	}
 	if cfg.NotifyMode == "" {
 		cfg.NotifyMode = "each"
 	}
 	s := &Server{
 		cfg: cfg, logger: logger,
-		sems:         map[string]chan struct{}{},
-		board:        map[string]*taskState{},
-		asyncJobs:    map[asyncKey]*asyncJob{},
-		asyncPending: map[*asyncJob]bool{},
-		asyncEarly:   map[asyncKey][]protocol.AsyncResultPayload{},
-		asyncDone:    map[asyncKey]time.Time{},
-		holds:        map[string]*holdState{},
-		notify:       cfg.NotifyMode,
-		conc:         cfg.ToolConcurrency,
-		timeout:      cfg.ToolTimeout,
-		reflect:      cfg.Reflect,
-		share:        cfg.Share,
+		notify:  cfg.NotifyMode,
+		conc:    cfg.ToolConcurrency,
+		timeout: cfg.ToolTimeout,
+		expTime: cfg.ExperienceTimeout,
+		reflect: cfg.Reflect,
+		share:   cfg.Share,
 
-		llm:      cfg.LLM,
-		memory:   cfg.Memory,
-		images:   cfg.Images,
-		llmBase:  cfg.LLMBase,
-		llmModel: cfg.LLMModel,
+		llm:        cfg.LLM,
+		session:    cfg.Session,
+		experience: cfg.Experience,
+		images:     cfg.Images,
+		llmBase:    cfg.LLMBase,
+		llmModel:   cfg.LLMModel,
 	}
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
@@ -135,15 +127,14 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		SecretFile:        cfg.SecretFile,
-		Description:       "LLM 单步推理：任务先同步向记忆服务要 context，拿到组装后的上下文才开黑板并调 LLM API",
-		Provides: []protocol.Provide{
-			{Action: "message", Tool: true, Input: "统一消息 {text, sender?, intent?, reply_to?, conversation?}（human=authority owner / agent=authority none）", Output: "受理回执（最终结果由 deliver 另行送达）"},
-			{Action: "think", Input: "单步推理 {prompt, system?, model?, max_tokens?}", Output: "{text}（一次补全：不带工具、不开任务、不进黑板；所有非任务型模型调用的统一出口）"},
-			{Action: "echo", Input: "任意", Output: "原样返回（测试用）"},
-			{Action: "debug_call", Input: "{to, action, input}", Output: "目标服务的响应数据（调试用）"},
-			{Action: "retry", Input: "{conversation_id}（门户专用：对上一轮失败、任务还开着的会话再跑一轮）", Output: "{retried, conversation_id}"},
-		},
+		Description:       "LLM 无状态单步推理：账本唤醒后经 step_open 从会话服务组装上下文，调一次模型，step_commit 落账并派发 / 交付",
+		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
+		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
+		// 都取自 src/reasoner/server/native.go 的 spv2.Method。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定，见 main.go 的 flag）。
@@ -178,6 +169,18 @@ func New(cfg Config, logger *log.Logger) *Server {
 		service.Hint("到点还没回来就算这次失败"),
 		service.As("number"),
 		service.Unit("ms"))
+	// experience.timeout_ms：长期记忆是软依赖，超时就跳过这次的记忆（本轮照常推理）。
+	s.HandleSetting("experience.timeout_ms", strconv.FormatInt(cfg.ExperienceTimeout.Milliseconds(), 10), func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return fmt.Errorf("需要 ≥1 的整数（毫秒），收到 %q", v)
+		}
+		s.setExperienceTimeout(time.Duration(n) * time.Millisecond)
+		return nil
+	}, service.Label("取长期记忆的超时"),
+		service.Hint("到点还没回来就跳过这次的记忆，本轮照常推理"),
+		service.As("number"),
+		service.Unit("ms"))
 	s.HandleSetting("reflect.on", strconv.FormatBool(cfg.Reflect), func(v string) error {
 		b, err := strconv.ParseBool(strings.TrimSpace(v))
 		if err != nil {
@@ -198,7 +201,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}, service.Label("把任务摘要放进共享经验库"),
 		service.Hint("别的会话只能看到一句话摘要（在做什么、做到哪了），看不到对话原文；关掉就只写经验"),
 		service.As("bool"))
-	// 推理侧可热改项：LLM 三件套 + 记忆 / 图片服务名（预设 = main.go 的启动 flag）。
+	// 推理侧可热改项：LLM 三件套 + 会话 / 经验 / 图片服务名（预设 = main.go 的启动 flag）。
 	s.HandleSetting("llm.base", cfg.LLMBase, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return errors.New("不接受空地址")
@@ -217,14 +220,23 @@ func New(cfg Config, logger *log.Logger) *Server {
 	}, service.Label("用哪个模型"),
 		service.Hint("模型名要和上面的接口匹配，例如 deepseek-flash"),
 		service.As("text"))
-	s.HandleSetting("memory", cfg.Memory, func(v string) error {
+	s.HandleSetting("session", cfg.Session, func(v string) error {
 		if strings.TrimSpace(v) == "" {
 			return errors.New("不接受空服务名")
 		}
-		s.setMemoryName(v)
+		s.setSessionName(v)
 		return nil
-	}, service.Label("记忆服务名"),
-		service.Hint("对话历史与长期记忆交给哪个服务"),
+	}, service.Label("会话服务名"),
+		service.Hint("对话历史、任务与调用账本交给哪个服务"),
+		service.As("service"))
+	s.HandleSetting("experience", cfg.Experience, func(v string) error {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("不接受空服务名")
+		}
+		s.setExperienceName(v)
+		return nil
+	}, service.Label("经验服务名"),
+		service.Hint("长期经验与共享目录交给哪个服务"),
 		service.As("service"))
 	s.HandleSetting("images", cfg.Images, func(v string) error {
 		if strings.TrimSpace(v) == "" {
@@ -275,6 +287,23 @@ func (s *Server) setToolTimeout(d time.Duration) {
 	s.setMu.Unlock()
 }
 
+// experienceTimeout 返回单次 experience 注入的超时（当前生效值）。
+func (s *Server) experienceTimeout() time.Duration {
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	if s.expTime <= 0 {
+		return 2 * time.Second
+	}
+	return s.expTime
+}
+
+// setExperienceTimeout 更新单次 experience 注入的超时（设置下发 / 拉取调用）。
+func (s *Server) setExperienceTimeout(d time.Duration) {
+	s.setMu.Lock()
+	s.expTime = d
+	s.setMu.Unlock()
+}
+
 // toolConcurrency 返回单会话工具并发上限（-1 = 不限制）。
 func (s *Server) toolConcurrency() int {
 	s.setMu.Lock()
@@ -282,7 +311,7 @@ func (s *Server) toolConcurrency() int {
 	return s.conc
 }
 
-// setToolConcurrency 更新单会话工具并发上限（已建的会话信号量不缩容，新会话用新值）。
+// setToolConcurrency 更新单步内工具并发上限（信号量随请求生灭，下一步即用新值）。
 func (s *Server) setToolConcurrency(n int) {
 	s.setMu.Lock()
 	s.conc = n
@@ -334,8 +363,8 @@ func (s *Server) setShareOn(v bool) {
 	s.setMu.Unlock()
 }
 
-// ---------- 可热改运行配置（LLM / 记忆 / 图片） ----------
-// cfg 里的 Memory / Images / LLM 只作启动初值；运行期一律走这里的快照读写。
+// ---------- 可热改运行配置（LLM / 会话 / 经验 / 图片） ----------
+// cfg 里的 Session / Experience / Images / LLM 只作启动初值；运行期一律走这里的快照读写。
 
 // rebuildLLMLocked 用快照里的 base/key/model 重建 LLM 客户端（Key 为空 = 置 nil，轮次停住）。
 // 调用方需持有 liveMu 写锁。
@@ -384,17 +413,31 @@ func (s *Server) deliverRef() spv2.Ref {
 	return spv2.AgentRef(s.cfg.Name).WithAuthority(spv2.AuthorityRuntime)
 }
 
-// memoryName 返回当前记忆服务名（context / store 来源校验用）。
-func (s *Server) memoryName() string {
+// sessionName 返回当前会话服务名（上下文基座与账本类调用用）。
+func (s *Server) sessionName() string {
 	s.liveMu.RLock()
 	defer s.liveMu.RUnlock()
-	return s.memory
+	return s.session
 }
 
-// setMemoryName 更新记忆服务名（后续调用走新名）。
-func (s *Server) setMemoryName(v string) {
+// setSessionName 更新会话服务名（后续调用走新名）。
+func (s *Server) setSessionName(v string) {
 	s.liveMu.Lock()
-	s.memory = v
+	s.session = v
+	s.liveMu.Unlock()
+}
+
+// experienceName 返回当前经验服务名（复盘写经验 / 发布摘要用）。
+func (s *Server) experienceName() string {
+	s.liveMu.RLock()
+	defer s.liveMu.RUnlock()
+	return s.experience
+}
+
+// setExperienceName 更新经验服务名（后续调用走新名）。
+func (s *Server) setExperienceName(v string) {
+	s.liveMu.Lock()
+	s.experience = v
 	s.liveMu.Unlock()
 }
 
@@ -423,13 +466,19 @@ func (s *Server) echo(body []byte) (any, error) {
 	return map[string]any{"who": s.cfg.Name, "echo": v}, nil
 }
 
+// DebugCallPayload 是 debug_call 的载荷：替调用方向目标服务发起一次跳转。
+//
+// 它对外是 method 的 input Schema（native.go 里同一份声明），所以解码结构体必须能被
+// schema 一致性测试直接引用——不要退回匿名结构体。
+type DebugCallPayload struct {
+	To     string             `msgpack:"to"`
+	Action string             `msgpack:"action"`
+	Input  msgpack.RawMessage `msgpack:"input"`
+}
+
 // debugCall 代调用一次目标服务；trace 原样传给目标（原生取 Frame.Work）。
 func (s *Server) debugCall(ctx context.Context, trace string, body []byte) (any, error) {
-	var req struct {
-		To     string             `msgpack:"to"`
-		Action string             `msgpack:"action"`
-		Input  msgpack.RawMessage `msgpack:"input"`
-	}
+	var req DebugCallPayload
 	if err := protocol.DecodeRaw(body, &req); err != nil {
 		return nil, err
 	}

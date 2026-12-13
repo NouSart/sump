@@ -2,8 +2,8 @@ package server
 
 // 任务交付后的复盘：把这一段做过的事，变成以后能用的经验。
 //
-// 时机：交付 boss **之后**，在后台跑。老板已经拿到答复了，复盘成不成都不影响他——
-// 这是"不能容忍一丁点阻塞"的具体落法。
+// 时机：交付 boss **之后**（M2 S2-2 起由 stepReflectNow 同步执行，不起后台协程；
+// 旧 goroutine 版 reflectOnTask 已随黑板删除）。老板已经拿到答复了，复盘成不成都不影响他。
 //
 // 谁写：llm 服务自己（reasoner 就是那个服务）。不带工具、不开任务、不写历史——
 // 就是一次补全（与 `think` 同一条路，只是这里有具体的提示词）。
@@ -12,14 +12,11 @@ package server
 // 硬上限 3 条（一条经验一句话，两条压成一句会让向量被压扁）。
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
 )
 
@@ -75,84 +72,11 @@ type reflectReply struct {
 	} `json:"notes"`
 }
 
-// reflectDigest 是待发布的摘要（已去掉首尾空白；脱敏在记忆服务侧兜底）。
+// reflectDigest 是待发布的摘要（已去掉首尾空白；脱敏在 experience 服务侧兜底）。
 type reflectDigest struct {
 	Goal    string
 	Outcome string
 	Private bool
-}
-
-// reflectOnTask 在后台复盘一次任务：交付已完成，这里失败只记日志。
-//
-// 为什么**不设"太短就不复盘"的门槛**：最短的是最值钱的——"以后都用中文回复"只有十个字，
-// 但它恰恰是必须记住的偏好。长度门槛会把这类经验精准地筛掉。所以宁可让模型看一眼
-// 再自己说"没有值得记的"（提示词里明确允许返回空数组），也不按字数猜。
-func (s *Server) reflectOnTask(st *taskState, finalAnswer string) {
-	if !s.reflectOn() {
-		return
-	}
-	client := s.llmClient()
-	if client == nil {
-		return
-	}
-
-	st.mu.Lock()
-	msgs := make([]llm.Message, len(st.messages))
-	copy(msgs, st.messages)
-	cid, taskID, taskName, trace, judgedDone := st.cid, st.taskID, st.taskName, st.trace, st.judgedDone
-	st.mu.Unlock()
-
-	transcript, _ := buildTranscript(msgs, finalAnswer)
-	if strings.TrimSpace(transcript) == "" {
-		return
-	}
-
-	go func() {
-		verdict := "任务已达成"
-		if !judgedDone {
-			verdict = "任务未达成（半途交付）"
-		}
-		prompt := fmt.Sprintf("这次任务的结局：%s\n\n%s", verdict, transcript)
-		ctx, cancel := context.WithTimeout(context.Background(), reflectTimeout)
-		defer cancel()
-		msg, err := s.chatLLM(ctx, llm.ChatRequest{
-			Messages: []llm.Message{
-				{Role: "system", Content: reflectSystemPrompt},
-				{Role: "user", Content: prompt},
-			},
-			MaxTokens: reflectMaxTokens,
-		})
-		if err != nil {
-			s.logger.Printf("会话 %s：复盘失败（不影响交付）: %v", cid, err)
-			return
-		}
-		digest, notes := parseReflect(msg.Content)
-		// 目录摘要与经验各自独立：没有经验也要有"这个会话在干什么"。
-		if s.shareOn() {
-			s.Fire(s.memoryName(), "publish_session", protocol.PublishSessionPayload{
-				ConversationID: cid,
-				TaskID:         taskID,
-				Title:          taskName,
-				Goal:           digest.Goal,
-				Outcome:        digest.Outcome,
-				Capabilities:   capabilitiesOf(msgs),
-				Private:        digest.Private,
-			}, trace)
-		}
-		if len(notes) == 0 {
-			s.logger.Printf("会话 %s：复盘完成，没有值得记的经验", cid)
-			return
-		}
-		for _, n := range notes {
-			s.Fire(s.memoryName(), "note", protocol.NotePayload{
-				Content:        n.Content,
-				ConversationID: cid,
-				TaskID:         taskID,
-				Durability:     n.Durability,
-			}, trace)
-		}
-		s.logger.Printf("会话 %s：复盘写回 %d 条经验", cid, len(notes))
-	}()
 }
 
 // noteToWrite 是一条待写的经验（解析后的形状）。

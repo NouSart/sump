@@ -640,6 +640,16 @@ button { font: inherit; }
 .panel-title { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
 .panel-desc { margin: 0; font-size: var(--fs-meta); color: var(--text-2); }
 .panel-addr { margin: 0; font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--text-3); }
+/* 关于这个服务的 method 清单：名字用等宽，工具 / 服务间调用用轻徽标区分，说明退成灰字。 */
+.method-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.method-list li { display: flex; align-items: baseline; gap: var(--gap-2); flex-wrap: wrap; }
+.method-name { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--text); }
+.method-badge {
+  padding: 0 6px; border-radius: var(--r-sm); border: 1px solid var(--border);
+  font-size: 10px; color: var(--text-3);
+}
+.method-badge-tool { color: var(--text-2); }
+.method-desc { font-size: var(--fs-micro); color: var(--text-3); }
 .rule { border: 0; border-top: 1px solid var(--border); margin: var(--gap-3) 0; }
 .set-label { margin: var(--gap-3) 0 var(--gap-2); font-size: var(--fs-meta); font-weight: 600; color: var(--text-2); }
 .empty { margin: var(--gap-3) 0; font-size: var(--fs-meta); color: var(--text-3); }

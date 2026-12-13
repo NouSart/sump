@@ -21,7 +21,7 @@ async function baseConfig(): Promise<FrontendConfig> {
     webDir: dir,
     heartbeatMS: 50,
     reasoner: 'reasoner',
-    memory: 'memory',
+    session: 'session',
     localesDir: dir,
     lang: 'zh-CN',
     approval: 'approval',

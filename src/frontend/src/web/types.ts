@@ -1,9 +1,10 @@
 // 面板视图类型：与前端服务 /api/* 的 JSON 形状对应。
 
-export interface ProvideView {
-  action: string;
-  input?: string;
-  output?: string;
+// MethodView 是名册里一条 method 声明在面板上要用的部分：名字、人话说明、是否作为
+// LLM 工具暴露。完整 Schema 在名册里（面板不重复解析）。
+export interface MethodView {
+  name: string;
+  description?: string;
   tool?: boolean;
 }
 
@@ -13,7 +14,8 @@ export interface ServiceCardView {
   /** 中文短名（服务自己报的，面板导航用）。 */
   title?: string;
   description?: string;
-  provides?: ProvideView[];
+  /** 服务对外声明的 method（名册里唯一的能力清单）。 */
+  methods?: MethodView[];
   heartbeat_ms?: number;
 }
 
@@ -152,7 +154,7 @@ export interface AttachmentRef {
 // PortalMessage 是门户对话里的一条消息：
 //  - user/assistant 是**对话**（用户发的本地回显 / 智能体经 deliver 送来的）；
 //  - reasoning / tool_call / tool_result 是**过程轨迹**（深度思考 / 终端命令 / 终端输出），
-//    由 reasoner 记进 memory，经 progress 实时推来、或在回填历史时一起取回。
+//    由 reasoner 记进 session，经 progress 实时推来、或在回填历史时一起取回。
 export interface PortalMessage {
   author: 'user' | 'agent';
   text: string;

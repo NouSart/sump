@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -80,11 +81,11 @@ func TestRequiredIDsAndEdits(t *testing.T) {
 		input  any
 		want   string
 	}{
-		{"fetch_without_id", "fetch", protocol.FileFetchPayload{}, "fetch: id 必填"},
+		{"fetch_without_id", "fetch", payloads.FileFetchPayload{}, "fetch: id 必填"},
 		{"read_without_id", "read", protocol.FileReadPayload{}, "read: id 必填"},
-		{"write_without_id", "write", protocol.FileWritePayload{}, "write: id 必填"},
-		{"edit_word_without_id", "edit_word", protocol.FileWordEditPayload{}, "edit_word: id 必填"},
-		{"edit_ppt_without_id", "edit_ppt", protocol.FilePptEditPayload{}, "edit_ppt: id 必填"},
+		{"write_without_id", "write", payloads.FileWritePayload{}, "write: id 必填"},
+		{"edit_word_without_id", "edit_word", payloads.FileWordEditPayload{}, "edit_word: id 必填"},
+		{"edit_ppt_without_id", "edit_ppt", payloads.FilePptEditPayload{}, "edit_ppt: id 必填"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

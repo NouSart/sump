@@ -20,6 +20,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
+	"github.com/NouSart/sump/spv2"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -69,7 +70,15 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.svc = service.New(service.Config{Name: "mcp", Title: "MCP 协议翻译", Listen: cfg.Listen, Center: cfg.Center, Logger: cfg.Logger, SecretFile: cfg.SecretFile, MaxMessageBytes: cfg.MaxMessageBytes,
 		ActionTimeout: cfg.CallTimeout,
-		Description:   "Translate explicitly enabled capabilities between SUMP and MCP.", Provides: s.imports.Provides(),
+		EnrollFile:    cfg.EnrollFile,
+		KeyFile:       cfg.KeyFile,
+		AuthMode:      cfg.AuthMode,
+		Description:   "Translate explicitly enabled capabilities between SUMP and MCP.",
+		// 名片声明不手写：由 NativeMethods 声明、registerNativeMethods 注册的 method
+		// 就是名册的声明面（见 imports.go 的 NativeMethods）。
+		// 幂等重放由骨架统一做（异步 import 在名片上声明了 idempotent:true）；
+		// 保留时长与名片声明同值。
+		IdempotencyTTL: importIdempotencyTTL,
 	})
 	s.svc.HandleSecretWithCommit("http.token", validateToken, s.commitToken)
 	for _, r := range p.Remotes {
@@ -229,6 +238,11 @@ func (s *Server) verifyToken(_ context.Context, value string, _ *http.Request) (
 	return &auth.TokenInfo{UserID: c.owner}, nil
 }
 
+// available 判断一条导出绑定当前是否可见 / 可调用：显式导出允许、名册目标声明了该动作且是
+// 工具、异步属性与绑定一致。
+//
+// 声明来源只认目标卡上的 method（名册以 methods 为准）：找不到该动作就是不可用，
+// 没有第二条声明面可回退。
 func (s *Server) available(b Binding) bool {
 	if !s.policy.Load().allows(b.Name) {
 		return false
@@ -237,9 +251,9 @@ func (s *Server) available(b Binding) bool {
 		if card.Name != b.Service {
 			continue
 		}
-		for _, p := range card.Provides {
-			if p.Action == b.Action {
-				return p.Tool && p.LongRunning == b.Async
+		for _, m := range card.Methods {
+			if m.Name == b.Action {
+				return m.Tool && m.LongRunning == b.Async
 			}
 		}
 	}
@@ -306,13 +320,19 @@ func (s *Server) release(principal string) {
 
 // importCall 只接收原始 MessagePack body 与路由字段；入站 import 只走
 // /spv2 原生 method，不构造 v1 跳转载荷，也不合成信封。
+// 没有账本帧头的调用走零值路由：补报回原调用方 from、不发受理补报、载荷不带账本标识，
+// 与改动前完全一致（原生入口见 native.go 的 importRouteOf）。
 func (s *Server) importCall(ctx context.Context, action string, body []byte, caller, trace string) (any, error) {
+	return s.importCallRouted(ctx, action, body, &importRoute{caller: caller, reportTo: spv2.ServiceRef(caller), trace: trace})
+}
+
+// importCallRouted 与 importCall 相同，但带上受理帧头决定的补报路由（call_id / report_to）。
+// SUMP From 是可信内网里的路由身份，不是凭据；外部 HTTP 调用方不能选择它，也不能从这里调用导入。
+func (s *Server) importCallRouted(ctx context.Context, action string, body []byte, route *importRoute) (any, error) {
 	if s.imports.IsAsync(action) {
-		return s.asyncImport(ctx, action, body, caller, trace)
+		return s.asyncImport(ctx, action, body, route)
 	}
-	// SUMP From is routing identity within the trusted internal network, not a
-	// credential. External HTTP callers cannot choose it or invoke imports here.
-	principal := "sump:" + caller
+	principal := "sump:" + route.caller
 	if err := s.acquire(principal, nil); err != nil {
 		return nil, err
 	}

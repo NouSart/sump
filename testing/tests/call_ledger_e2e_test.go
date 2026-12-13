@@ -1,13 +1,13 @@
 package tests
 
-// R-030 端到端：真 settings-center + memory 三进程 + timer + reasoner + 假 boss/假 LLM。
+// R-030 端到端：真 settings-center + session/experience + timer + reasoner + 假 boss/假 LLM。
 // 验证一条完整链：模型调 timer.sleep → reasoner 派发前 call_open → owner 受理回执经
 // reasoner relay 成 accepted 补报（回填 calls.remote_item_id）→ timer 到点补报 relay 成
 // done（推进账本）。断言直接读会话库：calls 行有 owner 句柄且已关闭，report_receipts
 // 有 accepted + done 两条。
 //
-// 为什么直接读库：memory 没有「按 work 列出 calls」的读接口（call_status 只按 call_id 读，
-// 而 call_id 是 memory 在 call_open 时分配的，测试进程看不到）。这里只读终态账本，
+// 为什么直接读库：session 没有「按 work 列出 calls」的读接口（call_status 只按 call_id 读，
+// 而 call_id 是 session 在 call_open 时分配的，测试进程看不到）。这里只读终态账本，
 // 不参与写入。
 
 import (
@@ -28,7 +28,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ledgerLLM 是 OpenAI 兼容的假模型：定时器剧本（sleep → wait → task_status → 文本）。
+// ledgerLLM 是 OpenAI 兼容的假模型（M2 S2-2 无状态单步剧本）：第 1 步派 timer.sleep；
+// 计时器到点补报入账后被唤醒，第 2 步判定+最终答复合一交付。无 wait（结果在后续步骤送达）。
 type ledgerLLM struct {
 	mu    sync.Mutex
 	calls int
@@ -48,24 +49,20 @@ func startLedgerLLM(t *testing.T) *ledgerLLM {
 		l.mu.Unlock()
 
 		var msg map[string]any
-		switch n {
-		case 1:
+		if n == 1 {
 			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
 				"id": "call_timer", "type": "function",
 				"function": map[string]any{"name": "timer__sleep", "arguments": `{"ms":300,"note":"e2e 账本"}`},
 			}}}
-		case 2:
-			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
-				"id": "call_wait", "type": "function",
-				"function": map[string]any{"name": "wait", "arguments": `{}`},
-			}}}
-		case 3:
-			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
-				"id": "call_judge", "type": "function",
-				"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
-			}}}
-		default:
-			msg = map[string]any{"role": "assistant", "content": "E2E 计时器已送达"}
+		} else {
+			msg = map[string]any{
+				"role":    "assistant",
+				"content": "E2E 计时器已送达",
+				"tool_calls": []any{map[string]any{
+					"id": "call_judge", "type": "function",
+					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+				}},
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -126,8 +123,13 @@ func waitLedgerRow(t *testing.T, db *sql.DB, work string) (callID, remote string
 }
 
 // TestCallLedgerE2E：timer 一条完整链，账本从 created 走到 done，句柄来自 owner 回执。
+// 严格模式（第四步 B）：全部进程与假 boss 都先登记身份，测试客户端以 e2e-boss 的签名连接发帧。
 func TestCallLedgerE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "timer", "reasoner", "e2e-boss")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 	rsBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
@@ -136,37 +138,44 @@ func TestCallLedgerE2E(t *testing.T) {
 	reasonerURL := spv2URL(rsPort)
 
 	// -settings ""：本用例不改全局设置，测试中心也不要落盘到仓库 data/。
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", "",
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	memURL := startMemoryStackAt(t, centerURL, nil, dbFile, filepath.Join(dir, "experience.db"))
+	sessURL, _ := startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 
 	boss := startE2EBoss(t)
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	boss.registerStrict(t, h)
 
-	startProc(t, timerBin, "-addr", fmt.Sprintf("127.0.0.1:%d", timerPort), "-center", centerURL)
+	startProc(t, timerBin, append(h.Args("timer"),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
+		"-center", centerURL,
+	)...)
 
 	llm := startLedgerLLM(t)
-	startProc(t, rsBin,
+	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort),
 		"-center", centerURL,
 		"-llm-base", llm.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false",
-	)
+		"-tool-notify", "batch", // 异步 timer 到点终态后攒批唤醒一步判定+交付（accepted 进展不唤醒）
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 10*time.Second)
-	waitRosterHas(t, obs, "timer", 10*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "timer", 10*time.Second)
 
 	const work = "e2e-call-ledger"
-	ac := dialSPV2(t, reasonerURL)
+	ac := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	call, err := spv2.NewCall(work, spv2.ServiceRef("e2e-boss"), spv2.ServiceRef("reasoner"), "message",
@@ -177,6 +186,8 @@ func TestCallLedgerE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 假门户随帧带自己签发的主人令牌（第四步 D：reasoner 原样转发、会话落账）。
+	call.Cap = h.OwnerCap(t, "e2e-boss")
 	if _, err := ac.Call(ctx, call); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
@@ -234,10 +245,11 @@ func TestCallLedgerE2E(t *testing.T) {
 		}
 	}
 
-	// memory 门面对外仍可用（会话进程没被测试的只读连接打扰）。
-	memClient := dialSPV2(t, memURL)
-	if rp := callJumpFrom(t, memClient, "e2e-boss", "memory", "history",
+	// session 对外仍可用（会话进程没被测试的只读连接打扰）。
+	// 读历史用 e2e-boss（该会话的入口）的登记身份。
+	sessClient := h.DialAs(t, "e2e-boss", sessURL)
+	if rp := callJumpFrom(t, sessClient, "e2e-boss", "session", "history",
 		map[string]any{"conversation_id": "e2e-call-ledger-conv", "limit": 5}, ctx); !rp.OK {
-		t.Fatalf("账本写入后 memory.history 失败: %s", rp.Error)
+		t.Fatalf("账本写入后 session.history 失败: %s", rp.Error)
 	}
 }

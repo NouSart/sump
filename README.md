@@ -59,6 +59,7 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 - **记忆**：会话记录（对话 + 过程轨迹）+ 长期记忆 + 经验网；语义召回，embedding 缺席时退化成 bigram
 - **跨会话共享**：会话记录各自私有，跨会话只共享提炼物——偏好、一句话经验、以及「别的会话在做什么」的摘要
 - **设置全链路**：普通项 / 秘密项（谁消费谁持有）/ 只读项，门户直接改，服务侧变化实时回传
+- **身份与鉴权**：服务间连接认证（每服务一把 Ed25519 密钥、`hello` 验签，默认严格）+ 主人令牌登录门户 + 能力令牌（主人 / 群友不同能力，执行、写文件、改设置、裁决审批等高危动作按能力拒绝，拒绝时零副作用）
 
 ### 暂未完成（0%~30%）（2026-12-04 10:00）
 - 多用户
@@ -77,7 +78,7 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 
 | 我想…… | 去哪 |
 | --- | --- |
-| 先把它跑起来 | [docs/quickstart.md](./docs/quickstart.md)（一条命令起全栈，门户 <http://127.0.0.1:9501/>） |
+| 先把它跑起来 | [docs/quickstart.md](./docs/quickstart.md)（一条命令起全栈，门户 <http://127.0.0.1:9501/>）；首次运行生成 `data/bootstrap/owner.token`，打开门户粘进去登录，细节见 quickstart §1.1 |
 | 写一个自己的服务 | [docs/guides/add-a-service.md](./docs/guides/add-a-service.md) |
 | 改协议 / 核心 | [docs/concepts/protocol.md](./docs/concepts/protocol.md) + [AGENTS.md](./AGENTS.md)（红线） |
 | 理解它为什么长这样 | [docs/concepts/architecture.md](./docs/concepts/architecture.md) |
@@ -102,6 +103,7 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 | 8 | 每条命令的审批解析约 276ms | 每次评估起一个 `pwsh` 子进程做 AST 解析，落在每条命令的必经路径上 — [#33](https://github.com/NouSart/sump/issues/33) |
 | 9 | 门户终端不是 PTY | 能真执行命令、走同一套审批，但没有交互程序、没有 Ctrl+C、没有流式输出 |
 | 10 | 门户里的附件只有缩略图与文本预览 | 不下载二进制原件，不能从这里回复到 QQ |
+| 11 | 鉴权防「本机其它进程冒充服务」，不防同机管理员 | 签名密钥与主人令牌都是本机明文文件（`data/keys/`、`data/bootstrap/`，目录 0700 / 文件 0600，Windows 上只有只读位）：能读它们的人就是那些身份。内核、拒绝服务与「持有合法主人令牌的提示词注入」不在防护范围内（后者靠审批人工裁决兜底）。详见 [docs/concepts/protocol.md](docs/concepts/protocol.md) §10.4 |
 
 ## 目录结构
 
@@ -109,10 +111,10 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 
 ```text
 src/          要跑、要发布的东西
-  ├─ 11 个服务（approval / batch / files / images / mcp / memory / qq /
-  │              reasoner / settings-center / shell / timer）
+  ├─ 12 个 Go 服务进程（approval / batch / experience / files / images / mcp /
+  │              qq / reasoner / session / settings-center / shell / timer）
   ├─ protocol/  service/        两个 Go 库（不是服务）
-  └─ frontend/  embedding/      门户（TS）与向量服务（Python）
+  └─ frontend/  embedding/      门户（TS）与向量服务（Python），两条额外进程
 testing/      只用来验证，不进发布物
   ├─ tests/                     跨服务真进程 e2e
   ├─ evals/                     评测器（含异变测试）
@@ -122,7 +124,7 @@ automation/   打包与发版（package.ps1：一条命令出 win-x64 zip）
 scripts/      起停与体检脚本（run-local / reload-sump / serve / check-frontend）
 docs/         文档
 third_party/  第三方代码（附 LICENSE 与来源说明）
-go.work       把 src/ 与 testing/ 下的 17 个模块串成一个工作区
+go.work       把 src/ 与 testing/ 下的 18 个模块串成一个工作区
 ```
 
 `data/` 与 `logs/` 是运行期产物，不入库。

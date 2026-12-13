@@ -65,7 +65,7 @@ func TestOwnerMethodsOverSPv2(t *testing.T) {
 	s := startGateway(t, Config{}, nil, `{}`)
 	s.importExecs.accepted("h-running")
 	s.importExecs.finished("h-done", protocol.OwnerExecDone)
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "memory")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -112,12 +112,15 @@ func TestOwnerMethodsOverSPv2(t *testing.T) {
 // 都只撤本地等待，回 unknown + outcome_unknown，且 owner_status 能看到 unknown。
 func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	s := startGateway(t, Config{}, nil, `{}`)
-	c := dialNativeMCP(t, s)
+	// strict：一条连接只有一个身份——cancel_import 以 reasoner 发、owner_status 以 memory 查，
+	// 各用各的登记连接。
+	cReasoner := dialNativeMCP(t, s, "reasoner")
+	cMemory := dialNativeMCP(t, s, "memory")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	ownerCtx, ownerCancel := context.WithCancel(context.Background())
-	if !s.asyncImports.add("h-owner", "reasoner", ownerCancel) {
+	if !s.asyncImports.add("h-owner", &asyncImport{owner: "reasoner", cancel: ownerCancel}) {
 		t.Fatal("异步导入登记失败")
 	}
 	defer s.asyncImports.finish("h-owner")
@@ -135,7 +138,7 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	}
 
 	nativeCtx, nativeCancel := context.WithCancel(context.Background())
-	if !s.asyncImports.add("h-native", "reasoner", nativeCancel) {
+	if !s.asyncImports.add("h-native", &asyncImport{owner: "reasoner", cancel: nativeCancel}) {
 		t.Fatal("异步导入登记失败")
 	}
 	defer s.asyncImports.finish("h-native")
@@ -144,7 +147,7 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	nativeCall, _ := spv2.NewCall("work-cancel-import", spv2.ServiceRef("reasoner"), spv2.ServiceRef("mcp"),
 		"cancel_import", map[string]any{"item_id": "h-native"})
 	var nativeOut map[string]any
-	if err := c.CallDecode(ctx, nativeCall, &nativeOut); err != nil {
+	if err := cReasoner.CallDecode(ctx, nativeCall, &nativeOut); err != nil {
 		t.Fatalf("cancel_import 调用失败: %v", err)
 	}
 	if nativeOut["status"] != "observation_cancelled" || nativeOut["remote_outcome"] != "unknown" {
@@ -157,7 +160,7 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 	statusCall, _ := spv2.NewCall("work-owner-after-cancel", spv2.ServiceRef("memory"), spv2.ServiceRef("mcp"),
 		"owner_status", protocol.OwnerStatusPayload{IDs: []string{"h-owner", "h-native"}})
 	var status protocol.OwnerStatusResult
-	if err := c.CallDecode(ctx, statusCall, &status); err != nil {
+	if err := cMemory.CallDecode(ctx, statusCall, &status); err != nil {
 		t.Fatalf("owner_status 调用失败: %v", err)
 	}
 	for _, id := range []string{"h-owner", "h-native"} {
@@ -170,8 +173,18 @@ func TestOwnerControlCancelOnlyLocalWait(t *testing.T) {
 // TestOwnerMethodsAbsentWithoutHook：没接控制面（SetOwnerControl 未被调用）时两个 method
 // 不注册，direct call 得 not_found。mcp 的接线是唯一注册点，删掉它必须在这里退化成不存在。
 func TestOwnerMethodsAbsentWithoutHook(t *testing.T) {
+	// 骨架只走「注册到设置中心」这一条路：用最小替身接住 register。
+	// strict：名册里要有调用方 memory 的公钥，下面这条连接才验得过 hello。
+	center := newNativePeer(t, "settings-center", []string{"register", "list_settings"}, func(call *spv2.Call) (any, error) {
+		if call.Frame.Method == "register" {
+			return protocol.RosterPayload{Services: []protocol.ServiceCard{{
+				Name: "memory", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("memory"),
+			}}, Revision: 1}, nil
+		}
+		return protocol.SettingsResult{}, nil
+	})
 	peer := service.New(service.Config{
-		Name: "plainmcp", Listen: "127.0.0.1:0", Standalone: true, SecretFile: "-",
+		Name: "plainmcp", Listen: "127.0.0.1:0", Center: center.URL(), SecretFile: "-", KeyFile: "-",
 		Logger: log.New(io.Discard, "", 0),
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -180,11 +193,7 @@ func TestOwnerMethodsAbsentWithoutHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(peer.Shutdown)
-	c, err := spv2.Dial(ctx, peer.WsURL())
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	c := dialIdentity(t, peer.WsURL(), "memory")
 
 	var out map[string]any
 	statusCall, _ := spv2.NewCall("work-plain-status", spv2.ServiceRef("memory"), spv2.ServiceRef("plainmcp"),

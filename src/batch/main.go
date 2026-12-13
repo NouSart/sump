@@ -17,6 +17,9 @@ func main() {
 	name := flag.String("name", "batch", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9951", "监听地址（host:port）")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
+	enrollFile := flag.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
+	keyFile := flag.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
+	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = strict；off 仅供本地调试，不可对外暴露）")
 	db := flag.String("db", "data/batch.db", "任务账本路径")
 	conc := flag.Int("concurrency", 8, "单任务默认并发")
 	maxConc := flag.Int("max-concurrency", 64, "单任务并发上限")
@@ -43,6 +46,9 @@ func main() {
 		PreviewBytes:       *previewBytes,
 		JobTTL:             *jobTTL,
 		ResumeOnStart:      *resumeOnStart,
+		EnrollFile:         *enrollFile,
+		KeyFile:            *keyFile,
+		AuthMode:           *authMode,
 	}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)

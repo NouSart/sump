@@ -11,7 +11,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // testPdf 构造一个最小合法 PDF：每页一句文本，xref 偏移按实际字节算。
@@ -140,7 +140,7 @@ func TestPdfToTextEncrypted(t *testing.T) {
 // TestEditPdfEncrypted 编辑加密 PDF 时抛的是同一条中文理由，而不是 pdfcpu 的英文库错误。
 func TestEditPdfEncrypted(t *testing.T) {
 	data := encryptedPdf(t, testPdf(t, "Hello"))
-	_, _, err := editPdf(data, []protocol.PdfEditOperation{{Op: "rotate", Degrees: 90}})
+	_, _, err := editPdf(data, []payloads.PdfEditOperation{{Op: "rotate", Degrees: 90}})
 	if err == nil {
 		t.Fatal("加密 PDF 应报错")
 	}
@@ -154,7 +154,7 @@ func TestEditPdfEncrypted(t *testing.T) {
 
 // TestEditPdfUnknownOp 未知 op 在触及 pdfcpu 之前即报错（无需合法 PDF）。
 func TestEditPdfUnknownOp(t *testing.T) {
-	_, _, err := editPdf([]byte("x"), []protocol.PdfEditOperation{{Op: "watermark"}})
+	_, _, err := editPdf([]byte("x"), []payloads.PdfEditOperation{{Op: "watermark"}})
 	if err == nil || !strings.Contains(err.Error(), "不支持 op") {
 		t.Fatalf("未知 op 应报错: %v", err)
 	}

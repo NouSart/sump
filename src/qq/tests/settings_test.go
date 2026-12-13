@@ -18,15 +18,12 @@ type outcome struct {
 }
 
 // pushConfigure 以设置中心身份向服务地址推送一条 configure（单键）并取回执。
-func pushConfigure(t *testing.T, addr string, p protocol.ConfigurePayload) outcome {
+// strict 下这是以已登记身份 settings-center 签名的连接（帧的 from.id 也必须是它）。
+func pushConfigure(t *testing.T, sc *stubCenter, addr string, p protocol.ConfigurePayload) outcome {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := sc.dialAs(t, "settings-center", "qq", addr)
 	call, err := spv2.NewCall(protocol.NewID(), spv2.ServiceRef("settings-center"), spv2.ServiceRef("qq"), "configure", p)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +45,7 @@ func TestSettingsOwnerLive(t *testing.T) {
 	nc.waitConn(t, 5*time.Second)
 
 	// 放宽：owner=20002 → 20002 的私聊应触发任务（不再发拒绝语）。
-	ok := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "20002", Default: "2271917353", Overridden: true})
+	ok := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "20002", Default: "2271917353", Overridden: true})
 	if !ok.OK {
 		t.Fatalf("下发失败: %s", ok.Error)
 	}
@@ -62,7 +59,7 @@ func TestSettingsOwnerLive(t *testing.T) {
 	}
 
 	// 收紧：owner=2271917353 → 20002 立即被拒（收到拒绝语）。
-	ok = pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "2271917353"})
+	ok = pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "2271917353"})
 	if !ok.OK {
 		t.Fatalf("下发失败: %s", ok.Error)
 	}
@@ -74,14 +71,14 @@ func TestSettingsOwnerLive(t *testing.T) {
 	}
 
 	// 非法值 / 未声明键：拒绝且保持旧值。
-	bad := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "abc"})
+	bad := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "owner", Value: "abc"})
 	if bad.OK || !strings.Contains(bad.Error, "纯数字") {
 		t.Fatalf("非法值应被拒绝: %+v", bad)
 	}
 	if v := qq.SettingValue("owner"); v != "2271917353" {
 		t.Fatalf("拒绝后应保持旧值，实际 %q", v)
 	}
-	ghost := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "ghost", Value: "x"})
+	ghost := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "ghost", Value: "x"})
 	if ghost.OK || !strings.Contains(ghost.Error, "未声明的设置项") {
 		t.Fatalf("未声明键应被拒绝: %+v", ghost)
 	}

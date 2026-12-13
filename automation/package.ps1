@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  打包 SUMP：编译 11 个服务，收集前端构建产物与 embedding 源码，产出可传输的 zip。
+  打包 SUMP：编译 12 个服务，收集前端构建产物与 embedding 源码，产出可传输的 zip。
 
 .DESCRIPTION
   只做「构建与收集」，不改变运行前提：目标机仍需要 Node / Python（见 automation/README.md）。
@@ -38,7 +38,8 @@ $binDir = Join-Path $stage 'bin'
 # 二进制名不能改：images / files / mcp / approval 用 sump- 前缀，是为躲杀软对通用名的误报。
 $services = [ordered]@{
     'settings-center' = 'settings-center.exe'
-    'memory'          = 'memory.exe'
+    'session'         = 'session.exe'
+    'experience'      = 'experience.exe'
     'images'          = 'sump-images.exe'
     'files'           = 'sump-files.exe'
     'qq'              = 'qq.exe'
@@ -134,7 +135,9 @@ SUMP $Version · win-x64 · 构建产物集合
   3. 向量服务：cd embedding && python -m venv .venv，再装 -e .；
      模型 bge-small-zh-v1.5 不随包分发，缺席时退化为 bigram
   4. data\ 与 logs\ 在首次运行时生成；备份只需 data\
-  5. 服务间 WS 不做身份认证，只可部署在可信本机 / 内网
+  5. 服务间 WS 默认连接认证 strict：首次启动先跑 settings-center -bootstrap 生成 data\bootstrap\ 的注册令牌与主人令牌，
+     各服务用 -key / -enroll 指向自己的密钥与令牌；门户（frontend / qq）还要用 -portal frontend,qq 登记，
+     否则它们名片的 portal 标签会在注册时被拒；-auth-mode off 仅供本地调试。WS 仍是明文，仍只应部署在可信本机 / 内网
 "@
 if (-not $IncludeNodeModules) {
     $manifest += "  6. 本包未含 frontend\node_modules：门户启动前必须先 npm ci --omit=dev`n"

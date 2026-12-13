@@ -48,6 +48,11 @@ type ServerOptions struct {
 	// MetricsExtra 在本地指标快照后追加外部聚合指标（如门面汇总内部服务）。
 	// 只读；失败/超时由实现自己处理，不能阻塞 metrics 响应。
 	MetricsExtra func(context.Context) []Metric
+	// HelloAuth 启用连接认证：hello 带 auth 时必须通过它，通过后连接身份 = 它返回的 peer。
+	// nil（默认）表示不校验 auth，行为与旧实现完全一致。
+	HelloAuth HelloAuthVerifier
+	// HelloAuthClock 是 hello 认证用的「当前时间」（ts 窗口与 nonce 窗口共用；nil = time.Now）。
+	HelloAuthClock func() time.Time
 }
 
 // ServerOption 修改 ServerOptions。
@@ -117,6 +122,10 @@ type Server struct {
 	sem      chan struct{}
 	upgrader websocket.Upgrader
 	started  time.Time
+	// now 是 hello 认证用的当前时间（WithHelloAuthClock 注入；nil 时取 time.Now）。
+	now func() time.Time
+	// nonces 是 hello.auth.nonce 的有界去重窗口（整个服务端共享：重放不分连接）。
+	nonces *helloNonceCache
 }
 
 // NewServer 创建服务端。
@@ -159,11 +168,15 @@ func NewServer(card Card, opts ...ServerOption) (*Server, error) {
 	if card.Limits.MaxHeader <= 0 {
 		card.Limits.MaxHeader = o.MaxHeader
 	}
+	if o.HelloAuthClock == nil {
+		o.HelloAuthClock = time.Now
+	}
 	s := &Server{
 		card: card, handlers: map[string]Handler{}, opts: o, metrics: o.Metrics, idem: o.Idempotency,
 		logger: o.Logger,
 		sem:    make(chan struct{}, o.MaxInflight), started: time.Now(),
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		now:      o.HelloAuthClock, nonces: newHelloNonceCache(o.HelloAuthClock),
 	}
 	s.Handle("hello", s.handleHello)
 	s.Handle("health", s.handleHealth)
@@ -299,7 +312,7 @@ func (s *Server) dispatch(c *conn, f Frame) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
 			defer cancel()
-			call := &Call{Frame: f, srv: s, conn: c}
+			call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID()}
 			err, panicked := s.invoke(ctx, call, h)
 			if panicked {
 				return // panic 已经进 sump_panics_total；同一件事不记两处
@@ -418,7 +431,7 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
 	defer cancel()
-	call := &Call{Frame: f, srv: s, conn: c, ctx: ctx, idemKey: idemKey}
+	call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID(), ctx: ctx, idemKey: idemKey}
 	s.metrics.AddGauge("sump_inflight_requests", "In-flight requests", map[string]string{"method": s.methodLabel(f.Method)}, 1)
 	// panic 也走这条错误路径：invoke 把它转成 internal，调用方拿到回执而不是空等到超时。
 	// handler 在独立 goroutine 里跑，到期先回 deadline_exceeded（spec §9.3「到点必须回
@@ -513,6 +526,9 @@ type conn struct {
 	mu        sync.Mutex
 	closed    bool
 	helloDone bool
+	// peer 是本连接的连接身份：hello 认证通过后由服务端填入，未经认证为空串。
+	// 它只在这里存一份真值：Call 上的只是构造时的拷贝，处理器改自己的拷贝也改不了它。
+	peer string
 	// streams 是「本连接上由服务端发出的流」的账本：key = reply_to|stream_id。
 	// 只用于执行 spec §3.5/§10 的并发与单流字节上限，不承载业务状态。
 	streams map[string]*outStream
@@ -609,12 +625,28 @@ func (c *conn) helloOK() bool {
 	return c.helloDone
 }
 
+// setPeer 记录本连接的连接身份（只由 hello 认证通过时调用）。
+func (c *conn) setPeer(peer string) {
+	c.mu.Lock()
+	c.peer = peer
+	c.mu.Unlock()
+}
+
+// peerID 返回本连接的连接身份；未经认证时为空串。
+func (c *conn) peerID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.peer
+}
+
 // Call 是一次入站调用。
 type Call struct {
 	Frame Frame
 	srv   *Server
 	conn  *conn
 	ctx   context.Context // 仅 call 场景有值；event 没有回执，不参与 deadline 判定
+	// peer 是本次调用所在连接的连接身份（构造时由服务端从 conn 拷入；未经认证为空串）。
+	peer string
 
 	mu        sync.Mutex
 	replied   bool
@@ -760,11 +792,22 @@ func (c *Call) Close() error { return c.conn.Close() }
 // WorkID 返回 work id。
 func (c *Call) WorkID() string { return c.Frame.Work }
 
+// Peer 返回本次调用所在连接的连接身份：hello 认证通过后 = verifier 返回的名字，
+// 未经认证的连接为空串。
+//
+// 只读：这里是访问器而不是公开字段，处理器没有写入口——身份的真值在 conn 上，
+// 处理器改不了，也就伪造不了「我是谁」。
+func (c *Call) Peer() string { return c.peer }
+
+// HelloRequest 是 hello 载荷。
+//
+// Auth 是连接认证（可选）：未设置时线上不出现 auth 键，旧服务端照旧互通；
+// 设置在 HelloAuth 里。hello 是 body 不是帧头，这里的加法不改变帧格式。
 type HelloRequest struct {
-	Protocol     string   `msgpack:"protocol" json:"protocol"`
-	Actor        Ref      `msgpack:"actor" json:"actor"`
-	Capabilities []string `msgpack:"capabilities,omitempty" json:"capabilities,omitempty"`
-	Auth         any      `msgpack:"auth,omitempty" json:"auth,omitempty"`
+	Protocol     string     `msgpack:"protocol" json:"protocol"`
+	Actor        Ref        `msgpack:"actor" json:"actor"`
+	Capabilities []string   `msgpack:"capabilities,omitempty" json:"capabilities,omitempty"`
+	Auth         *HelloAuth `msgpack:"auth,omitempty" json:"auth,omitempty"`
 }
 
 type HelloResponse struct {
@@ -798,6 +841,22 @@ func (s *Server) handleHello(_ context.Context, c *Call) error {
 	}
 	if req.Protocol != "" && req.Protocol != ProtocolVersion {
 		return ErrCode(CodeInvalidArgument, "protocol 不匹配: "+req.Protocol, false, nil)
+	}
+	// 连接认证（可选）：只在服务端配了 verifier 时生效，未配置时行为与旧实现完全一致。
+	if s.opts.HelloAuth != nil {
+		peer, err := s.authenticateHello(req)
+		if err != nil {
+			// 先回执再关闭连接：反过来回执写不出去，调用方只看到连接断了，看不出为什么。
+			// 回 permission_denied 是「你这条连接没拿到身份」；不回成功卡，也不把它当握手完成。
+			_ = c.ReplyError(codeOf(err), err.Error(), false, nil)
+			if c.conn != nil {
+				_ = c.conn.Close()
+			}
+			return nil // 已经回过错误回执，不能再让 runCall 补一帧
+		}
+		if c.conn != nil {
+			c.conn.setPeer(peer)
+		}
 	}
 	if c.conn != nil {
 		c.conn.markHello()

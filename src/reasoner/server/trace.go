@@ -11,11 +11,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -30,25 +31,6 @@ const (
 	kindToolResult = "tool_result"
 )
 
-// nextSeq 返回会话内单调序号：Fire 是 goroutine，落地顺序不保证，
-// 但 seq 保证"命令在输出之前"这种真实先后。
-// 用**微秒时间戳**而不是进程内计数器：reasoner 重启后计数器会从头开始，
-// 那样新记录会排到旧记录前面。不用纳秒是因为门户要经 JSON 读它：
-// JS 的 number 只能精确表示 2^53（约 9e15），纳秒级 1.8e18 会被抹平，
-// 相邻记录的序号可能撞成同一个数（去重就会误杀）。微秒级 1.8e15 仍在安全区。
-func (s *Server) nextSeq() int64 {
-	for {
-		next := time.Now().UnixMicro()
-		last := atomic.LoadInt64(&s.memSeq)
-		if next <= last {
-			next = last + 1
-		}
-		if atomic.CompareAndSwapInt64(&s.memSeq, last, next) {
-			return next
-		}
-	}
-}
-
 // clampRecord 截断过长的记录（按字符切，不切坏 UTF-8）。
 func clampRecord(text string) (string, bool) {
 	runes := []rune(text)
@@ -58,20 +40,15 @@ func clampRecord(text string) (string, bool) {
 	return string(runes[:recordMaxChars]), true
 }
 
-// record 落一条会话记录：写记忆 + （入口方声明了 progress 时）推一条实况。
+// recordNamedWake 落一条会话记录：写记忆 + （入口方声明了 progress 时）推一条实况。
 // meta 只放**给人看**的附加信息（工具名、命令、call_id…），不放正文。
+// wake=true 时 store 载荷带 Wake：会话服务落库 kind=user 消息后创建 user 触发并唤醒
+// work.agent（M2 S2-2 入口只登记+唤醒，由账本驱动后续步骤）。
+// token 是调用方（入口）的令牌原文：入口代用户讲话的那一跳原样转发，会话服务据此刷新
+// works.cap_token（第四步 D3-2）；空串不带。reasoner 自己的账本写入（step 轨迹）不走这里。
 // 返回 store 回执里的 item_id；落库失败时返回错误（调用方决定是否中断）。
-func (s *Server) record(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
-	return s.recordNamed(cid, boss, trace, taskID, kind, role, content, meta)
-}
-
-// recordTask 与 record 相同，只为语义命名保留；任务名已由 work_open 承担
-// （StorePayload.task_name 在 P2 后无读者，发送方一律不填）。
-func (s *Server) recordTask(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
-	return s.recordNamed(cid, boss, trace, taskID, kind, role, content, meta)
-}
-
-func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content string, meta map[string]any) (string, error) {
+// （M2 S2-3：旧 record / recordTask / recordNamed 包装已随黑板删除——单步轨迹走 stepRecord。）
+func (s *Server) recordNamedWake(cid, boss, trace, taskID, kind, role, content string, meta map[string]any, wake bool, token string) (string, error) {
 	if strings.TrimSpace(content) == "" {
 		return "", nil
 	}
@@ -91,14 +68,17 @@ func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content strin
 		}
 	}
 
-	seq := s.nextSeq()
+	// seq 用微秒时间戳（与 stepRecord 同口径）：重启后不倒流；不用纳秒是因为门户经
+	// JSON 读它，JS number 只能精确表示 2^53，纳秒级会被抹平。进程内单调计数器
+	// （memSeq）已随无状态化删除——跨请求不留任何会话状态。
+	seq := time.Now().UnixMicro()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	data, err := s.Call(ctx, s.memoryName(), "store", protocol.StorePayload{
+	data, err := s.CallWithHeader(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid, Work: trace, TaskID: taskID, Boss: boss, Role: role,
 		Content: clamped, Kind: kind, Meta: metaJSON, Seq: seq,
-		ClientItemID: s.clientItemID(boss, kind),
-	}, trace)
+		ClientItemID: s.clientItemID(boss, kind), Wake: wake,
+	}, trace, service.CallHeader{Cap: token})
 	if err != nil {
 		s.logger.Printf("会话 %s：store(%s/%s) 失败: %v", cid, kind, role, err)
 		return "", fmt.Errorf("store(%s/%s) 失败: %w", kind, role, err)
@@ -109,7 +89,7 @@ func (s *Server) recordNamed(cid, boss, trace, taskID, kind, role, content strin
 		return "", fmt.Errorf("store(%s/%s) 回执无法解码: %w", kind, role, err)
 	}
 	if s.bossWantsProgress(boss) {
-		s.Fire(boss, "progress", protocol.ProgressPayload{
+		s.Fire(boss, "progress", payloads.ProgressPayload{
 			ConversationID: cid, TaskID: taskID, Seq: seq, Kind: kind, Content: clamped, Meta: metaJSON,
 			At: time.Now().Format(time.RFC3339Nano),
 		}, trace)
@@ -134,8 +114,9 @@ func (s *Server) clientItemID(boss, kind string) string {
 	return spv2.NewID()
 }
 
-// bossWantsProgress 判断入口方要不要实况：**只认它自己在 provides 里声明过的 progress**。
+// bossWantsProgress 判断入口方要不要实况：**只认它自己声明过的 progress**。
 // 没声明（比如 QQ）就不推——否则对方只会回一个 unknown action，白报一次失败。
+// 名册 method 上的声明是唯一来源；没有 methods 的卡一律视为没声明。
 func (s *Server) bossWantsProgress(boss string) bool {
 	if boss == "" || boss == "self" {
 		return false
@@ -144,12 +125,17 @@ func (s *Server) bossWantsProgress(boss string) bool {
 		if card.Name != boss {
 			continue
 		}
-		for _, p := range card.Provides {
-			if p.Action == "progress" {
-				return true
-			}
+		return cardDeclaresProgress(card)
+	}
+	return false
+}
+
+// cardDeclaresProgress 判断一张卡是否声明了 progress 动作：只读 methods。
+func cardDeclaresProgress(card protocol.ServiceCard) bool {
+	for _, m := range card.Methods {
+		if m.Name == "progress" {
+			return true
 		}
-		return false
 	}
 	return false
 }

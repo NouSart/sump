@@ -18,20 +18,20 @@ func TestSettingsKindsAndHotURL(t *testing.T) {
 
 	// 只读项：启动参数带起来的，改动一律被明确拒绝
 	for _, key := range []string{"name", "addr", "center"} {
-		rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: key, Value: "x"})
+		rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: key, Value: "x"})
 		if rp.OK || !strings.Contains(rp.Error, "只读") {
 			t.Fatalf("%s 是只读项，应被拒绝: %+v", key, rp)
 		}
 	}
 
 	// 秘密项：服务侧持有（"不进中心"由骨架测试保证），空值 = 清除
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.token", Value: "tok-1"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.token", Value: "tok-1"}); !rp.OK {
 		t.Fatalf("秘密下发应成功: %+v", rp)
 	}
 	if v := qq.SettingValue("napcat.token"); v != "tok-1" {
 		t.Fatalf("服务侧应持有秘密，实际 %q", v)
 	}
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.token", Value: ""}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.token", Value: ""}); !rp.OK {
 		t.Fatalf("清空秘密应成功: %+v", rp)
 	}
 	if v := qq.SettingValue("napcat.token"); v != "" {
@@ -40,7 +40,7 @@ func TestSettingsKindsAndHotURL(t *testing.T) {
 
 	// napcat.url 热改：换成第二个替身 → 新端点应收到连接（旧连接让位）
 	nc2 := startStubNapCat(t)
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.url", Value: nc2.URL()}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.url", Value: nc2.URL()}); !rp.OK {
 		t.Fatalf("napcat.url 应可热改: %+v", rp)
 	}
 	nc2.waitConn(t, 8*time.Second)
@@ -49,7 +49,7 @@ func TestSettingsKindsAndHotURL(t *testing.T) {
 	}
 
 	// 非法地址：拒绝且保持新端点
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.url", Value: "http://x"}); rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "napcat.url", Value: "http://x"}); rp.OK {
 		t.Fatalf("非法 URL 应被拒: %+v", rp)
 	}
 	if v := qq.SettingValue("napcat.url"); v != nc2.URL() {
@@ -74,7 +74,7 @@ func TestSettingsFilesHotChange(t *testing.T) {
 	filesA.waitSave(t, 5*time.Second)
 	beforeB := filesB.savesLen()
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "files", Value: "files-b", Default: "files", Overridden: true}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "files", Value: "files-b", Default: "files", Overridden: true}); !rp.OK {
 		t.Fatalf("files 应可热改: %+v", rp)
 	}
 	if v := qq.SettingValue("files"); v != "files-b" {
@@ -89,7 +89,7 @@ func TestSettingsFilesHotChange(t *testing.T) {
 	}
 
 	// 空服务名：拒绝
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "files", Value: "  "}); rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "files", Value: "  "}); rp.OK {
 		t.Fatal("空服务名应被拒绝")
 	}
 }

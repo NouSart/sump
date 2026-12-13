@@ -8,6 +8,7 @@
 package tests
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,32 +19,58 @@ import (
 	"github.com/NouSart/sump/protocol"
 )
 
+// 严格模式（第四步 B）：中心 / session / experience 用登记身份启动；探针（probe）
+// 以登记身份签名连接 session 与 experience（from.id 必须等于连接身份），断言不变。
 func TestSharedExperienceE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	// qq 是「入口」这一侧的真实身份：目录里要显示它的展示名，就得有一个登记过的 qq
+	// 在名册里把展示名声明出来（没有它，目录只能原样显示服务名，见下面的桩服务）。
+	h.Enroll("settings-center", "session", "experience", "probe", "qq")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	scPort := freePort(t)
 	centerURL := spv2URL(scPort)
 
 	dir := t.TempDir()
 	privDB := filepath.Join(dir, "memory.db")
 	sharedDB := filepath.Join(dir, "experience.db")
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStackAt(t, centerURL, nil, privDB, sharedDB)
-	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	h.AttachCenter(t, centerURL)
+
+	// 入口（qq）的展示名由它自己在名册名片上声明，经验服务只按名册渲染（src/experience/
+	// share.go 的 entryLabel）：名册里没有带 title 的 qq 时原样显示服务名，目录里就是
+	// 「qq「…」」。所以这里让栈里真的有一个 qq——走与真实服务相同的注册路径（登记身份 +
+	// 注册令牌 + 验签公钥 + 门户标签），名片上声明展示名「QQ」。与模块内集成用例
+	// （src/experience/tests 的 declareEntry）同一口径。
+	//
+	// 必须在 session / experience 之前注册：两个服务的初始名册直接来自各自 register 的
+	// 回执（src/service/spv2_center.go 的 setRoster），这样注入时名册里已经有 qq，不必赌
+	// 后续广播的到达时机。
+	qqStub := newStubServer(t, "qq", "QQ 入口替身（只在名片上声明展示名，不参与业务链路）")
+	h.RegisterStubAs(t, qqStub, wsURL(serveStub(t, qqStub)), "QQ")
+
+	sessURL, expURL := startStrictSessionStackAt(t, h, centerURL, privDB, sharedDB)
+	h.WaitRosterHas(t, "session", 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
+
+	// 探针的两条连接各建一次（probe 身份），后面的每次调用都复用它们。
+	sessClient := h.DialAs(t, "probe", sessURL)
+	expClient := h.DialAs(t, "probe", expURL)
 
 	const (
 		ownerCid = "qq:private:42"
-		otherCid = "web:private:owner"
+		otherCid = "frontend:private:owner"
 		secret   = "机密原文：数据库口令是 hunter2"
 	)
 	// 1) A 会话留一条原文（只该待在自己的会话库里）。走完整 context 链路落库，
 	// 这样原文属于 A 的 work，后续 A 自己 recall 时基座里还能看到。
-	if _, err := recallOnce(t, memURL, secret, ownerCid); err != nil {
+	if _, err := recallOnceOn(t, sessClient, expClient, secret, ownerCid); err != nil {
 		t.Fatalf("预置 A 会话原文失败: %v", err)
 	}
 	// 2) A 发布摘要（复盘在真实链路里做的同一件事）。
-	rp := memoryCall(t, memURL, "publish_session", protocol.PublishSessionPayload{
+	rp := experienceCallStrict(t, h, expURL, "publish_session", protocol.PublishSessionPayload{
 		ConversationID: ownerCid,
 		TaskID:         "task-e2e-shared",
 		Title:          "排查 embedding",
@@ -56,7 +83,7 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 3) B 会话 recall：看到摘要，看不到原文。
-	block := recallEventually(t, memURL, "继续改门户", otherCid, func(b string) bool {
+	block := recallEventuallyOn(t, sessClient, expClient, "继续改门户", otherCid, func(b string) bool {
 		return strings.Contains(b, "（其他会话）")
 	})
 	if !strings.Contains(block, "QQ「排查 embedding」") {
@@ -89,12 +116,12 @@ func TestSharedExperienceE2E(t *testing.T) {
 	}
 
 	// 5) 删掉共享物：B 立刻看不到（而不是等下次复盘）。
-	rp = memoryCall(t, memURL, "shared_forget", protocol.SharedForgetPayload{SessionID: ownerCid})
+	rp = experienceCallStrict(t, h, expURL, "shared_forget", map[string]any{"session_id": ownerCid})
 	if !rp.OK {
 		t.Fatalf("shared_forget 失败: %s", rp.Error)
 	}
-	var after protocol.SharedSessionsResult
-	rp = memoryCall(t, memURL, "shared_sessions", protocol.SharedSessionsPayload{Exclude: otherCid})
+	var after sharedSessionsResultMini
+	rp = experienceCallStrict(t, h, expURL, "shared_sessions", map[string]any{"exclude": otherCid})
 	if !rp.OK {
 		t.Fatalf("shared_sessions 失败: %s", rp.Error)
 	}
@@ -107,7 +134,9 @@ func TestSharedExperienceE2E(t *testing.T) {
 
 	// 6) 原文并没有丢：A 自己 recall 时基座历史里还在（只是别的会话读不到）。
 	// 这条与上面一起构成"私有 / 共享"的完整对照——不然"看不到原文"可能只是因为它根本没存下来。
-	own, err := contextOnce(t, memURL, "继续", ownerCid)
+	own, err := contextOn(t, sessClient, func(ctx context.Context, work string, resp *protocol.ContextResponse) error {
+		return composeExperienceOn(ctx, expClient, "probe", work, resp)
+	}, "继续", ownerCid)
 	if err != nil {
 		t.Fatalf("A 自己的 context 失败: %v", err)
 	}

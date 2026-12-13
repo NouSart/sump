@@ -1,6 +1,6 @@
 package tests
 
-// 判定的落库时机：task_status 只是「这一轮的想法」，真正交给记忆服务的是**收尾那一刻**。
+// 判定的落库时机：task_status 只是「这一轮的想法」，真正交给session 服务的是**收尾那一刻**。
 //
 // 修复前的反例：模型在同一轮里判了 done、又派发了新工具——判定当场作废（新进展要重新决定），
 // 但任务已经在记忆里被标成 done；随后模型改判 continue 也打不开它（task_resume 拒绝 done、
@@ -32,17 +32,15 @@ func TestJudgementCommittedAtCloseOnly(t *testing.T) {
 			taskStatusCall("call_1", `{"status":"done","title":"误判的完成"}`),
 			{ID: "call_2", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 		}},
-		// 第二轮（工具结果回来）：改判 continue，并给一个更像人写的标题。
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_3", `{"status":"continue","title":"还在做"}`)}},
-		// 第三轮：交付。
-		{Role: "assistant", Content: "先做到这一步。"},
+		// 第二步（工具结果回来）：改判 continue + 交付合一，标题更像人写的。
+		{Role: "assistant", Content: "先做到这一步。", ToolCalls: []llm.ToolCall{taskStatusCall("call_3", `{"status":"continue","title":"还在做"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[judge-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Memory: "memory", LLM: fake,
-	}, logger)
+		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

@@ -12,6 +12,8 @@ export interface NativeCall {
   /** 发起方服务名：原生帧的 from.id，回答要沿它回去。 */
   from: string;
   to: string;
+  /** 帧头 cap（能力令牌）：没带就是 undefined（后台调用不该伪造令牌）。 */
+  cap?: string;
 }
 
 export interface NativeReply {
@@ -86,7 +88,7 @@ export class StubNativeService {
       ws.send(encodeFrame(out));
       return;
     }
-    this.calls.push({ method, input, from: frame.from.id, to: frame.to.id });
+    this.calls.push({ method, input, from: frame.from.id, to: frame.to.id, ...(frame.cap === undefined ? {} : { cap: frame.cap }) });
     const reply = this.replyFor(method, input);
     const out: Frame = {
       v: 'spv2.1',

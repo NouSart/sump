@@ -60,7 +60,7 @@ func TestAnnounceSetting(t *testing.T) {
 	}
 
 	// 普通项：回传的是当前生效值（下发过一次，所以是下发后的值）
-	if err := pushConfigure(t, s.WsURL(), "svc-a", protocol.ConfigurePayload{Key: "demo.mode", Value: "batch"}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-a", protocol.ConfigurePayload{Key: "demo.mode", Value: "batch"}); err != nil {
 		t.Fatalf("configure 应成功: %v", err)
 	}
 	s.AnnounceSetting("demo.mode")
@@ -73,7 +73,7 @@ func TestAnnounceSetting(t *testing.T) {
 	}
 
 	// 秘密项：只回「有没有值」，值永不上线
-	if err := pushConfigure(t, s.WsURL(), "svc-a", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-announce"}); err != nil {
+	if err := pushConfigure(t, sc, s.WsURL(), "svc-a", protocol.ConfigurePayload{Key: "llm.key", Value: "sk-announce"}); err != nil {
 		t.Fatalf("秘密下发应成功: %v", err)
 	}
 	s.AnnounceSetting("llm.key")

@@ -45,7 +45,7 @@ async function startPortal(opts: { roster: { name: string; addr: string }[]; upl
       webDir: await makeWebDir(),
       heartbeatMS: 50,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       localesDir: await makeWebDir(),
       lang: 'zh-CN',

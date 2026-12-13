@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/NouSart/sump/spv2"
 )
 
 // TestAutomaticApprovalShellMatchesExecution 钉住一条不变量：
@@ -111,7 +113,7 @@ func (fixtureApprover) Approve(context.Context, ApprovalRequest) error { return 
 // 补报时 panic → recover → 名额归还、审批名额归还、progress 门闸释放。
 func TestProgressPanicReleasesGateAndSlot(t *testing.T) {
 	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: "nonexistent-shell-fixture", Approver: fixtureApprover{}}, log.New(panicOnApproved{}, "", 0))
-	j := &job{item: "panic-fixture", caller: "observer", command: "fixture", workDir: s.rootNow(), progressReady: make(chan struct{})}
+	j := &job{item: "panic-fixture", reportTo: spv2.ServiceRef("observer"), command: "fixture", workDir: s.rootNow(), progressReady: make(chan struct{})}
 	s.pendingApprovals <- struct{}{}
 	s.runMu.Lock()
 	s.running = 1

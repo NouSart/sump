@@ -14,15 +14,12 @@ import (
 )
 
 // deliverOnce 向 qq 发一次原生 deliver：成功即 OK，被拒则带回错误文本。
-func deliverOnce(t *testing.T, qqURL, text, conversationID string) outcome {
+// strict 下以 reasoner 的登记身份连接（帧的 from.id 必须等于连接身份）。
+func deliverOnce(t *testing.T, sc *stubCenter, qqURL, text, conversationID string) outcome {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qqURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := sc.dialAs(t, "reasoner", "qq", qqURL)
 	call, err := spv2.NewCall("trace-deliver", spv2.AgentRef("reasoner").WithAuthority(spv2.AuthorityRuntime), spv2.ServiceRef("qq"), "deliver",
 		protocol.DeliverPayload{Text: text, ConversationID: conversationID})
 	if err != nil {
@@ -54,7 +51,7 @@ func TestDeliverRejectsBadInput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rp := deliverOnce(t, qq.WsURL(), tc.text, tc.conversationID)
+			rp := deliverOnce(t, sc, qq.WsURL(), tc.text, tc.conversationID)
 			if rp.OK || !strings.Contains(rp.Error, tc.want) {
 				t.Fatalf("deliver 应被拒并说明 %q: ok=%v err=%q", tc.want, rp.OK, rp.Error)
 			}
@@ -72,7 +69,7 @@ func TestDeliverReportsSendFailure(t *testing.T) {
 	nc.failSend = true
 	nc.mu.Unlock()
 
-	rp := deliverOnce(t, qq.WsURL(), "回复", "qq:private:2271917353")
+	rp := deliverOnce(t, sc, qq.WsURL(), "回复", "qq:private:2271917353")
 	if rp.OK {
 		t.Fatal("NapCat 发送失败时 deliver 不应报成功")
 	}

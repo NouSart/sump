@@ -5,30 +5,65 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
+// enrollToken 读取注册令牌文件（-enroll 指定的路径）：
+// 空路径 = 不带令牌；指定了但读不到或内容为空 → 返回错误（不静默降级成"无令牌注册"）。
+func (s *Service) enrollToken() (string, error) {
+	if s.cfg.EnrollFile == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(s.cfg.EnrollFile)
+	if err != nil {
+		return "", fmt.Errorf("读注册令牌文件 %s 失败: %w", s.cfg.EnrollFile, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", fmt.Errorf("注册令牌文件 %s 为空", s.cfg.EnrollFile)
+	}
+	return token, nil
+}
+
 // connectAndRegister 建立一条中心连接、注册并启动心跳。
 func (s *Service) connectAndRegister(ctx context.Context) error {
+	enrollToken, err := s.enrollToken()
+	if err != nil {
+		return err
+	}
 	target := spv2Addr(s.cfg.Center)
 	c, err := spv2.Dial(ctx, target,
 		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
 		spv2.WithOnEvent(s.onNativeCenterEvent),
+		// 到设置中心也是骨架发起的连接：hello 带本服务签名（strict 中心据此绑定名字）。
+		spv2.WithHelloAuthSigner(s.signHello),
 	)
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	methods := append([]spv2.Method(nil), s.methods...)
+	s.mu.Unlock()
 	reg := protocol.RegisterPayload{
 		Name:        s.cfg.Name,
 		Addr:        s.selfURL,
 		Title:       s.cfg.Title,
 		Description: s.cfg.Description,
-		Provides:    s.cfg.Provides,
+		Methods:     methods,
 		Settings:    s.declarations(),
 		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
+		EnrollToken: enrollToken,
+		// 公钥随注册上报：设置中心写进名册（ServiceCard.Pubkey），
+		// 其它服务据此验本服务的 hello 签名。
+		Pubkey: s.PublicKey(),
+		// 能力标签随注册公开（第四步 D）：名册卡片是唯一来源，
+		// 例如门户 / qq 声明 "portal"（可以替自己的主体签发能力令牌）。
+		Capabilities: append([]string(nil), s.cfg.Capabilities...),
 	}
 	frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "register", reg)
 	if err != nil {

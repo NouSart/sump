@@ -10,24 +10,20 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
-	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
 
 // TestServiceRegistersOverNativeCenter 验证 service 骨架在 SPV2=1 时走 /spv2 注册。
 func TestServiceRegistersOverNativeCenter(t *testing.T) {
-	center, err := server.Start(server.Config{
-		Addr: "127.0.0.1:0", SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
-	}, log.New(io.Discard, "", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = center.Shutdown() }()
+	h := startCenter(t, "native-peer")
 
 	applied := make(chan string, 1)
 	svc := service.New(service.Config{
-		Name: "native-peer", Listen: "127.0.0.1:0", Center: "ws://" + center.Addr() + "/spv2",
+		Name: "native-peer", Listen: "127.0.0.1:0", Center: centerURL(h),
 		SecretFile: "-", Logger: log.New(io.Discard, "", 0),
+		// strict 注册要读该名字的注册令牌（夹具用 bootstrap 生成）。
+		EnrollFile: h.res.TokenPaths["native-peer"],
+		KeyFile:    filepath.Join(t.TempDir(), "native-peer.key"),
 	})
 	svc.HandleSetting("msg", "default", func(v string) error {
 		select {
@@ -53,16 +49,14 @@ func TestServiceRegistersOverNativeCenter(t *testing.T) {
 	}
 
 	// 中心通过原生 /spv2 下发 configure，服务原生 handler 应用设置。
-	cc, err := spv2.Dial(ctx, "ws://"+center.Addr()+"/spv2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cc.Close()
+	// 改设置要 admin 能力（第四步 C）：调用帧带上中心自己签发的管理令牌。
+	cc := dialCenter(t, centerURL(h))
 	set, err := spv2.NewCall("w-set", spv2.ServiceRef("admin"), spv2.ServiceRef("settings-center"), "set_setting",
 		protocol.SetSettingPayload{Service: "native-peer", Key: "msg", Value: "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	set.Cap = h.adminToken(t)
 	if _, err := cc.Call(ctx, set); err != nil {
 		t.Fatal(err)
 	}

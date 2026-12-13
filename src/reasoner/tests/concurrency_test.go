@@ -36,7 +36,10 @@ func startStubSlow(t *testing.T, center *stubCenter) *stubSlow {
 // startStubSlowSleep 同 startStubSlow，但可指定单次调用耗时（工具超时行为测试用）。
 func startStubSlowSleep(t *testing.T, center *stubCenter, sleep time.Duration) *stubSlow {
 	t.Helper()
-	e := newStubEndpoint(t, "slow", spv2.Method{Name: "work", Shape: spv2.ShapeCall})
+	e := newStubEndpoint(t, "slow", spv2.Method{
+		Name: "work", Shape: spv2.ShapeCall, Tool: true,
+		Input: map[string]any{"type": "object", "description": "{}"},
+	})
 	s := &stubSlow{srv: e.srv, url: e.URL(), sleep: sleep}
 	e.handle("work", func(_ context.Context, call *spv2.Call) error {
 		s.mu.Lock()
@@ -58,7 +61,7 @@ func startStubSlowSleep(t *testing.T, center *stubCenter, sleep time.Duration) *
 
 	registerStub(t, center, protocol.RegisterPayload{
 		Name: "slow", Addr: e.URL(), Description: "慢工具测试替身",
-		Provides: []protocol.Provide{{Action: "work", Tool: true, Output: "ok"}},
+		Methods: e.srv.Card().Methods,
 	})
 	return s
 }
@@ -89,17 +92,17 @@ func runSixTools(t *testing.T, limit int) *stubSlow {
 	}
 	fake := &llm.Fake{Replies: []llm.Message{
 		{Role: "assistant", ToolCalls: calls},
-		{Role: "assistant", Content: "全部完成"},
+		{Role: "assistant", Content: "全部完成", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 
 	logger := log.New(os.Stdout, "[conc-test] ", log.LstdFlags)
-	l := server.New(server.Config{
+	l := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		ToolConcurrency:   limit,
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := l.Start(ctx); err != nil {

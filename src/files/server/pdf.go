@@ -19,7 +19,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // pdfMaxPages 是 read 的页数上限：防「万页 PDF」把读取拖垮（与压缩炸弹防线同思路的预算控制）。
@@ -100,7 +100,7 @@ func pdfToText(data []byte, maxChars, pageLimit int) (string, bool, error) {
 
 // pdfOpHandler 是单个编辑操作的处理函数：就地处理 data 并返回新字节。
 // 新增 op 类型只需实现一个 handler 并注册进 pdfOpHandlers，动作协议无需改动（与 edit_ppt 同口径）。
-type pdfOpHandler func(data []byte, op protocol.PdfEditOperation, conf *model.Configuration) ([]byte, error)
+type pdfOpHandler func(data []byte, op payloads.PdfEditOperation, conf *model.Configuration) ([]byte, error)
 
 var pdfOpHandlers = map[string]pdfOpHandler{
 	"set_info":     pdfOpSetInfo,
@@ -112,7 +112,7 @@ var pdfOpHandlers = map[string]pdfOpHandler{
 // editPdf 对 PDF 依次执行操作列表，返回新字节和生效操作数。
 // 所有操作成功后才返回（任一失败整体报错、不落盘），保证原子性；op 作用于前一步结果，
 // 因此页选集按「当前页数」解析。
-func editPdf(data []byte, ops []protocol.PdfEditOperation) ([]byte, int, error) {
+func editPdf(data []byte, ops []payloads.PdfEditOperation) ([]byte, int, error) {
 	conf := model.NewDefaultConfiguration() // 默认已 ValidationRelaxed：容忍真实世界 PDF 的轻微不规范
 	cur := data
 	for i, op := range ops {
@@ -156,7 +156,7 @@ func pdfSelectedPages(data []byte, sel string, conf *model.Configuration) ([]str
 	return parsePageSelection(sel, n)
 }
 
-func pdfOpSetInfo(data []byte, op protocol.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
+func pdfOpSetInfo(data []byte, op payloads.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
 	if len(op.Properties) == 0 {
 		return nil, errors.New("set_info 需要 properties（至少一个键值对）")
 	}
@@ -165,7 +165,7 @@ func pdfOpSetInfo(data []byte, op protocol.PdfEditOperation, conf *model.Configu
 	})
 }
 
-func pdfOpRotate(data []byte, op protocol.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
+func pdfOpRotate(data []byte, op payloads.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
 	d := ((op.Degrees % 360) + 360) % 360
 	if d == 0 || d%90 != 0 {
 		return nil, errors.New("rotate 需要 90 的整数倍角度（90/180/270）")
@@ -179,7 +179,7 @@ func pdfOpRotate(data []byte, op protocol.PdfEditOperation, conf *model.Configur
 	})
 }
 
-func pdfOpDeletePages(data []byte, op protocol.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
+func pdfOpDeletePages(data []byte, op payloads.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
 	if strings.TrimSpace(op.Pages) == "" {
 		return nil, errors.New("delete_pages 需要 pages（不能为空）")
 	}
@@ -192,7 +192,7 @@ func pdfOpDeletePages(data []byte, op protocol.PdfEditOperation, conf *model.Con
 	})
 }
 
-func pdfOpKeepPages(data []byte, op protocol.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
+func pdfOpKeepPages(data []byte, op payloads.PdfEditOperation, conf *model.Configuration) ([]byte, error) {
 	if strings.TrimSpace(op.Pages) == "" {
 		return nil, errors.New("keep_pages 需要 pages（不能为空）")
 	}

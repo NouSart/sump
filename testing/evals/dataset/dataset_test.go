@@ -94,7 +94,7 @@ func TestValidateAcceptsEveryAssertion(t *testing.T) {
 	all := []Expectation{
 		{FileExists: "a"},
 		{FileContains: &FileContains{Path: "a", Text: "b"}},
-		{MemoryHas: &MemoryHas{Kind: "tool_result", Contains: "c"}},
+		{SessionHas: &SessionHas{Kind: "tool_result", Contains: "c"}},
 		{DeliverContains: "d"},
 		{Delivered: &no},
 		{FailureNotified: &no},

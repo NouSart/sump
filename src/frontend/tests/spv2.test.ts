@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { decode, encode } from '@msgpack/msgpack';
 import {
   SPv2RemoteError,
@@ -17,6 +17,7 @@ import {
   spv2Addr,
 } from '../src/server/spv2.ts';
 import { newID } from '../src/server/protocol.ts';
+import { portalMethods } from '../src/server/service.ts';
 
 function listen(wss: WebSocketServer): Promise<number> {
   return new Promise((resolve) => {
@@ -217,11 +218,11 @@ test('createSPv2WSS 处理 deliver 并回执', async () => {
       'reasoner',
       'frontend',
       'deliver',
-      { text: 'hi', conversation_id: 'web:private:owner' },
+      { text: 'hi', conversation_id: 'frontend:private:owner' },
       2000,
     );
     assert.deepEqual(out, { delivered: true });
-    assert.deepEqual(delivered, { conversationId: 'web:private:owner', text: 'hi' });
+    assert.deepEqual(delivered, { conversationId: 'frontend:private:owner', text: 'hi' });
     // conversation_id 为空串时必须回落到门户默认会话，而不是把空串当会话 id。
     const out2 = await dialSPv2Once(
       `ws://127.0.0.1:${port}`,
@@ -232,7 +233,7 @@ test('createSPv2WSS 处理 deliver 并回执', async () => {
       2000,
     );
     assert.deepEqual(out2, { delivered: true });
-    assert.deepEqual(delivered, { conversationId: 'web:private:owner', text: 'again' });
+    assert.deepEqual(delivered, { conversationId: 'frontend:private:owner', text: 'again' });
   } finally {
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -379,8 +380,9 @@ test('dialSPv2Once 空 body 解析为 undefined', async () => {
 async function withPortalEndpoint(
   handlers: Parameters<typeof createSPv2WSS>[2],
   fn: (url: string) => Promise<void>,
+  methods?: Parameters<typeof createSPv2WSS>[3],
 ): Promise<void> {
-  const wss = createSPv2WSS('frontend', () => {}, handlers);
+  const wss = createSPv2WSS('frontend', () => {}, handlers, methods);
   const server = createServer();
   server.on('upgrade', (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
@@ -534,4 +536,186 @@ test('checkDeliverAuthority：只放行 work.agent+runtime / work.owner+owner', 
   assert.notEqual(checkDeliverAuthority(work, { kind: 'agent', id: 'intruder', authority: 'runtime' }), null);
   assert.notEqual(checkDeliverAuthority(work, { kind: 'human', id: 'owner', authority: 'runtime' }), null);
   assert.notEqual(checkDeliverAuthority(undefined, { kind: 'agent', id: 'reasoner', authority: 'runtime' }), null);
+});
+
+// ---------- deliver 幂等重放（M2 边界 2：交付端到端精确一次） ----------
+
+// rawPortalClient 是一条手工 SPv2 客户端连接：hello 握手后可多次 call，
+// 帧头可带 idempotency_key（dialSPv2Once 不支持幂等键，这里自己构帧）。
+async function rawPortalClient(url: string): Promise<{
+  call: (method: string, input: unknown, idemKey?: string) => Promise<unknown>;
+  close: () => void;
+}> {
+  const ws = new WebSocket(url);
+  const pending = new Map<string, (f: ReturnType<typeof decodeFrame>) => void>();
+  ws.on('message', (data) => {
+    const f = decodeFrame(new Uint8Array(data as Buffer));
+    if (f.type !== 'reply') return;
+    const resolve = pending.get(f.reply_to ?? '');
+    if (resolve !== undefined) {
+      pending.delete(f.reply_to ?? '');
+      resolve(f);
+    }
+  });
+  const send = (method: string, input: unknown, idemKey?: string): Promise<unknown> => {
+    const id = newID();
+    const frame: Parameters<typeof encodeFrame>[0] = {
+      v: 'spv2.1', id, type: 'call', work: newID(),
+      from: { kind: 'agent', id: 'reasoner', authority: 'runtime' },
+      to: { kind: 'service', id: 'frontend' },
+      method, content_type: 'application/msgpack', body: encode(input ?? {}),
+    };
+    if (idemKey !== undefined) frame.idempotency_key = idemKey;
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`等待 ${method} 回执超时`));
+      }, 3000);
+      pending.set(id, (f) => {
+        clearTimeout(timer);
+        if (f.status === 'error') {
+          reject(new Error(f.error?.message ?? '远端错误'));
+          return;
+        }
+        resolve(f.body && f.body.length > 0 ? decode(f.body) : undefined);
+      });
+      ws.send(encodeFrame(frame));
+    });
+  };
+  await new Promise<void>((resolve, reject) => {
+    ws.on('open', () => resolve());
+    ws.on('error', reject);
+  });
+  await send('hello', { protocol: 'spv2.1', capabilities: ['msgpack'] });
+  return { call: send, close: () => ws.terminate() };
+}
+
+// idemPortalMethods 只声明 deliver 幂等（progress 不声明）：与真实名片同一形状。
+const idemPortalMethods = [
+  { name: 'deliver', idempotent: true, idempotency_ttl_ms: 3_600_000 },
+  { name: 'progress' },
+];
+
+test('门户名片：deliver 声明 idempotent 与保留时长（与 reasoner 重发窗口匹配）', () => {
+  const deliver = portalMethods.find((m) => m.name === 'deliver');
+  assert.ok(deliver);
+  assert.equal(deliver.idempotent, true);
+  assert.equal(deliver.idempotency_ttl_ms, 3_600_000);
+});
+
+test('createSPv2WSS deliver 幂等：同键两次只发布一次，回执相同；不同键各自生效', async () => {
+  const published: string[] = [];
+  await withPortalEndpoint(
+    {
+      authorizeDeliver: async () => null,
+      onDeliver: (m) => { published.push(m.text); },
+      onTimers: () => true,
+      onApproval: () => {},
+      onProgress: () => true,
+      onTerminal: () => true,
+    },
+    async (url) => {
+      const client = await rawPortalClient(url);
+      try {
+        const r1 = await client.call('deliver', { text: '最终答复' }, 'dlv-same');
+        const r2 = await client.call('deliver', { text: '最终答复' }, 'dlv-same');
+        assert.deepEqual(r1, { delivered: true });
+        assert.deepEqual(r2, r1, '同键重放应返回原回执');
+        // 给「重复执行」留可观察窗口：若处理器被再次执行，published 会多出一条。
+        await new Promise((r) => setTimeout(r, 100));
+        assert.deepEqual(published, ['最终答复'], '同键两次 deliver 只发布一次到界面');
+        const r3 = await client.call('deliver', { text: '另一份答复' }, 'dlv-other');
+        assert.deepEqual(r3, { delivered: true });
+        assert.deepEqual(published, ['最终答复', '另一份答复'], '不同键各自生效');
+      } finally {
+        client.close();
+      }
+    },
+    idemPortalMethods,
+  );
+});
+
+test('createSPv2WSS deliver 不带幂等键：不走去重，两次都执行', async () => {
+  const published: string[] = [];
+  await withPortalEndpoint(
+    {
+      authorizeDeliver: async () => null,
+      onDeliver: (m) => { published.push(m.text); },
+      onTimers: () => true,
+      onApproval: () => {},
+      onProgress: () => true,
+      onTerminal: () => true,
+    },
+    async (url) => {
+      const client = await rawPortalClient(url);
+      try {
+        await client.call('deliver', { text: '第一条' });
+        await client.call('deliver', { text: '第二条' });
+        assert.deepEqual(published, ['第一条', '第二条']);
+      } finally {
+        client.close();
+      }
+    },
+    idemPortalMethods,
+  );
+});
+
+test('createSPv2WSS deliver 并发同键：在途登记生效，只发布一次', async () => {
+  const published: string[] = [];
+  await withPortalEndpoint(
+    {
+      // 归属校验故意慢一点，把「首次执行还在途」的窗口撑开。
+      authorizeDeliver: async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        return null;
+      },
+      onDeliver: (m) => { published.push(m.text); },
+      onTimers: () => true,
+      onApproval: () => {},
+      onProgress: () => true,
+      onTerminal: () => true,
+    },
+    async (url) => {
+      const client = await rawPortalClient(url);
+      try {
+        const [r1, r2] = await Promise.all([
+          client.call('deliver', { text: '并发答复' }, 'dlv-concurrent'),
+          client.call('deliver', { text: '并发答复' }, 'dlv-concurrent'),
+        ]);
+        assert.deepEqual(r1, { delivered: true });
+        assert.deepEqual(r2, r1);
+        assert.deepEqual(published, ['并发答复'], '并发同键只执行一次处理器');
+      } finally {
+        client.close();
+      }
+    },
+    idemPortalMethods,
+  );
+});
+
+test('createSPv2WSS 未声明 idempotent 的 method 带键也不去重（progress 行为不变）', async () => {
+  let progress = 0;
+  await withPortalEndpoint(
+    {
+      onDeliver: () => {},
+      onTimers: () => true,
+      onApproval: () => {},
+      onProgress: () => { progress += 1; return true; },
+      onTerminal: () => true,
+    },
+    async (url) => {
+      const client = await rawPortalClient(url);
+      try {
+        const p = { conversation_id: 'c1', seq: 1, kind: 'reasoning', content: '思考', at: '' };
+        const r1 = await client.call('progress', p, 'same-key');
+        const r2 = await client.call('progress', { ...p, seq: 2 }, 'same-key');
+        assert.deepEqual(r1, { accepted: true });
+        assert.deepEqual(r2, { accepted: true });
+        assert.equal(progress, 2, 'progress 未声明幂等：同键两次都执行');
+      } finally {
+        client.close();
+      }
+    },
+    idemPortalMethods,
+  );
 });

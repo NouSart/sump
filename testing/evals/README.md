@@ -1,10 +1,10 @@
-﻿# evals —— 评测 harness 本身
+# evals —— 评测 harness 本身
 
-> **读者**：要回答「这次改动让编排层变好还是变坏、贵了多少、稳不稳」的人 ｜ **读完能做**：跑一次评测、加一条任务、看懂报告、判断结论能不能信 ｜ **状态**：可用（首版，6 个任务集 15 条任务）｜ **最后校验**：2026-11-01
+> **读者**：要回答「这次改动让编排层变好还是变坏、贵了多少、稳不稳」的人 ｜ **读完能做**：跑一次评测、加一条任务、看懂报告、判断结论能不能信 ｜ **状态**：可用（首版，6 个任务集 15 条任务）｜ **最后校验**：2026-12-12
 
 ## 1. 这里评的不是模型
 
-被测对象是**编排层**：任务入口 → 记忆托管 → 单步推理 → 工具派发（异步）→ 结果注入 → 收尾门禁 → 交付。
+被测对象是**编排层**：任务入口 → 会话托管（session）→ 单步推理 → 工具派发（异步）→ 结果注入 → 收尾门禁 → 交付。
 模型被**冻结**：`-llm-base` 指向本模块自带的假 OpenAI 服务，模型行为由任务自带的剧本给出。
 所以「分数变了」只能是 harness 变了，不是模型变聪明了。
 
@@ -40,19 +40,19 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
 | `traces/<task>-t<k>.json` | 证据包：LLM 请求留痕 + 完整轨迹（含 reasoning / tool_call / tool_result） |
 
 服务二进制缓存在 `data/evals/bin/`，按**源码内容指纹**判断要不要重编（`-rebuild` 可强制）。
-为什么不每次编：这台机器同时跑着一堆进程，连编五个服务会把换页文件顶满
+为什么不每次编：这台机器同时跑着一堆进程，连编几个服务会把换页文件顶满
 （真实报错：`The paging file is too small for this operation to complete`）。
 
 ## 3. 任务集
 
 | 任务集 | 起哪些服务 | 测什么 |
 | --- | --- | --- |
-| `smoke` | 设置中心 / 记忆 / reasoner | 记忆工具闭环；**负向对照**（只说不做必须被判失败） |
+| `smoke` | 设置中心 / session / experience / reasoner | 经验工具闭环（`experience__remember`）；**负向对照**（只说不做必须被判失败） |
 | `gate` | 同上 | 收尾门禁（没判定就催）、工具暴露闸门（未声明的动作调不动） |
-| `orchestration` | 同上 | 并行工具、`wait` 工具、结果注入后的下一跳 |
+| `orchestration` | 同上 | 并行工具、工具结果注入后的下一跳 |
 | `shell` | + approval + shell | 真命令写文件、审批拒绝时文件不变、只读命令 |
-| `fault` | 设置中心 / 记忆 / reasoner | LLM 故障：500 / 429 / 空 choices / 截断 JSON / 非 JSON / 慢响应 |
-| `nodep` | **故意不起 memory** | 依赖缺席：链停在入口，且**没有告知入口方**（当前是红的，见 §7） |
+| `fault` | 设置中心 / session / experience / reasoner | LLM 故障：500 / 429 / 空 choices / 截断 JSON / 非 JSON / 慢响应 |
+| `nodep` | **故意不起 session** | 依赖缺席：链停在入口，入口方应收到明确失败通知（见 §7） |
 
 「起哪些服务、钉死哪些设置」写在 `cmd/run/main.go` 的 `suitePresets` 里——那是跑法，不是数据。
 `cmd/run` 的测试会检查「每个数据集文件都必须登记跑法」，反之亦然。
@@ -85,7 +85,7 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
   `contains`（任意消息包含某段文本）、`call_at_least` / `call_at_most`（第几次调用）。
   按内容匹配而不是按序号，是因为工具完成时机不确定——按序号写剧本，改一次 harness 就得重写。
 - **`expect`** 是终态断言，一条任务里**每个元素只写一个字段**：
-  `file_exists` / `file_contains` / `file_absent` / `memory_has` / `deliver_contains` /
+  `file_exists` / `file_contains` / `file_absent` / `session_has` / `deliver_contains` /
   `delivered` / `failure_notified` / `no_tool_failure` / `reminders_at_least` /
   `gate_rejects_at_least` / `hops_at_most`。
 - **`budget`**：`max_hops` 与 `max_wall_ms`，任一超出即判失败，原因写明是哪一项。
@@ -124,7 +124,7 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
 | 1 | **掩耳盗铃**（只看自述） | 「模型说做完了，所以做完了」；或失败也能算过 | 判定只看**终态断言**；`task_status done` 只是被测对象的自述，不作数（`runner/evaluate`）。失败必须写 `fail_reason`，报告固定列出（`report/TestMarkdownCarriesTheNumbersThatMatter`） |
 | 2 | **声东击西**（换指标） | 只报「成功率 100%」，不谈跳数、成本、方差 | 报告强制同时给 `pass^k`、跳数、耗时、token、方差、契约违规（`metrics/TestAggregatePassK`、`TestAggregatePerTaskMeans`） |
 | 3 | **狐假虎威**（借来的权威） | 故障没真注入，却宣称「扛住了故障」；或拿默认策略恰好放行当作审批通过 | `UnmatchedFaults()`：声明了故障却一次没命中 → 该 trial 判 `invalid`（`fakeopenai/TestUnmatchedFaults`）。`shell` 任务集**钉死** policy 文件与解释器（`cmd/run/TestShellPresetPinsPolicy`） |
-| 4 | **概念漂移**（偷换对象） | 把「harness 评测」讲成「模型评测」，读者据此比较模型 | 报告首行声明模型被冻结；剧本随任务走、不随模型走；`shell` 固定 `powershell`（不自动探测 bash/pwsh/cmd）；`nodep` 用「不给 memory」而不是 stub 假扮缺席 |
+| 4 | **概念漂移**（偷换对象） | 把「harness 评测」讲成「模型评测」，读者据此比较模型 | 报告首行声明模型被冻结；剧本随任务走、不随模型走；`shell` 固定 `powershell`（不自动探测 bash/pwsh/cmd）；`nodep` 用「不给 session」而不是 stub 假扮缺席 |
 | 5 | **多此一举**（仪式性动作） | 为凑数加断言、同一件事在两个任务集里各测一遍、为绿而改弱断言 | 每个断言字段都对应一条真实承诺（`dataset/TestValidateAcceptsEveryAssertion` 反向守住「新断言要登记」）；`smoke`/`fault` 分工明确，故障类只在 `fault`；负向对照单独成类，不与能力混算 |
 | 6 | **只说不做**（假阳性） | 模型一句「已经创建好了」，评测器就盖章 | `must_fail` 负向对照：模型只说不做时**必须被判失败**，判成功即「负向对照失效」（`runner/TestFinishNegativeControl`、任务 `smoke-negctl`，报告里标 🛡 并单独成节） |
 
@@ -136,11 +136,10 @@ go run ./cmd/run -suite orchestration -set reasoner.tool.notify_mode=batch -prof
 | **环境偷偷换**（策略/解释器/端口随机器变） | 设置项用 `<服务>.<项>` 显式下发（`runner/applySettings`）；端口进程内去重（`runner/TestFreePortUnique`）；`manifest.json` 记录 commit + 数据集 sha256 + 全部旋钮 + 主机 |
 | **拿旧二进制测新代码** | 二进制按**源码内容指纹**缓存，内容变了必然重编（`runner/TestSourceFingerprintChangesWithCode`） |
 
-## 7. 已知局限（现在是红的，别当成绿的）
+## 7. 已知局限（别把没验证的当绿的）
 
-1. **`nodep` 是红的，而且是真问题**：记忆服务缺席时链停在入口，入口方什么通知都收不到。
-   这条任务的断言是 `failure_notified: true`，当前必红——它记的是 [TODO.md](../../TODO.md)) 里
-   「记忆缺席 / 失败：当前是硬门」这条待决，不是评测器的 bug。**不要为了变绿删掉这条断言。**
+1. **`nodep` 钉的是「会话服务缺席 = 硬门」，2026-12-11 起转绿**：session 缺席时 reasoner 在 `message` 回执里立刻明确失败（`invalid_argument: session work_open 失败`），并用 `deliver` 把「本轮推理失败（未能开始）」送到入口方；评测器在入口报错后**不提前收工**，继续在预算内采集入口方收到的告知再跑断言（`runner/TestNodepEntryFailureStillJudged`），入口错误只记成 `entry_error` 证据、不参与判定。断言不变：`delivered:false`（失败告知不算答复）+ `failure_notified:true`。这对应 [TODO.md](../../TODO.md) 里
+   「记忆缺席 / 失败：当前是硬门」这条待决（要不要降级是另一件事）。**不要为了变绿删掉这条断言。**
 2. **没有沙箱**：`shell` 在临时工作目录里跑真命令，破坏性任务（`sandbox: true`）在加载时被**拒绝**，
    而不是偷偷跑在本机。
 3. **只跑单机串行**：并发与跨机（roadmap 里跨机本身还没验证）不在首版范围。
@@ -218,8 +217,8 @@ go run ./scripts/guardmutation -v                # 附上每条的测试输出
 当前 **37 条，全部杀死**（2026-11-07 实测 2 分 37 秒，存活 0、无效 0、无过期）。
 30 条那批的 2 分 24 / 2 分 26 / 2 分 25 秒是历史测量，不拿来描述这一批。
 
-本批新增七条，守的是审计闸门与已裁定白名单——四条落在 `src/memory ./cmd/sump-repair`，
-三条落在 `src/memory ./audit`：
+本批新增七条，守的是审计闸门与已裁定白名单——四条落在 `src/experience ./cmd/sump-repair`，
+三条落在 `src/experience ./audit`：
 
 | 异变 | 被改坏的判断 |
 |---|---|
@@ -238,7 +237,7 @@ go run ./scripts/guardmutation -v                # 附上每条的测试输出
 其中互斥那条要同时断退出码与 stderr 里的"互斥"文案——只看退出码的话，默认库不存在
 返回的那个 2 会把它冒充成已经验过。
 
-更早几批逼出的四处真缺陷（`src/spv2` 的键名表没有 Frame、归档过滤的断言长在 `src/memory/tests`
+更早几批逼出的四处真缺陷（`src/spv2` 的键名表没有 Frame、归档过滤的断言长在 `src/session/tests`
 而不在被改的 `store` 包里、`TestServerMaxBody` 拿 `context.Background()` 等回执、
 清理复检与拨号复查两处"说法有、断言无"）各自成提交记在历史里，这里不再重列。
 
@@ -247,7 +246,7 @@ CI 里跑的是 `go test ./scripts/guardmutation`（清单同步 + 分类逻辑�
 
 ## 9. 边界
 
-- 不加协议 method、不改帧：`usage` 走假 LLM 的响应，轨迹直接读记忆服务现有的 `history`。
+- 不加协议 method、不改帧：`usage` 走假 LLM 的响应，轨迹直接读会话服务（session）现有的 `history`。
 - 不动别的服务的代码；故障注入优先用「不启动某个服务」与模型侧剧本，不改被测进程。
 - `evals` 是不注册、不提供动作的脚手架（`tests/docs_test.go` 的服务清单基线里已排除），
   但它在 `go.work` 里，`gofmt` / IDE 与主仓一致。

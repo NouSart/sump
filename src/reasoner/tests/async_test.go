@@ -29,7 +29,7 @@ func startAsyncEnv(t *testing.T, sc *stubCenter, client llm.Client, notify strin
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		NotifyMode:        notify,
 		LLM:               client,
 	}
@@ -37,7 +37,7 @@ func startAsyncEnv(t *testing.T, sc *stubCenter, client llm.Client, notify strin
 		opt(&cfg)
 	}
 	logger := log.New(os.Stdout, "[async-test] ", log.LstdFlags)
-	s := server.New(cfg, logger)
+	s := server.New(strictConfig(t, cfg), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -54,25 +54,40 @@ func sendUser(t *testing.T, s *server.Server, text string) {
 	sendFrom(t, s, "stub-boss", map[string]any{"text": text})
 }
 
-// hasToolResult 判断一轮请求里是否注入了某个 job 的 [工具结果]。
+// hasToolResult 判断一轮请求里是否带某个调用的工具结果（M2 S2-2 无状态单步：
+// 工具结果以配对的 tool 消息回灌，调用轨迹在 assistant.tool_calls；不再是黑板的
+// 「[工具结果] …」user 消息）。判据：该调用 id 出现在 tool_calls 且上下文有 tool 结果消息。
 func hasToolResult(req llm.ChatRequest, jobID string) bool {
+	hasCall, hasTool := false, false
 	for _, m := range req.Messages {
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") && strings.Contains(m.Content, "job="+jobID) {
-			return true
+		if m.Role == "assistant" {
+			for _, tc := range m.ToolCalls {
+				if tc.ID == jobID {
+					hasCall = true
+				}
+			}
+		}
+		if m.Role == "tool" {
+			hasTool = true
 		}
 	}
-	return false
+	return hasCall && hasTool
 }
 
-// TestAsyncRefuseCloseThenDeliver：结果未到时模型提前收尾 → 被拒绝（暂存）；
-// 结果入账唤醒新一轮后才真正交付；只交付一次。
-func TestAsyncRefuseCloseThenDeliver(t *testing.T) {
+// judgeDone 是交付前判定（无状态单步要求判定与最终答复同条给出）。
+func judgeDone() llm.ToolCall {
+	return llm.ToolCall{ID: "call_judge", Type: "function", Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`}}
+}
+
+// TestAsyncSyncToolExecutesThenDeliver（M2 S2-2 无状态单步）：同步工具在本步内执行、
+// report_result 入账后唤醒下一步；模型看到工具结果后判定+交付，只交付一次。
+func TestAsyncSyncToolExecutesThenDeliver(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
 		{Role: "assistant", ToolCalls: []llm.ToolCall{{
 			ID: "call_1", Type: "function",
 			Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"},
 		}}},
-		{Role: "assistant", Content: "结果已就绪"}, // 慢工具（80ms）尚未完成时就会返回
+		{Role: "assistant", Content: "结果已就绪", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	s, boss := startAsyncEnv(t, startStubCenter(t), fake, "")
 	sendUser(t, s, "跑一个慢任务")
@@ -85,38 +100,20 @@ func TestAsyncRefuseCloseThenDeliver(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("超时：boss 未收到 deliver")
 	}
-	// 只交付一次（提前的答复被拒绝、未泄漏成两次交付）。
+	// 只交付一次。
 	select {
 	case d := <-boss.delivered:
 		t.Fatalf("重复交付: %+v", d)
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// 派发轮 → 提前收尾被拒轮 → 结果入账后的收尾轮。
-	if fake.CallCount() != 3 {
-		t.Fatalf("Fake LLM 调用次数 = %d, want 3", fake.CallCount())
+	// 派工具步 → 结果入账后的判定+交付步。
+	if fake.CallCount() != 2 {
+		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
 	last := *fake.LastRequest()
-	hasNotice, hasResult, hasAck := false, false, false
-	for _, m := range last.Messages {
-		if strings.Contains(m.Content, "【系统】") {
-			hasNotice = true
-		}
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") && strings.Contains(m.Content, "slow__work") {
-			hasResult = true
-		}
-		if m.Role == "tool" && strings.Contains(m.Content, "已受理") {
-			hasAck = true
-		}
-	}
-	if !hasAck {
-		t.Fatalf("最后一轮请求应含受理回执: %+v", last.Messages)
-	}
-	if !hasNotice {
-		t.Fatalf("最后一轮请求应含【系统】拒绝收尾提示: %+v", last.Messages)
-	}
-	if !hasResult {
-		t.Fatalf("最后一轮请求应含 [工具结果]: %+v", last.Messages)
+	if !hasToolResult(last, "call_1") {
+		t.Fatalf("最后一轮请求应含 slow__work 的工具结果: %+v", last.Messages)
 	}
 }
 
@@ -128,7 +125,7 @@ func TestNotifyModeBatch(t *testing.T) {
 			{ID: "call_0", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 			{ID: "call_1", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 		}},
-		{Role: "assistant", Content: "两个都完成了"},
+		{Role: "assistant", Content: "两个都完成了", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	s, boss := startAsyncEnv(t, startStubCenter(t), fake, "batch")
 	sendUser(t, s, "跑两个慢任务")
@@ -164,7 +161,7 @@ func TestConfigureLive(t *testing.T) {
 			{ID: "call_0", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 			{ID: "call_1", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 		}},
-		{Role: "assistant", Content: "configure 生效"},
+		{Role: "assistant", Content: "configure 生效", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	s, boss := startAsyncEnv(t, startStubCenter(t), fake, "each")
 
@@ -172,12 +169,12 @@ func TestConfigureLive(t *testing.T) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rp := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, ctx)
+	rp := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, ctx)
 	if !rp.OK {
 		t.Fatalf("configure 未被受理: %s", rp.Error)
 	}
 	// 未声明的设置键：明确拒绝（回执不“假装已应用”）。
-	bad := jump(t, c, "configure", protocol.ConfigurePayload{Key: "no.such.key", Value: "x"}, ctx)
+	bad := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "no.such.key", Value: "x"}, ctx)
 	if bad.OK {
 		t.Fatal("未声明的设置键应被拒绝")
 	}
@@ -186,21 +183,21 @@ func TestConfigureLive(t *testing.T) {
 	}
 
 	// 并发与超时：下发即生效（读回生效值），非法值被拒且保持旧值。
-	okConc := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.concurrency", Value: "2"}, ctx)
+	okConc := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.concurrency", Value: "2"}, ctx)
 	if !okConc.OK {
 		t.Fatalf("tool.concurrency 下发应成功: %s", okConc.Error)
 	}
 	if v := s.SettingValue("tool.concurrency"); v != "2" {
 		t.Fatalf("tool.concurrency 生效值应为 2，实际 %q", v)
 	}
-	badConc := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.concurrency", Value: "0"}, ctx)
+	badConc := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.concurrency", Value: "0"}, ctx)
 	if badConc.OK {
 		t.Fatal("tool.concurrency=0 应被拒绝")
 	}
 	if v := s.SettingValue("tool.concurrency"); v != "2" {
 		t.Fatalf("拒绝后应保持 2，实际 %q", v)
 	}
-	badTimeout := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.timeout_ms", Value: "99"}, ctx)
+	badTimeout := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.timeout_ms", Value: "99"}, ctx)
 	if badTimeout.OK {
 		t.Fatal("tool.timeout_ms=99 应被拒绝（最小 1000ms）")
 	}
@@ -234,7 +231,7 @@ func TestNotifyModeFromSettings(t *testing.T) {
 			{ID: "call_0", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 			{ID: "call_1", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 		}},
-		{Role: "assistant", Content: "设置来了"},
+		{Role: "assistant", Content: "设置来了", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	sc := startStubCenter(t)
 	sc.withSettings(t, protocol.SettingsResult{Services: []protocol.ServiceSettings{{

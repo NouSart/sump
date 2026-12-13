@@ -19,7 +19,9 @@
 
 克隆、起全栈、跑测试的完整步骤见 [docs/quickstart.md](./docs/quickstart.md)。
 
-单模块测试的通用形式：`cd <模块>; go test ./... -count=1`。Go 模块 17 个（即 `go.work` 登记的全部）：protocol / spv2 / service / settings-center / reasoner / memory / images / files / qq / shell / timer / batch / approval / mcp / tests / evals / approval-integration；另有 embedding（Python，`cd embedding; python -m pytest tests -q`）与 frontend（TS，`cd frontend; npm test`）。`experiments/judgeexp` 有独立 go.mod 但不在 `go.work` 里，也不进 CI。
+首次运行会在 `data/bootstrap/` 生成引导材料：各服务的注册令牌与**主人令牌**（`owner.token`，门户登录凭据）。起全栈是 12 个 Go 服务进程 + 门户（Node）+ embedding（Python）；打开 <http://127.0.0.1:9501/> 把 `owner.token` 里的字符串粘进登录框即可，细节见 [docs/quickstart.md §1.1](./docs/quickstart.md)。服务间连接认证默认严格（每服务一把 `data/keys/<服务名>.key`，`hello` 验签 + 注册令牌），`-auth-mode off` 仅供本地调试；接新服务时先登记名字，步骤见 [docs/quickstart.md §1.1](./docs/quickstart.md)。
+
+单模块测试的通用形式：`cd <模块>; go test ./... -count=1`。Go 模块 18 个（即 `go.work` 登记的全部）：protocol / spv2 / service / settings-center / reasoner / session / experience / images / files / qq / shell / timer / batch / approval / mcp / tests / evals / approval-integration；另有 embedding（Python，`cd src/embedding; python -m pytest tests -q`）与 frontend（TS，`cd src/frontend; npm test`）。`experiments/judgeexp` 有独立 go.mod 但不在 `go.work` 里，也不进 CI。
 
 测试**不依赖外网**（LLM 用假客户端；真模型冒烟测试仅在显式开关下跑）。
 
@@ -32,8 +34,8 @@
    cd <模块>; $env:GOWORK='off'; go build ./...
    ```
 
-改动 `frontend`（TS）时另加：`cd frontend; npm test`（协议 / 中心链路 / HTTP API / 面板组件测试；`npm run build` 内含类型检查，含测试）。
-改动 `embedding`（Python）时另加：`cd embedding; python -m pytest tests -q`（CI 只装核心依赖——真模型冒烟在本地以 `SUMP_EMBED_MODEL_DIR` 开启）。
+改动 `frontend`（TS）时另加：`cd src/frontend; npm test`（协议 / 中心链路 / HTTP API / 面板组件测试；`npm run build` 内含类型检查，含测试）。
+改动 `embedding`（Python）时另加：`cd src/embedding; python -m pytest tests -q`（CI 只装核心依赖——真模型冒烟在本地以 `SUMP_EMBED_MODEL_DIR` 开启）。
 
 CI（GitHub Actions）会跑各模块测试、根 e2e、前端与 embedding；Windows 专属分支（PowerShell 5.1 代码页、盘符路径等）由单独的 Windows 任务执行；`-race` 只覆盖并发敏感模块。本地先过一遍能省一轮等待。
 
@@ -55,7 +57,7 @@ CI（GitHub Actions）会跑各模块测试、根 e2e、前端与 embedding；Wi
 ## 风格
 
 - Go 代码以 `gofmt` 为准；注释与文档用中文；错误信息指明对象、可读。
-- 命名：动作小写 + 下划线（`list_settings`）；服务名用小写短名（`memory`）。
+- 命名：动作小写 + 下划线（`list_settings`）；服务名用小写短名（`session`）。
 - 不顺手重构：改动范围收敛在目标内；发现无关问题提 issue，别顺路改。
 
 ## 许可证与贡献授权

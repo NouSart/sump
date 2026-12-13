@@ -28,6 +28,10 @@ const mcpTestOutput = `{"type":"object","properties":{"value":{"type":"string"}}
 // TestMCPBidirectional uses real center/files/timer/batch/mcp processes. The external lookup
 // target is an HTTP fixture, not a mock of SUMP's translator. Ingress is exercised
 // with independent raw JSON-RPC requests rather than the bridge's SDK client.
+//
+// 严格模式（第四步 B）：中心、files / timer / batch / mcp 与测试进程内的观察者替身都用
+// 登记身份启动（h.Args / h.CenterArgs）；测试客户端一律 h.DialAs。唯一不经过 SPv2 连接
+// 认证的路径是「外部 MCP 客户端经 HTTP 网关」——那是 MCP 的 Bearer 鉴权，保持原样。
 func TestMCPBidirectional(t *testing.T) {
 	if os.Getenv("SUMP_MCP_FIXTURE") == "1" {
 		serveMCPFixture(t)
@@ -43,6 +47,11 @@ func TestMCPRemoteTLSPreparation(t *testing.T) {
 }
 
 func runMCPBidirectional(t *testing.T, useTLS bool) {
+	// 严格模式的登记材料：全部名字必须在 Bootstrap（启动设置中心）之前登记完。
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "files", "timer", "mcp", "batch", "e2e-observer")
+	h.Bootstrap(t)
+
 	dir := t.TempDir()
 	scheme := "http"
 	client := http.DefaultClient
@@ -105,9 +114,16 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	}
 	writePolicy()
 	var bridgeBinary string
+	// start 构建并启动一个服务进程；args 的前半段是严格模式的登记参数（h.Args），
+	// 设置中心用 h.CenterBinary（Bootstrap 已经构建过，不重复构建）。
 	start := func(name string, args ...string) {
 		t.Helper()
-		bin := buildServiceNamed(t, "github.com/NouSart/sump/"+name, "sump-"+name)
+		var bin string
+		if name == "settings-center" {
+			bin = h.CenterBinary(t)
+		} else {
+			bin = buildServiceNamed(t, "github.com/NouSart/sump/"+name, "sump-"+name)
+		}
 		if name == "mcp" {
 			bridgeBinary = bin
 			if useTLS {
@@ -141,19 +157,24 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	center, files, bridge, httpAddr, timer, batch := addr(), addr(), addr(), addr(), addr(), addr()
 	centerURL := "ws://" + center + "/spv2"
 	secretFile := filepath.Join(dir, "mcp-secret.json")
-	start("settings-center", "-addr", center, "-settings", filepath.Join(dir, "settings.json"))
+	start("settings-center", append(h.CenterArgs(t), "-addr", center, "-settings", filepath.Join(dir, "settings.json"))...)
 	waitWSReady(t, centerURL, 15*time.Second)
-	start("files", "-addr", files, "-center", centerURL, "-db", filepath.Join(dir, "files.db"), "-dir", filepath.Join(dir, "files"))
-	start("timer", "-addr", timer, "-center", centerURL)
-	start("mcp", "-addr", bridge, "-center", centerURL, "-http-addr", httpAddr, "-config", policyFile, "-secret-file", secretFile)
+	h.AttachCenter(t, centerURL)
+	start("files", append(h.Args("files"), "-addr", files, "-center", centerURL, "-db", filepath.Join(dir, "files.db"), "-dir", filepath.Join(dir, "files"))...)
+	start("timer", append(h.Args("timer"), "-addr", timer, "-center", centerURL)...)
+	start("mcp", append(h.Args("mcp"), "-addr", bridge, "-center", centerURL, "-http-addr", httpAddr, "-config", policyFile, "-secret-file", secretFile)...)
 	waitWSReady(t, "ws://"+bridge+"/spv2", 15*time.Second)
-	start("batch", "-addr", batch, "-center", centerURL, "-db", filepath.Join(dir, "batch.db"))
+	start("batch", append(h.Args("batch"), "-addr", batch, "-center", centerURL, "-db", filepath.Join(dir, "batch.db"))...)
 	waitWSReady(t, "ws://"+batch+"/spv2", 15*time.Second)
-	obs, rec := registerObserver(t, centerURL)
-	probe := startReportProbe(t, centerURL)
-	for _, name := range []string{"files", "timer", "batch", "mcp", "e2e-observer"} {
-		waitRosterHas(t, obs, name, 15*time.Second)
+	obs, rec, probe := startStrictObserverProbe(t, h)
+	for _, name := range []string{"files", "timer", "batch", "mcp"} {
+		h.WaitRosterHas(t, name, 30*time.Second)
 	}
+	// 第四步 D：执行 / 写入类方法在协议入口要求能力。测试客户端 e2e-observer 扮演入口
+	// （网页终端 / 门户），直调时带自己签发的令牌：mcp 的导入方法与 batch.run 要 shell，
+	// files 的 save 要 files.write。
+	shellTok := h.Cap(t, "e2e-observer", protocol.CapShell)
+	filesWriteTok := h.Cap(t, "e2e-observer", protocol.CapFilesWrite)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for key, value := range map[string]string{"http.token": token, "remote.catalog.token": remoteToken} {
@@ -161,7 +182,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 		if !view.Secret || view.Value != "" || view.Default != "" {
 			t.Fatalf("secret declaration leaked: %s", key)
 		}
-		rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "mcp", Key: key, Value: value}, ctx)
+		rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "mcp", Key: key, Value: value}, ctx)
 		if !rp.OK || bytes.Contains(rp.Data, []byte(value)) {
 			t.Fatalf("secret update rejected or leaked: %s", key)
 		}
@@ -173,16 +194,16 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	// Batch admission is separate from Tool and Async. The translator has not
 	// declared imported capabilities batchable: an accepted async receipt must
 	// never be counted by batch as a completed remote operation.
-	batchClient := dialSPV2(t, "ws://"+batch+"/spv2")
+	batchClient := h.DialAs(t, "e2e-observer", "ws://"+batch+"/spv2")
 	batchInput, err := protocol.EncodePayload(map[string]any{"query": "must-not-execute"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"lookup", "async_lookup"} {
-		rp := callJump(t, batchClient, "batch", "run", protocol.BatchRunPayload{
-			Service: "mcp", Action: action,
-			Items: []protocol.BatchItem{{Input: batchInput}},
-		}, ctx)
+		rp := callJumpFromCap(t, batchClient, "e2e-observer", "batch", "run", map[string]any{
+			"service": "mcp", "action": action,
+			"items": []map[string]any{{"input": batchInput}},
+		}, ctx, shellTok)
 		if rp.OK || !strings.Contains(rp.Error, "BATCH_NOT_BATCHABLE") {
 			t.Fatalf("batch accepted undeclared MCP capability %s: %+v", action, rp)
 		}
@@ -258,9 +279,9 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	if len(tools) != 3 || tools[0].(map[string]any)["name"] != "files__read" || tools[1].(map[string]any)["name"] != "timer__cancel" || tools[2].(map[string]any)["name"] != "timer__sleep" {
 		t.Fatalf("imports leaked through exports: %+v", tools)
 	}
-	fc := dialSPV2(t, "ws://"+files+"/spv2")
+	fc := h.DialAs(t, "e2e-observer", "ws://"+files+"/spv2")
 	const sample = "真实文件 hello 世界"
-	savedReply := callJump(t, fc, "files", "save", protocol.FileSavePayload{Filename: "sample.txt", Data: base64.StdEncoding.EncodeToString([]byte(sample))}, ctx)
+	savedReply := callJumpFromCap(t, fc, "e2e-observer", "files", "save", protocol.FileSavePayload{Filename: "sample.txt", Data: base64.StdEncoding.EncodeToString([]byte(sample))}, ctx, filesWriteTok)
 	if !savedReply.OK {
 		t.Fatal(savedReply.Error)
 	}
@@ -273,13 +294,22 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	if result["isError"] == true || result["structuredContent"].(map[string]any)["text"] != sample {
 		t.Fatalf("file translation failed: %+v", result)
 	}
-	bc := dialSPV2(t, "ws://"+bridge+"/spv2")
+	bc := h.DialAs(t, "e2e-observer", "ws://"+bridge+"/spv2")
+	// 严格模式的对照（比迁移前更严）：帧里自称别的名字（≠ 连接身份 e2e-observer）
+	// 必须被拒，处理器一次都不执行——真执行了就会多出一次远端调用，末尾的计数断言也会红。
+	if spoof := callJumpFrom(t, bc, "settings-center", "mcp", "lookup", map[string]any{"query": "spoof"}, ctx); spoof.OK || !strings.Contains(spoof.Error, spv2.CodePermissionDenied) {
+		t.Fatalf("帧自称他人身份应被拒（strict 下 from.id 必须等于连接身份）: %+v", spoof)
+	}
 	callLookup := func(query string) {
 		t.Helper()
-		call, err := spv2.NewCall("trace-lookup", spv2.ServiceRef("e2e-caller"), spv2.ServiceRef("mcp"), "lookup", map[string]any{"query": query})
+		// strict 下帧的 from.id 必须等于连接身份：连接与调用方都是 e2e-observer
+		// （异步补报也发往这个 From，所以它既是调用方也是上面的可投递替身）。
+		call, err := spv2.NewCall("trace-lookup", spv2.ServiceRef("e2e-observer"), spv2.ServiceRef("mcp"), "lookup", map[string]any{"query": query})
 		if err != nil {
 			t.Fatal(err)
 		}
+		// 导入方法执行外部动作，入口要求 shell 能力（第四步 D）。
+		call.Cap = shellTok
 		reply, err := bc.Call(ctx, call)
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +326,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 			t.Fatalf("import output: %+v %v", out, err)
 		}
 	}
-	if failure := callJump(t, bc, "mcp", "offline_lookup", map[string]any{"query": "x"}, ctx); failure.OK || !strings.Contains(failure.Error, "not submitted") {
+	if failure := callJumpFromCap(t, bc, "e2e-observer", "mcp", "offline_lookup", map[string]any{"query": "x"}, ctx, shellTok); failure.OK || !strings.Contains(failure.Error, "not submitted") {
 		t.Fatalf("offline target: %+v", failure)
 	}
 	callLookup("并发框架")
@@ -312,18 +342,38 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	if err = protocol.DecodeRaw(rosterReply.Data, &roster); err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"settings-center": true, "files": true, "timer": true, "batch": true, "mcp": true, "e2e-settings-observer": true, "e2e-observer": true}
+	// 名册里只该有本用例声明的名字（严格模式后观察者与补报替身合并成一个身份 e2e-observer）。
+	allowed := map[string]bool{"settings-center": true, "files": true, "timer": true, "batch": true, "mcp": true, "e2e-observer": true}
 	for _, card := range roster.Services {
 		if !allowed[card.Name] {
 			t.Fatalf("foreign server registered as service: %s", card.Name)
 		}
 		if card.Name == "mcp" {
-			if len(card.Provides) != 3 || card.Provides[0].Action != "async_lookup" || !card.Provides[0].LongRunning || card.Provides[1].Action != "lookup" || card.Provides[2].Action != "offline_lookup" || !card.Provides[1].Tool || card.Provides[1].LongRunning {
-				t.Fatalf("wrong import declaration: %+v", card.Provides)
+			// 名册以 methods 为准：按 method 名查找三个 import，而不是依赖条数与顺序。
+			byName := map[string]spv2.Method{}
+			for _, method := range card.Methods {
+				byName[method.Name] = method
 			}
-			for _, provide := range card.Provides {
-				if provide.Batchable {
-					t.Fatalf("import acquired implicit batch permission: %+v", provide)
+			want := map[string]struct{ tool, longRunning, batchable bool }{
+				"async_lookup":   {tool: true, longRunning: true},
+				"lookup":         {tool: true},
+				"offline_lookup": {tool: true},
+			}
+			for action, flags := range want {
+				method, ok := byName[action]
+				if !ok {
+					t.Fatalf("mcp 名册缺少 import %q: %+v", action, card.Methods)
+				}
+				if method.Tool != flags.tool || method.LongRunning != flags.longRunning || method.Batchable != flags.batchable {
+					t.Fatalf("import %q 的声明标志不符: %+v", action, method)
+				}
+			}
+			for _, method := range card.Methods {
+				if method.Batchable {
+					t.Fatalf("import acquired implicit batch permission: %+v", method)
+				}
+				if _, isImport := want[method.Name]; method.Tool && !isImport {
+					t.Fatalf("非 import 动作 %q 不应作为工具暴露: %+v", method.Name, method)
 				}
 			}
 		}
@@ -377,7 +427,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 	// work is not serialized behind slow, without a latency threshold assertion.
 	asyncCall := func(query string) string {
 		t.Helper()
-		rp := callJump(t, bc, "mcp", "async_lookup", map[string]any{"query": query}, ctx)
+		rp := callJumpFromCap(t, bc, "e2e-observer", "mcp", "async_lookup", map[string]any{"query": query}, ctx, shellTok)
 		var receipt struct {
 			ItemID string `msgpack:"item_id"`
 			Phase  string `msgpack:"phase"`
@@ -493,4 +543,82 @@ func serveMCPFixture(t *testing.T) {
 	if err != nil && err != http.ErrServerClosed {
 		t.Fatal(err)
 	}
+}
+
+// startStrictObserverProbe 起 mcp 用例专用的「设置热链观察者 + 异步补报接收方」。
+//
+// 为什么必须是一个名字：strict 下帧的 from.id 必须等于连接身份。设置事件只推给**已注册
+// 连接**（settings-center 的 hub 按名字记一条连接），而异步补报 report_result 发往发起
+// 调用的 From——本文件里的调用都用 e2e-observer，所以观察者与补报替身只能是同一个身份。
+// 两个名字会让 callJump 的 from 与补报目标对不上。
+//
+// 登记在观察者自己的连接上做（不是 h.RegisterStub）：签名 hello + 注册令牌 + 公钥，
+// 登记地址就是替身的真实 httptest 地址，中心据此把补报投递过来。
+func startStrictObserverProbe(t *testing.T, h *authHarness) (*spv2.Client, *settingsRecorder, *reportProbe) {
+	t.Helper()
+	const name = "e2e-observer"
+	const desc = "mcp e2e 观察者 / 异步补报接收方"
+	p := &reportProbe{reports: make(chan protocol.AsyncResultPayload, 16)}
+	srv := newStubServer(t, name, desc, spv2.Method{Name: "report_result", Shape: spv2.ShapeCall})
+	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
+		var pl protocol.AsyncResultPayload
+		if err := call.Frame.DecodeBody(&pl); err != nil {
+			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
+		}
+		select {
+		case p.reports <- pl:
+		default:
+		}
+		return call.Reply(map[string]string{"status": "accepted"})
+	})
+	p.srv = serveStub(t, srv)
+
+	rec := &settingsRecorder{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := spv2.Dial(ctx, h.centerURL,
+		spv2.WithHelloAuthSigner(h.signer(t, name)),
+		spv2.WithOnEvent(rec.onEvent),
+	)
+	if err != nil {
+		t.Fatalf("观察者以 %q 身份连接设置中心失败: %v", name, err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
+		protocol.RegisterPayload{
+			Name: name, Addr: p.URL(), Description: desc,
+			EnrollToken: h.token(t, name), Pubkey: h.pubkey(t, name),
+			// 这个替身扮演入口（网页终端 / 门户）：名片声明 portal，它自签的能力令牌
+			// 才构成能力（第四步 D 收紧，见 service.RequireCap）。
+			Capabilities: []string{protocol.CapPortal},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster protocol.RosterPayload
+	if err := c.CallDecode(ctx, call, &roster); err != nil {
+		t.Fatalf("观察者 %s 注册失败: %v", name, err)
+	}
+	// 替身没有服务骨架：不心跳会在约 30 秒后被中心判离线（名册里的公钥随之消失，
+	// 后续握手会被拒），所以这里自己保活。
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				ev, err := spv2.NewEvent(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"),
+					"heartbeat", protocol.HeartbeatPayload{Status: "ok"})
+				if err != nil {
+					continue
+				}
+				_ = c.Send(ev)
+			}
+		}
+	}()
+	return c, rec, p
 }

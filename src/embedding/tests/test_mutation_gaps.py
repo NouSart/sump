@@ -51,7 +51,6 @@ def test_roster_skips_non_dict_cards() -> None:
         center_url="ws://127.0.0.1:1/spv2",
         self_url="ws://127.0.0.1:2/spv2",
         description="x",
-        provides=[],
         settings=[],
         heartbeat_ms=1000,
         log=LOG,
@@ -75,8 +74,14 @@ def test_split_addr_rejects_bad_parts() -> None:
 
 
 def _endpoint(*, timeout: float = 1.0, methods: list[spv2.MethodSpec] | None = None) -> spv2.NativeEndpoint:
+    # 端点级单测不测鉴权：显式 off（默认口径是 strict）。
     return spv2.NativeEndpoint(
-        name="embedding", methods=methods or [], action_timeout=timeout, log=LOG, version="test"
+        name="embedding",
+        methods=methods or [],
+        action_timeout=timeout,
+        log=LOG,
+        version="test",
+        auth_mode=spv2.AUTH_MODE_OFF,
     )
 
 
@@ -185,7 +190,6 @@ def test_request_spv2_rejects_non_reply_frame() -> None:
         center_url="ws://127.0.0.1:1/spv2",
         self_url="ws://127.0.0.1:2/spv2",
         description="x",
-        provides=[],
         settings=[],
         heartbeat_ms=1000,
         log=LOG,

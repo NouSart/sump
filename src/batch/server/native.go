@@ -1,22 +1,36 @@
 package server
 
-// batch 的原生 SPv2.1 method：Provides 里的每个动作都注册成一个 method。
+// batch 的原生 SPv2.1 method：名片里的每个动作都注册成一个 method，
+// 名册以 methods 为唯一声明面。
 // 业务实现在共享函数（run/status/result/list/control）；
 // 这里只从 Frame 取调用元数据、调用共享函数并回 reply。
 
 import (
 	"context"
+	"strings"
 
+	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
 // registerNativeMethods 注册全部原生 method（必须在 Start 前调用）。
 func (s *Server) registerNativeMethods() {
 	s.HandleNative(spv2.Method{
-		Name: "run", Tool: true, LongRunning: true,
-		Description: "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
+		// batch 自己的动作不允许再被批量调用（BATCH_NESTED），Batchable 恒为 false。
+		Name: "run", Tool: true, LongRunning: true, Batchable: false,
+		// 派发幂等：同一调用方用同一 idempotency_key 重复派发时只建一个任务、回同一份受理回执
+		// （重放由骨架的 SPv2 幂等缓存保证，保留时长见 defaultIdempotencyTTL）。
+		// 常驻任务（kind=resident）同样去重：它只是唤醒聚合上的声明，执行模型与 once 相同，
+		// 重复派发若各建一个任务，就会把同一批工作真做两遍。
+		Idempotent:       true,
+		IdempotencyTTLMS: defaultIdempotencyTTL.Milliseconds(),
+		Description:      "批处理：对目标服务的某个动作批量执行；受理即回执，跑完推一条汇总",
 		Input: map[string]any{
 			"type": "object",
+			// 迁移前声明里的 Input 散文原样搬进来（名册 methods 的 Input 顶层 description）。
+			"description": "{service, action, items:[{input, key?, tag?}], concurrency?, on_error?, timeout_ms?, kind?, wake?}——" +
+				"对目标服务的某个动作批量执行；key 标记关键项，wake.mode=key 时关键项全部结束会提前叫你",
 			"properties": map[string]any{
 				"service": map[string]any{"type": "string", "description": "目标服务名"},
 				"action":  map[string]any{"type": "string", "description": "目标动作名（必须声明可批量）"},
@@ -53,7 +67,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"service", "action", "items"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "受理回执 {item_id, total, phase, kind}；之后最多三条补报（key 唤醒 / 首次失败 / 终态）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "任务句柄（补报、状态、明细、控制都用它）"},
 				"total":   map[string]any{"type": "integer"},
@@ -65,17 +80,19 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeRun)
 
 	s.HandleNative(spv2.Method{
-		Name: "status", Tool: true,
+		Name: "status", Tool: true, Batchable: false,
 		Description: "查单个批量任务的进度快照",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id}——run 回执里的句柄",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "run 回执里的句柄"},
 			},
 			"required": []any{"item_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{phase, total, ok, failed, skipped, pending, key_total, key_done, woken, elapsed_ms}",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"service": map[string]any{"type": "string"},
@@ -98,10 +115,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeStatus)
 
 	s.HandleNative(spv2.Method{
-		Name: "result", Tool: true,
+		Name: "result", Tool: true, Batchable: false,
 		Description: "分页读取批量任务的明细（只存摘要，完整结果要就再调一次目标动作）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{item_id, offset?, limit?, status?}——分页取明细；status 可只看 ok / failed / skipped / pending",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "run 回执里的句柄"},
 				"offset":  map[string]any{"type": "integer", "minimum": 0},
@@ -112,7 +130,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"item_id"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{matched, items:[{seq, tag, key, status, error, preview, size, ms}]}",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string"},
 				"offset":  map[string]any{"type": "integer"},
@@ -142,10 +161,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeResult)
 
 	s.HandleNative(spv2.Method{
-		Name: "list", Tool: true,
+		Name: "list", Tool: true, Batchable: false,
 		Description: "查批量任务队列（模型与前端共用；拉取不唤醒模型）",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{phase?, limit?, caller?}——查任务队列（模型与前端共用）",
 			"properties": map[string]any{
 				"phase": map[string]any{"type": "string",
 					"enum":        []any{"accepted", "running", "paused", "done", "failed", "cancelled"},
@@ -155,7 +175,8 @@ func (s *Server) registerNativeMethods() {
 			},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{jobs:[...], counts:{running, paused, done, failed}}",
 			"properties": map[string]any{
 				"jobs": map[string]any{
 					"type": "array",
@@ -197,10 +218,11 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeList)
 
 	s.HandleNative(spv2.Method{
-		Name: "control", Tool: true,
+		Name: "control", Tool: true, Batchable: false,
 		Description: "暂停 / 恢复 / 停止批量任务",
 		Input: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{op: pause|resume|cancel, scope?: one|all, item_id?}——暂停可恢复，停止是终态",
 			"properties": map[string]any{
 				"op":    map[string]any{"type": "string", "enum": []any{"pause", "resume", "cancel"}},
 				"scope": map[string]any{"type": "string", "enum": []any{"one", "all"}, "description": "缺省为 one"},
@@ -210,7 +232,8 @@ func (s *Server) registerNativeMethods() {
 			"required": []any{"op"},
 		},
 		Output: map[string]any{
-			"type": "object",
+			"type":        "object",
+			"description": "{op, scope, affected, paused, running}",
 			"properties": map[string]any{
 				"op":       map[string]any{"type": "string"},
 				"scope":    map[string]any{"type": "string"},
@@ -232,10 +255,30 @@ func nativeReply(call *spv2.Call, out any, err error) error {
 	return call.Reply(out)
 }
 
+// nativeRun 是 run 的原生入口。协议入口的能力检查（第四步 D）：run 会把批量的每一项
+// 真的发给目标服务执行（外部动作），调用方必须持 `shell` 能力。拒绝发生在建任务之前——
+// 不落库、不占在飞槽位、不调用目标服务、不发任何补报（零副作用）。
+// status / result / list 是只读查询，control 是暂停 / 恢复 / 停止，都不要求能力（按既有身份规则）。
 func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
-	// 帧头 from 就是结果归属；trace 取 work。
-	out, err := s.run(call.Frame.From.ID, call.Frame.Work, call.Frame.Body)
+	if err := s.RequireCap(call, protocol.CapShell); err != nil {
+		return err
+	}
+	// 帧头 from / work 是结果归属与链路；call_id / report_to 决定补报路由（第三步 M1）。
+	out, err := s.run(dispatchRequest{
+		caller:   call.Frame.From.ID,
+		reportTo: service.ReportTarget(call),
+		callID:   call.Frame.CallID,
+		ledger:   hasReportTo(call.Frame),
+		trace:    call.Frame.Work,
+		body:     call.Frame.Body,
+	})
 	return nativeReply(call, out, err)
+}
+
+// hasReportTo 判断这次入站调用是否走账本：帧头带 report_to（补报目标非空）。
+// 补报目标为空 = 旧调用方（如网页终端直调），既不回 accepted 也不带补报标识。
+func hasReportTo(f spv2.Frame) bool {
+	return f.ReportTo != nil && strings.TrimSpace(f.ReportTo.ID) != ""
 }
 
 func (s *Server) nativeStatus(_ context.Context, call *spv2.Call) error {

@@ -33,6 +33,7 @@ class StubCenter:
     def __init__(self) -> None:
         self.registrations: list[dict] = []
         self.heartbeats: list[str] = []
+        self.hellos: list[dict] = []  # 每条连接的 hello 载荷（连接认证测试要验 auth）
         self.conns: set = set()
         self.roster: dict = {
             "services": [{"name": "settings-center", "addr": "ws://127.0.0.1:1/spv2"}],
@@ -53,6 +54,7 @@ class StubCenter:
             async for raw in ws:
                 frame = spv2.decode(raw)
                 if frame.type == spv2.TYPE_CALL and frame.method == "hello":
+                    self.hellos.append(spv2.decode_body(frame.body))
                     await ws.send(spv2.encode(spv2.new_reply(frame, spv2.service_ref("settings-center"), {"card": {"protocol": spv2.PROTOCOL_VERSION, "name": "settings-center", "actor": {"kind": "service", "id": "settings-center"}, "version": "stub", "capabilities": ["msgpack", "json"], "methods": [], "limits": {"max_body": 1 << 20, "max_stream": 32}, "observability": {"health": True, "metrics": True, "format": "spv2.metrics.v1"}}})))
                     continue
                 if frame.type == spv2.TYPE_CALL and frame.method == "register":
@@ -101,7 +103,11 @@ async def wait_until(cond: Callable[[], bool], timeout: float, desc: str) -> Non
 
 
 def make_service(center_url: str, heartbeat_ms: int = 100, **over: object) -> Service:
-    cfg = Config(addr="127.0.0.1:0", center=center_url, heartbeat_ms=heartbeat_ms, **over)  # type: ignore[arg-type]
+    # 本文件（以及引用它的几个文件）测服务行为，不测鉴权：显式 off（服务默认口径已是 strict，
+    # 「默认即严格」的断言在 test_inbound_auth.py）。
+    base: dict[str, object] = {"auth_mode": spv2.AUTH_MODE_OFF}
+    base.update(over)
+    cfg = Config(addr="127.0.0.1:0", center=center_url, heartbeat_ms=heartbeat_ms, **base)  # type: ignore[arg-type]
     return Service(cfg, FakeBackend(dim=32), log)
 
 
@@ -185,7 +191,11 @@ def test_register_heartbeat_embed_bye() -> None:
             assert reg["addr"] == f"ws://{svc.addr}/spv2"
             assert reg["heartbeat_ms"] == 100
             assert reg["settings"] == []
-            assert reg["provides"][0]["action"] == "embed"
+            # 名片只上报 methods（provides 已从协议删除）：embed 带真实 input/output Schema。
+            methods = {m["name"]: m for m in reg["methods"]}
+            assert "embed" in methods
+            assert methods["embed"]["input"]["properties"]["texts"]["type"] == "array"
+            assert "provides" not in reg
             # 名册（register 回复带回）已到账
             assert "settings-center" in svc.link.roster
             # 心跳按间隔发出
@@ -203,6 +213,49 @@ def test_register_heartbeat_embed_bye() -> None:
             await svc.stop()
         # 关停：bye 已发出（中心据此立即摘除名册）
         assert "bye" in center.heartbeats
+        await center.stop()
+
+    asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
+
+
+def test_embed_method_keeps_legacy_contract() -> None:
+    """embed 的 method 声明保留迁移前的契约：不是工具 / 长任务 / 批量动作，散文在 Schema 顶层。
+
+    迁移前手写的能力清单（acbf325 的 src/embedding/sump_embedding/service.py）作为显式期望；
+    provides 字段删除后，散文只住在 Schema 的 description 里。
+    """
+    svc = Service(Config(), FakeBackend(dim=8), log)
+    methods = {m["name"]: m for m in svc.native.card["methods"]}
+
+    embed = methods["embed"]
+    assert embed["tool"] is False, "embed.tool 应与迁移前一致"
+    assert embed.get("long_running", False) is False, "embed.long_running 应与迁移前一致"
+    assert embed.get("batchable", False) is False, "embed.batchable 应与迁移前一致"
+    assert embed["input"]["description"] == "{texts:[…], query?}"
+    assert embed["output"]["description"] == "{vectors, dim, model}（L2 归一化）"
+
+    # 名片里的控制面 method（hello / health）不是工具，也没有旧散文。
+    for name in ("hello", "health"):
+        assert methods[name]["tool"] is False
+        assert methods[name]["input"].get("description", "") == ""
+
+
+def test_register_methods_are_the_hello_card_methods() -> None:
+    """注册载荷里的 methods 必须与 hello 卡逐条相同（单一来源，不维护第二份）。"""
+
+    async def scenario() -> None:
+        center = StubCenter()
+        url = await center.start()
+        svc = make_service(url)
+        await svc.start()
+        try:
+            reg = center.registrations[0]
+            assert "provides" not in reg
+            hello = svc.native.card["methods"]
+            assert reg["methods"] == hello
+            assert [m["name"] for m in reg["methods"]] == [m["name"] for m in hello]
+        finally:
+            await svc.stop()
         await center.stop()
 
     asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))

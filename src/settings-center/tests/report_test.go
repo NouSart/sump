@@ -18,20 +18,14 @@ func TestReportAction(t *testing.T) {
 	var froms []string
 	var got []protocol.ReportPayload
 
-	s, err := server.Start(server.Config{
-		Addr: "127.0.0.1:0",
-		OnReport: func(from string, r protocol.ReportPayload) {
+	s := startCenterOpts(t, newLogger(), func(cfg *server.Config) {
+		cfg.OnReport = func(from string, r protocol.ReportPayload) {
 			mu.Lock()
 			froms = append(froms, from)
 			got = append(got, r)
 			mu.Unlock()
-		},
-	}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
-
+		}
+	})
 	c := dialCenter(t, centerURL(s))
 
 	// 正常上报：回执 OK，挂点已收到来源与内容（挂点在回执前同步调用）。
@@ -51,7 +45,7 @@ func TestReportAction(t *testing.T) {
 	mu.Unlock()
 
 	// message 必填：空上报应被拒绝。
-	err = callCenter(t, c, "report", protocol.ReportPayload{Kind: "x"}, &ack)
+	err := callCenter(t, c, "report", protocol.ReportPayload{Kind: "x"}, &ack)
 	if err == nil {
 		t.Fatal("空 message 的上报应被拒绝")
 	}

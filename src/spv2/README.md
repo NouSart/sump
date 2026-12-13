@@ -33,7 +33,7 @@
 
 ### Frame 与 Ref
 
-- `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。
+- `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `call_id` / `report_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。`call_id`（调用账本标识）与 `report_to`（补报目标，为空 = 回给 `from`）是调用账本的帧头，与 `reply_to` 语义无关，未设置时不出现在线上。
 - `NewCall` / `NewReply` / `NewErrorReply` / `NewEvent` / `NewStreamFrame` / `NewErrorStreamFrame` 负责生成帧并填默认值；`Normalize` 补版本、id、内容类型和 authority。
 - `Marshal` / `Unmarshal` 走 MsgPack；`EncodeBody` / `DecodeBody` 处理 body。`DecodeBody` 按 `content_type` 解到目标：MsgPack/JSON 用通用解码，`text/plain` 只接受 `*string`，`application/octet-stream` 只接受 `*[]byte`。
 - **结构体必须同时带 `msgpack:` 与 `json:` 标签**：msgpack 是默认编解码器，而 msgpack/v5 在缺 `msgpack:` 时退回 Go 字段名——只写 `json:"tool_calls"` 会让线上键名变成 `ToolCalls`，与 JSON 契约不一致。`msgpack_tags_test.go` 直接断言线上键名，不测 Go 结构体之间的自反往返（那种写法漏标签也照样绿）。
@@ -163,8 +163,9 @@ if err := client.CallDecode(ctx, call, &out); err != nil {
 阶段、范围、文件地图与待办以 [IMPLEMENTATION.md](IMPLEMENTATION.md) 为准；README 只记录当前代码事实。
 
 - 已落地：帧/卡片/校验、call/reply/event/stream、WS client/server、hello/health/metrics、HTTP `/healthz` `/readyz` `/metrics`（含健康探针与就绪语义）、`MemStore`（work/lease/queue/sweep/renew）、可选幂等缓存、`ref/` 参考链路。
+- 连接认证与能力令牌：`hello_auth.go` 提供 `hello.auth = {name, ts, nonce, sig}` 的签名 / 验签与「ts ±300 秒 + nonce 10 分钟去重」的重放防护，连接身份经 `Call.Peer()` 给出；`Frame.Cap` 是可选的帧头能力令牌（逐跳原样透传，本模块**不解析、不验签**）。判定口径与各入口要求见 [protocol.md §10](../../docs/concepts/protocol.md#10-鉴权连接身份与能力令牌)。
 - SQLite：`sqlitestore.go` 有 `SQLiteStore` / `NewSQLiteStore` 和 `sqlitestore_test.go`，测试已通过；但参考链路与默认测试仍用 `MemStore`，生产 memory 尚未接入，不把参考实现当成迁移完成。
-- 未接入：auth/tenant/capability、spawn/cross-owner；`cancel` 只在 `ref/memory` 有 handler，`renew` 只有 Store 方法，生产 method 未接。
+- 未接入：tenant、`to.kind=capability` 的 handle、spawn/cross-owner；`cancel` 只在 `ref/memory` 有 handler，`renew` 只有 Store 方法，生产 method 未接。
 - 测试缺口：没有 reconnect/heartbeat、stream 缺口/重复、专门的并发压测；`go test -race` 已通过。
 - 迁移顺序：frontend → reasoner → memory → tools；v3 触发条件见 [spec §19](../../docs/concepts/spv2.md#19-实现顺序与-v3-触发)。
 

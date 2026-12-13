@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -18,8 +17,10 @@ func newLogger() *log.Logger {
 }
 
 // registerPayload 发一条完整 register 载荷，返回中心回执里的名册。
+// 夹具连接会自动补上该名字的注册令牌与验签公钥（strict 注册必需）。
 func registerPayload(t *testing.T, c *spv2.Client, p protocol.RegisterPayload) protocol.RosterPayload {
 	t.Helper()
+	fillRegister(t, c, &p)
 	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(p.Name), spv2.ServiceRef("settings-center"), "register", p)
 	if err != nil {
 		t.Fatal(err)
@@ -34,11 +35,7 @@ func registerPayload(t *testing.T, c *spv2.Client, p protocol.RegisterPayload) p
 // TestRegisterAndRosterBroadcast 验证：注册成功、响应带 roster、
 // 新服务加入后 roster 事件广播到已连接服务。
 func TestRegisterAndRosterBroadcast(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-a", "svc-b")
 	url := centerURL(s)
 
 	events1 := make(chan protocol.RosterPayload, 16)
@@ -55,7 +52,6 @@ func TestRegisterAndRosterBroadcast(t *testing.T) {
 	// 服务 A 注册
 	rosterA := registerPayload(t, c1, protocol.RegisterPayload{
 		Name: "svc-a", Addr: "ws://127.0.0.1:1/spv2", Description: "测试服务 A",
-		Provides: []protocol.Provide{{Action: "ping", Output: "pong"}},
 	})
 	if len(rosterA.Services) != 2 || rosterA.Services[0].Name != "settings-center" || rosterA.Services[1].Name != "svc-a" {
 		t.Fatalf("A 的注册响应 roster 不符: %+v", rosterA)
@@ -92,11 +88,7 @@ func TestRegisterAndRosterBroadcast(t *testing.T) {
 
 // TestRosterQuery 验证 DNS 式拉取：服务主动访问设置中心获取最新全量清单。
 func TestRosterQuery(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-q")
 	url := centerURL(s)
 
 	c1 := dialCenter(t, url)

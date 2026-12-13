@@ -1,7 +1,7 @@
 package tests
 
 // 群聊 e2e：真进程全链——stub NapCat 发群消息 → qq（标来源：群名 / 人数 / 谁说的 / 是否@我）
-// → reasoner（假 LLM 判 done 并交付）→ memory（落库带标签与结构化 meta）→ deliver 回发**群**。
+// → reasoner（假 LLM 判 done 并交付）→ session（落库带标签与结构化 meta）→ deliver 回发**群**。
 //
 // 为什么单独一条：私聊那条链（qq_e2e / file_e2e）证明不了"多人入口"的关键事实——
 // 标签写没写对、扩散面（人数）有没有、答复发回的是群还是私聊。这些错一个，模型就会在群里
@@ -20,9 +20,11 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/spv2"
 )
 
-// groupFakeLLM：第一轮判 done（群里这条消息不需要追问），之后给最终答复。
+// groupFakeLLM（M2 S2-2 无状态单步）：一步内判 done + 最终答复合一即交付
+// （群里这条消息不需要追问）。只给判定会被停车，故判定与答复同条给出。
 type groupFakeLLM struct {
 	mu    sync.Mutex
 	calls int
@@ -40,24 +42,19 @@ func startGroupFakeLLM(t *testing.T) *groupFakeLLM {
 		_, _ = io.Copy(io.Discard, r.Body)
 		f.mu.Lock()
 		f.calls++
-		call := f.calls
 		f.mu.Unlock()
 
-		var msg map[string]any
-		if call == 1 {
-			msg = map[string]any{
-				"role": "assistant",
-				"tool_calls": []any{map[string]any{
-					"id":   "call_status",
-					"type": "function",
-					"function": map[string]any{
-						"name":      "task_status",
-						"arguments": `{"status":"done","title":"群里问的会"}`,
-					},
-				}},
-			}
-		} else {
-			msg = map[string]any{"role": "assistant", "content": "群里收到的答复"}
+		msg := map[string]any{
+			"role":    "assistant",
+			"content": "群里收到的答复",
+			"tool_calls": []any{map[string]any{
+				"id":   "call_status",
+				"type": "function",
+				"function": map[string]any{
+					"name":      "task_status",
+					"arguments": `{"status":"done","title":"群里问的会"}`,
+				},
+			}},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
@@ -84,13 +81,14 @@ func qqGroupEvent(groupID, uid int64, text string, mentionSelf bool) map[string]
 	}
 }
 
-// jumpToService 以「测试客户端」身份调一个服务的动作（走真 WS，不绕过协议）。
-func jumpToService(t *testing.T, addr, to, action string, input any) map[string]any {
+// jumpToServiceAs 用一条已经以 from 身份签名连接的客户端调一个服务的动作（走真 WS，
+// 不绕过协议）：session 读接口按会话 entry 归属隔离，读 qq 的会话要用会话所属入口（qq）
+// 的身份——严格模式下连接身份与帧的 from.id 必须一致，所以连接由调用方用 h.DialAs 建好。
+func jumpToServiceAs(t *testing.T, c *spv2.Client, from, to, action string, input any) map[string]any {
 	t.Helper()
-	c := dialSPV2(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rp := callJumpFrom(t, c, "e2e", to, action, input, ctx)
+	rp := callJumpFrom(t, c, from, to, action, input, ctx)
 	if !rp.OK {
 		t.Fatalf("%s.%s 失败: %s", to, action, rp.Error)
 	}
@@ -102,8 +100,15 @@ func jumpToService(t *testing.T, addr, to, action string, input any) map[string]
 }
 
 // TestQQGroupE2E 群消息进上下文、来源标注带全、答复回到群里，且记忆里存的是同一句话。
+//
+// 严格模式（第四步 B）：中心 / session / experience / reasoner / qq 全部用登记身份启动；
+// 读会话的测试客户端以 qq 的登记身份签名连接（会话 entry 就是 qq）。
 func TestQQGroupE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "qq")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	qqBin := buildService(t, "github.com/NouSart/sump/qq")
 	nc := startNapCatStub(t)
@@ -116,30 +121,35 @@ func TestQQGroupE2E(t *testing.T) {
 	alURL := spv2URL(alPort)
 	qqURL := spv2URL(qqPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStack(t, centerURL, nil)
-	startProc(t, alBin,
+	h.AttachCenter(t, centerURL)
+	sessURL, _ := startStrictSessionStack(t, h, centerURL)
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false",
-	)
+	)...)
 	waitWSReady(t, alURL, 60*time.Second)
-	startProc(t, qqBin,
+	startProc(t, qqBin, append(h.Args("qq"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", qqPort),
 		"-center", centerURL,
 		"-napcat", nc.URL(),
 		"-owner", "2271917353",
-	)
+	)...)
 	waitWSReady(t, qqURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	for _, name := range []string{"memory", "reasoner", "qq"} {
-		waitRosterHas(t, obs, name, 60*time.Second)
+	for _, name := range []string{"session", "experience", "reasoner", "qq"} {
+		h.WaitRosterHas(t, name, 60*time.Second)
 	}
+
+	// 读接口用 qq 的登记身份连接 session（严格模式下 from.id 必须等于连接身份）。
+	sessClient := h.DialAs(t, "qq", sessURL)
 
 	// 群里非主人发言并 @ 了它。
 	nc.waitConn(t, 60*time.Second)
@@ -159,7 +169,7 @@ func TestQQGroupE2E(t *testing.T) {
 	}
 
 	// 2) 记忆里存的是同一句话：正文带来源标注（群名 / 人数 / 谁 / 非主人 / 已@我）。
-	hist := jumpToService(t, memURL, "memory", "history", map[string]any{
+	hist := jumpToServiceAs(t, sessClient, "qq", "session", "history", map[string]any{
 		"conversation_id": "qq:group:67890",
 		"all_tasks":       true,
 		"limit":           50,
@@ -200,13 +210,25 @@ func TestQQGroupE2E(t *testing.T) {
 	// 3) 任务名是人话，不是那串标签（标签会显示在历史列表里，没人想点开一坨方括号）。
 	// 模型这次顺带把任务名改成了更像人写的标题——两条路径（入口给的正文名 / 模型改的名）
 	// 都要求"不含标签"。
-	tasks := jumpToService(t, memURL, "memory", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
-	rawTasks, _ := tasks["tasks"].([]any)
-	if len(rawTasks) == 0 {
-		t.Fatal("群会话没有任务")
+	//
+	// 断言的是最终一致状态而非即时状态：标题由 reasoner 在交付之后用 Fire（异步）落库，
+	// 比"答复已发到群"晚约 10ms。这里轮询等待标题到位再断言，断言本身保持严格相等，
+	// 没有放宽——如果产品行为改变导致标题不再落库，它仍然会红。
+	var name string
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tasks := jumpToServiceAs(t, sessClient, "qq", "session", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
+		rawTasks, _ := tasks["tasks"].([]any)
+		if len(rawTasks) == 0 {
+			t.Fatal("群会话没有任务")
+		}
+		first, _ := rawTasks[0].(map[string]any)
+		name, _ = first["name"].(string)
+		if name == "群里问的会" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	first, _ := rawTasks[0].(map[string]any)
-	name, _ := first["name"].(string)
 	if name == "" || strings.Contains(name, "群聊") || strings.Contains(name, "[") {
 		t.Fatalf("任务名不该是来源标签: %q", name)
 	}

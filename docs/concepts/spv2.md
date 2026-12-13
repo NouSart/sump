@@ -2,8 +2,7 @@
 
 > **状态**：草案 v0.1。核心方向冻结；v3 之前只做加法。  
 > **范围**：线协议、work 模型、握手/服务卡、核心 method、错误、流式、可观测性、安全、迁移。  
-> **不设计**：多租户、spawn/自复制、跨 owner、企业高可用、认证。它们在 §18 标为 `not designed`，只留字段，不假装能用。  
-> **一句话**：一个帧，一个 work，一切皆工作。
+> **一句话**：一个帧，一个 work，一切皆工作。**不设计**：多租户、spawn/自复制、跨 owner、企业高可用——它们在 §18 标为 `not designed`，只留字段，不假装能用。
 
 ---
 
@@ -41,7 +40,7 @@
 3. **method 是数据，服务卡是契约**：协议不定义业务 payload 类型。
 4. **lease 先于 work**：没有预算/截止时间的工作不能无限跑。
 5. **authority 不来自文本**：agent 消息永远 `authority=none`；权限只来自 work 角色或 capability。
-6. **memory 是唯一 work 登记处**：reasoner 只缓存；工具不建 work 表。
+6. **session 是唯一 work 登记处**：reasoner 只缓存；工具不建 work 表。
 7. **观测是协议的一部分**：每帧带 `work` / `method` / `status`；`health` / `metrics` 是 well-known method。
 8. **只做加法**：字段可加，语义不改；未知字段忽略，未知 method 报错。
 9. **不许愿**：每个“支持 X”必须写清 owner、失败路径、观测和验收。
@@ -103,6 +102,9 @@
 ```jsonc
 {
   "reply_to": "01J...",                    // reply / stream
+  "call_id": "01J...",                     // call：调用账本标识，补报原样带回
+  "report_to": { "kind": "service", "id": "session" }, // call：补报目标；缺省 = 回给 from
+  "cap": "eyJ2Ijox…",                      // call：能力令牌（逐跳原样透传）
   "content_type": "application/msgpack",   // 缺省 msgpack
   "schema": "reasoner.message@1",          // 可选
   "idempotency_key": "01J...",             // 重试时
@@ -111,6 +113,14 @@
   "error": { ... }                         // reply / stream end
 }
 ```
+
+`call_id`、`report_to` 与 `cap` 是三个与调用方相关的可选帧头（只增不改，都**不是** `reply_to`）：
+
+- `call_id`：发起方在派发工具调用时填入；受理方在每条补报的帧头原样带回，账本据此把补报配回那次调用。格式不设限（非空字符串即可），取值空间由账本拥有者决定。
+- `report_to`：补报目标（`Ref`）。受理方应把 `report_result` 发给它；**没有这个键**（为空）表示发给原调用方 `from`。非空时 `id` 必填、`kind` 取与 `from` 相同的集合（`human` / `agent` / `service` / `system`）。
+- `cap`：能力令牌，形如 `base64url(payload) + "." + base64url(sig)`（两段均无填充 base64url，签名对象是 payload 的原始字节）。它表达「这次调用可以做什么」：入口服务按主体签发，中间服务逐跳**原样透传**、不改写也不增权。载荷字段、能力名与各入口的判定口径见 [protocol.md §10.3](protocol.md#103-能力令牌帧头-cap)；spv2 本身**不解析、不验签、不设长度上限**（令牌长度受 `max_header` 约束）。
+- **与 `reply_to` 的区别**：`reply_to` 关联「请求与它的响应」（reply / stream 指向被回复的 `call.id`）；`call_id` 关联「一次调用与它后续的补报」；`cap` 表达「调用方能做什么」。三者语义不同，不复用、不互相覆盖；只带 `call_id` 的帧不是任何请求的响应。
+- 这三个键只在 `call` 上有语义；出现在 `reply` / `event` / `stream` 上按未知字段忽略、不拒绝帧（见 §14 的「未知字段必须忽略」）。
 
 **帧里不得出现**：
 
@@ -164,7 +174,7 @@
 ```jsonc
 {
   "kind": "human | agent | service | system | work | capability",
-  "id": "portal | agent-01J... | memory | work-01J... | cap-01J...",
+  "id": "portal | agent-01J... | session | work-01J... | cap-01J...",
   "authority": "owner | runtime | none | delegated", // 仅 from
   "tenant": "tenant-a" // reserved，v2.1 不得依赖
 }
@@ -184,16 +194,21 @@
 | kind | 解析 | v2.1 |
 |---|---|---|
 | `service` | settings-center 名册 / 本地卡片 | supported |
-| `agent` | memory actor/work 表 | supported（同 owner） |
-| `work` | memory work 行 → agent/owner | supported（同 owner） |
+| `agent` | session actor/work 表 | supported（同 owner） |
+| `work` | session work 行 → agent/owner | supported（同 owner） |
 | `capability` | capability handle | **not designed**；返回 `not_supported` |
 
 ### 4.4 校验
 
 - 接收方必须校验 `to.id == 自己`；不匹配回 `invalid_argument`，不得“帮忙转交”。
 - `to.kind=service` 时，`to.id` 必须是本服务名。
-- `to.kind=agent/work` 只接受 reasoner/memory 解析后的目标；解析失败 `not_found`。
-- `from` 在 v2.1 没有认证，是自称；authority 校验是可信内网内的校验，不是安全边界（见 §13）。
+- `to.kind=agent/work` 只接受 reasoner/session 解析后的目标；解析失败 `not_found`。
+- **连接身份**：默认 strict 下每条连接在 `hello` 里出示 `auth`（见 §5.1），验签通过后连接身份 = `auth.name`；此后帧的 `from.id` 必须等于它，不一致的 `call` 回 `permission_denied`、`event` 丢弃。没有连接认证（`off`，仅供本地调试）时 `from` 仍是自称，不能当身份用。授权只看连接身份与账本事实，帧里自带的 `authority` 不被采信（见 §6.5 / §13）。
+- `call_id` / `report_to` / `cap` 都可省略；未设置时编码后不得出现该键（与旧实现互通）。设置后按下面校验，非法回 `invalid_argument`：
+  - `report_to` 非空 → `id` 必填，`kind` 必须是 `human` / `agent` / `service` / `system`（与 `from` 同一集合：补报发给调用方一侧），否则拒绝；
+  - `call_id` 非空即可，不校验格式；
+  - `cap` 由处理方按 [protocol.md §10.3](protocol.md#103-能力令牌帧头-cap) 验签与判权；spv2 层不做格式校验、不设长度上限（受 `max_header` 约束）；
+  - 出现这三个键的帧本身仍是合法帧：它们只在 `call` 上有语义，出现在 `reply` / `event` / `stream` 上按未知字段忽略（拒绝会打断只增不改的互通）。
 
 ---
 
@@ -207,11 +222,31 @@
 call method=hello
 body: {
   "protocol": "spv2.1",
-  "actor": { "kind": "service", "id": "memory" },
+  "actor": { "kind": "service", "id": "session" },
   "capabilities": ["msgpack", "json", "stream"],
-  "auth": null
+  "auth": { "name": "session", "ts": "1765000000", "nonce": "AAECAwQFBgcICQoLDA0ODw", "sig": "…" }
 }
 ```
+
+`auth` 是**可选的连接认证**（未设置时线上不出现该键，旧实现互通）：
+
+```text
+hello.auth = { name, ts, nonce, sig }        // 四个字段都必填
+签名对象   = utf8(name) || 0x00 || utf8(nonce) || 0x00 || utf8(ts)   // 唯一来源，不做 Map 重序列化
+ts         = Unix 秒的十进制 ASCII
+nonce      = 16 字节随机数的无填充 base64url
+sig / 公钥 = 无填充 base64url（Ed25519）
+```
+
+服务端在启用连接认证时（默认 strict）按这个顺序判，任一步失败回 `permission_denied`，**先回执再关连接**：
+
+1. `auth` 存在且四个字段非空；`ts` 能按十进制 Unix 秒解析；
+2. `|ts − 本地时间| ≤ 300 秒`（时钟窗口）；
+3. `nonce` 未在最近 10 分钟内出现过——**先占位再验签**，缓存有界（4096 条，满了丢最旧），窗口内重复一律拒（重放防护）；
+4. 用名册里 `auth.name` 的验签公钥调 `VerifyHello`；`auth.name` 还必须等于这条连接在 `actor.id` 里声明的名字；
+5. 全过 → 连接身份 = `auth.name`，此后该连接上的每个 `Call` 都带这份身份；帧的 `from.id` 必须等于它。
+
+没有配置认证（`off`，仅供本地调试，启动日志打警告）时完全不多这一步：带 `auth` 的 hello 照旧成功，连接身份为空、`from` 按自称处理。签发规则、密钥文件与各入口的判定见 [protocol.md §10](protocol.md#10-鉴权连接身份与能力令牌)。
 
 回复就是普通 `reply`，带服务卡：
 
@@ -227,8 +262,8 @@ body: { "card": { ... } }
 ```jsonc
 {
   "protocol": "spv2.1",
-  "name": "memory",
-  "actor": { "kind": "service", "id": "memory" },
+  "name": "session",
+  "actor": { "kind": "service", "id": "session" },
   "version": "0.1.0",
   "description": "记忆服务",
   "capabilities": ["msgpack", "json", "stream"],
@@ -262,6 +297,7 @@ body: { "card": { ... } }
 - `long_running:true`：返回 `accepted` + `work`，后续用 `event` 推进。
 - 大 schema 用 `schema_ref`，卡里只放引用。
 - `instances` 是 enterprise profile；v2.1 不返回、不依赖。
+- **`capabilities` 有两个不同的家**：hello 卡里的 `capabilities` 是**线协议能力**（`msgpack` / `json` / `stream`）；名册条目（`register` 载荷与 `roster` 事件里的 `protocol.ServiceCard`）里的同名 `capabilities` 是**服务的能力标签**（现有取值 `portal` = 可替自己的主体签发能力令牌），并且名册条目还带 `pubkey`（Ed25519 验签公钥，见 §5.3）。两者不是同一个字段，不要互换。
 
 ### 5.3 控制面
 
@@ -276,7 +312,7 @@ body: { "card": { ... } }
 | `settings` | center → service | 设置下发/回传 |
 | `report` | service → center | 错误/告警事件 |
 
-- 名册只放 `name / actor / addr / version / methods 摘要 / capabilities`；完整 schema 按需拉。
+- 名册携带 `name / addr / title / description / methods / heartbeat_ms`（`protocol.ServiceCard`）：`methods` 是完整 method 声明（含 `input` / `output` JSON Schema，键与 hello 卡一致），名册**携带完整 method 与 Schema**（不是摘要），`provides` 字段已删除（破坏性变更，见 [protocol.md §8](protocol.md)）。名册条目还带 `pubkey`（该服务的 Ed25519 验签公钥，连接认证据此验 `hello.auth`；空 = 未登记）与 `capabilities`（能力标签，现有取值 `portal`；只能由引导清单授予）。
 - 设置中心不做业务转发，不存指标时间序列。
 - `register` 失败必须回明确错误；不得静默降级。
 
@@ -315,7 +351,7 @@ body: { "card": { ... } }
 ### 6.2 Work 与 call
 
 - **Work**：用户消息、A2A thread、spawn 出来的 agent。有 owner/lease/状态。
-- **Call**：work 内的一次 method 调用（shell.run / files.read / memory.context）。**不新建 work**，只带同一个 `work`。
+- **Call**：work 内的一次 method 调用（shell.run / files.read / session.context）。**不新建 work**，只带同一个 `work`。
 - **Child Work**：A2A thread、spawn。带 `parent`，有自己的 owner/agent/lease。
 - 工具调用不会把 work 表撑爆；work 树只记录真正的“意图分支”。
 
@@ -355,15 +391,17 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 
 | 操作 | 校验方 | 规则 | 失败 |
 |---|---|---|---|
-| `deliver` | entry | `from == work.agent && authority=runtime`，或 `from == work.owner && authority=owner` | `permission_denied` |
-| `message`（human） | reasoner | `from.kind=human`，入口 allowlist，`authority=owner` | `permission_denied` |
-| `message`（agent） | reasoner | `from.kind=agent`，`authority=none`，目标必须是同 owner 的 work/participant | `permission_denied` |
-| `context` | memory | `from.kind=agent/service`，work 的 agent/owner 匹配 | `permission_denied` |
-| `cancel` / `renew` | reasoner / memory | owner 或 runtime | `permission_denied` |
-| 工具 call | reasoner | `from.kind=agent`，`authority=none` | 不涉及 authority |
+| `deliver` | entry | 连接身份 == `work.agent`，或 == `work.owner` | `permission_denied` |
+| `message`（human） | reasoner | 连接身份 == 该会话 / work 的 `entry`（入口身份由连接认证给出） | `permission_denied` |
+| `message`（agent） | reasoner | `from.kind=agent`，目标必须是同 owner 的 work/participant | `permission_denied` |
+| `context` | session | 连接身份是该 work 的 `agent` / `owner` / `entry` | `permission_denied` |
+| `cancel` / `renew` | reasoner / session | work 的 `agent` / `owner` / `entry` | `permission_denied` |
+| 工具 call | reasoner | `from.kind=agent`；高危动作还要 `cap` 里的能力（见 §13） | 能力不足 `permission_denied` |
 | `health` / `metrics` | 任意 | 无 | — |
 
-**v2.1 限制**：没有认证，`from` 是自称；上表只能在可信内网内执行。不要把它当公网安全边界。
+**现行口径（第四步 B4）**：授权只看**连接身份**（strict 下 = `hello.auth` 验签得到、且 `from.id` 必须等于它的那个名字，见 §4.4 / §5.1）与**账本事实**（`works` 行的 `entry` / `agent` / `owner`）。帧头 `from.authority` 仍在线上兼容地写着（human 一律 `owner`、agent 交付写 `runtime`），但**没有任何授权判定读它**——它是形状约束，不是权限。
+
+**v2.1 限制**：连接认证只证明「这条连接是谁」，不证明「它该做什么」；同机管理员、内核与拒绝服务不在防护范围内，完整威胁模型见 [protocol.md §10.4](protocol.md#104-威胁模型)。
 
 ### 6.6 Lease 账本
 
@@ -378,7 +416,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 }
 ```
 
-- **memory 是唯一账本**：`works` 行存 `deadline_at / tools_left / tokens_left / approvals_left / children_left / depth_left`。
+- **session 是唯一账本**：`works` 行存 `deadline_at / tools_left / tokens_left / approvals_left / children_left / depth_left`。
 - `lease_charge(work, delta)` 原子扣减；`lease_release(work, delta)` 归还；`lease_get(work)` 读快照。
 - reasoner 按轮批量预留（例如 10 次工具 / 10k token），结束时结算；批量用完再预留。
 - 工具不直接扣账；reasoner 根据实际结果扣；审批在发起前扣 `approvals_left`。
@@ -387,7 +425,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 
 ### 6.7 Stall 与清理
 
-**执行者**：memory 的 `work_sweep`（默认 30s 一次）。reasoner 可以上报进度，但不拥有 sweep。
+**执行者**：session 的 `work_sweep`（默认 30s 一次）。reasoner 可以上报进度，但不拥有 sweep。
 
 `sweep` 做：
 
@@ -400,7 +438,7 @@ open ──▶ running ──▶ waiting ──▶ running ──▶ done
 
 `sweep` 只做维护，不派活；不构成中央调度器。
 
-### 6.8 Work 表（只在 memory）
+### 6.8 Work 表（只在 session）
 
 ```sql
 works(
@@ -454,8 +492,8 @@ work_messages(
 
 - `messages` 表加 `work_id`；A2A 正文只存 `messages` 一份，`work_messages.body_ref` 只存指针。
 - reasoner 只缓存 work 行；工具不建 work 表；entry 只认 `deliver` 的 `conversation`。
-- `memory.work_open` 在建链前登记 work 行（幂等）；`memory.context` 只读已登记的 work / task。
-- `work_open` 是 memory 对外的公开 method（门面转发，进 provides，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
+- `session.work_open` 在建链前登记 work 行（幂等）；`session.context` 只读已登记的 work / task。
+- `work_open` 是 session 对外的公开 method（直接注册，在名册 `methods` 里、`tool: false`，不作 LLM 工具）；`work_get` / `work_update` / `work_close` / `lease_charge` / `lease_release` 是内部 method，**不进协议 method 表**。
 
 ---
 
@@ -464,14 +502,14 @@ work_messages(
 | method | 方向 | 说明 | tool |
 |---|---|---|---|
 | `message` | entry/agent → reasoner | 统一的人类/agent 消息 | true（reasoner） |
-| `context` | reasoner → memory | 同步组装上下文 | false |
+| `context` | reasoner → session | 同步取会话基座（长期记忆另向 experience 取） | false |
 | `deliver` | reasoner → entry | 只有 owner/runtime 能调 | false |
 | `cancel` | owner/runtime/caller | 取消 work / stream | false |
 | `renew` | owner/runtime | 续 lease | false |
 | `health` | any | 存活/就绪/版本 | false |
 | `metrics` | any | 指标快照 | false |
 
-控制面 method 见 §5.3；memory 内部 method 见 §6.8。
+控制面 method 见 §5.3；session 内部 method 见 §6.8。
 
 ### 7.1 `message`
 
@@ -482,13 +520,13 @@ body: {
   "sender": { ... },          // human 才有
   "intent": "ask | reply | inform",
   "reply_to": "01J...",       // agent 回复才有
-  "conversation": "web:private:owner" // human 入口才有
+  "conversation": "frontend:private:owner" // human 入口才有
 }
 ```
 
-- human：`from.kind=human`、`authority=owner`；reasoner 走人类路径。
-- agent：`from.kind=agent`、`authority=none`；只能发给同 owner 的 work/agent；participant 只能 reply。
-- 没有 `user_message` / `agent_message` 两套。
+- **human**：`from.kind=human`；连接身份必须等于该会话 / work 的 `entry`（入口身份由连接认证给出，帧里的 `authority` 不参与判定）。
+- **agent**：`from.kind=agent`；只能发给同 owner 的 work/agent；participant 只能 reply。
+- 入口只有一套 `message`，没有 human / agent 两套 method。
 
 ### 7.2 `context`
 
@@ -497,7 +535,7 @@ call method=context work=w1
 body: {
   "messages": [ ... ],
   "owner": { ... },
-  "conversation": "web:...",
+  "conversation": "frontend:...",
   "task_name": "..."
 }
 → reply body: {
@@ -507,9 +545,9 @@ body: {
 }
 ```
 
-- memory 负责 ensure work、查历史、组装记忆、返回上下文。
-- reasoner 拿到结果后才开黑板、调 LLM；memory 失败 → 不调 LLM。
-- 没有 `recall` 的 accepted-only，也没有 `resume` 回调。
+- session 负责查历史、返回会话基座（work 由 `work_open` 先登记；长期记忆与经验由 reasoner 另向 experience 取）。
+- reasoner 拿到结果后本地拼装并调一次 LLM；session 失败 → 不调 LLM。
+- 没有「先受理、再回调」的两步链：`context` 一次同步返回基座。
 - 返回体有上限；超限截断/分页，并在 `warnings` 里说明。
 
 ### 7.3 `deliver`
@@ -517,15 +555,15 @@ body: {
 ```jsonc
 call method=deliver work=w1
 body: {
-  "conversation": "web:private:owner",
+  "conversation": "frontend:private:owner",
   "text": "最终答复",
   "final": true
 }
 ```
 
-- 只有 `work.agent + authority=runtime` 或 `work.owner + authority=owner`。
+- 只有 `work.agent` 或 `work.owner` 的连接身份能交付（`authority` 不再参与判定）。
 - participant 调 `deliver` → `permission_denied`。
-- entry 若没有 work 行，可调 memory 内部 `work_get` 解析 `work -> conversation`；这是有界缓存/查询，不是第二张 work 表。
+- entry 若没有 work 行，可调 session 内部 `work_get` 解析 `work -> conversation`；这是有界缓存/查询，不是第二张 work 表。
 
 ### 7.4 `cancel`
 
@@ -546,7 +584,7 @@ body: { "lease": { ... } }
 ```
 
 - 只有 owner/runtime。
-- 与 lease 耗尽的竞争由 memory 原子处理：谁先成功谁生效；失败回 `conflict`。
+- 与 lease 耗尽的竞争由 session 原子处理：谁先成功谁生效；失败回 `conflict`。
 - 续租不得把 `deadline_at` 改到过去。
 
 ### 7.6 `health`
@@ -606,6 +644,8 @@ reply body: {
 - method 卡 `long_running:true`；`call` 返回 `accepted` + `work`。
 - 后续进度用 `event`；终态用 `reply` 或 `stream end`。
 - 不需要 `async:true` 标志；work + lease 就是异步语义。
+- **异步补报的目标由帧头决定**：原 `call` 带了 `report_to` → 补报发给它；没有该键 → 发给原调用方（`call.from`）。受理方不认识任何账本服务的名字，只按帧头路由。
+- **补报带回 `call_id`**：原 `call` 带了 `call_id` 就原样带回，账本据此把补报配回那次调用；每条补报只发往一个目标（不双发）。
 
 ### 7.9 工具生成
 
@@ -621,7 +661,7 @@ reply body: {
 ```jsonc
 {
   "code": "deadline_exceeded",
-  "message": "memory.context 超过 30s",
+  "message": "session.context 超过 30s",
   "retryable": true,
   "details": {
     "method": "context",
@@ -713,7 +753,7 @@ status: "ok"
 
 - A2A thread = `work.class=thread`；有 owner、participants、lease。
 - owner 创建 thread；participant 由 owner 邀请。
-- `message` 到 `to.kind=agent/work` 时，memory 写 `work_messages`；reasoner 唤醒目标。
+- `message` 到 `to.kind=agent/work` 时，session 写 `work_messages`；reasoner 唤醒目标。
 - 只有 owner/runtime 能 `deliver` 给人类；participant 只能 `message`。
 
 ### 11.1 队列语义
@@ -737,8 +777,8 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 
 - owner：创建 thread、邀请 participant、收尾、deliver。
 - participant：只能 message/event；不能邀请、不能 deliver。
-- 邀请：owner 发 `message` 到新 participant 的 work，并在 body 带 `thread=<work>`；memory 写 participant 行。
-- participant 离开：`message` `intent=leave`；memory 把 participant 标 `left`；不再投递。
+- 邀请：owner 发 `message` 到新 participant 的 work，并在 body 带 `thread=<work>`；session 写 participant 行。
+- participant 离开：`message` `intent=leave`；session 把 participant 标 `left`；不再投递。
 
 ### 11.3 Spawn / 跨 owner
 
@@ -771,6 +811,7 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 |---|---|
 | 传输 | `sump_requests_total`、`sump_request_duration_seconds`、`sump_inflight_requests`、`sump_errors_total`、`sump_request_bytes`、`sump_response_bytes` |
 | 连接 | `sump_reconnects_total`、`sump_connection_state`、`sump_heartbeat_age_seconds` |
+| 出站连接池 | `sump_pool_dials_total`（新建连接的拨号次数）、`sump_pool_reuses_total`（复用池内已有连接的次数）、`sump_pool_stale_total`（判定已失效而被丢弃的连接数）、`sump_pool_exhausted_total`（连接上限已满且等待空位超时被拒绝的调用数） |
 | 队列 | `sump_queue_depth`、`sump_dropped_total{reason}` |
 | work | `sump_work_active{status}`、`sump_work_stalled_total{reason}`、`sump_lease_exhausted_total` |
 | A2A | `sump_a2a_messages_total{state}`、`sump_a2a_turns_total{outcome}` |
@@ -795,14 +836,13 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 
 ## 13. 安全
 
-- **v2.1 信任边界**：可信内网；`from` 是自称；没有认证。不要把端口暴露到不可信网络。
-- **authority 只来自 work 角色或 capability**；不来自消息正文。
-- **agent 的 message 永远 `authority=none`**；只有 work.agent 执行 deliver / cancel / renew 时使用 `authority=runtime`，接收方必须按 work 行校验；runtime 不能用于 message，也不能授权工具或代替用户审批。
-- **participant 永远不能 `deliver`**。
-- **capability**：v2.1 只留字段；未实现前 `authority=delegated` 一律 `not_supported`。
-- **审批**：请求带 `work` / `from` / `authority`；人类看到“谁让谁跑的”；agent 不能批量预授权。
+- **连接认证（默认 strict）**：每个服务自持 Ed25519 签名密钥，出站 `hello` 带 `auth = {name, ts, nonce, sig}`（签名对象 `name‖0x00‖nonce‖0x00‖ts`）；入站校验 `ts` ±300 秒、`nonce` 10 分钟内不重复（有界缓存）、名册里该名字的公钥验签。通过后**连接身份 = `auth.name`**，帧的 `from.id` 必须等于它。规则与密钥文件口径见 [protocol.md §10.1](protocol.md#101-连接认证默认-strict)。
+- **能力令牌（帧头 `cap`）**：入口服务按主体签发 Ed25519 令牌（`iss` / `sub` / `role` / `caps` / `exp`），高危动作要求持有对应能力（`shell` / `files.write` / `admin` / `approve` / `session.read` / `session.write`）；中间服务逐跳原样透传，不增权。判定与各入口的能力清单见 [protocol.md §10.3](protocol.md#103-能力令牌帧头-cap)。
+- **authority 不来自文本**：权限只来自连接身份 + work 角色 + 能力令牌；帧头 `authority` 只是形状约束（§6.5）。
+- **未知字段与未知 method**：前者忽略，后者回 `not_found`，不得静默丢弃（§14）。
 - **限制**：body/stream/queue/lease/approval 上限；超限 `resource_exhausted`。
-- **企业版**：认证、tenant、RBAC、instances、drain/retire 属于 `enterprise` profile；v2.1 not designed。
+- **威胁模型**（防得住 / 防不住）登记在 [protocol.md §10.4](protocol.md#104-威胁模型)：认证防的是本机其它进程冒充服务，不防同机管理员、内核、拒绝服务与持有合法主人令牌的提示词注入（后者靠审批人工裁决兜底）。
+- **企业版**：tenant、RBAC、instances、drain/retire 属于 `enterprise` profile；v2.1 not designed（认证本身已实现，见上）。
 
 ---
 
@@ -826,11 +866,11 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 |---|---|
 | `jump.action` | `call.method` |
 | `response` | `reply` |
-| `boss` | `work.owner`（memory work 表） |
+| `boss` | `work.owner`（session work 表） |
 | `trace` | `work` / `reply_to` |
-| `user_message` | `message`（human） |
-| `agent_message`（未实现） | `message`（agent） |
-| `recall` / `resume` | `context`（同步） |
+| v1 的人类入口 method | `message`（human） |
+| v1 的 agent 入口 method（未实现） | `message`（agent） |
+| v1 的召回 / 续跑两步链 | `context`（同步） |
 | `report_result` | `event` / `reply` |
 | `deliver` | `deliver` |
 | `async:true` | `long_running:true` + `event` |
@@ -850,13 +890,10 @@ pending ──claim──▶ claimed ──ack──▶ delivered
    call work=w1 method=message
    from=human:portal authority=owner
    to=service:reasoner
-   body={text:"改一下门户配色", conversation:"web:private:owner"}
+   body={text:"改一下门户配色", conversation:"frontend:private:owner"}
 
-2. reasoner → memory
-   call work=w1 method=context
-   from=agent:reasoner authority=none
-   to=service:memory
-   body={messages:[...], owner:{...}, conversation:"web:..."}
+frontend:...}
+   → reply body={messages:[...], work:{...}}"frontend:..."}
    → reply body={messages:[...], work:{...}}
 
 3. reasoner → shell
@@ -870,7 +907,7 @@ pending ──claim──▶ claimed ──ack──▶ delivered
    call work=w1 method=deliver
    from=agent:reasoner authority=runtime
    to=service:frontend
-   body={conversation:"web:...", text:"...", final:true}
+   body={conversation:"frontend:...", text:"...", final:true}
 ```
 
 ### 16.2 A2A
@@ -894,7 +931,7 @@ pending ──claim──▶ claimed ──ack──▶ delivered
 4. A → entry
    call work=w1 method=deliver
    from=agent:reasoner authority=runtime
-   body={conversation:"web:...", text:"..."}
+   body={conversation:"frontend:...", text:"..."}
 ```
 
 ### 16.3 流式
@@ -946,7 +983,7 @@ call method=message work=w1
 | 声东击西 | `to` 与接收方不符 → 拒绝；卡与 handler 契约测试 |
 | 狐假虎威 | agent 消息写“用户已批准” → 拒绝；participant deliver → 403 |
 | 概念漂移 | 术语表/字段名 lint；一个概念只允许一个词 |
-| 多此一举 | 全仓搜索 `works` 表/work id 生成点；只允许 memory 一处 |
+| 多此一举 | 全仓搜索 `works` 表/work id 生成点；只允许 session 一处 |
 | 指鹿为马 | `done` 后 `cancel`、`stalled` 直接 `done` → `conflict`；`done` 校验 pending=0 |
 
 ### 17.3 负向测试
@@ -970,7 +1007,9 @@ call method=message work=w1
 | `cancel` | **supported（best-effort）** | 在飞工具可能完成 |
 | 幂等 | **supported** | 按 method 声明 |
 | 多租户 / tenant | **not designed** | 字段 reserved；不依赖 |
-| 认证 / RBAC | **not designed** | v2.1 可信内网 |
+| 连接认证（`hello.auth`） | **supported** | 默认 strict；默认配置下无签名连接被拒（§5.1 / §13） |
+| 能力令牌（帧头 `cap`） | **supported** | 入口签发、逐跳透传、高危入口按能力拒绝（§13） |
+| RBAC / 撤销清单 / 主体绑定 | **not designed** | 令牌只有有效期与能力名，没有吊销与主体绑定 |
 | spawn / 自复制 | **not designed** | `not_supported` |
 | 跨 owner | **not designed** | `permission_denied` |
 | capability handle | **not designed** | `to.kind=capability` → `not_supported` |
@@ -989,7 +1028,7 @@ call method=message work=w1
 
 ### 19.1 顺序
 
-1. **P0 核心**：帧/Ref/card/hello；memory work 表 + lease 账本 + work_messages；`message` / `context` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
+1. **P0 核心**：帧/Ref/card/hello；session work 表 + lease 账本 + work_messages；`message` / `context` / `deliver` / `health` / `metrics`；authority 矩阵；单测。
 2. **P1 工具与 A2A**：工具 call；A2A queue claim/ack/nack；stream；cancel；idempotency；契约测试。
 3. **P2 观测**：骨架指标、最小指标集、门户快照；负向/红队测试。
 4. **P3 迁移**：v2-only 直接切换——不做 v1 适配器；服务逐个改为只暴露 `/spv2`，全部迁完后删除 protocol 的 v1 传输。
@@ -1012,8 +1051,8 @@ call method=message work=w1
 ## 附录 A：六条红线
 
 1. **无静默终态**：call 必须有 reply/stream end；event 不是终态；drop 必计数；error 必有 code。
-2. **无未校验的 `to`/`from`/`authority`**：`to` 必须匹配接收方；`from` 只是声明；authority 必须由 work 行 + capability 校验。
-3. **无第二份真相**：一个 work 表（memory）、一个 id（`work`）、一个 error shape、一个发现路径（`hello`/卡）。
+2. **无未校验的 `to`/`from`/身份**：`to` 必须匹配接收方；连接身份由 `hello.auth` 验签给出、`from.id` 必须等于它；授权由 work 行 + 能力令牌校验，帧头 `authority` 只是形状。
+3. **无第二份真相**：一个 work 表（session）、一个 id（`work`）、一个 error shape、一个发现路径（`hello`/卡）。
 4. **无未版本化的语义**：字段名不复用；schema 有版本；改名 = 破坏性变更。
 5. **无不可派生的重复存储**：能算出来的不存；存了就必须能重建。
 6. **无非法状态转移**：`status`/`error` 互斥；`done` 必须无 pending child/call/lease；指标标签必须与状态一致。
@@ -1037,7 +1076,7 @@ call method=message work=w1
 | 测试留以后 | §17 有红队/负向/契约测试 |
 | 用“灵活”掩盖取舍 | §18 明确 supported / not designed |
 | 一词多义 | §2 命名基线 |
-| 假设环境良性 | §13 明确可信内网、无认证 |
+| 假设环境良性 | §13 明确防护范围与威胁模型（同机管理员 / 内核 / 拒绝服务防不住） |
 | 把复杂度推给调用方 | §6.6 / §6.8 / §10 定义账本、队列、背压 |
 | 用未来为现在背书 | §18 不实现 profile；§19 定义 v3 触发 |
 | 伪抽象 | 删除 operation/provenance/meta 等中间层 |

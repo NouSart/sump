@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/NouSart/sump/files/docmodel"
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 const docxDocumentXML = "word/document.xml"
@@ -87,7 +87,7 @@ func docxToText(data []byte, maxChars int, budget int64) (string, bool, error) {
 // editDocx 对 .docx 正文执行操作列表，返回新字节和替换条数。
 // v0 仅支持 op="replace"；所有 Old 预检查通过后才写入，保证原子性。
 // budget 是解压后 document.xml 的字节上限（压缩炸弹防线）。
-func editDocx(data []byte, ops []protocol.WordEditOperation, budget int64) ([]byte, int, error) {
+func editDocx(data []byte, ops []payloads.WordEditOperation, budget int64) ([]byte, int, error) {
 	for i, op := range ops {
 		if op.Op != "replace" {
 			return nil, 0, fmt.Errorf("第 %d 个操作不支持 op=%q（v0 仅支持 replace）", i+1, op.Op)

@@ -8,6 +8,7 @@ package runner
 //	go test -short ./...
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/evals/fakeopenai"
+	"github.com/NouSart/sump/spv2"
 )
 
 func TestStackRoundTrip(t *testing.T) {
@@ -24,17 +26,18 @@ func TestStackRoundTrip(t *testing.T) {
 	}
 	root := repoRootForTest(t)
 	cache := filepath.Join(root, "data", "evals", "bin")
-	bins, err := BuildBinariesCached(root, cache, []string{"settings-center", "memory", "reasoner"}, false)
+	bins, err := BuildBinariesCached(root, cache, []string{"settings-center", "session", "experience", "reasoner"}, false)
 	if err != nil {
 		t.Fatalf("编译服务失败: %v", err)
 	}
 
+	// M2 S2-2 无状态单步：判定+最终答复合一即交付（无工具，一步完成）。
 	fake, err := fakeopenai.New(fakeopenai.Script{
 		Steps: []fakeopenai.Step{
-			{Name: "judge", When: fakeopenai.When{CallAtMost: 1}, Reply: fakeopenai.Reply{
+			{Name: "answer", When: fakeopenai.When{CallAtMost: 1}, Reply: fakeopenai.Reply{
+				Content:   "自检完成",
 				ToolCalls: []fakeopenai.ToolCall{{ID: "cj", Name: "task_status", Arguments: `{"status":"done","title":"自检"}`}},
 			}},
-			{Name: "answer", When: fakeopenai.When{Contains: "判定为"}, Reply: fakeopenai.Reply{Content: "自检完成"}},
 		},
 	}, nil)
 	if err != nil {
@@ -95,6 +98,20 @@ func TestStackRoundTrip(t *testing.T) {
 	// 工作区目录必须真的建好（文件类断言相对它解析）。
 	if _, err := os.Stat(stack.WorkDir()); err != nil {
 		t.Fatalf("工作区不存在: %v", err)
+	}
+
+	// 对照：strict 真的生效——服务不再接受裸连接（不带 hello.auth）。
+	// 没有这条，「评测器以登记身份访问成功」也可能只是服务落在过渡期 off 模式。
+	bare, err := spv2.Dial(context.Background(), stack.ReasonerURL)
+	if err != nil {
+		t.Fatalf("裸连接拨号失败: %v", err)
+	}
+	defer bare.Close()
+	hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, herr := bare.Hello(hctx, spv2.ServiceRef(evalBossName), spv2.ServiceRef("reasoner"))
+	hcancel()
+	if !spv2.IsCode(herr, spv2.CodePermissionDenied) || !strings.Contains(herr.Error(), "hello.auth") {
+		t.Fatalf("strict 下裸连接应被拒（permission_denied / hello.auth），实际: %v", herr)
 	}
 
 	// 进程清理：Close 之后这些子进程必须退出，否则下一次 run 会撞端口。

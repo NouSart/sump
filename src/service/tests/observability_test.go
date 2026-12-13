@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
@@ -22,7 +21,6 @@ func TestServiceServesHTTPObservabilityEndpoints(t *testing.T) {
 		Listen:     "127.0.0.1:0",
 		Center:     sc.URL(),
 		SecretFile: "-",
-		Provides:   []protocol.Provide{{Action: "echo", Tool: true, Input: "{text}", Output: "{text}"}},
 	})
 	s.HandleNative(spv2.Method{Name: "echo", Tool: true, Input: map[string]any{"type": "object"}, Output: map[string]any{"type": "object"}},
 		func(_ context.Context, call *spv2.Call) error { return call.Reply("ok") })
@@ -59,10 +57,8 @@ func TestServiceServesHTTPObservabilityEndpoints(t *testing.T) {
 	// 产生一跳真实请求 + 一条错误，让传输/错误/连接指标都出现（spec §12.3/§12.4）。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	client, err := spv2.Dial(ctx, s.WsURL())
-	if err != nil {
-		t.Fatalf("dial self: %v", err)
-	}
+	// strict：以登记身份 obs-probe 签名连接。
+	client := dialAsProbe(t, sc, s, "obs-probe")
 	okCall, err := spv2.NewCall("w-health", spv2.ServiceRef("obs-probe"), spv2.ServiceRef("obs"), "health", nil)
 	if err != nil {
 		t.Fatal(err)

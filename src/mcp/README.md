@@ -1,4 +1,4 @@
-﻿# MCP 服务
+# MCP 服务
 
 > **读者**：要把 SUMP 的能力暴露给外部 MCP 应用、或把外部 MCP 工具接进 SUMP 的人 ｜ **读完能做**：配好能力映射、跑通双向调用与异步补报 ｜ **最后校验**：2026-11-06
 >
@@ -30,7 +30,7 @@ SUMP 调用方 ── WS /spv2 + SPv2.1 Frame ──> mcp 的具名 method
 
 ### 批处理与任务控制
 
-MCP 导入动作的 `Provide.Batchable` 保持 `false`。显式导入只允许经该绑定调用，不自动授权 batch 代为调用；batch 对同步和异步导入均返回 `BATCH_NOT_BATCHABLE`，不会提交外部执行。这不影响多个直接调用并发运行。若以后需要批处理，须另外定义结果与取消的责任边界。
+MCP 导入 method 的 `Batchable` 保持 `false`（名册 `methods` 上就能看到这个标志）。显式导入只允许经该绑定调用，不自动授权 batch 代为调用；batch 对同步和异步导入均返回 `BATCH_NOT_BATCHABLE`，不会提交外部执行。这不影响多个直接调用并发运行。若以后需要批处理，须另外定义结果与取消的责任边界。
 
 集成项目的 Reasoner 按来源服务、trace 与 item_id 关联补报，并保留原任务身份。派发时先登记，支持补报早于受理回执；最终结果去重。新版回执中的 `kind` 用于区分一次性任务与常驻任务。用户暂停期间仍接收结果，但不据此继续派发工具；恢复后消费已收到的结果。`user_hold` 控制推理推进，不等于取消远端执行。
 
@@ -43,7 +43,7 @@ MCP 导入动作的 `Provide.Batchable` 保持 `false`。显式导入只允许�
 | `server/bindings.go` | 原生能力的字段级翻译、严格 JSON、输出裁切 |
 | `server/imports.go` | 外部连接、固定工具映射、Schema 核对、单次调用与结果转换 |
 | `server/preflight.go` / `diagnostics.go` | 只读连接、认证与工具契约核对，不提交工具执行 |
-| `server/async_imports.go` | 异步导入、取消本地等待、最终补报与有限收尾 |
+| `server/async_imports.go` | 异步导入、取消本地等待、补报路由（帧头 `call_id` / `report_to`）、最终补报与有限收尾 |
 | `server/async_exports.go` / `jobs.go` | 原生异步导出、主体私有观察、资源读取与计时取消 |
 
 复用 `protocol`、`service`、MessagePack；JSON Schema 校验使用 SDK 已依赖的 `jsonschema-go`。没有新增数据库或前端。
@@ -100,7 +100,7 @@ MCP 发出新的原生调用 ID/trace，以 `from=mcp` 直接调用 files。返�
 
 ### SUMP → 外部 MCP
 
-配置中的每个 `imports.action` 注册为 `mcp` 自己的工具。`async` 省略或为 `false` 时采用同步调用；设为 `true` 时固定声明 `Provide.Async=true`，需要重启生效。同步调用例如：
+配置中的每个 `imports.action` 注册为 `mcp` 自己的工具。`async` 省略或为 `false` 时采用同步调用；设为 `true` 时固定声明该 method 的 `long_running=true`，需要重启生效。同步调用例如：
 
 ```text
 jump.to = mcp
@@ -142,7 +142,7 @@ jump.input = MessagePack({"query":"天气工具"})
 
 ## 异步调用
 
-### 导入：先受理，再向原调用方补报
+### 导入：先受理，再把补报发往帧头指定的目标
 
 在指定 import 中设置 `"async":true`。输入校验、凭据检查和容量预留成功后返回：
 
@@ -150,16 +150,21 @@ jump.input = MessagePack({"query":"天气工具"})
 {"item_id":"本次调用句柄","phase":"accepted"}
 ```
 
-后台工作使用服务生命周期和 `-async-timeout`，不依赖已返回的入站请求 Context。目录和 Schema 核对仍在真正调用前完成；远端不可用、契约变化等可以在受理后以失败补报返回。工具调用最多派发一次。
+后台工作使用服务生命周期和 `-async-timeout`，不依赖已返回的入站请求 Context。目录和 Schema 核对仍在真正调用前完成；远端不可用、契约变化等可以在受理后以失败补报返回。工具调用最多派发一次。异步导入在名片上声明 `idempotent: true` 与 1 小时保留时长：同一调用方用同一 `idempotency_key` 重复派发时只提交一次、回同一份受理回执。
 
-原生最终补报沿原 `from/work` 返回，使用现有 `report_result`：
+补报目标由受理帧的帧头决定，本服务不认识任何账本服务的名字，每条补报只发一个目标：
+
+- 帧头带 `report_to`：受理后立刻补一条 `phase=accepted`（`report_seq=1`、非终态），执行结束再补终态；每条补报的帧头原样回传 `call_id`，载荷带 `report_id`（重试间稳定）与同一 `call_id` 内单调的 `report_seq`。
+- 帧头没有 `report_to`（例如外部 MCP 客户端经 HTTP 网关、审批 CLI 发起的调用）：不发受理补报，终态补报按原路回 `from`，载荷与帧头不带账本标识。
+
+原生补报使用现有 `report_result`：
 
 ```text
 item_id = 回执句柄
-phase = completed / failed / outcome_unknown
+phase = accepted / completed / failed / outcome_unknown
 text = 给模型读取的工具结果文字（最长 8 KiB 加截断提示）
-data = 已校验的结构化翻译结果
-final = true
+data = 已校验的结构化翻译结果（is_error / content / structured_content 都在这里）
+final = true（终态；accepted 为 false）
 ```
 
 `outcome_unknown` 表示派发后没有确认最终结果，`final:true` 结束的是本地观察，不代表远端已停。此时不重放工具，当前外部 HTTP 调用也没有晚到回调或自动恢复机制。补报接收方不可达时报告交付故障，不重新执行工具；没有持久补报队列。
@@ -194,6 +199,18 @@ final = true
 ### 原生接收端
 
 集成项目对 Reasoner 做了必要接缝修复：异步派发前登记待回执；以来源、trace、item_id 匹配；只为真实待回执调用缓存有界早到报告；确定终态去重。旧任务结果保留原任务归属，不注入新任务上下文。没有修改 Reasoner 的规划策略或引入通用多任务调度器。独立 MCP 模块接入其他调用方时，该调用方也必须正确处理早到补报。
+
+## 入口能力要求
+
+各个导入方法（`imports` 里配置的每个 `tool`，它们都会调用远端 MCP 工具）在 SUMP 的
+`/spv2` 入口要**持 `shell` 能力**（帧头 `cap` 带一枚验签通过、未过期且 `caps` 含
+`shell` 的能力令牌）。缺失或不足 → `permission_denied`，且发生在解析输入、连远端、
+建观察之前：远端工具零调用、不发任何补报（零副作用）。测试见
+[`server/capability_test.go`](./server/capability_test.go)。
+
+令牌的签发者必须是**调用方自己的连接身份**（入口服务替自己的主体调用时，`iss` 就是它的
+连接身份）——mcp 没有 work 账本，解析不出别的 work 入口服务。`report_result`、
+`cancel_import` 与导出 / 绑定管理不要求能力：它们是补报回执与本地管理动作，仍按既有身份规则。
 
 ## 范围、故障与限制
 

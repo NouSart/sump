@@ -22,36 +22,54 @@ import (
 
 // Config 是服务启动配置（引导只靠它：自己的名字/地址 + 设置中心地址）。
 type Config struct {
-	Name   string // 服务名（注册用）
-	Title  string // 中文短名（面板导航用，如「审批」）
-	Listen string // 监听地址 host:port
-	Center string // 设置中心 WS 地址
-	// Standalone 为真时只启动 /spv2 服务端，不连接设置中心、不注册名册。
-	// 供只被同域门面调用的内部服务（如 memory 域的 session/experience）使用。
-	Standalone bool
-	// Peers 是静态对端地址（服务名 → ws://.../spv2），只在 Resolve 查不到名册时兜底。
-	// 独立模式没有名册，内部依赖必须靠它解析。
-	Peers map[string]string
-	// NativeFilter 过滤对外暴露的 native method（nil = 全暴露）。
-	// 用于同一实现按角色拆成多个进程时，只发布本域方法。
-	NativeFilter func(name string) bool
-	// SettingFilter 过滤本进程声明/接受的设置键（nil = 全部）。
-	// 内部服务用它只暴露自己域的键，门面据此做冲突检查。
-	SettingFilter     func(key string) bool
-	HeartbeatInterval time.Duration      // 心跳间隔（默认 15s；随名片声明，中心据此判定离线）
-	ActionTimeout     time.Duration      // 单次动作处理超时（默认 30s）
-	Description       string             // 名片：功能简介
-	Provides          []protocol.Provide // 名片：对外提供的动作
-	Logger            *log.Logger        // 日志（默认 log.Default）
+	Name              string        // 服务名（注册用）
+	Title             string        // 中文短名（面板导航用，如「审批」）
+	Listen            string        // 监听地址 host:port
+	Center            string        // 设置中心 WS 地址
+	HeartbeatInterval time.Duration // 心跳间隔（默认 15s；随名片声明，中心据此判定离线）
+	ActionTimeout     time.Duration // 单次动作处理超时（默认 30s）
+	Description       string        // 名片：功能简介
+	Logger            *log.Logger   // 日志（默认 log.Default）
 	// MaxMessageBytes 限制接收的单条 SPv2 消息（含帧）：入站 call/event/补报、
 	// 出站 Call/Fire 的响应，以及中心注册/名册事件。正数生效；零或负数用默认 1 MiB 上限。
 	// 限额在读取/解码前执行，超限关闭该连接；不限制发送方向。
 	MaxMessageBytes int64
+	// 以下出站连接池参数都是可选的：零值取默认，正数生效。
+	//
+	// 连接池按目标地址复用 SPv2 连接（hello 只做一次，并发调用共用同一条），只有
+	// 「帧可证明未发出」的失败才自动重拨。
+	PoolMaxPerTarget       int           // 每目标最多连接数（默认 4）
+	PoolMaxInflightPerConn int           // 单条连接最多同时承担几个调用（默认 32）
+	PoolMaxIdlePerTarget   int           // 每目标最多空闲保留数（默认 2）
+	PoolIdleTimeout        time.Duration // 空闲连接保留时长，到期关闭（默认 60s）
+	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
+	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
+	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
+	// IdempotencyTTL 是 SPv2 幂等重放缓存的保留时长（默认 1h；<=0 用默认）。
+	// 只对名片上声明 idempotent:true 且帧带 idempotency_key 的 call 生效：
+	// 同一调用方用同一键重发时回原回执，处理器不再执行（见 spv2_bridge.go 的 buildSPv2）。
+	IdempotencyTTL time.Duration
 	// SecretFile 是秘密项（HandleSecret）的本地持久化文件路径。
 	// 留空 = <name> 的默认路径（data/<name>-secret.json）；传 "-" 表示只放内存不落盘。
 	SecretFile string
+	// EnrollFile 是注册令牌文件路径（引导生成的 data/bootstrap/<服务名>.token）。
+	// 非空时注册载荷带 enroll_token（鉴权严格时中心据此校验）；
+	// 留空 = 不带令牌（strict 下注册会被拒，只有 off 调试模式还能注册）；
+	// 指定了但读不到 / 为空 → 启动失败。
+	EnrollFile string
+	// KeyFile 是本服务的 Ed25519 私钥种子文件路径（32 字节种子的无填充 base64url）。
+	// 空 = data/keys/<服务名>.key；文件不存在时启动生成，存在时读取；"-" 表示只放内存。
+	// 公钥随 register 载荷上报（RegisterPayload.Pubkey），私钥用于给出站 hello 签名。
+	KeyFile string
+	// AuthMode 是入站连接认证口径：strict / off；空 = DefaultAuthMode（strict）。
+	// off：不验签，from 是发送方自称（仅供本地调试，启动日志会打警告）；
+	// strict：hello 必须验签，帧的 from.id 必须等于连接身份。
+	AuthMode string
 	// MetricsExtra 在 /metrics 与 metrics method 的本地快照后追加外部指标。
 	MetricsExtra func(context.Context) []spv2.Metric
+	// Capabilities 是随注册名片公开的能力标签（字符串数组；例如门户 / qq 声明 "portal"）。
+	// 空 = 不声明（线上不出现该键）。名册卡片是唯一来源，见 protocol.ServiceCard.Capabilities。
+	Capabilities []string
 }
 
 // Service 是服务实例：一条到设置中心的连接（注册 / 心跳 / 名册）+ 一个 SPv2 服务端。
@@ -60,6 +78,10 @@ type Service struct {
 	logger *log.Logger
 
 	native map[string]NativeMethod
+
+	// methods 是 hello 卡上的完整 method 列表（buildSPv2 生成并校验过体积）。
+	// 注册名片原样复用这一份，不另外维护第二份列表；Start 之后只读。
+	methods []spv2.Method
 
 	// ownerControl 是 owner 侧对账 / 控制面的实现（SetOwnerControl 注入；Start 前只写，
 	// 之后只读）。nil = 两个 method 不注册（见 owner_control.go）。
@@ -79,16 +101,17 @@ type Service struct {
 
 	mu           sync.Mutex
 	roster       map[string]protocol.ServiceCard
-	peerOverride map[string]string // SetPeer 注入的地址（优先于 Config.Peers）
 	selfURL      string
-	centerNative *spv2.Client    // 当前 SPv2 中心连接（nil = 未连接）
-	spv2Srv      *spv2.Server    // /spv2 服务端
-	closed       bool            // Shutdown 后为真（阻止继续重连）
-	started      bool            // Start 后为真（阻止再声明设置项）
-	regs         int64           // 注册成功次数（日志用）
-	lifeCtx      context.Context // Start 创建、Shutdown 取消；后台循环据此退出
-	lifeCancel   context.CancelFunc
-	bg           sync.WaitGroup // 生命周期后台循环（只含可取消、可快速退出的）
+	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
+	spv2Srv      *spv2.Server // /spv2 服务端
+	// pool 是出站连接池（Call/CallWithRef 的一跳从这里借连接）。
+	pool       *connPool
+	closed     bool            // Shutdown 后为真（阻止继续重连）
+	started    bool            // Start 后为真（阻止再声明设置项）
+	regs       int64           // 注册成功次数（日志用）
+	lifeCtx    context.Context // Start 创建、Shutdown 取消；后台循环据此退出
+	lifeCancel context.CancelFunc
+	bg         sync.WaitGroup // 生命周期后台循环（只含可取消、可快速退出的）
 
 	repMu       sync.Mutex     // 错误上报退避锁
 	repThrottle reportThrottle // 错误上报防刷（见 report.go）
@@ -96,6 +119,16 @@ type Service struct {
 	// writeSecretsHook 仅供测试：非 nil 时替代 writeSecrets，用来稳定复现落盘失败。
 	// 必须在 Start 前设置；运行期只读。
 	writeSecretsHook func(map[string]string) error
+
+	// 连接认证的签名密钥（Start 或首次用到时加载；加载成功后只读）。
+	keyMu    sync.Mutex
+	keySeed  []byte // Ed25519 私钥种子（32 字节）
+	keyPub   string // 公钥（32 字节，无填充 base64url）
+	keyReady bool   // keySeed / keyPub 是否已加载
+
+	// capClock 是能力令牌 exp 判定用的「当前时间」；nil = time.Now。
+	// 只供测试注入（见 capability.go 的 capabilityNow），生产不设置。
+	capClock func() time.Time
 
 	httpSrv      *http.Server
 	healthChecks []spv2.HealthChecker // 依赖探针（AddHealthCheck 注入；Start 前）
@@ -115,7 +148,21 @@ func New(cfg Config) *Service {
 	if cfg.SecretFile == "" {
 		cfg.SecretFile = filepath.Join("data", cfg.Name+"-secret.json")
 	}
-	return &Service{
+	if cfg.IdempotencyTTL <= 0 {
+		cfg.IdempotencyTTL = defaultIdempotencyTTL
+	}
+	if cfg.AuthMode == "" {
+		cfg.AuthMode = DefaultAuthMode
+	}
+	po := poolDefaults(cfg)
+	cfg.PoolMaxPerTarget = po.maxPerTarget
+	cfg.PoolMaxInflightPerConn = po.maxInflightPerConn
+	cfg.PoolMaxIdlePerTarget = po.maxIdlePerTarget
+	cfg.PoolIdleTimeout = po.idleTimeout
+	cfg.PoolMaxTotal = po.maxTotal
+	cfg.PoolAcquireTimeout = po.acquireTimeout
+	cfg.PoolDialAttempts = po.dialAttempts
+	s := &Service{
 		cfg:            cfg,
 		logger:         cfg.Logger,
 		native:         map[string]NativeMethod{},
@@ -125,6 +172,8 @@ func New(cfg Config) *Service {
 		appliedSecrets: map[string]bool{},
 		roster:         map[string]protocol.ServiceCard{},
 	}
+	s.pool = newConnPool(po, s.dialPeer, s.spv2Metrics)
+	return s
 }
 
 // AddHealthCheck 注入依赖探针（必须在 Start 之前；Start 之后忽略并记日志）。
@@ -184,18 +233,6 @@ func (s *Service) HandleNative(m spv2.Method, h NativeHandler) {
 	s.native[m.Name] = NativeMethod{Method: m, Handler: h}
 }
 
-// ProxyNative 替换已注册 native method 的处理器，保留其名片声明（schema / Tool）。
-// 门面用它把本域方法原样透传给内部服务。未注册时返回 false。
-func (s *Service) ProxyNative(name string, h NativeHandler) bool {
-	m, ok := s.native[name]
-	if !ok || h == nil {
-		return false
-	}
-	m.Handler = h
-	s.native[name] = m
-	return true
-}
-
 // WsURL 返回自己的对外地址（Start 成功后有效）。
 func (s *Service) WsURL() string { return s.selfURL }
 
@@ -232,6 +269,18 @@ func (s *Service) Start(ctx context.Context) error {
 	// 秘密项先落地：它们不在中心那边（中心没有值可下发），服务得自己带起来。
 	s.loadSecrets()
 
+	// 连接认证：先定死模式、再加载签名密钥。注册要带公钥、出站 hello 要签名，
+	// 两者都依赖这把密钥——密钥文件坏了必须在启动时暴露，不能等到第一次拨号。
+	if err := s.validateAuthMode(); err != nil {
+		lifeCancel()
+		return err
+	}
+	if err := s.ensureSigningKey(); err != nil {
+		lifeCancel()
+		return fmt.Errorf("加载签名密钥失败: %w", err)
+	}
+	s.logAuthMode()
+
 	if err := s.buildSPv2(); err != nil {
 		lifeCancel()
 		return fmt.Errorf("构建 SPv2 服务卡失败: %w", err)
@@ -253,20 +302,16 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}()
 	s.logger.Printf("%s 监听 %s", s.cfg.Name, s.selfURL)
-	// 内部 WS 不做身份认证：信封里的 from 是发送方自称的字段，只在敏感动作上比对
-	// （见 docs/concepts/protocol.md 的「信任边界」）。这条日志是部署前提的显式回声——
-	// 把端口暴露到不可信网络之前，看到它的那个人应该先停一下。
+	// 连接认证默认 strict（入站 hello 验签，帧的 from.id 必须等于连接身份，见 auth.go）；
+	// 但主机与内核仍是信任边界：绑定非回环地址时下面这条日志会显式回声一次——
+	// 把端口暴露到不可信网络之前，看到它的那个人应该先停一下（威胁模型见 docs/concepts/protocol.md §10.4）。
 	if addr := ln.Addr().String(); addr != "" {
 		host, _, _ := net.SplitHostPort(addr)
 		if host != "127.0.0.1" && host != "::1" && host != "localhost" {
-			s.logger.Printf("%s 监听在非回环地址 %s：内部协议无身份认证，请确认仅可信内网可达", s.cfg.Name, host)
+			s.logger.Printf("%s 监听在非回环地址 %s：连接认证默认 strict，但主机与内核仍是信任边界，请确认仅可信内网可达", s.cfg.Name, host)
 		}
 	}
 
-	if s.cfg.Standalone {
-		s.logger.Printf("%s 独立模式：不连接设置中心（%s）", s.cfg.Name, s.selfURL)
-		return nil
-	}
 	if err := s.connectAndRegister(ctx); err != nil {
 		lifeCancel()
 		_ = s.httpSrv.Close() // 注册失败即放弃启动：回收监听，不留“半个服务”
@@ -330,6 +375,10 @@ func (s *Service) Shutdown() {
 	if cancel != nil {
 		cancel()
 	}
+	// 出站连接池：立刻关闭全部池内连接（不让空闲连接带着 goroutine 活到进程结束）。
+	if s.pool != nil {
+		s.pool.closeAll()
+	}
 	if n != nil {
 		if ev, err := spv2.NewEvent(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "heartbeat",
 			protocol.HeartbeatPayload{Status: "bye"}); err == nil {
@@ -354,17 +403,27 @@ func (s *Service) Shutdown() {
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------
 
 func (s *Service) setRoster(r protocol.RosterPayload) {
+	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.roster = make(map[string]protocol.ServiceCard, len(r.Services))
 	for _, c := range r.Services {
 		s.roster[c.Name] = c
+		if c.Addr != "" {
+			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
+			addrs[spv2Addr(c.Addr)] = true
+		}
 	}
+	s.mu.Unlock()
+
+	// 按新名册清掉"消失/换地址"目标的旧连接。
+	s.pool.rosterChanged(addrs)
 }
 
 // ---------- 出站：跳转调用 ----------
 
-// Call 访问目标服务：发一跳并等响应（短连接）。to 支持 "self" 与服务名（查名册）。
+// Call 访问目标服务：发一跳并等响应。to 支持 "self" 与服务名（查名册）。
+// 连接按目标地址从池里借（复用，hello 只做一次）。
+// 名册里查不到目标就立即返回「未知目标服务」：骨架不做隐式等待，降级还是重试由上层决定。
 // 结果归属由帧头 from 逐跳自定（骨架在 spv2_bridge 里填本服务名），不是调用方的参数。
 // 送达后的失败不重试——可能已被处理，重试需要幂等键（待定）。
 func (s *Service) Call(ctx context.Context, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
@@ -413,37 +472,17 @@ func (s *Service) Fire(to, action string, payload any, trace string) {
 	}()
 }
 
-// SetPeer 热更新一个静态对端地址（名册不可见时优先于 Config.Peers）。
-// 供独立服务在启动后接入后上线的依赖；名册可见时仍以名册为准。
-func (s *Service) SetPeer(name, addr string) {
-	if name == "" || addr == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.peerOverride == nil {
-		s.peerOverride = map[string]string{}
-	}
-	s.peerOverride[name] = addr
-	s.mu.Unlock()
-}
-
-// Resolve 解析跳转目标：支持 "self" 与服务名（查名册/静态对端）。
+// Resolve 解析跳转目标：支持 "self" 与服务名（查名册）。
+// 名册里没有就立刻返回"未知目标服务"——骨架从不等待名册（Call/CallWithRef 直接回这个错误）。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
 	if to == "self" {
 		return s.cfg.Name, s.selfURL, nil
 	}
 	s.mu.Lock()
 	card, ok := s.roster[to]
-	override := s.peerOverride[to]
 	s.mu.Unlock()
 	if ok {
 		return card.Name, card.Addr, nil
-	}
-	if override != "" {
-		return to, override, nil
-	}
-	if addr, ok := s.cfg.Peers[to]; ok {
-		return to, addr, nil
 	}
 	return "", "", fmt.Errorf("未知目标服务: %s", to)
 }

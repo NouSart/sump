@@ -19,10 +19,11 @@ func TestSettingsKindsAndPortalHotChange(t *testing.T) {
 	portalB := startPortalStub(t, sc, "portal-b")
 	srv := startTimer(t, sc, server.Config{Portal: "portal-a", MaxDuration: time.Hour, MaxPending: 64})
 	startCaller(t, sc, "e2e-caller")
-	cl := dial(t, "ws://"+listenAddr(t, sc))
+	cl := sc.dialAs(t, "e2e-caller", "ws://"+listenAddr(t, sc))
 
 	set := func(key, value string) outcome {
-		return request(t, cl, "e2e-caller", "configure", protocol.ConfigurePayload{Key: key, Value: value})
+		// 改设置要持 admin 能力（第四步 C）：带中心签发的管理令牌。
+		return configureAs(t, sc, cl, "e2e-caller", key, value)
 	}
 	sleep := func(note string) outcome {
 		return request(t, cl, "e2e-caller", "sleep", protocol.TimerSleepPayload{MS: 60000, Note: note})

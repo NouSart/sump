@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -139,9 +140,9 @@ func TestEditWord(t *testing.T) {
 	orig := makeDocx(t, "第一段", "第二段")
 	id := saveDocx(t, srv.WsURL(), "报告.docx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	rp := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID: id,
-		Operations: []protocol.WordEditOperation{
+		Operations: []payloads.WordEditOperation{
 			{Op: "replace", Old: "第一段", New: "开头"},
 			{Op: "replace", Old: "第二段", New: "结尾"},
 		},
@@ -149,7 +150,7 @@ func TestEditWord(t *testing.T) {
 	if !rp.OK {
 		t.Fatalf("edit_word 失败: %s", rp.Error)
 	}
-	var wr protocol.FileWordEditResult
+	var wr payloads.FileWordEditResult
 	if err := protocol.DecodeRaw(rp.Data, &wr); err != nil {
 		t.Fatal(err)
 	}
@@ -162,11 +163,11 @@ func TestEditWord(t *testing.T) {
 		t.Fatalf("替换未生效:\n%s", rr.Text)
 	}
 
-	rp2 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: id})
+	rp2 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: id})
 	if !rp2.OK {
 		t.Fatalf("fetch 失败: %s", rp2.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp2.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -187,42 +188,42 @@ func TestEditWordErrors(t *testing.T) {
 
 	// 非 docx。
 	txtID := saveText(t, srv.WsURL(), "a.txt", "文本")
-	bad1 := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	bad1 := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         txtID,
-		Operations: []protocol.WordEditOperation{{Op: "replace", Old: "x", New: "y"}},
+		Operations: []payloads.WordEditOperation{{Op: "replace", Old: "x", New: "y"}},
 	})
 	if bad1.OK || !strings.Contains(bad1.Error, "仅支持编辑 .docx") {
 		t.Fatalf("非 docx 应拒绝: %+v", bad1)
 	}
 
 	// 空 operations。
-	bad2 := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{ID: id})
+	bad2 := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{ID: id})
 	if bad2.OK || !strings.Contains(bad2.Error, "operations 至少一条") {
 		t.Fatalf("空 operations 应报错: %+v", bad2)
 	}
 
 	// 未知 op。
-	bad3 := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	bad3 := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         id,
-		Operations: []protocol.WordEditOperation{{Op: "delete", Old: "第一段"}},
+		Operations: []payloads.WordEditOperation{{Op: "delete", Old: "第一段"}},
 	})
 	if bad3.OK || !strings.Contains(bad3.Error, "不支持 op") {
 		t.Fatalf("未知 op 应报错: %+v", bad3)
 	}
 
 	// old 未找到。
-	bad4 := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	bad4 := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         id,
-		Operations: []protocol.WordEditOperation{{Op: "replace", Old: "不存在", New: "x"}},
+		Operations: []payloads.WordEditOperation{{Op: "replace", Old: "不存在", New: "x"}},
 	})
 	if bad4.OK || !strings.Contains(bad4.Error, "未找到") {
 		t.Fatalf("old 未找到应报错: %+v", bad4)
 	}
 
 	// old 为空。
-	bad5 := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	bad5 := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         id,
-		Operations: []protocol.WordEditOperation{{Op: "replace", Old: "   ", New: "x"}},
+		Operations: []payloads.WordEditOperation{{Op: "replace", Old: "   ", New: "x"}},
 	})
 	if bad5.OK || !strings.Contains(bad5.Error, "old 不能为空") {
 		t.Fatalf("old 为空应报错: %+v", bad5)
@@ -238,14 +239,14 @@ func TestEditWordReplacesAllOccurrences(t *testing.T) {
 	orig := makeDocx(t, "重复内容", "中间", "重复内容")
 	id := saveDocx(t, srv.WsURL(), "重复.docx", orig)
 
-	rp := call(t, srv.WsURL(), "edit_word", protocol.FileWordEditPayload{
+	rp := call(t, srv.WsURL(), "edit_word", payloads.FileWordEditPayload{
 		ID:         id,
-		Operations: []protocol.WordEditOperation{{Op: "replace", Old: "重复内容", New: "改过"}},
+		Operations: []payloads.WordEditOperation{{Op: "replace", Old: "重复内容", New: "改过"}},
 	})
 	if !rp.OK {
 		t.Fatalf("edit_word 失败: %s", rp.Error)
 	}
-	var wr protocol.FileWordEditResult
+	var wr payloads.FileWordEditResult
 	if err := protocol.DecodeRaw(rp.Data, &wr); err != nil {
 		t.Fatal(err)
 	}

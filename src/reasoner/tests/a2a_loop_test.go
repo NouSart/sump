@@ -1,6 +1,6 @@
 package tests
 
-// spec §6.8 A2A 最小闭环：agent 消息带目标 work → memory 队列入队；
+// spec §6.8 A2A 最小闭环：agent 消息带目标 work → session 队列入队；
 // 该 work 下一次开任务时 claim→注入→ack（跨 work 消息不丢、不假成功）。
 
 import (
@@ -15,12 +15,14 @@ import (
 )
 
 func TestA2AMessageQueuedThenInjected(t *testing.T) {
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 	s, _, mem := startAttrEnv(t, fake)
 	mem.setTask(&protocol.Task{ID: "task-a2a", Name: "A2A"})
-	c := dialNative(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// strict 下每个 from 一条自己的签名连接：agent 消息与入口消息是两种身份。
+	cAgent := dialNative(t, s, "peer-agent")
+	cBoss := dialNative(t, s, "stub-boss")
 
 	// 1) agent 带目标 work 发消息：入队，不假装已注入。
 	msgCall, err := spv2.NewCall("w-src", spv2.AgentRef("peer-agent"), spv2.ServiceRef("reasoner"), "message", protocol.MessagePayload{
@@ -33,7 +35,7 @@ func TestA2AMessageQueuedThenInjected(t *testing.T) {
 		Status string `msgpack:"status"`
 		Queued bool   `msgpack:"queued"`
 	}
-	if err := c.CallDecode(ctx, msgCall, &ack); err != nil {
+	if err := cAgent.CallDecode(ctx, msgCall, &ack); err != nil {
 		t.Fatalf("A2A message 未被受理: %v", err)
 	}
 	if ack.Status != "accepted" || !ack.Queued {
@@ -53,7 +55,7 @@ func TestA2AMessageQueuedThenInjected(t *testing.T) {
 	var rec struct {
 		Status string `msgpack:"status"`
 	}
-	if err := c.CallDecode(ctx, userCall, &rec); err != nil {
+	if err := cBoss.CallDecode(ctx, userCall, &rec); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 	if rec.Status != "accepted" {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -27,15 +28,11 @@ func nativeCall(t *testing.T, from, method string, body any) spv2.Frame {
 	return f
 }
 
-// dialNative 连上 reasoner 的 /spv2（WsURL 现在已以 /spv2 结尾）。
-func dialNative(t *testing.T, s *server.Server) *spv2.Client {
+// dialNative 以 name 的登记身份连上 reasoner 的 /spv2（strict 下连接身份在握手时确定，
+// 所以每条连接只能以自己声明的 from 身份发帧；WsURL 现在已以 /spv2 结尾）。
+func dialNative(t *testing.T, s *server.Server, name string) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), s.WsURL(), "reasoner", name)
 }
 
 // TestReasonerNativeMethods 校验原生 method 声明与不依赖 v1 动作的分支。
@@ -45,7 +42,7 @@ func TestReasonerNativeMethods(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := dialNative(t, s)
+	c := dialNative(t, s, "tester")
 
 	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("reasoner"))
 	if err != nil {
@@ -62,7 +59,7 @@ func TestReasonerNativeMethods(t *testing.T) {
 		if len(m.Input) == 0 || len(m.Output) == 0 {
 			t.Fatalf("method %q 缺 Input/Output JSON Schema: %+v", name, m)
 		}
-		// 工具标志与 Provides 对齐：只有 message 按 spec §7.9 是 tool:true，其余都不是。
+		// Tool 标志只有 method 这一处声明（名册 methods 直接取自它）：只有 message 按 spec §7.9 是 tool:true，其余都不是。
 		if name == "message" {
 			if !m.Tool {
 				t.Fatal("message 应按 spec §7.9 标记为模型工具")
@@ -103,16 +100,16 @@ func TestReasonerNativeMethods(t *testing.T) {
 		t.Fatalf("debug_call 结果不符: %+v", jumped)
 	}
 
-	// user_hold：控制面动作。
+	// user_hold：控制面动作（M2 S2-2 停手落账；none 档不依赖会话服务，这里验受理回执）。
 	var held struct {
 		Status string `msgpack:"status"`
 		Level  string `msgpack:"level"`
 	}
-	hold := map[string]any{"conversation_id": "c-native", "hold": "primary"}
+	hold := map[string]any{"conversation_id": "c-native", "hold": "none"}
 	if err := c.CallDecode(ctx, nativeCall(t, "tester", "user_hold", hold), &held); err != nil {
 		t.Fatal(err)
 	}
-	if held.Status != "accepted" || held.Level != "primary" {
+	if held.Status != "accepted" || held.Level != "none" {
 		t.Fatalf("user_hold 结果不符: %+v", held)
 	}
 
@@ -128,10 +125,11 @@ func TestReasonerNativeMethods(t *testing.T) {
 		t.Fatalf("report_result 结果不符: %+v", reported)
 	}
 
-	// retry / resume：来源校验走原生错误码（v1 桥只会给 internal，能区分说明打到了原生 handler）。
-	_, err = c.Call(ctx, nativeCall(t, "tester", "retry", protocol.RetryPayload{ConversationID: "c-native"}))
-	if !spv2.IsCode(err, spv2.CodePermissionDenied) {
-		t.Fatalf("retry 非门户来源应回 permission_denied，得到 %v", err)
+	// retry：M2 S2-2 先经会话服务 work_latest 解析 work，再按 entry/owner 鉴权。
+	// 本用例没有会话服务，解析失败应明确报错（打到原生 handler，而非 v1 桥的静默受理）。
+	_, err = c.Call(ctx, nativeCall(t, "tester", "retry", payloads.RetryPayload{ConversationID: "c-native"}))
+	if err == nil {
+		t.Fatal("retry 无会话服务时应明确报错")
 	}
 
 	// think：没有 LLM 客户端时如实报错（原生路径同样不 panic）。
@@ -150,16 +148,16 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	boss := startStubBoss(t, sc)
 	mem := startStubMemory(t, sc)
 
-	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "原生答复"}}}
+	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "原生答复", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}}}}
 	logger := log.New(os.Stdout, "[native-chain] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -168,7 +166,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	t.Cleanup(s.Shutdown)
 	mem.setReasonerURL(s.WsURL())
 
-	c := dialNative(t, s)
+	c := dialNative(t, s, "stub-boss")
 	// 原生 call 的 from 是 stub-boss：它既是入口，也是结果归属方。
 	f, err := spv2.NewCall("w-native-chain", spv2.ServiceRef("stub-boss"), spv2.ServiceRef("reasoner"), "message",
 		protocol.MessagePayload{Text: "你好", Sender: &protocol.Sender{Channel: "private", Name: "boss", Owner: true}})
@@ -196,22 +194,17 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("超时：boss 未收到 deliver（boss 是否没从 Frame.From.ID 承接？）")
 	}
-	// 记忆服务收到的 context 里 boss 也应是 Frame.From.ID（否则开任务后 boss 丢失）。
-	recalls := mem.RecallContexts()
-	if len(recalls) == 0 {
-		t.Fatal("memory 没收到 context")
-	}
-	if recalls[0].Boss != "stub-boss" {
-		t.Fatalf("recall 的 boss = %q, want stub-boss", recalls[0].Boss)
+	// M2 S2-2：入口 work_open 的 boss 应是 Frame.From.ID（否则开任务后 boss 丢失）。
+	wo := mem.WorkOpens()["w-native-chain"]
+	if wo.Boss != "stub-boss" {
+		t.Fatalf("work_open 的 boss = %q, want stub-boss", wo.Boss)
 	}
 
-	// trace 真的原样沿链（上面注释承诺的事，这里才是断言）：入口 call 的帧头 work 是
-	// "w-native-chain"，它应当出现在链上每一帧的 work 里——
-	//   reasoner → memory 的 context 带着它 →（替身用同一个 work 回 work）→
-	//   任务把帧头 work 当作自己的 trace → 交付 deliver 与落库 store 仍带着它。
+	// trace 真的原样沿链：入口 call 的帧头 work 是 "w-native-chain"，它应当出现在
+	// 链上每一帧的 work 里——step_open / deliver / store 都带着它。
 	const wantTrace = "w-native-chain"
-	if got := mem.Works("context"); len(got) != 1 || got[0] != wantTrace {
-		t.Fatalf("context 的帧头 work 应为 [%q]，实际 %q", wantTrace, got)
+	if got := mem.Works("step_open"); len(got) == 0 || got[0] != wantTrace {
+		t.Fatalf("step_open 的帧头 work 应为 [%q]，实际 %q", wantTrace, got)
 	}
 	if got := boss.Works("deliver"); len(got) != 1 || got[0] != wantTrace {
 		t.Fatalf("deliver 的帧头 work 应为 [%q]，实际 %q（trace 在最后一跳丢了？）", wantTrace, got)
@@ -223,7 +216,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	}
 	stores := mem.Works("store")
 	if len(stores) == 0 {
-		t.Fatal("memory 没收到 store（trace 断言无从落脚）")
+		t.Fatal("session 没收到 store（trace 断言无从落脚）")
 	}
 	for i, w := range stores {
 		if w != wantTrace {

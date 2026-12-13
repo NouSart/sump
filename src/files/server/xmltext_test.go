@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // 这些用例守的是 #15 的根因：替换只能落在文本节点里，
@@ -126,7 +126,7 @@ func TestPptOpReplaceRejectsNewline(t *testing.T) {
 		names:  []string{"ppt/slides/slide1.xml"},
 		slides: map[string]string{"ppt/slides/slide1.xml": `<a:p><a:r><a:t>甲</a:t></a:r></a:p>`},
 	}
-	if _, err := pptOpReplace(doc, protocol.PptEditOperation{Op: "replace", Old: "甲", New: "一\n二"}); err == nil {
+	if _, err := pptOpReplace(doc, payloads.PptEditOperation{Op: "replace", Old: "甲", New: "一\n二"}); err == nil {
 		t.Fatal("new 含换行时应报错")
 	} else if !strings.Contains(err.Error(), "换行") {
 		t.Fatalf("错误应说明换行不支持: %v", err)

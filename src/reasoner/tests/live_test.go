@@ -39,14 +39,14 @@ func TestLiveDeepSeek(t *testing.T) {
 	mem := startStubMemory(t, sc)
 
 	logger := log.New(os.Stdout, "[live] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 5 * time.Second,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               llm.NewDeepSeekClient("https://api.deepseek.com", key, model),
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {

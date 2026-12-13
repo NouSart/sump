@@ -29,7 +29,7 @@ func startFilesGuard(t *testing.T, centerURL string, allowLoopback bool) *server
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name:               "files",
 		Listen:             "127.0.0.1:0",
 		Center:             centerURL,
@@ -37,7 +37,7 @@ func startFilesGuard(t *testing.T, centerURL string, allowLoopback bool) *server
 		Store:              st,
 		ReadMaxChars:       4000,
 		FetchAllowLoopback: allowLoopback,
-	}, log.New(os.Stdout, "[files-guard] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[files-guard] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {

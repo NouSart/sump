@@ -3,7 +3,7 @@ package tests
 // 复盘与单步推理在**服务层**的契约（进程内真服务 + 真 WS，不是纯函数单测）：
 //
 //   - think 真的能调通，且**不出现在给模型的工具列表里**（模型不能自己让自己再想一次）；
-//   - 交付后复盘真的把经验发给了记忆服务（带 task_id 可回溯），多条各发一条；
+//   - 交付后复盘真的把经验发给了 experience 服务（带 task_id 可回溯），多条各发一条；
 //   - 关掉 reflect.on 就一条都不发；
 //   - 复盘自己失败（上游 500）**不影响交付**——老板拿到答复这件事与复盘无关。
 //
@@ -64,13 +64,11 @@ func (s *scriptedLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResu
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: s.thinkReply}}, nil
 	}
 	s.turns++
-	if s.turns%2 == 1 {
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_judge", Type: "function",
-			Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
-		}}}}, nil
-	}
-	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复"}}, nil
+	// 无状态单步：判定 + 最终答复合一即交付（不再交替两跳）。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复", ToolCalls: []llm.ToolCall{{
+		ID: "call_judge", Type: "function",
+		Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
+	}}}}, nil
 }
 
 func (s *scriptedLLM) Reflects() int {
@@ -98,14 +96,14 @@ func startReflectEnv(t *testing.T, sc *stubCenter, client llm.Client, opts ...fu
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		NotifyMode:        "each",
 		LLM:               client,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	s := server.New(cfg, log.New(os.Stdout, "[reflect-test] ", log.LstdFlags))
+	s := server.New(strictConfig(t, cfg), log.New(os.Stdout, "[reflect-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -199,7 +197,7 @@ func TestReflectSendsNotes(t *testing.T) {
 		{"content":"用户喜欢先看结论","kind":"偏好"}
 	]}`}
 	s, boss, mem := startReflectEnv(t, sc, client, func(c *server.Config) { c.Reflect = true })
-	// 真实链路里任务由记忆服务在 recall 时确定；这里让替身也带回一个任务，
+	// 真实链路里任务由 session 服务在 recall 时确定；这里让替身也带回一个任务，
 	// 才能断言"经验带得上 task_id"（没任务的会话本来就没有可回溯的存档）。
 	mem.setTask(&protocol.Task{ID: "task-reflect", ConversationID: "default", Name: "修序号", Status: "active"})
 
@@ -305,7 +303,7 @@ func TestReflectSettingLive(t *testing.T) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if rp := jump(t, c, "configure", protocol.ConfigurePayload{Key: "reflect.on", Value: "maybe"}, ctx); rp.OK {
+	if rp := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "reflect.on", Value: "maybe"}, ctx); rp.OK {
 		t.Fatal("reflect.on 只接受 true / false，\"maybe\" 应被拒绝")
 	}
 

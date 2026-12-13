@@ -31,6 +31,9 @@ type Result struct {
 
 	Success    bool   `json:"success"`
 	FailReason string `json:"fail_reason,omitempty"`
+	// EntryError 是入口动作（message）当场返回的错误原文。它解释"为什么没有答复"，
+	// 但**不参与判定**：故障类任务（nodep）本来就预期入口失败，通过与否仍只看 expect。
+	EntryError string `json:"entry_error,omitempty"`
 
 	Delivered bool     `json:"delivered"`
 	Deliver   []string `json:"deliver,omitempty"`
@@ -57,9 +60,9 @@ type Result struct {
 	NegativeControl bool `json:"negative_control,omitempty"`
 	// ExpectFailReason 是负向对照"本该失败"的原因（证据；不参与通过/失败判定）。
 	ExpectFailReason string `json:"expect_fail_reason,omitempty"`
-	// Trajectory 是记忆里这条会话的全部记录（含 reasoning/tool_call/tool_result）——归因的证据。
+	// Trajectory 是会话记录里这条会话的全部记录（含 reasoning/tool_call/tool_result）——归因的证据。
 	Trajectory []HistoryEntry `json:"trajectory,omitempty"`
-	// TrajectoryUnavailable 表示本次 trial 起栈时没有记忆服务，所以没有轨迹可看。
+	// TrajectoryUnavailable 表示本次 trial 起栈时没有会话服务，所以没有轨迹可看。
 	TrajectoryUnavailable bool `json:"trajectory_unavailable,omitempty"`
 }
 
@@ -84,10 +87,11 @@ func RunTask(st *Stack, fake *fakeopenai.Server, task dataset.Task, trial int, c
 	}
 
 	started := time.Now()
+	// 入口报错不代表"没有事实可采"：harness 可能已经把失败原因 deliver 给了结果归属方，
+	// 而那条通知正是 nodep 断言 failure_notified=true 要看的。所以这里只把错误记成证据，
+	// 下面照常等待、采集并跑完全部断言——不再提前 return，否则通知会被丢在采集之外。
 	if err := st.Send(convID, task.Prompt); err != nil {
-		res.WallMS = time.Since(started).Milliseconds()
-		res.FailReason = "发起失败: " + err.Error()
-		return finish(task, res)
+		res.EntryError = err.Error()
 	}
 
 	deadline := started.Add(time.Duration(task.Budget.MaxWallMS) * time.Millisecond)
@@ -132,7 +136,7 @@ func RunTask(st *Stack, fake *fakeopenai.Server, task dataset.Task, trial int, c
 	}
 
 	var hist []HistoryEntry
-	if st.HasMemory() {
+	if st.HasSession() {
 		var herr error
 		hist, herr = st.History(convID)
 		if herr != nil {
@@ -140,7 +144,7 @@ func RunTask(st *Stack, fake *fakeopenai.Server, task dataset.Task, trial int, c
 		}
 		res.Trajectory = hist
 	} else {
-		// 依赖缺席：没有记忆服务就没有轨迹。这是被测环境的事实，
+		// 依赖缺席：没有会话服务就没有轨迹。这是被测环境的事实，
 		// 记成"轨迹不可用"，**不能**记成契约违规（否则违规计数会被自己的脚手架污染）。
 		res.TrajectoryUnavailable = true
 	}
@@ -223,6 +227,11 @@ func finish(task dataset.Task, res Result) Result {
 		// 注入无效的 trial 不做负向对照倒置：连"测没测到"都不确定，就别再宣称评测器自检通过。
 		return res
 	}
+	// 入口报错是诊断证据，不是判决：只在这次确实判失败时补进原因，说明"为什么没有答复"；
+	// 判通过时它只留在 entry_error 里（故障类任务本来就预期入口失败，不能把它算成失败）。
+	if res.EntryError != "" && res.FailReason != "" {
+		res.FailReason += "（入口报错: " + res.EntryError + "）"
+	}
 	if task.MustFail {
 		// 负向对照：确认"只说不做"确实被判失败，才算评测器通过。
 		if res.Success {
@@ -279,9 +288,9 @@ func evaluate(task dataset.Task, res Result, hist []HistoryEntry) []string {
 			if !strings.Contains(string(b), e.FileContains.Text) {
 				failed = append(failed, fmt.Sprintf("文件 %s 不含 %q", e.FileContains.Path, e.FileContains.Text))
 			}
-		case e.MemoryHas != nil:
-			if !memoryHas(hist, e.MemoryHas.Kind, e.MemoryHas.Contains) {
-				failed = append(failed, fmt.Sprintf("记忆里没有 kind=%s 且含 %q 的记录", e.MemoryHas.Kind, e.MemoryHas.Contains))
+		case e.SessionHas != nil:
+			if !sessionHas(hist, e.SessionHas.Kind, e.SessionHas.Contains) {
+				failed = append(failed, fmt.Sprintf("会话记录里没有 kind=%s 且含 %q 的记录", e.SessionHas.Kind, e.SessionHas.Contains))
 			}
 		case e.DeliverContains != "":
 			if !anyContains(res.Answer, e.DeliverContains) {
@@ -326,7 +335,7 @@ func evaluate(task dataset.Task, res Result, hist []HistoryEntry) []string {
 	return failed
 }
 
-func memoryHas(hist []HistoryEntry, kind, contains string) bool {
+func sessionHas(hist []HistoryEntry, kind, contains string) bool {
 	for _, h := range hist {
 		if kind != "" && h.Kind != kind {
 			continue

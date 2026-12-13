@@ -2,7 +2,7 @@ package tests
 
 // 来源标注与静默收尾：
 //   1) message 带 sender 时，落库正文与 LLM 上下文都带同一份标注，任务名不带标签；
-//   2) 落库的 user 记录把 task_name 交给记忆侧（任务名取自正文，不取自标注）；
+//   2) 落库的 user 记录把 task_name 交给 session 侧（任务名取自正文，不取自标注）；
 //   3) task_status{silent:true} → 这一轮不发出去，但把文字留在记录里（门户看得见它想过什么）。
 
 import (
@@ -28,14 +28,14 @@ func startAttrEnv(t *testing.T, fake llm.Client) (*server.Server, *stubBoss, *st
 	mem.setTask(&protocol.Task{ID: "task-1", Name: "旧名字", Status: "active"})
 
 	logger := log.New(os.Stdout, "[attr-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -61,22 +61,21 @@ func waitStoreContaining(t *testing.T, mem *stubMemory, marker string) protocol.
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, sp := range mem.Stores() {
+		for _, sp := range mem.AllRecords() {
 			if strings.Contains(sp.Content, marker) {
 				return sp
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("等待含 %q 的 store 记录超时：%+v", marker, mem.Stores())
+	t.Fatalf("等待含 %q 的 store 记录超时：%+v", marker, mem.AllRecords())
 	return protocol.StorePayload{}
 }
 
 // TestUserMessageCarriesSenderLabel 标注进正文（记忆 / 模型 / 门户同一句话），任务名不带标签。
 func TestUserMessageCarriesSenderLabel(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"done"}`)}},
-		{Role: "assistant", Content: "好的"},
+		{Role: "assistant", Content: "好的", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"done"}`)}},
 	}}
 	s, boss, mem := startAttrEnv(t, fake)
 	sendGroupUser(t, s, "今天几点开会", protocol.Sender{
@@ -123,18 +122,24 @@ func TestUserMessageCarriesSenderLabel(t *testing.T) {
 	if n, _ := meta.Sender["group_size"].(float64); n != 12 {
 		t.Fatalf("meta.sender.group_size 应是扩散面 12: %+v", meta.Sender)
 	}
-	// 同一条也随上下文托管给记忆（store 与 recall 并发，两条路径都得给）。
-	recalls := mem.RecallContexts()
-	if len(recalls) == 0 {
-		t.Fatal("没有收到 recall")
-	}
-	if recalls[0].TaskName != "今天几点开会" {
-		t.Fatalf("recall 的 task_name 不符（store 与 recall 会抢着建任务）: %q", recalls[0].TaskName)
-	}
 	if saved.ConversationID != "qq:group:67890" {
 		t.Fatalf("会话号不符: %q", saved.ConversationID)
 	}
 
+	// 先等交付完成：deliver 在 LLM 调用结束后才发出，此时 LastRequest 一定已记录。
+	select {
+	case d := <-boss.delivered:
+		if d.ConversationID != "qq:group:67890" || d.Text != "好的" {
+			t.Fatalf("交付不符: %+v", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("超时：boss 未收到 deliver")
+	}
+
+	// M2 S2-2：入口只登记+唤醒，上下文由后续单步经 step_open 组装（不再走 recall）。
+	if opens := mem.StepOpens(); len(opens) == 0 {
+		t.Fatal("没有收到 step_open（单步未启动）")
+	}
 	// 模型看到的是同一份标注（不是裸文本），否则它无从判断该不该在群里说话。
 	last := fake.LastRequest()
 	joined := ""
@@ -146,22 +151,12 @@ func TestUserMessageCarriesSenderLabel(t *testing.T) {
 	if !strings.Contains(joined, "[群聊 · ") {
 		t.Fatalf("LLM 上下文里应带来源标注: %q", joined)
 	}
-
-	select {
-	case d := <-boss.delivered:
-		if d.ConversationID != "qq:group:67890" || d.Text != "好的" {
-			t.Fatalf("交付不符: %+v", d)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("超时：boss 未收到 deliver")
-	}
 }
 
 // TestSilentCloseDoesNotDeliver 群里判断不该插话：这一轮不发出去，但文字留在记录里。
 func TestSilentCloseDoesNotDeliver(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"done","silent":true,"note":"这轮不该插话"}`)}},
-		{Role: "assistant", Content: "（这句不该出现在群里）"},
+		{Role: "assistant", Content: "（这句不该出现在群里）", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"done","silent":true,"note":"这轮不该插话"}`)}},
 	}}
 	s, boss, mem := startAttrEnv(t, fake)
 	sendGroupUser(t, s, "群里闲聊", protocol.Sender{
@@ -176,12 +171,13 @@ func TestSilentCloseDoesNotDeliver(t *testing.T) {
 	}
 
 	// 文字仍留在记录里（门户能看见"它想过什么"），并标成过程轨迹而不是对谁说的话。
+	// M2 S2-2：静默文本由 step_commit(final,silent) 落 reasoning，meta.silent 标记没有发送。
 	saved := waitStoreContaining(t, mem, "这句不该出现在群里")
 	if saved.Kind != "reasoning" || saved.Role != "assistant" {
 		t.Fatalf("静默记录应记为 reasoning: role=%q kind=%q", saved.Role, saved.Kind)
 	}
-	if !strings.Contains(saved.Content, "静默") {
-		t.Fatalf("静默记录应说明没有发送: %q", saved.Content)
+	if !strings.Contains(saved.Meta, `"silent":true`) {
+		t.Fatalf("静默记录 meta 应标 silent: %q", saved.Meta)
 	}
 
 	// 静默只影响「说不说」，不影响任务完结：判了 done 就照常落库（否则任务永远开着）。
@@ -202,7 +198,7 @@ func TestSilentVoidedByNewToolCall(t *testing.T) {
 			{ID: "call_slow", Type: "function", Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"}},
 			taskStatusCall("call_status", `{"status":"continue","silent":true}`),
 		}},
-		{Role: "assistant", Content: "工具跑完了"},
+		{Role: "assistant", Content: "工具跑完了", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 	// 用没有任务的环境：判定门禁不介入，静默标记是唯一决定"发不发"的东西。
 	s, boss := startAsyncEnv(t, startStubCenter(t), fake, "")
@@ -220,19 +216,17 @@ func TestSilentVoidedByNewToolCall(t *testing.T) {
 
 func TestSilentIsNotStickyAcrossMessages(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
-		// 第一轮：静默收尾
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"continue","silent":true}`)}},
-		{Role: "assistant", Content: "（第一轮不该发）"},
+		// 第一轮：静默收尾（判定+文本同条，silent → 不交付）
+		{Role: "assistant", Content: "（第一轮不该发）", ToolCalls: []llm.ToolCall{taskStatusCall("call_1", `{"status":"continue","silent":true}`)}},
 		// 第二轮：正常回答
-		{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_2", `{"status":"done"}`)}},
-		{Role: "assistant", Content: "这句要发"},
+		{Role: "assistant", Content: "这句要发", ToolCalls: []llm.ToolCall{taskStatusCall("call_2", `{"status":"done"}`)}},
 	}}
 	s, boss, _ := startAttrEnv(t, fake)
 	sendGroupUser(t, s, "第一条", protocol.Sender{Channel: "group", ID: "1", GroupID: "67890", GroupSize: 5})
 
-	// 等第一轮静默结束（LLM 被调 2 次：判定 + 收尾）。
+	// 等第一轮静默结束（无状态单步：一条响应即一步）。
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && fake.CallCount() < 2 {
+	for time.Now().Before(deadline) && fake.CallCount() < 1 {
 		time.Sleep(50 * time.Millisecond)
 	}
 

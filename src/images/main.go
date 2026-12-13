@@ -18,6 +18,9 @@ func main() {
 	name := flag.String("name", "images", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9401", "监听地址（host:port）")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
+	enrollFile := flag.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
+	keyFile := flag.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
+	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 默认 strict；off 仅供本地调试）")
 	dbPath := flag.String("db", "data/images.db", "SQLite 元数据文件路径")
 	dir := flag.String("dir", "data/images", "图片二进制存放目录")
 	maxMB := flag.Int("max-mb", 32, "单图大小上限（MB）")
@@ -44,6 +47,9 @@ func main() {
 		DBPath:             *dbPath,
 		Dir:                *dir,
 		FetchAllowLoopback: *fetchLoopback || fetchsafe.EnvAllowsLoopback(),
+		EnrollFile:         *enrollFile,
+		KeyFile:            *keyFile,
+		AuthMode:           *authMode,
 	}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)

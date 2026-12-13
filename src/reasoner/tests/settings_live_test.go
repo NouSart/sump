@@ -27,15 +27,15 @@ func startSlowReasoner(t *testing.T, fake *llm.Fake, slowSleep time.Duration, li
 	slow := startStubSlowSleep(t, sc, slowSleep)
 
 	logger := log.New(os.Stdout, "[settings-live-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		ToolConcurrency:   limit,
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -52,7 +52,7 @@ func configure(t *testing.T, s *server.Server, p protocol.ConfigurePayload) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rp := jump(t, c, "configure", p, ctx)
+	rp := jumpConfigure(t, c, p, ctx)
 	if !rp.OK {
 		t.Fatalf("configure 未被受理: %s", rp.Error)
 	}
@@ -63,11 +63,13 @@ func configure(t *testing.T, s *server.Server, p protocol.ConfigurePayload) {
 func TestConcurrencyConfigureLive(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{
 		{Role: "assistant", ToolCalls: sixSlowCalls()},
-		{Role: "assistant", Content: "全部完成"},
+		{Role: "assistant", Content: "全部完成", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	s, slow, boss := startSlowReasoner(t, fake, 80*time.Millisecond, -1)
 
 	configure(t, s, protocol.ConfigurePayload{Key: "tool.concurrency", Value: "2", Default: "10", Overridden: true})
+	// 攒批唤醒：六个同步工具全部执行完才交付，并发峰值与调用次数才可确定断言。
+	configure(t, s, protocol.ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true})
 
 	sendUser(t, s, "跑六个任务")
 	select {
@@ -79,6 +81,14 @@ func TestConcurrencyConfigureLive(t *testing.T) {
 		t.Fatal("超时：boss 未收到 deliver")
 	}
 
+	// 同步工具在本步内并发执行（信号量约束峰值）；交付后仍可能有收尾在跑，轮询到齐。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls, _ := slow.Stats(); calls == 6 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	calls, max := slow.Stats()
 	if calls != 6 {
 		t.Fatalf("工具调用次数 = %d, want 6", calls)
@@ -97,7 +107,7 @@ func TestToolTimeoutConfigureLive(t *testing.T) {
 			ID: "call_0", Type: "function",
 			Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"},
 		}}},
-		{Role: "assistant", Content: "收尾"},
+		{Role: "assistant", Content: "收尾", ToolCalls: []llm.ToolCall{judgeDone()}},
 	}}
 	s, slow, boss := startSlowReasoner(t, fake, 2*time.Second, 0)
 
@@ -116,19 +126,16 @@ func TestToolTimeoutConfigureLive(t *testing.T) {
 	if calls, _ := slow.Stats(); calls != 1 {
 		t.Fatalf("慢工具应被调用 1 次，实际 %d", calls)
 	}
-	// 超时结果按失败入账：最后一轮请求里该调用的 [工具结果] 应含“错误”。
+	// 超时结果按失败入账：最后一轮请求里该调用的工具结果（配对 tool 消息）应含“错误”。
 	last := *fake.LastRequest()
 	found := false
 	for _, m := range last.Messages {
-		if m.Role == "user" && strings.Contains(m.Content, "[工具结果]") && strings.Contains(m.Content, "call_0") {
+		if m.Role == "tool" && strings.Contains(m.Content, "错误") {
 			found = true
-			if !strings.Contains(m.Content, "错误") {
-				t.Fatalf("超时结果应为失败入账: %q", m.Content)
-			}
 		}
 	}
 	if !found {
-		t.Fatalf("最后一轮请求应含 call_0 的工具结果: %+v", last.Messages)
+		t.Fatalf("最后一轮请求应含 call_0 的超时失败结果: %+v", last.Messages)
 	}
 }
 

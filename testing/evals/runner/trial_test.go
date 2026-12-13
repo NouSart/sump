@@ -45,8 +45,8 @@ func TestEvaluateFileAssertions(t *testing.T) {
 	}
 }
 
-// TestEvaluateMemoryAndDeliver：记忆断言与交付断言。
-func TestEvaluateMemoryAndDeliver(t *testing.T) {
+// TestEvaluateSessionAndDeliver：会话记录断言与交付断言。
+func TestEvaluateSessionAndDeliver(t *testing.T) {
 	hist := []HistoryEntry{
 		{Kind: "tool_call", Content: "Set-Content a.txt hello"},
 		{Kind: "tool_result", Content: "命令执行完成（退出码 0）"},
@@ -54,7 +54,7 @@ func TestEvaluateMemoryAndDeliver(t *testing.T) {
 	res := Result{WorkDir: t.TempDir(), Delivered: true, Answer: []string{"已创建 a.txt"}, FailureNotified: true}
 
 	ok := dataset.Task{Expect: []dataset.Expectation{
-		{MemoryHas: &dataset.MemoryHas{Kind: "tool_result", Contains: "退出码 0"}},
+		{SessionHas: &dataset.SessionHas{Kind: "tool_result", Contains: "退出码 0"}},
 		{DeliverContains: "a.txt"},
 		{FailureNotified: &res.FailureNotified},
 	}}
@@ -63,7 +63,7 @@ func TestEvaluateMemoryAndDeliver(t *testing.T) {
 	}
 
 	bad := dataset.Task{Expect: []dataset.Expectation{
-		{MemoryHas: &dataset.MemoryHas{Kind: "reasoning", Contains: "退出码 0"}},
+		{SessionHas: &dataset.SessionHas{Kind: "reasoning", Contains: "退出码 0"}},
 		{DeliverContains: "不存在的话"},
 		{Delivered: &[]bool{false}[0]},
 	}}

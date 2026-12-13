@@ -48,10 +48,18 @@ func callJump(t *testing.T, c *spv2.Client, to, action string, input any, ctx co
 // SPv2 没有 boss 字段，from 就是结果归属方。
 func callJumpFrom(t *testing.T, c *spv2.Client, from, to, action string, input any, ctx context.Context) callResult {
 	t.Helper()
+	return callJumpFromCap(t, c, from, to, action, input, ctx, "")
+}
+
+// callJumpFromCap 与 callJumpFrom 相同，但帧头带一枚能力令牌（第四步 D 的直调用例用：
+// 执行类服务在协议入口要求 shell / files.write / approve 等能力，令牌由调用方身份自签）。
+func callJumpFromCap(t *testing.T, c *spv2.Client, from, to, action string, input any, ctx context.Context, token string) callResult {
+	t.Helper()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatalf("构造 %s→%s.%s 调用失败: %v", from, to, action, err)
 	}
+	call.Cap = token
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return callResult{Error: err.Error()}
@@ -63,10 +71,18 @@ func callJumpFrom(t *testing.T, c *spv2.Client, from, to, action string, input a
 // 帧头 work 与载荷 work 一致）。
 func callWorkFrom(t *testing.T, c *spv2.Client, work, from, to, action string, input any, ctx context.Context) callResult {
 	t.Helper()
+	return callWorkFromCap(t, c, work, from, to, action, input, ctx, "")
+}
+
+// callWorkFromCap 同 callWorkFrom，但帧头带一枚能力令牌（第四步 D：
+// 跨会话读写 / 替调用方写会话的直调用例用）。
+func callWorkFromCap(t *testing.T, c *spv2.Client, work, from, to, action string, input any, ctx context.Context, token string) callResult {
+	t.Helper()
 	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef(to), action, input)
 	if err != nil {
 		t.Fatalf("构造 %s→%s.%s 调用失败: %v", from, to, action, err)
 	}
+	call.Cap = token
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return callResult{Error: err.Error()}
@@ -74,8 +90,21 @@ func callWorkFrom(t *testing.T, c *spv2.Client, work, from, to, action string, i
 	return callResult{OK: true, Data: resp.Body}
 }
 
+// stubDeliverMethod 是测试入口的 deliver 声明（M2 边界 2）：与真实入口（qq /
+// frontend）一致声明幂等 + 保留 1 小时——reasoner 交付帧头带 idempotency_key =
+// deliver_id，同键重发由骨架重放原回执，不重复交付。所有充当门户 / boss 的替身
+// 共用这一份声明（hello 卡与注册名片同源）。
+func stubDeliverMethod() spv2.Method {
+	return spv2.Method{
+		Name: "deliver", Shape: spv2.ShapeCall,
+		Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds(),
+	}
+}
+
 // newStubServer 构造一个测试替身服务：名片 Actor 与 Name 一致，
 // 方法按声明注册（未声明的方法由 spv2 默认回 not_found）。
+// 启用幂等重放缓存（与真实服务骨架同口径）：只有名片声明 idempotent 的 method
+// 才会命中缓存，其余 method 行为不变。
 func newStubServer(t *testing.T, name, description string, methods ...spv2.Method) *spv2.Server {
 	t.Helper()
 	srv, err := spv2.NewServer(spv2.Card{
@@ -83,7 +112,7 @@ func newStubServer(t *testing.T, name, description string, methods ...spv2.Metho
 		Version: name + "/test", Description: description,
 		Methods: methods,
 		Limits:  spv2.Limits{MaxBody: 1 << 20},
-	})
+	}, spv2.WithIdempotency(spv2.NewIdempotencyCache(time.Hour)))
 	if err != nil {
 		t.Fatalf("构造替身 %s 失败: %v", name, err)
 	}
@@ -102,9 +131,9 @@ func wsURL(h *httptest.Server) string {
 	return "ws" + strings.TrimPrefix(h.URL, "http") + "/spv2"
 }
 
-// registerService 以 name 身份把替身注册进真中心；连接保持到测试结束，
+// registerServiceWithDesc 以 name 身份把替身注册进真中心（含 description）；连接保持到测试结束，
 // 中心据此维持在线状态（连接一断即视为离线）。
-func registerService(t *testing.T, centerURL, name, addr, description string) {
+func registerServiceWithDesc(t *testing.T, centerURL, name, addr, description string) {
 	t.Helper()
 	c := dialSPV2(t, centerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

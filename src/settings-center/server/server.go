@@ -2,17 +2,33 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/settings-center/bootstrap"
 	"github.com/NouSart/sump/settings-center/hub"
 	"github.com/NouSart/sump/spv2"
+)
+
+// 注册鉴权的两种模式。
+const (
+	// AuthModeOff 不校验注册令牌（仅供本地调试；启动日志会打警告）。
+	AuthModeOff = "off"
+	// AuthModeStrict 要求 register 出示该名字的注册令牌（哈希常量时间比对），
+	// 并把 pubkey 写入名册条目；缺失或错误一律 permission_denied、零副作用。
+	AuthModeStrict = "strict"
+	// DefaultAuthMode 是注册鉴权的默认口径：strict。off 只能显式指定。
+	DefaultAuthMode = AuthModeStrict
 )
 
 // 设置中心自身的设置项（一切皆服务：中心也声明并应用自己的设置；本地应用，不经网络）。
@@ -28,6 +44,15 @@ type Config struct {
 	SettingsPath string        // 设置覆盖值文件路径（空 = 不落盘）
 	Heartbeat    time.Duration // 心跳间隔预期（默认 15s；服务未声明心跳时用于离线判定）
 	Sweep        time.Duration // 离线扫描间隔（默认 5s）
+	// AuthMode 是注册鉴权模式：strict / off；空 = DefaultAuthMode（strict）。
+	AuthMode string
+	// EnrollmentPath 是「服务名 → 令牌哈希 + 门户标记」清单（引导生成的 data/bootstrap/enrollment.json）。
+	// strict 模式必需且必须可读；off 模式尽量读（读不到时只影响声明 portal 标签的注册）。
+	EnrollmentPath string
+	// KeyFile 是设置中心自己的 Ed25519 私钥种子文件（32 字节种子的无填充 base64url）。
+	// 空 = data/keys/settings-center.key；"-" = 只放内存；不存在则生成，存在则读取。
+	// 内容不是 32 字节种子 → 启动失败（绝不静默重写，避免悄悄换身份）。
+	KeyFile string
 
 	// OnReport 是错误上报的消费挂点（可选）：每收到一条 report 调用一次。
 	// nil = 只记日志；未来前端 / 落盘 / 富日志由此接入。
@@ -44,6 +69,23 @@ type Server struct {
 	ln       net.Listener
 	logger   *log.Logger
 
+	// authMode / enrollment 是注册鉴权口径（Start 时定死，运行期只读）：
+	// enrollment 是「服务名 → 令牌哈希 + 门户标记」；strict 模式下注册据此校验令牌，
+	// portal 标签准入（两种模式都校验，见 native.go 的 checkPortalTag）也据此判定。
+	authMode   string
+	enrollment bootstrap.Manifest
+	// keyMu / keySeed / keyPub / keyReady 是设置中心自己的签名密钥（Start 时加载，
+	// 之后只读）。出站连接的 hello 用它签名；自己的名册条目公开对应的公钥。
+	keyMu    sync.Mutex
+	keySeed  []byte
+	keyPub   string
+	keyReady bool
+	// pendingHello 是 strict 模式下尚未与公钥绑定的 hello.auth：
+	// 设置中心没有持久名册，某个名字第一次出现时还不知道它的公钥，
+	// 真正的验签发生在 register（用载荷里的 pubkey）——见 hello_auth.go。
+	pendingMu    sync.Mutex
+	pendingHello map[string][]pendingHelloAuth
+
 	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
 
@@ -59,6 +101,38 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 5 * time.Second
 	}
+	switch cfg.AuthMode {
+	case "":
+		cfg.AuthMode = DefaultAuthMode
+	case AuthModeOff, AuthModeStrict:
+	default:
+		return nil, fmt.Errorf("未知注册鉴权模式 %q（只接受 strict / off）", cfg.AuthMode)
+	}
+	if cfg.EnrollmentPath == "" {
+		cfg.EnrollmentPath = filepath.Join("data", "bootstrap", "enrollment.json")
+	}
+	var enrollment bootstrap.Manifest
+	manifest, manifestErr := bootstrap.LoadManifest(cfg.EnrollmentPath)
+	if cfg.AuthMode == AuthModeStrict {
+		if manifestErr != nil {
+			return nil, fmt.Errorf("strict 模式读取注册令牌清单失败（先跑 -bootstrap 生成 %s）: %w", cfg.EnrollmentPath, manifestErr)
+		}
+		enrollment = manifest
+		logger.Printf("注册鉴权: strict（清单 %s，%d 个服务名，%d 个门户）", cfg.EnrollmentPath, len(manifest), countPortals(manifest))
+	} else {
+		logger.Printf("警告: 注册鉴权 off（仅供本地调试）——register 不校验注册令牌，不可对外暴露；部署请用默认的 -auth-mode strict")
+		// 门户标签准入与鉴权模式无关：off 模式也读清单，只是读不到时只影响「声明 portal 的注册」
+		// （一律拒绝），不影响既有的一键本地调试路径（其它注册照常放行）。
+		switch {
+		case manifestErr == nil:
+			enrollment = manifest
+			logger.Printf("门户标签准入: 按清单 %s 校验（%d 个门户）", cfg.EnrollmentPath, countPortals(manifest))
+		case errors.Is(manifestErr, os.ErrNotExist):
+			logger.Printf("警告: 找不到引导清单 %s——声明 portal 标签的注册一律拒绝（先跑 -bootstrap -portal <门户名>）", cfg.EnrollmentPath)
+		default:
+			logger.Printf("警告: 引导清单 %s 读不出来（%v）——声明 portal 标签的注册一律拒绝", cfg.EnrollmentPath, manifestErr)
+		}
+	}
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, err
@@ -69,16 +143,31 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
+		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
+	// 自己的签名密钥：加载失败就启动失败（strict 下各服务要用它的公钥验中心的 hello；
+	// off 下中心出站也要签名——静默换成无密钥启动等于到用的时候才炸）。
+	if err := s.ensureSigningKey(); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("加载设置中心签名密钥失败（密钥文件 %s）: %w", s.keyFileName(), err)
+	}
+	// 中心自己的名片也照引导清单的「门户」标记声明能力标签：清单是门户资格的唯一来源
+	//（与 checkPortalTag 对其它服务的准入同一口径）。清单没把中心登记为门户时，
+	// 中心的密钥只能签 hello / 部署凭据，签出来的 admin 令牌不被 set_setting 认。
+	selfCaps := []string(nil)
+	if entry, ok := s.enrollment[selfServiceName]; ok && entry.Portal {
+		selfCaps = []string{protocol.CapPortal}
+	}
 	h.PutSelf(protocol.ServiceCard{
 		Name:        selfServiceName,
 		Title:       "设置中心",
 		Addr:        "ws://" + ln.Addr().String() + "/spv2",
 		Description: "服务注册 · 全局信息 · 设置与调度",
-		Provides: []protocol.Provide{
-			{Action: "ping", Output: "pong（连通性测试）"},
-			{Action: "roster", Output: "最新全量服务清单（DNS 式拉取）"},
-			{Action: "report", Input: "{kind?, message}", Output: "回执（中心记日志并交给消费挂点）"},
-		},
+		Methods:     selfMethods(), // 与 hello 卡同一份声明，不维护第二份
+		// 中心自己的验签公钥：各服务 strict 时用名册里的这一项验中心的 hello 签名
+		//（中心主动连接下发设置走的就是这条路）。同一密钥文件 → 重启后公钥不变。
+		Pubkey:       s.keyPub,
+		Capabilities: selfCaps,
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
 	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
@@ -96,7 +185,6 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
 	})
-	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1)}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
 	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。

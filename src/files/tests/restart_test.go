@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/server"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
@@ -25,11 +26,11 @@ func startFilesPersistent(t *testing.T, centerURL, dbPath, dir string) (*server.
 	if err != nil {
 		t.Fatalf("打开持久库失败: %v", err)
 	}
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name: "files", Listen: "127.0.0.1:0", Center: centerURL,
 		HeartbeatInterval: 200 * time.Millisecond, Store: st,
 		ReadMaxChars: 4000, DBPath: dbPath, Dir: dir,
-	}, log.New(os.Stdout, "[files-restart] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[files-restart] ", log.LstdFlags))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -61,9 +62,9 @@ func TestFilesServiceRestartKeepsAuthority(t *testing.T) {
 	srv1, close1 := startFilesPersistent(t, sc.URL(), dbPath, dir)
 
 	xlsxID := saveXlsx(t, srv1.WsURL(), "持久.xlsx", makeXlsx(t))
-	if rp := call(t, srv1.WsURL(), "write", protocol.FileWritePayload{
+	if rp := call(t, srv1.WsURL(), "write", payloads.FileWritePayload{
 		ID: xlsxID, Sheet: "Sheet1",
-		Edits: []protocol.FileWriteEdit{{Cell: "B2", Value: "重启前写入"}},
+		Edits: []payloads.FileWriteEdit{{Cell: "B2", Value: "重启前写入"}},
 	}); !rp.OK {
 		t.Fatalf("重启前编辑失败: %s", rp.Error)
 	}

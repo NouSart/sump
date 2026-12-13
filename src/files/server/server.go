@@ -23,6 +23,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/protocol/fetchsafe"
@@ -44,6 +45,11 @@ type Config struct {
 	// （httptest 对端都在 127.0.0.1）。重定向跳永远按严格口径检查，私有/链路本地等照旧拒绝。
 	// 生产默认必须为 false——详见 fetchsafe 包头的说明。
 	FetchAllowLoopback bool
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 // Server 是 files 服务实例（服务骨架 + 文件库）。
@@ -84,25 +90,15 @@ func New(cfg Config, logger *log.Logger) *Server {
 		Listen:            cfg.Listen,
 		Center:            cfg.Center,
 		HeartbeatInterval: cfg.HeartbeatInterval,
+		EnrollFile:        cfg.EnrollFile,
+		KeyFile:           cfg.KeyFile,
+		AuthMode:          cfg.AuthMode,
 		ActionTimeout:     60 * time.Second, // save 含下载，放宽动作超时
 		// 入站 body 装的是 base64 文件（约为原始字节的 4/3），上限须随单文件上限放宽；
 		// 否则一个合法大小的文件会在协议层被 1MiB 默认读限直接断开。
 		MaxMessageBytes: cfg.MaxBytes/3*4 + 1<<20,
 		Description:     "文件服务：保存文件（URL/base64），按需取回（fetch）或读取文本内容（read：文本类/.xlsx/.docx/.pptx/.pdf）",
-		Provides: []protocol.Provide{
-			{Action: "save", Tool: true, Input: "{url} 或 {data(base64), filename, mime}", Output: "{id, filename, mime, size}"},
-			{Action: "fetch", Input: "{id}", Output: "{id, filename, mime, data(base64), size}"},
-			{Action: "read", Input: "{id, offset?, limit?}", Output: "{id, filename, text, truncated, total, next, warnings}（文本类 / .xlsx 转 TSV / .docx/.pptx/.pdf 提取正文；next 非 0 时带 offset 续读）", Tool: true},
-			{Action: "write", Input: "{id, sheet, edits:[{cell, value}]}", Output: "{id, sheet, updated}（就地修改 .xlsx；先 read 看清坐标再改）", Tool: true},
-			{Action: "edit_word", Input: "{id, operations:[{op, old, new}]}", Output: "{id, replaced}（就地修改 .docx 正文；v0 仅 op='replace'）", Tool: true},
-			{Action: "edit_ppt", Input: "{id, operations:[{op, old, new}]}", Output: "{id, replaced}（就地修改 .pptx 幻灯片文本；v0 仅 op='replace'）", Tool: true},
-			{Action: "edit_pdf", Input: "{id, operations:[{op, pages?, degrees?, properties?}]}", Output: "{id, applied}（就地修改 .pdf；v0 支持 set_info/rotate/delete_pages/keep_pages）", Tool: true},
-			{Action: "outline", Input: "{id, depth?}", Output: "{id, doc_kind, digest, exact_digest, nodes:[{id, type, text, level, truncated, exact_anchor, children}], node_count, chars, tables, parts, warnings}（先看结构再决定读哪段；digest 规范化空白，exact_digest 不折叠）", Tool: true},
-			{Action: "read_range", Input: "{id, node?, offset?, limit?}", Output: "{id, doc_kind, digest, exact_digest, node, text, total, next}（按节点分页读；next 非 0 表示还有下一块）", Tool: true},
-			{Action: "find", Input: "{id, text, node?, regex?, limit?}", Output: "{id, digest, exact_digest, matches:[{node, run, start, end, context, exact_anchor}]}（只找位置不改文档；同段多处各占一条）", Tool: true},
-			{Action: "patch", Input: "{id, anchor?, exact_anchor?, operations:[{op, node, range?, text?, anchor?, exact_anchor?}]}", Output: "{id, applied, digest, exact_digest, diff, warnings}（按节点地址就地改 .docx；range 编辑用 exact_anchor；整批原子）", Tool: true},
-			{Action: "verify", Input: "{id, digest?, contains?, not_contains?}", Output: "{id, ok, digest, failures}（改完自查：指纹与片段核对）", Tool: true},
-		},
+		// 名片不在这里声明：名册条目里的 methods 就是 native.go 注册的那份声明。
 		Logger: logger,
 	})
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
@@ -228,7 +224,7 @@ func (s *Server) save(body []byte) (any, error) {
 
 // fetch 把文件转成 base64 发回调用方（凭牌取全量）。
 func (s *Server) fetch(body []byte) (any, error) {
-	var p protocol.FileFetchPayload
+	var p payloads.FileFetchPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -239,7 +235,7 @@ func (s *Server) fetch(body []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return protocol.FileFetchResult{
+	return payloads.FileFetchResult{
 		ID:       p.ID,
 		Filename: meta.Filename,
 		Mime:     meta.Mime,
@@ -395,7 +391,7 @@ func (s *Server) readPdf(id string, meta store.Meta, offset, limit int) (any, er
 // 校验链：id 存在 → 必须 .xlsx → sheet 存在（报错附可用表清单）→ 坐标全量预检 → 写回库。
 // 全局写锁串行化 read-modify-write，防并发改同一文件丢更新。
 func (s *Server) write(body []byte) (any, error) {
-	var p protocol.FileWritePayload
+	var p payloads.FileWritePayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -429,13 +425,13 @@ func (s *Server) write(body []byte) (any, error) {
 		return nil, fmt.Errorf("write: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 xlsx %s（%s, 表 %s, %d 格）", p.ID, meta.Filename, p.Sheet, n)
-	return protocol.FileWriteResult{ID: p.ID, Sheet: p.Sheet, Updated: n}, nil
+	return payloads.FileWriteResult{ID: p.ID, Sheet: p.Sheet, Updated: n}, nil
 }
 
 // editWord 编辑 .docx 正文（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .docx → operations 非空 → 预检查所有 old 存在 → 写回库。
 func (s *Server) editWord(body []byte) (any, error) {
-	var p protocol.FileWordEditPayload
+	var p payloads.FileWordEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -466,13 +462,13 @@ func (s *Server) editWord(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_word: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 docx %s（%s, %d 处）", p.ID, meta.Filename, n)
-	return protocol.FileWordEditResult{ID: p.ID, Replaced: n}, nil
+	return payloads.FileWordEditResult{ID: p.ID, Replaced: n}, nil
 }
 
 // editPpt 编辑 .pptx 幻灯片文本（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .pptx → operations 非空 → 预检查所有 old 存在 → 写回库。
 func (s *Server) editPpt(body []byte) (any, error) {
-	var p protocol.FilePptEditPayload
+	var p payloads.FilePptEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -503,13 +499,13 @@ func (s *Server) editPpt(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_ppt: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 pptx %s（%s, %d 处）", p.ID, meta.Filename, n)
-	return protocol.FilePptEditResult{ID: p.ID, Replaced: n}, nil
+	return payloads.FilePptEditResult{ID: p.ID, Replaced: n}, nil
 }
 
 // editPdf 编辑 .pdf（LLM 工具，就地修改权威副本）。
 // 校验链：id 存在 → 必须 .pdf → operations 非空 → 依次应用（原子）→ 写回库。
 func (s *Server) editPdf(body []byte) (any, error) {
-	var p protocol.FilePdfEditPayload
+	var p payloads.FilePdfEditPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
@@ -540,7 +536,7 @@ func (s *Server) editPdf(body []byte) (any, error) {
 		return nil, fmt.Errorf("edit_pdf: 写回库失败: %w", err)
 	}
 	s.logger.Printf("已编辑 pdf %s（%s, %d 个操作）", p.ID, meta.Filename, n)
-	return protocol.FilePdfEditResult{ID: p.ID, Applied: n}, nil
+	return payloads.FilePdfEditResult{ID: p.ID, Applied: n}, nil
 }
 
 // ---------- 文本类判定与截断 ----------

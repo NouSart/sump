@@ -1,7 +1,7 @@
 // 复盘链的数据流转 e2e：交付之后，一段做过的事要真的变成经验网里的条目。
 //
-// 这条用例守的是一个很容易"看起来做了、其实没接上"的地方：复盘是后台异步的
-// （交付完才跑），任何一环断了都不会有人报错——
+// 这条用例守的是一个很容易"看起来做了、其实没接上"的地方：复盘在交付之后跑
+// （M2 S2-2 起由 stepReflectNow 同步执行，不起后台协程），任何一环断了都不会有人报错——
 //
 //	交付 → 复盘（llm 服务自己的第二次补全）→ 解析 JSON → Fire note → 记忆服务落网
 //
@@ -82,20 +82,17 @@ func startReflectFakeLLM(t *testing.T) *reflectFakeLLM {
 		} else {
 			f.mu.Lock()
 			f.calls++
-			n := f.calls
 			f.mu.Unlock()
-			if n%2 == 1 {
-				// 收尾门禁：交付前必须先判定任务完成情况。
-				msg = map[string]any{
-					"role": "assistant",
-					"tool_calls": []any{map[string]any{
-						"id":       "call_judge",
-						"type":     "function",
-						"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
-					}},
-				}
-			} else {
-				msg = map[string]any{"role": "assistant", "content": "E2E 复盘链路最终答复"}
+			// 无状态单步（M2 S2-3）：判定 + 最终答复合一——只给判定会被停车（judgement_only），
+			// 只给答复缺判定会被催办（missing_judgement），都不交付。
+			msg = map[string]any{
+				"role":    "assistant",
+				"content": "E2E 复盘链路最终答复",
+				"tool_calls": []any{map[string]any{
+					"id":       "call_judge",
+					"type":     "function",
+					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
+				}},
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -123,8 +120,16 @@ func (f *reflectFakeLLM) Prompts() []string {
 }
 
 // TestReflectWritesExperienceE2E 验证复盘真的落进了经验网。
+//
+// 严格模式（第四步 B）：中心 / session / experience / reasoner / embedding 全部用登记身份
+// 启动；假门户以 e2e-boss 的身份注册进名册并被交付，测试客户端也用它签名连接 reasoner
+// （from.id 必须等于连接身份）。
 func TestReflectWritesExperienceE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "embedding", "e2e-boss", "probe")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	rsBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
 	fakeLLM := startReflectFakeLLM(t)
@@ -136,38 +141,39 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	centerURL := spv2URL(scPort)
 	reasonerURL := spv2URL(rsPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// 记忆服务带经验网；embedding 后上线，顺带覆盖"种子向量懒补齐"。
-	memoryURL := startMemoryStack(t, centerURL, map[string]string{"embedding": spv2URL(embPort)})
+	sessURL, expURL := startStrictSessionStack(t, h, centerURL)
 
-	bossClient := boss.register(t, centerURL)
-	t.Cleanup(func() { _ = bossClient.Close() })
+	// 假门户先进名册（严格模式：签名 hello + 注册令牌 + 公钥），交付目标必须能解析到地址。
+	boss.registerStrict(t, h)
 
 	// 不传 -reflect：要验的就是默认打开。
-	startProc(t, rsBin,
+	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
 
-	startEmbeddingProc(t, centerURL, embPort)
+	startStrictEmbeddingProc(t, h, centerURL, embPort)
 	waitWSReady(t, spv2URL(embPort), 60*time.Second)
-	waitRosterHas(t, obs, "embedding", 60*time.Second)
+	h.WaitRosterHas(t, "embedding", 60*time.Second)
 
 	// 发起一次任务并等它交付完。
-	ac := dialSPV2(t, reasonerURL)
+	ac := h.DialAs(t, "e2e-boss", reasonerURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	ack := callJumpFrom(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "把并发写的序号问题修一下", "conversation": "e2e-reflect", "sender": map[string]any{"channel": "private", "owner": true}}, ctx)
+	ack := callJumpFromCap(t, ac, "e2e-boss", "reasoner", "message", map[string]any{"text": "把并发写的序号问题修一下", "conversation": "e2e-reflect", "sender": map[string]any{"channel": "private", "owner": true}}, ctx, h.OwnerCap(t, "e2e-boss"))
 	if !ack.OK {
 		t.Fatalf("message 未被受理: %s", ack.Error)
 	}
@@ -183,12 +189,12 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 	// 交付完成之后复盘才开始，所以这里必须轮询（不能立刻断言）。
 	// 顺手验一件只有真链路能验的事：会话的「入口」是从 boss 灌进 conversations.entry 的
 	// （记录是 reasoner 代写的，env.From 永远是 reasoner，不是真正进门的那个人）。
-	conversationEntryEventually(t, memoryURL, "e2e-reflect", "e2e-boss", 10*time.Second)
+	conversationEntryEventually(t, h, sessURL, "e2e-reflect", "e2e-boss", 10*time.Second)
 
 	deadline := time.Now().Add(30 * time.Second)
-	var lastHeads protocol.LineHeadsResult
+	var lastHeads lineHeadsResultMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memoryURL, "lineheads", protocol.LineHeadsPayload{Query: reflectNote, Limit: 8})
+		rp := experienceCallStrict(t, h, expURL, "lineheads", lineHeadsPayloadMini{Query: reflectNote, Limit: 8})
 		if rp.OK {
 			if err := protocol.DecodeRaw(rp.Data, &lastHeads); err != nil {
 				t.Fatal(err)
@@ -220,14 +226,20 @@ func TestReflectWritesExperienceE2E(t *testing.T) {
 
 // conversationEntryEventually 轮询会话清单，直到该会话的入口变成 want。
 // "从哪扇门进来"只有真链路能验：记录是 reasoner 代写的，env.From 永远是 reasoner。
-func conversationEntryEventually(t *testing.T, memURL, id, want string, timeout time.Duration) {
+// 入口隔离后 conversation_list 只列本入口的会话：以入口本人（want）的身份轮询
+// （严格模式下这意味着用 want 的登记身份签名连接 session）。
+func conversationEntryEventually(t *testing.T, h *authHarness, sessURL, id, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	var last []protocol.Conversation
+	var last []conversationMini
 	for time.Now().Before(deadline) {
-		rp := memoryCall(t, memURL, "conversation_list", protocol.ConversationListPayload{})
+		c := h.DialAs(t, want, sessURL)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rp := callJumpFrom(t, c, want, "session", "conversation_list", conversationListPayloadMini{}, ctx)
+		cancel()
+		_ = c.Close()
 		if rp.OK {
-			var res protocol.ConversationListResult
+			var res conversationListResultMini
 			if err := protocol.DecodeRaw(rp.Data, &res); err != nil {
 				t.Fatal(err)
 			}

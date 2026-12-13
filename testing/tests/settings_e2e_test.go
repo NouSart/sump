@@ -74,18 +74,26 @@ func waitRosterAddr(t *testing.T, obs *spv2.Client, name, addr string, timeout t
 	t.Fatalf("等待名册中 %s 的地址变为 %s 超时", name, addr)
 }
 
-// saveImage 向 images 发一次 save，返回原生调用结果。
-func saveImage(t *testing.T, imagesURL string, data string) callResult {
+// saveImage 通过一条已签名的观察者连接向 images 发一次 save，返回原生调用结果
+// （严格模式下帧的 from.id = e2e-observer，与连接身份一致）。
+func saveImage(t *testing.T, c *spv2.Client, data string) callResult {
 	t.Helper()
-	c := dialSPV2(t, imagesURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return callJump(t, c, "images", "save", protocol.ImageSavePayload{Data: data, Mime: "image/png"}, ctx)
 }
 
 // TestSettingsHotPathE2E：images.max_mb 的设置热链。
+//
+// 严格模式（第四步 B）：中心与 images 用登记身份启动；设置热链观察者用 s4StrictObserver
+// （签名 hello + 注册令牌 + 公钥；中心只把 settings 事件广播给已注册连接），测试客户端
+// 以 e2e-observer 的登记身份连接 images。
 func TestSettingsHotPathE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "images", "e2e-observer")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	imgBin := buildServiceNamed(t, "github.com/NouSart/sump/images", "sump-images")
 
 	scPort := freePort(t)
@@ -94,20 +102,25 @@ func TestSettingsHotPathE2E(t *testing.T) {
 	imagesURL := spv2URL(imgPort)
 
 	dir := t.TempDir()
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", filepath.Join(dir, "settings.json"))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", filepath.Join(dir, "settings.json"),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	imgCmd := startProc(t, imgBin,
+	h.AttachCenter(t, centerURL)
+	imgCmd := startProc(t, imgBin, append(h.Args("images"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", imgPort), "-center", centerURL,
-		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))
+		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))...)
 	waitWSReady(t, imagesURL, 60*time.Second)
 
-	// 观察者：注册进中心，收集 settings 广播（地址不会被拨号：无声明设置项）。
-	obs, rec := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "images", 60*time.Second)
+	// 观察者：以登记身份注册进中心，收集 settings 广播（地址不会被拨号：无声明设置项）。
+	obs, rec := s4StrictObserver(t, h)
+	h.WaitRosterHas(t, "images", 60*time.Second)
+	imgClient := h.DialAs(t, "e2e-observer", imagesURL)
 
 	// 1) set max_mb=1：受理回执立即返回（含新值视图）——不等待服务送达。
 	setCtx, setCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
 	setCancel()
 	if !rp.OK {
 		t.Fatalf("set_setting 未被受理: %s", rp.Error)
@@ -137,7 +150,7 @@ func TestSettingsHotPathE2E(t *testing.T) {
 
 	// 3) 行为即时生效：2MiB 保存被拒（错误含新上限 1048576 字节）。
 	big := base64.StdEncoding.EncodeToString(make([]byte, 2<<20))
-	if r := saveImage(t, imagesURL, big); r.OK || !strings.Contains(r.Error, "1048576") {
+	if r := saveImage(t, imgClient, big); r.OK || !strings.Contains(r.Error, "1048576") {
 		t.Fatalf("超限保存应被拒（含新上限）: %+v", r)
 	}
 
@@ -146,24 +159,25 @@ func TestSettingsHotPathE2E(t *testing.T) {
 	_, _ = imgCmd.Process.Wait()
 	imgPort2 := freePort(t)
 	imagesURL2 := spv2URL(imgPort2)
-	startProc(t, imgBin,
+	startProc(t, imgBin, append(h.Args("images"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", imgPort2), "-center", centerURL,
-		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))
+		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))...)
 	waitWSReady(t, imagesURL2, 60*time.Second)
 	waitRosterAddr(t, obs, "images", imagesURL2, 60*time.Second)
+	imgClient2 := h.DialAs(t, "e2e-observer", imagesURL2)
 
 	evs = rec.wait(t, 2, 60*time.Second)
 	regEv := evs[1]
 	if regEv.Cause != "register" || regEv.Service != "images" || len(regEv.Results) != 1 || !regEv.Results[0].OK || regEv.Results[0].Value != "1" {
 		t.Fatalf("重启后全量对齐事件不符: %+v", regEv)
 	}
-	if r := saveImage(t, imagesURL2, big); r.OK || !strings.Contains(r.Error, "1048576") {
+	if r := saveImage(t, imgClient2, big); r.OK || !strings.Contains(r.Error, "1048576") {
 		t.Fatalf("重启后覆盖值应仍生效: %+v", r)
 	}
 
 	// 5) reset：回落预设（32MB）→ 事件 ok，2MiB 可保存。
 	resetCtx, resetCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
 	resetCancel()
 	if !rp.OK {
 		t.Fatalf("reset_setting 未被受理: %s", rp.Error)
@@ -173,7 +187,7 @@ func TestSettingsHotPathE2E(t *testing.T) {
 	if resetEv.Cause != "reset_setting" || len(resetEv.Results) != 1 || !resetEv.Results[0].OK || resetEv.Results[0].Value != "32" {
 		t.Fatalf("重置事件不符: %+v", resetEv)
 	}
-	if r := saveImage(t, imagesURL2, big); !r.OK {
+	if r := saveImage(t, imgClient2, big); !r.OK {
 		t.Fatalf("重置后 2MiB 应可保存: %s", r.Error)
 	}
 }
@@ -200,12 +214,12 @@ func registerObserver(t *testing.T, centerURL string) (*spv2.Client, *settingsRe
 }
 
 // waitSaveRejected 轮询保存直到被拒（错误含 want），超时失败。
-func waitSaveRejected(t *testing.T, imagesURL, data, want string, timeout time.Duration) {
+func waitSaveRejected(t *testing.T, c *spv2.Client, data, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last callResult
 	for time.Now().Before(deadline) {
-		last = saveImage(t, imagesURL, data)
+		last = saveImage(t, c, data)
 		if !last.OK && strings.Contains(last.Error, want) {
 			return
 		}
@@ -215,12 +229,12 @@ func waitSaveRejected(t *testing.T, imagesURL, data, want string, timeout time.D
 }
 
 // waitSaveOK 轮询保存直到成功，超时失败。
-func waitSaveOK(t *testing.T, imagesURL, data string, timeout time.Duration) {
+func waitSaveOK(t *testing.T, c *spv2.Client, data string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last callResult
 	for time.Now().Before(deadline) {
-		last = saveImage(t, imagesURL, data)
+		last = saveImage(t, c, data)
 		if last.OK {
 			return
 		}
@@ -231,8 +245,15 @@ func waitSaveOK(t *testing.T, imagesURL, data string, timeout time.Duration) {
 
 // TestSettingsCenterRestartE2E：覆盖值落盘——中心重启后从 settings.json 恢复，
 // 服务断线自愈自动重连重注册并与之全量对齐，行为仍被覆盖值约束；reset 后回落预设。
+//
+// 严格模式（第四步 B）：中心 / images 用登记身份启动；中心重启后观察者重新以
+// e2e-observer 的登记身份注册（新中心的待验证 hello 由注册载荷里的公钥完成验签）。
 func TestSettingsCenterRestartE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "images", "e2e-observer")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	imgBin := buildServiceNamed(t, "github.com/NouSart/sump/images", "sump-images")
 
 	dir := t.TempDir()
@@ -243,19 +264,24 @@ func TestSettingsCenterRestartE2E(t *testing.T) {
 	imagesURL := spv2URL(imgPort)
 	big := base64.StdEncoding.EncodeToString(make([]byte, 2<<20))
 
-	scCmd := startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", settingsPath)
+	scCmd := startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", settingsPath,
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	startProc(t, imgBin,
+	h.AttachCenter(t, centerURL)
+	startProc(t, imgBin, append(h.Args("images"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", imgPort), "-center", centerURL,
-		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))
+		"-db", filepath.Join(dir, "images.db"), "-dir", filepath.Join(dir, "images"))...)
 	waitWSReady(t, imagesURL, 60*time.Second)
 
-	obs, rec := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "images", 60*time.Second)
+	obs, rec := s4StrictObserver(t, h)
+	h.WaitRosterHas(t, "images", 60*time.Second)
+	imgClient := h.DialAs(t, "e2e-observer", imagesURL)
 
 	// 写覆盖并确认生效（下发事件 ok）→ 2MiB 保存被拒。
 	setCtx, setCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
 	setCancel()
 	if !rp.OK {
 		t.Fatalf("set_setting 未被受理: %s", rp.Error)
@@ -264,25 +290,29 @@ func TestSettingsCenterRestartE2E(t *testing.T) {
 	if len(evs[0].Results) != 1 || !evs[0].Results[0].OK {
 		t.Fatalf("覆盖下发未生效: %+v", evs[0])
 	}
-	waitSaveRejected(t, imagesURL, big, "1048576", 10*time.Second)
+	waitSaveRejected(t, imgClient, big, "1048576", 10*time.Second)
 
 	// 重启中心（同一 settings 文件）：覆盖值应从盘恢复。
 	_ = scCmd.Process.Kill()
 	_, _ = scCmd.Process.Wait()
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", settingsPath)
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", settingsPath,
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
 
 	// images 断线自愈：重连重注册 → 与中心对齐（推送或拉取）→ 覆盖值仍然生效。
-	obs2, _ := registerObserver(t, centerURL)
+	// 名册要用重启后新建的观察者读（助手在 AttachCenter 时建的那条连接已随旧中心断开）。
+	obs2, _ := s4StrictObserver(t, h)
 	waitRosterHas(t, obs2, "images", 60*time.Second)
-	waitSaveRejected(t, imagesURL, big, "1048576", 15*time.Second)
+	waitSaveRejected(t, imgClient, big, "1048576", 15*time.Second)
 
 	// reset → 回落预设（32MB）→ 2MiB 可保存。
 	resetCtx, resetCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs2, "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
+	rp = h.AdminJump(t, obs2, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
 	resetCancel()
 	if !rp.OK {
 		t.Fatalf("reset_setting 未被受理: %s", rp.Error)
 	}
-	waitSaveOK(t, imagesURL, big, 15*time.Second)
+	waitSaveOK(t, imgClient, big, 15*time.Second)
 }

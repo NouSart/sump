@@ -12,7 +12,7 @@ import (
 
 // spv2.md §12.1/§7.6：生产骨架必须挂 HTTP 观测端点，/readyz 必须真的跑依赖探针。
 func TestServiceMuxServesObservabilityWithProbes(t *testing.T) {
-	peer := New(Config{Name: "peer", Provides: bridgePeerCard("peer"), SecretFile: "-"})
+	peer := New(Config{Name: "peer", SecretFile: "-"})
 	peer.AddHealthCheck(func(context.Context) spv2.HealthCheck {
 		return spv2.HealthCheck{Name: "db", Status: spv2.StatusOK}
 	})

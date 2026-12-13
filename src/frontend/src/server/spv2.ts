@@ -2,7 +2,8 @@
 // 线上形状与 src/spv2（Go 参考实现）逐字段对齐：header 是 msgpack map，body 是 bin。
 import { decode, encode } from '@msgpack/msgpack';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
-import { frameBytes, newID } from './protocol.ts';
+import { parseHelloAuth, type HelloAuthenticator, type HelloVerifyResult } from './auth.ts';
+import { frameBytes, newID, type HelloAuth, type MethodSchema } from './protocol.ts';
 import {
   PORTAL_CONVERSATION_ID,
   checkRequestTrust,
@@ -37,6 +38,12 @@ export interface Frame {
   to: Ref;
   method?: string;
   reply_to?: string;
+  idempotency_key?: string;
+  /**
+   * cap 是帧头的能力令牌（base64url(payload).base64url(sig)，见 caps.ts）。
+   * 入口服务签发、中间服务逐跳原样透传，不能改写或增权；协议层只搬字节，不解析不验签。
+   */
+  cap?: string;
   content_type?: string;
   status?: string;
   error?: { code?: string; message?: string; retryable?: boolean; details?: unknown };
@@ -61,6 +68,28 @@ export function spv2Addr(addr: string): string {
   return addr.replace(/\/$/, '') + '/spv2';
 }
 
+/**
+ * HelloSigner 在客户端握手前生成 hello 认证载荷（每次握手都要现生成 ts / nonce）。
+ *
+ * 出错或返回空载荷时握手必须失败：绝不退化成「不带认证的 hello」——那会在要求认证的
+ * 服务端变成一条未认证连接，把配错的密钥伪装成「对端不需要认证」（与 Go 侧同口径）。
+ */
+export type HelloSigner = () => HelloAuth;
+
+/**
+ * helloBody 组 hello 载荷：actor 是本服务（服务端要求 auth.name == 声明的 actor 名），
+ * 配了 signer 就带上 auth。**不签名时不带 auth 键**，老服务端照旧互通。
+ */
+function helloBody(from: string, signer?: HelloSigner): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    protocol: SPv2Version,
+    actor: { kind: 'service', id: from },
+    capabilities: ['msgpack', 'json', 'stream'],
+  };
+  if (signer !== undefined) body.auth = signer();
+  return body;
+}
+
 function refOf(raw: unknown): Ref {
   const o = (raw ?? {}) as Record<string, unknown>;
   const out: Ref = {
@@ -83,6 +112,9 @@ export function encodeFrame(f: Frame): Uint8Array {
   };
   if (f.method) out.method = f.method;
   if (f.reply_to) out.reply_to = f.reply_to;
+  if (f.idempotency_key) out.idempotency_key = f.idempotency_key;
+  // 没有令牌时连键都不出现：旧对端看到的帧形状与接入能力令牌之前一致。
+  if (f.cap) out.cap = f.cap;
   if (f.content_type) out.content_type = f.content_type;
   if (f.status) out.status = f.status;
   if (f.error) out.error = f.error;
@@ -103,6 +135,9 @@ export function decodeFrame(bytes: Uint8Array): Frame {
   };
   if (typeof raw.method === 'string') f.method = raw.method;
   if (typeof raw.reply_to === 'string') f.reply_to = raw.reply_to;
+  if (typeof raw.idempotency_key === 'string') f.idempotency_key = raw.idempotency_key;
+  // 未知字段一律忽略（协议约定）；cap 是我们认识的那个可选字段。
+  if (typeof raw.cap === 'string' && raw.cap !== '') f.cap = raw.cap;
   if (typeof raw.content_type === 'string') f.content_type = raw.content_type;
   if (typeof raw.status === 'string') f.status = raw.status;
   if (raw.body instanceof Uint8Array) f.body = raw.body;
@@ -120,6 +155,8 @@ export function decodeFrame(bytes: Uint8Array): Frame {
 /**
  * 直连目标 /spv2 发一条 call，等 reply。
  * 只有“拨号/握手失败”抛 SPv2UnavailableError；目标明确回 error 抛 SPv2RemoteError。
+ * 传了 signer 就用本服务私钥签 hello.auth（strict 服务端据此认定连接身份）；
+ * 传了 cap 就把能力令牌放进 call 帧的帧头（hello 不带：那条帧表达的是连接身份，不是能力）。
  */
 export function dialSPv2Once(
   addr: string,
@@ -128,6 +165,8 @@ export function dialSPv2Once(
   method: string,
   input: unknown,
   timeoutMS: number,
+  signer?: HelloSigner,
+  cap?: string,
 ): Promise<unknown> {
   return new Promise<unknown>((resolve, reject) => {
     const body = input === undefined ? new Uint8Array() : encode(input);
@@ -144,7 +183,16 @@ export function dialSPv2Once(
       content_type: 'application/msgpack',
       body,
     };
+    if (cap !== undefined && cap !== '') call.cap = cap;
     // spec §5.1：连接后第一帧必须是 hello；握手成功后才发真正的 call。
+    // hello 在拨号前就组好：signer 出错直接让本次调用失败（不发不带认证的 hello）。
+    let helloBytes: Uint8Array;
+    try {
+      helloBytes = encode(helloBody(from, signer));
+    } catch (err) {
+      reject(new SPv2UnavailableError(`hello 认证签名失败: ${(err as Error).message}`));
+      return;
+    }
     const hello: Frame = {
       v: SPv2Version,
       id: helloId,
@@ -154,7 +202,7 @@ export function dialSPv2Once(
       to: { kind: 'service', id: to },
       method: 'hello',
       content_type: 'application/msgpack',
-      body: encode({ protocol: SPv2Version, capabilities: ['msgpack', 'json', 'stream'] }),
+      body: helloBytes,
     };
     const ws = new WebSocket(addr, { maxPayload: maxSPv2MessageBytes });
     let opened = false;
@@ -281,7 +329,13 @@ export class SPv2Session {
   }
 
   /** 建立连接；拨号/握手失败抛 SPv2UnavailableError。 */
-  static dial(addr: string, from: string, to: string, handlers: SPv2SessionHandlers = {}): Promise<SPv2Session> {
+  static dial(
+    addr: string,
+    from: string,
+    to: string,
+    handlers: SPv2SessionHandlers = {},
+    signer?: HelloSigner,
+  ): Promise<SPv2Session> {
     return new Promise<SPv2Session>((resolve, reject) => {
       let ws: WebSocket;
       try {
@@ -298,9 +352,24 @@ export class SPv2Session {
       ws.on('open', () => {
         if (settled) return;
         session.opened = true;
+        // signer 出错时握手失败：绝不退化成「不带认证的 hello」。
+        let hello: Record<string, unknown>;
+        try {
+          hello = helloBody(from, signer);
+        } catch (err) {
+          settled = true;
+          session.closedFlag = true;
+          try {
+            ws.close();
+          } catch {
+            // 尽力
+          }
+          reject(new SPv2UnavailableError(`hello 认证签名失败: ${(err as Error).message}`));
+          return;
+        }
         // spec §5.1：握手成功后才把 session 交给调用方，保证第一条业务帧之前已经有 hello。
         session
-          .call('hello', { protocol: SPv2Version, capabilities: ['msgpack', 'json', 'stream'] })
+          .call('hello', hello)
           .then(() => {
             if (settled) return;
             settled = true;
@@ -340,8 +409,8 @@ export class SPv2Session {
     return this.closedFlag;
   }
 
-  /** 发 call 并等 reply；目标明确回 error 抛 SPv2RemoteError。 */
-  call(method: string, input: unknown, timeoutMS = spv2CallTimeoutDefault): Promise<unknown> {
+  /** 发 call 并等 reply；目标明确回 error 抛 SPv2RemoteError。cap 非空时写进帧头。 */
+  call(method: string, input: unknown, timeoutMS = spv2CallTimeoutDefault, cap?: string): Promise<unknown> {
     if (this.closedFlag || !this.opened || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('SPv2 连接不可用'));
     }
@@ -357,6 +426,7 @@ export class SPv2Session {
       content_type: 'application/msgpack',
       body: input === undefined ? new Uint8Array() : encode(input),
     };
+    if (cap !== undefined && cap !== '') frame.cap = cap;
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -383,8 +453,8 @@ export class SPv2Session {
     });
   }
 
-  /** 发 event（不等 reply）；连接不可用时返回 false。 */
-  sendEvent(method: string, input: unknown): boolean {
+  /** 发 event（不等 reply）；连接不可用时返回 false。cap 非空时写进帧头。 */
+  sendEvent(method: string, input: unknown, cap?: string): boolean {
     if (this.closedFlag || !this.opened || this.ws.readyState !== WebSocket.OPEN) return false;
     const frame: Frame = {
       v: SPv2Version,
@@ -397,6 +467,7 @@ export class SPv2Session {
       content_type: 'application/msgpack',
       body: input === undefined ? undefined : encode(input),
     };
+    if (cap !== undefined && cap !== '') frame.cap = cap;
     try {
       this.ws.send(encodeFrame(frame));
       return true;
@@ -491,11 +562,41 @@ export interface SPv2PortalHandlers {
 
 // createSPv2WSS 生成 /spv2 的端口；upgrade 路由由 service.attachSPv2Endpoint 统一处理，
 // 避免同一 HTTP server 上两个 upgrade 监听互相抢/互相 destroy。
-export function createSPv2WSS(name: string, log: (m: string) => void, handlers: SPv2PortalHandlers): WebSocketServer {
+// methods 是给 hello 卡用的 method 声明（与注册名片同一份，见 app.ts 的 portalMethods）。
+// helloAuth 是**可选**的入站验签器（strict 模式才传）：传了才要求 hello.auth 可验签，
+// 不传时行为与接入连接认证之前完全一致（低层端点的接线参数；服务口径默认 strict，
+// 见 auth.ts 的 DefaultAuthMode，由 app.ts 按配置装配）。
+//
+// 幂等重放（M2 边界 2：交付端到端精确一次）：reasoner 交付时帧头带
+// idempotency_key = deliver_id，会话服务在 completing 阶段会以同一 deliver_id 重发。
+// 名片声明 idempotent 的 method（deliver）按键去重：同键重复 call 不执行处理器、
+// 重放原回执；保留最近 maxIdempotentReplays 条（超出淘汰最旧），在途键另行登记，
+// 并发重复等首次执行完成后重放。未声明 idempotent 的 method 不受影响。
+// 与 Go 骨架（src/spv2 的 IdempotencyCache）同一语义，这里是 TS 服务端的小型实现。
+const maxIdempotentReplays = 1024;
+
+interface CachedReply {
+  status: 'ok' | 'error';
+  body?: unknown;
+  error?: { code: string; message: string; retryable: boolean };
+}
+
+export function createSPv2WSS(
+  name: string,
+  log: (m: string) => void,
+  handlers: SPv2PortalHandlers,
+  methods: MethodSchema[] = [],
+  helloAuth?: HelloAuthenticator,
+): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+  const idempotentMethods = new Set(methods.filter((m) => m.idempotent === true).map((m) => m.name));
+  const idemReplies = new Map<string, CachedReply>();
+  const idemInflight = new Map<string, Promise<CachedReply>>();
   wss.on('connection', (ws: WebSocket) => {
     // spec §5.1：连接后第一帧必须是 hello；未握手前只回错误，不执行业务动作。
     let helloDone = false;
+    // 连接身份（只有 strict 下 hello 验签通过后才非空）：此后帧的 from.id 必须等于它。
+    let peer = '';
     ws.on('error', (err: Error) => {
       log(`SPv2 WS 连接出错（即将关闭）: ${err.message}`);
     });
@@ -507,10 +608,17 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
         log('SPv2 端点上收到坏帧（丢弃）');
         return;
       }
-      if (frame.type !== 'call') return;
+      if (frame.type !== 'call') {
+        // 门户只处理 call；strict 下顺手记一笔「谁在冒用别的名字」（非 call 帧本来就不执行）。
+        if (helloAuth !== undefined && helloDone && frame.from.id !== peer) {
+          log(`丢弃 ${frame.type} 帧：from.id=${frame.from.id} 与连接身份 ${peer} 不一致`);
+        }
+        return;
+      }
       const input = frame.body && frame.body.length > 0 ? (decode(frame.body) as Record<string, unknown>) : {};
       const method = frame.method ?? '';
-      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
+      // sendReply 用**当前**帧的 work / from / id 回包；重放缓存只存回执内容。
+      const sendReply = (rec: CachedReply): void => {
         const out: Frame = {
           v: SPv2Version,
           id: newID(),
@@ -519,14 +627,53 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
           from: { kind: 'service', id: name },
           to: frame.from,
           reply_to: frame.id,
-          status,
+          status: rec.status,
         };
-        if (body !== undefined) out.body = encode(body);
-        if (error !== undefined) out.error = error;
+        if (rec.body !== undefined) out.body = encode(rec.body);
+        if (rec.error !== undefined) out.error = rec.error;
         ws.send(encodeFrame(out));
+      };
+      const idemKey = frame.idempotency_key ?? '';
+      const useIdem = idemKey !== '' && idempotentMethods.has(method);
+      // settleIdem 在业务分派前登记（见下）；reply 经它把回执交给并发等待者。
+      let settleIdem: ((rec: CachedReply) => void) | undefined;
+      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
+        const rec: CachedReply = { status, body, error };
+        if (useIdem) {
+          // 先落缓存再回包（与 Go 骨架同口径）：否则调用方收到回执后立刻重试
+          // 会撞进「缓存还没写」的窗口，重复执行一次处理器。
+          idemReplies.set(idemKey, rec);
+          if (idemReplies.size > maxIdempotentReplays) {
+            const oldest = idemReplies.keys().next().value;
+            if (oldest !== undefined) idemReplies.delete(oldest);
+          }
+          idemInflight.delete(idemKey);
+          settleIdem?.(rec);
+        }
+        sendReply(rec);
       };
 
       if (method === 'hello') {
+        if (helloAuth !== undefined) {
+          // strict：与名册无关的检查（字段 / ts 窗口 / nonce 去重）由 HelloAuthenticator 做，
+          // 验签用名册里 auth.name 的公钥（注入的 verifier）。通过后连接身份 = auth.name。
+          const result: HelloVerifyResult = helloAuth.authenticate({
+            actor: frame.from.id,
+            auth: parseHelloAuth(input.auth),
+          });
+          if ('denied' in result) {
+            log(`SPv2 拒绝连接认证（from=${frame.from.id}）: ${result.denied}`);
+            // 先回执再断开：反过来回执写不出去，调用方只看到连接断了，看不出为什么。
+            reply('error', undefined, { code: 'permission_denied', message: result.denied, retryable: false });
+            try {
+              ws.close();
+            } catch {
+              // 尽力
+            }
+            return;
+          }
+          peer = result.peer;
+        }
         helloDone = true;
         reply('ok', {
           card: {
@@ -535,7 +682,7 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
             actor: { kind: 'service', id: name },
             version: 'spv2-ts/0.1',
             capabilities: ['msgpack', 'json'],
-            methods: [],
+            methods,
             limits: { max_body: 1 << 20, max_stream: 32 },
             observability: { health: false, metrics: false, format: '' },
           },
@@ -545,6 +692,31 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
       if (!helloDone) {
         reply('error', undefined, { code: 'invalid_argument', message: '连接首帧必须是 hello', retryable: false });
         return;
+      }
+      // strict：连接身份是本连接唯一可信的身份来源；帧里自称的 from.id 必须等于它，
+      // 否则不执行任何处理器（call 回 permission_denied，event 上面已丢弃）。
+      if (helloAuth !== undefined && (peer === '' || frame.from.id !== peer)) {
+        log(`SPv2 拒绝 ${method}：from.id=${frame.from.id} 与连接身份 ${peer} 不一致`);
+        reply('error', undefined, {
+          code: 'permission_denied',
+          message: `from.id=${frame.from.id} 与连接身份 ${peer} 不符，拒绝执行 ${method}`,
+          retryable: false,
+        });
+        return;
+      }
+
+      if (useIdem) {
+        const cached = idemReplies.get(idemKey);
+        if (cached !== undefined) {
+          sendReply(cached);
+          return;
+        }
+        const inflight = idemInflight.get(idemKey);
+        if (inflight !== undefined) {
+          void inflight.then(sendReply);
+          return;
+        }
+        idemInflight.set(idemKey, new Promise<CachedReply>((resolve) => { settleIdem = resolve; }));
       }
 
       if (method === 'deliver') {
@@ -559,7 +731,7 @@ export function createSPv2WSS(name: string, log: (m: string) => void, handlers: 
             : PORTAL_CONVERSATION_ID;
         const taskId = typeof input.task_id === 'string' ? input.task_id : '';
         // spec §6.5：deliver 只有 work.agent+runtime 或 work.owner+owner 能发。
-        // 校验是异步的（要问 memory 的 work 行），失败一律 permission_denied，不静默放行。
+        // 校验是异步的（要问 session 的 work 行），失败一律 permission_denied，不静默放行。
         const authorize = handlers.authorizeDeliver;
         const check = async (): Promise<void> => {
           if (authorize === undefined) {

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -212,6 +213,159 @@ func serviceDirs(t *testing.T, root string) []string {
 	return names
 }
 
+// ---------- 第 1 条防退化硬约束：独立性四条不得被文档改写稀释 ----------
+
+// independenceHeading 是 protocol.md 里承载核心架构三原则的那一节。
+const independenceHeading = "## 1. 独立性硬约束"
+
+// independenceRequired 是四条约束各自的关键表述。只认一个词可以被同义改写绕过，
+// 所以钉住「读者能据此判断合规」的整句；删改任意一句，门禁就红。
+var independenceRequired = []struct{ rule, phrase string }{
+	{"独立进程", "可单独启动 / 停止 / 重启"},
+	{"独立存储", "直接访问其他服务的库表或文件"},
+	{"独立存储·权威数据", "权威数据只有一份"},
+	{"只经网络访问", "不经过任何中转"},
+	{"不驻留链状态", "reasoner 是无状态单步处理器"},
+}
+
+// independenceForbiddenWords 是为临时妥协开脱的措辞：出现在这一节，说明有人在改设计迁就实现。
+var independenceForbiddenWords = []string{"例外", "临时妥协", "过渡期"}
+
+// sectionBody 取 Markdown 里某个二级标题到下一个二级标题之间的正文。
+func sectionBody(doc, heading string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == heading {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "## ") {
+			end = i
+			break
+		}
+	}
+	return strings.Join(lines[start+1:end], "\n"), true
+}
+
+// independenceProblems 返回这一节违反第 1 条的问题清单（空 = 合规）。
+func independenceProblems(section string) []string {
+	var problems []string
+	for _, want := range independenceRequired {
+		if !strings.Contains(section, want.phrase) {
+			problems = append(problems, fmt.Sprintf("「%s」缺少关键表述 %q——把约束删成模糊说法等于为妥协开脱", want.rule, want.phrase))
+		}
+	}
+	for _, word := range independenceForbiddenWords {
+		if strings.Contains(section, word) {
+			problems = append(problems, fmt.Sprintf("出现为临时妥协开脱的措辞 %q——代码与三原则冲突时必须提报或重构代码，不得改写设计文档", word))
+		}
+	}
+	return problems
+}
+
+// TestDocsIndependenceConstraints 是第 1 条硬约束的文档门禁：独立性四条不许被改成
+// 「暂可例外」这类说法。改设计迁就 Bug 的第一步总是先改这一节。
+func TestDocsIndependenceConstraints(t *testing.T) {
+	root := repoRootForDocs(t)
+	path := filepath.Join(root, "docs", "concepts", "protocol.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读 %s 失败: %v", path, err)
+	}
+	section, ok := sectionBody(string(data), independenceHeading)
+	if !ok {
+		t.Fatalf("docs/concepts/protocol.md 里找不到 %q 一节——独立性硬约束被整体删了？", independenceHeading)
+	}
+	for _, problem := range independenceProblems(section) {
+		t.Errorf("docs/concepts/protocol.md %s: %s", independenceHeading, problem)
+	}
+}
+
+// TestDocsConceptsRetiredNames 守住 docs/concepts 不复活退役术语：
+// `recall` 已由 `context` 顶替、`user_message` 已由 `message` 顶替；文档先复活它们，
+// 读者就会照着写回旧接口。范围只到 docs/concepts（历史归档允许保留旧词）。
+func TestDocsConceptsRetiredNames(t *testing.T) {
+	root := repoRootForDocs(t)
+	dir := filepath.Join(root, "docs", "concepts")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("读 %s 失败: %v", dir, err)
+	}
+	retired := []struct {
+		name string
+		re   *regexp.Regexp
+	}{
+		{"recall", regexp.MustCompile(`\brecall\b`)},
+		{"user_message", regexp.MustCompile(`\buser_message\b`)},
+	}
+	checked := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("读 %s 失败: %v", e.Name(), err)
+		}
+		checked++
+		for _, word := range retired {
+			if word.re.Match(data) {
+				t.Errorf("docs/concepts/%s 出现退役术语 %q——现行叫法见 protocol.md §9 命名基线", e.Name(), word.name)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("docs/concepts 下一篇 .md 都没读到，门禁在空转")
+	}
+}
+
+// TestDocsIndependenceGateRules 是上面两条门禁的自检：合成的合规 / 违规文本都要按预期判定，
+// 免得哪天把规则改成永远绿。
+func TestDocsIndependenceGateRules(t *testing.T) {
+	full := strings.Join([]string{
+		"1. **独立进程**：可单独启动 / 停止 / 重启。",
+		"2. **独立存储**：不得直接访问其他服务的库表或文件；权威数据只有一份。",
+		"3. **只经网络访问**：按地址点对点直连，不经过任何中转。",
+		"4. **不驻留链状态**：reasoner 是无状态单步处理器。",
+	}, "\n")
+	if problems := independenceProblems(full); len(problems) != 0 {
+		t.Fatalf("合规文本被误判：%v", problems)
+	}
+
+	t.Run("缺一条关键表述要红", func(t *testing.T) {
+		broken := strings.Replace(full, "按地址点对点直连，不经过任何中转。", "按地址访问。", 1)
+		problems := independenceProblems(broken)
+		if len(problems) != 1 || !strings.Contains(problems[0], "只经网络访问") {
+			t.Fatalf("没有抓住被删掉的网络约束：%v", problems)
+		}
+	})
+
+	t.Run("为妥协开脱的措辞要红", func(t *testing.T) {
+		problems := independenceProblems(full + "\n过渡期允许 reasoner 暂存会话表。")
+		if len(problems) != 1 || !strings.Contains(problems[0], "过渡期") {
+			t.Fatalf("没有抓住开脱措辞：%v", problems)
+		}
+	})
+
+	t.Run("缺整节要红", func(t *testing.T) {
+		doc := "## 1. 独立性硬约束\n\n" + full + "\n\n## 2. 引导与生命周期\n"
+		section, ok := sectionBody(doc, independenceHeading)
+		if !ok || strings.Contains(section, "## 2.") {
+			t.Fatalf("分节提取把下一节也吞进来了（ok=%v）：%q", ok, section)
+		}
+		if _, ok := sectionBody("## 2. 引导\n", independenceHeading); ok {
+			t.Fatal("缺节时仍然返回 ok")
+		}
+	})
+}
+
 // collectDocs 收集需要检查链接的文档：根目录几篇、docs 下全部、每个服务目录的 README。
 // 跳过依赖目录（node_modules / .venv / third_party）。
 func collectDocs(t *testing.T, root string) []string {
@@ -244,7 +398,6 @@ func collectDocs(t *testing.T, root string) []string {
 	for _, name := range serviceDirs(t, root) {
 		add(filepath.Join(root, "src", name, "README.md"))
 	}
-	add(filepath.Join(root, "src", "memory", "memnet", "README.md"))
 	sort.Strings(docs)
 	return docs
 }

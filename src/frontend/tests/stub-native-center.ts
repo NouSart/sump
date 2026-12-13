@@ -14,7 +14,7 @@ export class StubNativeCenter {
   registrations: Record<string, unknown>[] = [];
   heartbeats = 0;
   heartbeatBodies: unknown[] = [];
-  calls: { method: string; input: unknown; from: string }[] = [];
+  calls: { method: string; input: unknown; from: string; cap?: string }[] = [];
   roster: { services: unknown[]; revision: number } = { services: [], revision: 1 };
   settingsReply: { services: unknown[] } = { services: [] };
   /** 非空时 set_setting 回这个错误：验证 API 把中心拒绝映射成 400。 */
@@ -124,7 +124,8 @@ export class StubNativeCenter {
       });
       return;
     }
-    this.calls.push({ method, input, from: frame.from.id });
+    // 记下帧头 cap（能力令牌）：没带就不写这个键（后台调用不得伪造令牌）。
+    this.calls.push({ method, input, from: frame.from.id, ...(frame.cap === undefined ? {} : { cap: frame.cap }) });
     if (method === 'register') {
       const reg = (input as Record<string, unknown> | undefined) ?? {};
       this.registrations.push(reg);

@@ -1,8 +1,8 @@
 // 经验网的真进程端到端：note → 召回 → resume 里的记忆块。
 //
 // 这条用例存在的理由：memnet 的包内单测喂的是**手写向量**，只证明数据层算术对；
-// 它证明不了"一句经验真能走到模型眼前"。这里跑真进程（center + memory + Python
-// embedding fake 后端），验的是**数据流转**：
+// 它证明不了"一句经验真能走到模型眼前"。这里跑真进程（center + session/experience +
+// Python embedding fake 后端），验的是**数据流转**：
 //
 //	note（带向量化） → 落库并挂到大类 → recall 组装记忆块 → resume 里出现「经验线头」
 //
@@ -11,39 +11,52 @@
 package tests
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/spv2"
 )
 
+// 严格模式（第四步 B）：中心 / session / experience / embedding 全部用登记身份启动；
+// 探针（probe）与写经验、取 context 的调用方都用 h.DialAs 以登记身份签名连接。
 func TestMemnetDataFlowE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "embedding", "probe")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 
 	scPort := freePort(t)
 	embPort := freePort(t)
 	centerURL := spv2URL(scPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t), "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	memURL := startMemoryStack(t, centerURL, map[string]string{"embedding": spv2URL(embPort)})
+	h.AttachCenter(t, centerURL)
+	sessURL, expURL := startStrictSessionStack(t, h, centerURL)
 
-	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "memory", 60*time.Second)
+	h.WaitRosterHas(t, "session", 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
 
 	// embedding 后上线：顺带验"种子向量懒补齐"（note 之前网里还没有大类向量）。
-	startEmbeddingProc(t, centerURL, embPort)
+	startStrictEmbeddingProc(t, h, centerURL, embPort)
 	waitWSReady(t, spv2URL(embPort), 60*time.Second)
-	waitRosterHas(t, obs, "embedding", 60*time.Second)
+	h.WaitRosterHas(t, "embedding", 60*time.Second)
+
+	// 探针的两条连接各建一次（probe 身份），重试只重发业务调用，不重建身份。
+	sessClient := h.DialAs(t, "probe", sessURL)
+	expClient := h.DialAs(t, "probe", expURL)
 
 	const (
 		relevant  = "进程内计数器做消息 seq，重启之后序号会倒流"
 		unrelated = "用户喜欢整站配色跟随本地时间变化"
 	)
 	for _, content := range []string{relevant, unrelated} {
-		rp := memoryCall(t, memURL, "note", protocol.NotePayload{
+		rp := experienceCallOn(t, expClient, "note", protocol.NotePayload{
 			Content: content,
 			TaskID:  "task-e2e-net",
 		})
@@ -60,7 +73,7 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	}
 
 	// 一次 recall：记忆块里必须出现「经验线头」，且只带相关的那条。
-	block := recallEventually(t, memURL, "消息顺序 进程内计数器 seq 重启 倒流", "e2e-memnet", func(b string) bool {
+	block := recallEventuallyOn(t, sessClient, expClient, "消息顺序 进程内计数器 seq 重启 倒流", "e2e-memnet", func(b string) bool {
 		return strings.Contains(b, "（经验线头）")
 	})
 	if !strings.Contains(block, "进程内计数器") {
@@ -74,9 +87,9 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	}
 
 	// dig：顺着线头往下扒，entry_id 取自线头给出的成员 id（模拟模型"抓线头"）。
-	var heads protocol.LineHeadsResult
-	rp := memoryCall(t, memURL, "lineheads", protocol.LineHeadsPayload{
-		Query: "消息顺序 进程内计数器 seq", Limit: 4,
+	var heads lineHeadsResultMini
+	rp := experienceCallOn(t, expClient, "lineheads", map[string]any{
+		"query": "消息顺序 进程内计数器 seq", "limit": 4,
 	})
 	if !rp.OK {
 		t.Fatalf("lineheads 失败: %s", rp.Error)
@@ -87,8 +100,8 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	if len(heads.Heads) == 0 || len(heads.Heads[0].Members) == 0 {
 		t.Fatalf("lineheads 应给出可下探的成员 id: %+v", heads)
 	}
-	var dig protocol.DigResult
-	rp = memoryCall(t, memURL, "dig", protocol.DigPayload{EntryID: heads.Heads[0].Members[0], Limit: 5})
+	var dig digResultMini
+	rp = experienceCallOn(t, expClient, "dig", map[string]any{"entry_id": heads.Heads[0].Members[0], "limit": 5})
 	if !rp.OK {
 		t.Fatalf("dig 失败: %s", rp.Error)
 	}
@@ -100,11 +113,11 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	}
 
 	// prune：软剪枝不该误伤（刚写的经验还新鲜）。
-	rp = memoryCall(t, memURL, "prune", map[string]any{})
+	rp = experienceCallOn(t, expClient, "prune", map[string]any{})
 	if !rp.OK {
 		t.Fatalf("prune 失败: %s", rp.Error)
 	}
-	var pr protocol.PruneResult
+	var pr pruneResultMini
 	if err := protocol.DecodeRaw(rp.Data, &pr); err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +126,24 @@ func TestMemnetDataFlowE2E(t *testing.T) {
 	}
 }
 
-// recallEventually 反复要 context 直到记忆块满足条件（embedding/种子补齐是异步的）。
-func recallEventually(t *testing.T, memURL, query, conv string, ok func(string) bool) string {
+// experienceCallOn 用一条已建立的登记身份连接直连 experience 发一次原生调用并等回执。
+// 严格模式下这条连接必须由 h.DialAs 以 probe 身份建立（from.id 必须等于连接身份）。
+func experienceCallOn(t *testing.T, expClient *spv2.Client, action string, input any) callResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return callJumpFrom(t, expClient, "probe", "experience", action, input, ctx)
+}
+
+// recallEventuallyOn 反复要 context 直到记忆块满足条件（embedding/种子补齐是异步的）。
+// 连接由调用方按登记身份建好，这里只重发业务调用。
+func recallEventuallyOn(t *testing.T, sessClient, expClient *spv2.Client, query, conv string, ok func(string) bool) string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	var last string
 	var lastErr error
 	for time.Now().Before(deadline) {
-		block, err := recallOnce(t, memURL, query, conv)
+		block, err := recallOnceOn(t, sessClient, expClient, query, conv)
 		if err != nil {
 			lastErr = err
 			time.Sleep(200 * time.Millisecond)
@@ -134,10 +157,4 @@ func recallEventually(t *testing.T, memURL, query, conv string, ok func(string) 
 	}
 	t.Fatalf("等待记忆块满足条件超时；最后一次:\n%s\n错误: %v", last, lastErr)
 	return ""
-}
-
-// contextBlockOnce 是 context 版的最小探针（embedding_e2e 里的 recallOnce 同名逻辑共用）。
-func contextBlockOnce(t *testing.T, memURL, query, conv string) (string, error) {
-	t.Helper()
-	return recallOnce(t, memURL, query, conv)
 }

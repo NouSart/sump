@@ -22,14 +22,13 @@ func TestLLMUsageChargesTokenLease(t *testing.T) {
 	fake := &llm.Fake{
 		Usage: llm.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
 		Replies: []llm.Message{
-			{Role: "assistant", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
-			{Role: "assistant", Content: "好的"},
+			{Role: "assistant", Content: "好的", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 		},
 	}
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 100 * time.Millisecond, Memory: "memory", LLM: fake,
-	}, log.New(os.Stdout, "[token-test] ", log.LstdFlags))
+		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
+	}), log.New(os.Stdout, "[token-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -47,7 +46,7 @@ func TestLLMUsageChargesTokenLease(t *testing.T) {
 	for _, c := range mem.LeaseCharges() {
 		total += c.Tokens
 	}
-	if total != 30 {
-		t.Fatalf("token 租约扣减 = %d, want 30（两轮 LLM 各 15）: %+v", total, mem.LeaseCharges())
+	if total != 15 {
+		t.Fatalf("token 租约扣减 = %d, want 15（无状态单步一次 LLM 15）: %+v", total, mem.LeaseCharges())
 	}
 }

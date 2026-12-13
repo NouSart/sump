@@ -105,8 +105,15 @@ func waitEventCause(t *testing.T, rec *settingsRecorder, cause, service string, 
 }
 
 // TestSettingsSecretE2E：秘密项的「谁消费谁持有」边界（中心手里不留值）。
+//
+// 严格模式（第四步 B）：中心与 reasoner 用登记身份启动；设置热链观察者用 s4StrictObserver
+// （签名 hello + 注册令牌 + 公钥；中心只把 settings 事件广播给已注册连接）。
 func TestSettingsSecretE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "reasoner", "e2e-observer")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	rsBin := buildServiceNamed(t, "github.com/NouSart/sump/reasoner", "sump-reasoner")
 
 	scPort := freePort(t)
@@ -117,15 +124,19 @@ func TestSettingsSecretE2E(t *testing.T) {
 	dir := t.TempDir()
 	centerFile := filepath.Join(dir, "settings.json")
 	secretFile := filepath.Join(dir, "reasoner-secret.json")
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", centerFile)
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", centerFile,
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	startProc(t, rsBin,
+	h.AttachCenter(t, centerURL)
+	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort), "-center", centerURL,
-		"-secret-file", secretFile)
+		"-secret-file", secretFile)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	obs, rec := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
+	obs, rec := s4StrictObserver(t, h)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
 
 	// 名片：秘密项只报「还没有值」，只读项带着启动值
 	res := listSettings(t, obs, "reasoner")
@@ -140,7 +151,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	const secret = "sk-e2e-秘密-4c21"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "llm.key", Value: secret,
 	}, ctx)
 	cancel()
@@ -170,7 +181,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 只读项：改它被明确拒绝，中心盘上也不留痕
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "addr", Value: "0.0.0.0:1",
 	}, ctx)
 	cancel()
@@ -180,7 +191,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 普通项：中心传值真的到具体服务里并生效（真进程：受理回执 + 结果事件都 ok）
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "llm.model", Value: "model-e2e",
 	}, ctx)
 	cancel()
@@ -231,12 +242,12 @@ func TestSettingsSecretE2E(t *testing.T) {
 		}
 	}
 
-	// 服务重启（同一条秘密文件路径）：值由服务自己带回来，中心始终没有值可下发
+	// 服务重启（同一条秘密文件路径，同名同密钥重新注册）：值由服务自己带回来，中心始终没有值可下发
 	rsPort2 := freePort(t)
 	reasonerURL2 := spv2URL(rsPort2)
-	startProc(t, rsBin,
+	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort2), "-center", centerURL,
-		"-secret-file", secretFile)
+		"-secret-file", secretFile)...)
 	waitWSReady(t, reasonerURL2, 60*time.Second)
 	waitRosterAddr(t, obs, "reasoner", reasonerURL2, 60*time.Second)
 	if v := findServiceSetting(t, listSettings(t, obs, "reasoner"), "reasoner", "llm.key"); !v.Secret || !v.Set || v.Value != "" {
@@ -245,7 +256,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 清空：推空值过去让服务自己清（中心依旧不留值）
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "reset_setting", protocol.ResetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{
 		Service: "reasoner", Key: "llm.key",
 	}, ctx)
 	cancel()

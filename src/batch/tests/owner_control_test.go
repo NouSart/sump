@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
@@ -46,12 +47,12 @@ func waitOwnerExec(t *testing.T, f *fixture, id, want string, within time.Durati
 // cancelled，最终对账必须看到 cancelled。
 func TestOwnerStatusPauseResumeCancel(t *testing.T) {
 	f := startFixture(t, nil)
-	slowItems := []protocol.BatchItem{
+	slowItems := []payloads.BatchItem{
 		{Input: mustRaw(map[string]any{"ms": 400})},
 		{Input: mustRaw(map[string]any{"ms": 400})},
 		{Input: mustRaw(map[string]any{"ms": 400})},
 	}
-	res := f.mustRun(t, protocol.BatchRunPayload{
+	res := f.mustRun(t, payloads.BatchRunPayload{
 		Service: "worker", Action: "slow", Items: slowItems, Concurrency: 1,
 	})
 
@@ -74,7 +75,7 @@ func TestOwnerStatusPauseResumeCancel(t *testing.T) {
 	if ctl.Exec != protocol.OwnerExecPaused || ctl.Reason != "" {
 		t.Fatalf("pause 应确认 paused: %+v", ctl)
 	}
-	if phase := f.status(t, res.ItemID).Phase; phase != protocol.BatchPhasePaused {
+	if phase := f.status(t, res.ItemID).Phase; phase != payloads.BatchPhasePaused {
 		t.Fatalf("pause 后账本阶段应为 paused，实际 %s", phase)
 	}
 
@@ -101,7 +102,7 @@ func TestOwnerStatusPauseResumeCancel(t *testing.T) {
 	default:
 		t.Fatalf("cancel 回执应是 cancelled 或 running（真实阶段），实际 %+v", ctl)
 	}
-	f.waitPhase(t, res.ItemID, protocol.BatchPhaseCancelled, 15*time.Second)
+	f.waitPhase(t, res.ItemID, payloads.BatchPhaseCancelled, 15*time.Second)
 	if got := ownerStatusOf(t, f, res.ItemID).States[res.ItemID]; got != protocol.OwnerExecCancelled {
 		t.Fatalf("终态后执行维应为 cancelled，实际 %q", got)
 	}
@@ -118,11 +119,11 @@ func TestOwnerControlUnknownAndTerminal(t *testing.T) {
 		}
 	}
 
-	done := f.mustRun(t, protocol.BatchRunPayload{
+	done := f.mustRun(t, payloads.BatchRunPayload{
 		Service: "worker", Action: "ok",
-		Items: []protocol.BatchItem{{Input: mustRaw(map[string]any{"n": 1})}},
+		Items: []payloads.BatchItem{{Input: mustRaw(map[string]any{"n": 1})}},
 	})
-	f.waitPhase(t, done.ItemID, protocol.BatchPhaseDone, 10*time.Second)
+	f.waitPhase(t, done.ItemID, payloads.BatchPhaseDone, 10*time.Second)
 
 	for _, op := range []string{protocol.OwnerOpCancel, protocol.OwnerOpPause} {
 		ctl, err := ownerControlOf(t, f, done.ItemID, op)

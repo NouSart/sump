@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/NouSart/sump/files/docmodel"
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/protocol"
 )
 
@@ -38,13 +39,13 @@ func makeDocxRaw(t *testing.T, body string) []byte {
 }
 
 // outline 调 files.outline 并断言成功。
-func outline(t *testing.T, addr, id string, depth int) protocol.DocOutlineResult {
+func outline(t *testing.T, addr, id string, depth int) payloads.DocOutlineResult {
 	t.Helper()
-	rp := call(t, addr, "outline", protocol.DocOutlinePayload{ID: id, Depth: depth})
+	rp := call(t, addr, "outline", payloads.DocOutlinePayload{ID: id, Depth: depth})
 	if !rp.OK {
 		t.Fatalf("outline 失败: %s", rp.Error)
 	}
-	var out protocol.DocOutlineResult
+	var out payloads.DocOutlineResult
 	if err := protocol.DecodeRaw(rp.Data, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +74,11 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	}
 
 	// 2) find：只回位置，不改文档
-	rp := call(t, srv.WsURL(), "find", protocol.DocFindPayload{ID: id, Text: "科技有限公司"})
+	rp := call(t, srv.WsURL(), "find", payloads.DocFindPayload{ID: id, Text: "科技有限公司"})
 	if !rp.OK {
 		t.Fatalf("find 失败: %s", rp.Error)
 	}
-	var fr protocol.DocFindResult
+	var fr payloads.DocFindResult
 	if err := protocol.DecodeRaw(rp.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +94,12 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	}
 
 	// 3) patch：带整篇 anchor，只改 body/p2 里的金额
-	pr := call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	pr := call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID:     id,
 		Anchor: ol.Digest,
-		Operations: []protocol.DocPatchOp{{
+		Operations: []payloads.DocPatchOp{{
 			Op: string(docmodel.OpReplaceText), Node: "body/p2",
-			Range:  &protocol.DocRange{Start: 3, End: 6}, // 100 → 200
+			Range:  &payloads.DocRange{Start: 3, End: 6}, // 100 → 200
 			Text:   "200",
 			Anchor: docmodel.Fingerprint("合计 100 元"),
 		}},
@@ -106,7 +107,7 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	if !pr.OK {
 		t.Fatalf("patch 失败: %s", pr.Error)
 	}
-	var pres protocol.DocPatchResult
+	var pres payloads.DocPatchResult
 	if err := protocol.DecodeRaw(pr.Data, &pres); err != nil {
 		t.Fatal(err)
 	}
@@ -118,11 +119,11 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	}
 
 	// 4) read_range：落库后再读，改的是权威副本
-	rrp := call(t, srv.WsURL(), "read_range", protocol.DocReadPayload{ID: id, Node: "body/p2"})
+	rrp := call(t, srv.WsURL(), "read_range", payloads.DocReadPayload{ID: id, Node: "body/p2"})
 	if !rrp.OK {
 		t.Fatalf("read_range 失败: %s", rrp.Error)
 	}
-	var rr protocol.DocReadResult
+	var rr payloads.DocReadResult
 	if err := protocol.DecodeRaw(rrp.Data, &rr); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	}
 
 	// 5) verify：指纹 + 必出现 / 必不出现
-	vp := call(t, srv.WsURL(), "verify", protocol.DocVerifyPayload{
+	vp := call(t, srv.WsURL(), "verify", payloads.DocVerifyPayload{
 		ID: id, Digest: pres.Digest,
 		Contains:    []string{"合计 200 元"},
 		NotContains: []string{"100 元"},
@@ -142,7 +143,7 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	if !vp.OK {
 		t.Fatalf("verify 失败: %s", vp.Error)
 	}
-	var vr protocol.DocVerifyResult
+	var vr payloads.DocVerifyResult
 	if err := protocol.DecodeRaw(vp.Data, &vr); err != nil {
 		t.Fatal(err)
 	}
@@ -151,13 +152,13 @@ func TestDocOutlineFindPatchVerify(t *testing.T) {
 	}
 
 	// 6) verify 说真话：给错的期望必须报失败而不是报错
-	bad := call(t, srv.WsURL(), "verify", protocol.DocVerifyPayload{
+	bad := call(t, srv.WsURL(), "verify", payloads.DocVerifyPayload{
 		ID: id, Contains: []string{"并不存在的句子"}, NotContains: []string{"合计 200 元"},
 	})
 	if !bad.OK {
 		t.Fatalf("verify 调用本身不该失败: %s", bad.Error)
 	}
-	var br protocol.DocVerifyResult
+	var br payloads.DocVerifyResult
 	if err := protocol.DecodeRaw(bad.Data, &br); err != nil {
 		t.Fatal(err)
 	}
@@ -176,27 +177,27 @@ func TestDocPatchRejectsStaleAndBadInput(t *testing.T) {
 	digest := outline(t, srv.WsURL(), id, 1).Digest
 
 	// anchor 对不上：拒绝，并提示重新读取
-	rp := call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	rp := call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID: id, Anchor: "0123456789abcdef",
-		Operations: []protocol.DocPatchOp{{Op: "replace_text", Node: "body/p1", Text: "改坏了"}},
+		Operations: []payloads.DocPatchOp{{Op: "replace_text", Node: "body/p1", Text: "改坏了"}},
 	})
 	if rp.OK || !strings.Contains(rp.Error, "已变化") {
 		t.Fatalf("过期 anchor 应被拒: %+v", rp)
 	}
 
 	// 未知 op：拒绝
-	rp = call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	rp = call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID:         id,
-		Operations: []protocol.DocPatchOp{{Op: "insert_paragraph", Node: "body/p1", Text: "新段"}},
+		Operations: []payloads.DocPatchOp{{Op: "insert_paragraph", Node: "body/p1", Text: "新段"}},
 	})
 	if rp.OK || !strings.Contains(rp.Error, "patch") {
 		t.Fatalf("未知 op 应被拒: %+v", rp)
 	}
 
 	// 节点不存在：拒绝
-	rp = call(t, srv.WsURL(), "patch", protocol.DocPatchPayload{
+	rp = call(t, srv.WsURL(), "patch", payloads.DocPatchPayload{
 		ID:         id,
-		Operations: []protocol.DocPatchOp{{Op: "replace_text", Node: "body/p99", Text: "x"}},
+		Operations: []payloads.DocPatchOp{{Op: "replace_text", Node: "body/p99", Text: "x"}},
 	})
 	if rp.OK || !strings.Contains(rp.Error, "节点不存在") {
 		t.Fatalf("未知节点应被拒: %+v", rp)
@@ -218,12 +219,12 @@ func TestDocPatchRejectsStaleAndBadInput(t *testing.T) {
 	if err := protocol.DecodeRaw(mdRP.Data, &mdSave); err != nil {
 		t.Fatal(err)
 	}
-	if rp := call(t, srv.WsURL(), "outline", protocol.DocOutlinePayload{ID: mdSave.ID}); rp.OK || !strings.Contains(rp.Error, ".docx") {
+	if rp := call(t, srv.WsURL(), "outline", payloads.DocOutlinePayload{ID: mdSave.ID}); rp.OK || !strings.Contains(rp.Error, ".docx") {
 		t.Fatalf("非 docx 应被拒: %+v", rp)
 	}
 
 	// 缺 id：拒绝
-	if rp := call(t, srv.WsURL(), "outline", protocol.DocOutlinePayload{}); rp.OK || !strings.Contains(rp.Error, "id 必填") {
+	if rp := call(t, srv.WsURL(), "outline", payloads.DocOutlinePayload{}); rp.OK || !strings.Contains(rp.Error, "id 必填") {
 		t.Fatalf("缺 id 应被拒: %+v", rp)
 	}
 }
@@ -234,22 +235,22 @@ func TestDocReadRangeWhole(t *testing.T) {
 	srv := startFiles(t, sc.URL(), 4000)
 	id := saveDocx(t, srv.WsURL(), "长文.docx", makeDocx(t, "第一段内容", "第二段内容"))
 
-	rp := call(t, srv.WsURL(), "read_range", protocol.DocReadPayload{ID: id, Limit: 5})
+	rp := call(t, srv.WsURL(), "read_range", payloads.DocReadPayload{ID: id, Limit: 5})
 	if !rp.OK {
 		t.Fatalf("read_range 失败: %s", rp.Error)
 	}
-	var first protocol.DocReadResult
+	var first payloads.DocReadResult
 	if err := protocol.DecodeRaw(rp.Data, &first); err != nil {
 		t.Fatal(err)
 	}
 	if first.Node != "body" || first.Next != 5 || len([]rune(first.Text)) != 5 {
 		t.Fatalf("首块不符: %+v", first)
 	}
-	rp = call(t, srv.WsURL(), "read_range", protocol.DocReadPayload{ID: id, Offset: first.Next, Limit: 100})
+	rp = call(t, srv.WsURL(), "read_range", payloads.DocReadPayload{ID: id, Offset: first.Next, Limit: 100})
 	if !rp.OK {
 		t.Fatalf("续读失败: %s", rp.Error)
 	}
-	var rest protocol.DocReadResult
+	var rest payloads.DocReadResult
 	if err := protocol.DecodeRaw(rp.Data, &rest); err != nil {
 		t.Fatal(err)
 	}

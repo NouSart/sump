@@ -11,7 +11,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/files/payloads"
 )
 
 // tinyDocx 造一个最小可用的 .docx（正文两段）。
@@ -49,7 +49,7 @@ func TestDocxExpandBudget(t *testing.T) {
 	if text != "你好世界" || truncated {
 		t.Fatalf("正常路径读取不符: %q truncated=%v", text, truncated)
 	}
-	if _, n, err := editDocx(data, []protocol.WordEditOperation{{Op: "replace", Old: "你好", New: "哈罗"}}, maxExpandBytes); err != nil || n != 1 {
+	if _, n, err := editDocx(data, []payloads.WordEditOperation{{Op: "replace", Old: "你好", New: "哈罗"}}, maxExpandBytes); err != nil || n != 1 {
 		t.Fatalf("预算充足时编辑应成功: n=%d err=%v", n, err)
 	}
 
@@ -61,7 +61,7 @@ func TestDocxExpandBudget(t *testing.T) {
 	if _, _, err := docxToText(data, 4000, maxExpandBytes); err == nil || !strings.Contains(err.Error(), "压缩炸弹防线") {
 		t.Fatalf("超预算的 docx 应被拒绝: %v", err)
 	}
-	if _, _, err := editDocx(data, []protocol.WordEditOperation{{Op: "replace", Old: "你好", New: "哈罗"}}, maxExpandBytes); err == nil {
+	if _, _, err := editDocx(data, []payloads.WordEditOperation{{Op: "replace", Old: "你好", New: "哈罗"}}, maxExpandBytes); err == nil {
 		t.Fatalf("超预算的 docx 编辑应被拒绝: %v", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestXlsxExpandBudget(t *testing.T) {
 	}
 	data := buf.Bytes()
 
-	out, n, err := editXlsx(data, "Sheet1", []protocol.FileWriteEdit{{Cell: "B1", Value: "值"}})
+	out, n, err := editXlsx(data, "Sheet1", []payloads.FileWriteEdit{{Cell: "B1", Value: "值"}})
 	if err != nil || n != 1 || len(out) == 0 {
 		t.Fatalf("预算充足时应能编辑: n=%d err=%v", n, err)
 	}
@@ -109,7 +109,7 @@ func TestXlsxExpandBudget(t *testing.T) {
 	maxExpandBytes = 64
 	defer func() { maxExpandBytes = old }()
 
-	if _, _, err := editXlsx(data, "Sheet1", []protocol.FileWriteEdit{{Cell: "B1", Value: "值"}}); err == nil || !strings.Contains(err.Error(), "压缩炸弹防线") {
+	if _, _, err := editXlsx(data, "Sheet1", []payloads.FileWriteEdit{{Cell: "B1", Value: "值"}}); err == nil || !strings.Contains(err.Error(), "压缩炸弹防线") {
 		t.Fatalf("超预算的 xlsx 应被拒绝并说明防线: %v", err)
 	}
 }

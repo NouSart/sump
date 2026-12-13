@@ -1,10 +1,8 @@
 package tests
 
-// 「这一轮没跑起来」的可见性：LLM 调用失败 → 说明送到 boss、任务不关、门户能重试。
-//
-// 背景：此前失败只打日志（seen 已对齐、轮末不自跳，任务静默停住），用户既没答复也没错误。
-// 现在失败走 notifyRoundFailure + lastError，任务保留并由门户按 retry 重跑。
-// 这条路径此前没有任何测试执行到（notifyRoundFailure 覆盖率 0）。
+// 「这一步没跑起来」的可见性：LLM 调用失败 → 说明送到入口、work 置 stalled、
+// 失败原文落账、门户能按 retry（wake{kind:retry}）重跑（M2 S2-2 无状态单步 stepFail；
+// 旧 notifyRoundFailure + 内存 lastError 已随黑板删除）。
 
 import (
 	"context"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/reasoner/payloads"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -38,14 +37,14 @@ func startEnvWithLLM(t *testing.T, sc *stubCenter, client llm.Client) (*server.S
 	t.Helper()
 	boss := startStubBoss(t, sc)
 	mem := startStubMemory(t, sc)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		LLM:               client,
-	}, log.New(io.Discard, "", 0))
+	}), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -64,17 +63,14 @@ func callAction(t *testing.T, c *spv2.Client, ctx context.Context, name, action 
 
 func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	sc := startStubCenter(t)
-	// 门户名片先进名册：retry 只认门户（frontend / qq），且要求它在名册里。
-	sc.mu.Lock()
-	sc.cards["frontend"] = protocol.ServiceCard{Name: "frontend", Addr: "ws://127.0.0.1:1/spv2", Description: "门户测试替身"}
-	sc.mu.Unlock()
-
+	// M2 S2-2：retry 来源校验改账本事实（work 的 entry/owner），不再硬编码门户名。
+	// 本用例入口是 stub-boss（message 的 from），故以 stub-boss 身份重试。
 	fake := &failLLM{err: errors.New("LLM 连接被重置")}
-	s, boss, _ := startEnvWithLLM(t, sc, fake)
+	s, boss, mem := startEnvWithLLM(t, sc, fake)
 
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", "stub-boss")
 
 	sendFrom(t, s, "stub-boss", map[string]any{"text": "现在几点了"})
 
@@ -100,13 +96,13 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	var lastErr string
 	retried := false
 	for time.Now().Before(deadline) {
-		rp := callAction(t, c, ctx, "frontend", "retry", protocol.RetryPayload{ConversationID: failure.ConversationID})
+		rp := callAction(t, c, ctx, "stub-boss", "retry", payloads.RetryPayload{ConversationID: failure.ConversationID})
 		if !rp.OK {
 			lastErr = rp.Error
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		var rr protocol.RetryResult
+		var rr payloads.RetryResult
 		if err := protocol.DecodeRaw(rp.Data, &rr); err != nil {
 			t.Fatal(err)
 		}
@@ -127,5 +123,20 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	}
 	if got := fake.calls.Load(); got < 2 {
 		t.Fatalf("重试后应再跑一轮，LLM 调用次数 = %d", got)
+	}
+
+	// S3 核验：上一轮失败原文落在账本（stepFail 经 store 落账，meta 带 step_failed），
+	// retry 的受理与触发都来自账本事实——不是内存里的 lastError（已随黑板删除）。
+	// 注：组装规则把 kind=reasoning 排除在模型上下文外（session/assemble），失败原文
+	// 供账本回查与门户展示，不回灌模型——这是既有组装语义，本用例只钉住落账事实。
+	hasFailureRecord := false
+	for _, sp := range mem.Stores() {
+		if sp.Kind == "reasoning" && strings.Contains(sp.Content, "（本轮推理失败）") &&
+			strings.Contains(sp.Content, "LLM 连接被重置") && strings.Contains(sp.Meta, "step_failed") {
+			hasFailureRecord = true
+		}
+	}
+	if !hasFailureRecord {
+		t.Fatalf("失败原文应落账（kind=reasoning + step_failed）: %+v", mem.Stores())
 	}
 }

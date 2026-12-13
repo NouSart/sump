@@ -14,6 +14,7 @@ package tests
 
 import (
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -59,11 +60,11 @@ func TestReloadStopOrder(t *testing.T) {
 	chain := []string{
 		"cmd.exe", "powershell.exe", "shell.exe", "reasoner.exe", "node.exe", "python.exe",
 		"timer.exe", "sump-approval.exe", "qq.exe", "sump-files.exe", "sump-images.exe",
-		"memory.exe", "settings-center.exe",
+		"settings-center.exe",
 	}
 	body := "$names = @('" + strings.Join(chain, "','") + "','whatever.exe'); " +
 		"$names | ForEach-Object { \"$_=\" + (Get-StopRank $_) }; " +
-		"\"UPPER=\" + (Get-StopRank 'MEMORY.EXE')"
+		"\"UPPER=\" + (Get-StopRank 'SUMP-APPROVAL.EXE')"
 	out := psSnippet(t, "reload-sump.ps1", body)
 
 	rank := map[string]int{}
@@ -97,8 +98,8 @@ func TestReloadStopOrder(t *testing.T) {
 		t.Fatalf("未知进程应排最后：whatever=%d settings-center=%d", rank["whatever.exe"], rank["settings-center.exe"])
 	}
 	// Windows 进程名大小写混杂，判定不能因此变。
-	if upper != rank["memory.exe"] {
-		t.Fatalf("Get-StopRank 应忽略大小写：MEMORY.EXE=%d memory.exe=%d", upper, rank["memory.exe"])
+	if upper != rank["sump-approval.exe"] {
+		t.Fatalf("Get-StopRank 应忽略大小写：SUMP-APPROVAL.EXE=%d sump-approval.exe=%d", upper, rank["sump-approval.exe"])
 	}
 }
 
@@ -166,5 +167,33 @@ func TestReloadDryRunSmoke(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "DryRun") {
 		t.Fatalf("DryRun 输出里应明确写着 DryRun：%s", out)
+	}
+}
+
+// TestRunLocalMissingTokenProbe 引导材料是幂等补发的，但「清单在不在」并不等于「令牌齐不齐」：
+// 门户与 embedding 的启动行硬带 -enroll（令牌文件读不到即启动失败），所以脚本必须能点出
+// 还缺哪些服务的令牌，否则旧清单（生成于这两个名字进入引导名单之前）上的一键启动会直接起不来。
+func TestRunLocalMissingTokenProbe(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name+".token"), []byte("tok\n"), 0o600); err != nil {
+			t.Fatalf("准备令牌文件失败: %v", err)
+		}
+	}
+	body := "\"ALL=[\" + ((Get-MissingTokenNames '" + dir + "' @('a','b')) -join ',') + \"]\"; " +
+		"\"MISS=[\" + ((Get-MissingTokenNames '" + dir + "' @('a','b','c')) -join ',') + \"]\""
+	out := psSnippet(t, "run-local.ps1", body)
+
+	got := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			got[k] = strings.TrimSpace(v)
+		}
+	}
+	if got["ALL"] != "[]" {
+		t.Fatalf("令牌都在时应返回空集（不能误报缺）：%v（原始输出：%s）", got, out)
+	}
+	if got["MISS"] != "[c]" {
+		t.Fatalf("只该点出缺令牌的 c：%v（原始输出：%s）", got, out)
 	}
 }

@@ -11,7 +11,7 @@ import { App } from '../../src/web/App';
 import { installFakeEventSource, jsonResponse, overviewOf, rosterOf, stubFetch } from './harness';
 
 const PORTAL = {
-  id: 'web:private:owner',
+  id: 'frontend:private:owner',
   title: '',
   entry: 'web',
   status: 'active' as const,
@@ -34,7 +34,7 @@ const QQ_GROUP = {
 async function bootReadOnly(): Promise<{ calls: { url: string }[] }> {
   const calls = stubFetch((url) => {
     if (url === '/api/overview') {
-      return jsonResponse(overviewOf(rosterOf(['memory', 'qq'])));
+      return jsonResponse(overviewOf(rosterOf(['session', 'qq'])));
     }
     if (url === '/api/conversations') {
       return jsonResponse({ conversations: [PORTAL, QQ_GROUP] });

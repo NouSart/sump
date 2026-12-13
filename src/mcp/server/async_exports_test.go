@@ -20,7 +20,8 @@ import (
 // 晚到补报被忽略也属于成功往返。
 func postJobReport(t *testing.T, s *Server, work, item, phase string, final bool) {
 	t.Helper()
-	c, err := spv2.Dial(t.Context(), s.WsURL())
+	// strict：补报方是 timer，连接用 timer 的登记身份签名（帧的 from.id 必须等于它）。
+	c, err := spv2.Dial(t.Context(), s.WsURL(), spv2.WithHelloAuthSigner(testIdentitySigner("timer")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func readJob(t *testing.T, c *mcp.ClientSession, uri string) JobSnapshot {
 }
 
 func timerCard(peer string) protocol.ServiceCard {
-	return protocol.ServiceCard{Name: "timer", Addr: peer, Provides: []protocol.Provide{{Action: "sleep", Tool: true, LongRunning: true}, {Action: "cancel", Tool: true}}}
+	return protocol.ServiceCard{Name: "timer", Addr: peer, Methods: []spv2.Method{{Name: "sleep", Tool: true, LongRunning: true}, {Name: "cancel", Tool: true}}}
 }
 
 func TestExportEarlyFinalAndCrossRequestRead(t *testing.T) {

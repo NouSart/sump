@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/spv2"
 )
 
-// TestNativeSPV2MethodsRegistered：batch 服务卡必须把 Provides 的五个动作都声明成
+// TestNativeSPV2MethodsRegistered：batch 服务卡必须把五个业务动作都声明成
 // 原生 method（带 input/output schema），而不是让骨架用通用桥接 method 顶替。
 func TestNativeSPV2MethodsRegistered(t *testing.T) {
 	f := startFixture(t, nil)
@@ -18,11 +18,8 @@ func TestNativeSPV2MethodsRegistered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	addr := f.batch.WsURL()
-	c, err := spv2.Dial(ctx, addr)
-	if err != nil {
-		t.Fatalf("连接 %s 失败: %v", addr, err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	// strict：以已登记的 probe 身份连接（帧的 from.id 必须等于连接身份）。
+	c := f.center.dialAs(t, "probe", addr)
 
 	card, err := c.Hello(ctx, spv2.ServiceRef("probe"), spv2.ServiceRef("batch"))
 	if err != nil {
@@ -50,7 +47,7 @@ func TestNativeSPV2MethodsRegistered(t *testing.T) {
 
 	// 再直连 /spv2 调一次 status：错误文本必须带 BATCH_JOB_UNKNOWN，证明原生 handler 真的在接客。
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("probe"), spv2.ServiceRef("batch"),
-		"status", protocol.BatchStatusPayload{ItemID: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"})
+		"status", payloads.BatchStatusPayload{ItemID: "01ZZZZZZZZZZZZZZZZZZZZZZZZ"})
 	if err != nil {
 		t.Fatal(err)
 	}

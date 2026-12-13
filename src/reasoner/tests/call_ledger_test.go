@@ -1,13 +1,18 @@
 package tests
 
-// R-030：reasoner 派发接 memory 调用账本的端到端行为（真 reasoner 进程内实例 + 真 WS 对端）。
+// R-030 / 第三步 M1：reasoner 派发接 session 调用账本的端到端行为（真 reasoner 进程内实例 + 真 WS 对端）。
 //   - 派发前 call_open：载荷带 work / service / action / mode / pausable / exec_deadline；
-//   - 受理回执 relay 成 accepted 补报：Report.CallID 来自 call_open，RemoteItemID 来自 owner 句柄；
-//   - owner 后续补报 relay 成 report：同一份报告重试复用 (report_id, report_seq)；
-//   - call_open 失败时派发照常、补报被跳过（不用假 call_id 写账本）。
+//   - 新路径（有 call_id）：派发帧头带 call_id / report_to（会话服务名）/ idempotency_key，
+//     受理与补报由工具直报 session 入账，reasoner 不再代写（零 report store、零 tool_result store）；
+//   - 回退路径（call_open 失败）：派发不带账本帧头，补报回到入站处理器照常交付，
+//     不用假 call_id 写账本，终态正文仍落会话记录。
+//
+// M1 等价修改（2026-12-11）：原 TestDispatchOpensCallAndRelaysReports 断言 reasoner 把
+// 受理 / 补报代写成 report store——该职责已按出口标准移交 session（直报入账 + resume 通知，
+// 见 src/session/report_result_test.go）。此处改为断言新契约：派发帧头三字段 + 补报交付
+// 语义不变 + reasoner 零代写。resume 驱动的新路径用例见 resume_test.go。
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -59,27 +64,26 @@ func waitCallOpens(t *testing.T, mem *stubMemory, n int) []protocol.CallOpenPayl
 	return nil
 }
 
-// ledgerScript 是这两个用例共用的剧本：派发一次异步工具 → wait → 说“已受理”。
+// ledgerScript 是这两个用例共用的剧本（M2 S2-2 无状态单步）：派发一次异步工具；
+// 工具直报 session 入账唤醒后，判定+最终答复合一交付（无 wait）。
 func ledgerScript() *llm.Fake {
 	return &llm.Fake{Replies: []llm.Message{
 		{Role: "assistant", ToolCalls: []llm.ToolCall{{
 			ID: "call_1", Type: "function",
 			Function: llm.FunctionCall{Name: "stub-async__run", Arguments: `{"command":"echo ledger"}`},
 		}}},
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_wait", Type: "function",
-			Function: llm.FunctionCall{Name: "wait", Arguments: "{}"},
-		}}},
-		{Role: "assistant", Content: "已受理，结果稍后送达"},
-		{Role: "assistant", Content: "补充：完成"},
+		{Role: "assistant", Content: "补充：完成", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 	}}
 }
 
-// TestDispatchOpensCallAndRelaysReports：一条完整的 reasoner → owner → memory 账本链。
-func TestDispatchOpensCallAndRelaysReports(t *testing.T) {
+// TestDispatchOpensCallWithLedgerHeader：新路径的派发契约——call_open 成功后，
+// 派发帧头带 call_id / report_to（会话服务名）/ idempotency_key = call_id；
+// 补报交付语义不变（受理 / 重试 / 终态 / 终态重发），但 reasoner 不再代写账本：
+// 一条 report store、一条 tool_result store 都不发（入账职责在 session）。
+func TestDispatchOpensCallWithLedgerHeader(t *testing.T) {
 	sc := startStubCenter(t)
 	async := startStubAsync(t, sc, "cmd-ledger")
-	s, _, mem := startReportEnv(t, sc, ledgerScript())
+	s, boss, mem := startReportEnv(t, sc, ledgerScript())
 	sendUser(t, s, "跑个账本用例")
 
 	select {
@@ -90,99 +94,70 @@ func TestDispatchOpensCallAndRelaysReports(t *testing.T) {
 	frame := <-async.calls
 	trace := frame.Work
 
-	opens := waitCallOpens(t, mem, 1)
-	op := opens[0]
-	if op.Work != trace || op.Service != "stub-async" || op.Action != "run" {
-		t.Fatalf("call_open 的归属/动作不符: %+v（trace=%s）", op, trace)
+	// M2 S2-2：开账经 step_commit(calls)（session 侧），不再由 reasoner 调 call_open。
+	commits := mem.StepCommits()
+	if len(commits) == 0 || commits[0].Outcome.Calls == nil {
+		t.Fatalf("应经 step_commit(calls) 开账: %+v", commits)
 	}
-	if op.Mode != "once" || !op.Pausable || op.ExecDeadlineMS <= 0 {
-		t.Fatalf("call_open 的 mode/pausable/exec_deadline 不符: %+v", op)
-	}
-
-	// 受理回执 → accepted 补报：call_id 来自 call_open，remote_item_id 来自 owner 句柄。
-	accepted := waitReportStores(t, mem, "accepted", 1)[0]
-	if accepted.Report.CallID != "call-1" || accepted.Report.RemoteItemID != "cmd-ledger" ||
-		accepted.Report.ReportSeq != 1 || accepted.Report.SourceService != "stub-async" ||
-		accepted.Report.Final {
-		t.Fatalf("accepted 补报字段不符: %+v", *accepted.Report)
-	}
-	if accepted.ClientItemID != "report:stub-async:"+accepted.Report.ReportID {
-		t.Fatalf("补报幂等键形状不符: %q（report_id=%q）", accepted.ClientItemID, accepted.Report.ReportID)
-	}
-	if accepted.Boss != "stub-boss" {
-		t.Fatalf("补报应带会话归属: boss=%q", accepted.Boss)
+	tc := commits[0].Outcome.Calls.ToolCalls[0]
+	if tc.Name != "stub-async__run" || tc.Sync {
+		t.Fatalf("异步工具调用项应 sync=false: %+v", tc)
 	}
 
-	// 同一份非终态报告重试：复用同一 report_id / report_seq（memory 才能去重）。
-	first := reportUntilAccepted(t, s, trace, "cmd-ledger", "approved", "审批通过，已开始执行", false)
-	if first.Status != "accepted" {
-		t.Fatalf("approved 补报未被受理: %+v", first)
+	// 派发帧头三字段：call_id 来自 step_commit 开账，report_to 指向会话服务，幂等键 = call_id。
+	if frame.CallID != "call-1" || frame.IdempotencyKey != "call-1" {
+		t.Fatalf("派发帧头 call_id/idempotency_key 不符: call_id=%q idempotency_key=%q",
+			frame.CallID, frame.IdempotencyKey)
 	}
-	again := fireReport(t, s, trace, "cmd-ledger", "approved", "审批通过，已开始执行", false)
-	if again.Status != "accepted" {
-		t.Fatalf("重试的 approved 补报应仍被受理: %+v", again)
-	}
-	approved := waitReportStores(t, mem, "approved", 2)
-	if approved[0].Report.ReportID != approved[1].Report.ReportID ||
-		approved[0].Report.ReportSeq != approved[1].Report.ReportSeq ||
-		approved[0].Report.ReportSeq != 2 {
-		t.Fatalf("同一份报告重试必须复用 (report_id, report_seq)=seq 2，实际 %+v / %+v",
-			*approved[0].Report, *approved[1].Report)
+	if frame.ReportTo == nil || frame.ReportTo.Kind != "service" || frame.ReportTo.ID != "session" {
+		t.Fatalf("派发帧头 report_to 应指向会话服务: %+v", frame.ReportTo)
 	}
 
-	// 终态：seq 递增、final=true，句柄仍指向 owner 的 item。
-	done := reportUntilAccepted(t, s, trace, "cmd-ledger", "done", "命令执行完成", true)
-	if done.Status != "accepted" {
-		t.Fatalf("done 补报未被受理: %+v", done)
-	}
-	dones := waitReportStores(t, mem, "done", 1)
-	rep := dones[0].Report
-	if !rep.Final || rep.ReportSeq != 3 || rep.CallID != "call-1" || rep.RemoteItemID != "cmd-ledger" {
-		t.Fatalf("done 补报字段不符: %+v", *rep)
-	}
-	if !strings.Contains(dones[0].Content, "命令执行完成") {
-		t.Fatalf("补报正文应落库: %q", dones[0].Content)
-	}
+	// 工具直报 session 终态 → 唤醒下一步 → 交付。
+	fireSessionReport(t, mem, trace, "call-1", "cmd-ledger", "done", "命令执行完成", true)
+	waitDelivery(t, boss, "补充：完成")
 
-	// 终态重发：reasoner 回 duplicate，不能再写一条补报（内存记账不重复）。
-	before := len(reportStores(mem, ""))
-	dup := fireReport(t, s, trace, "cmd-ledger", "done", "命令执行完成", true)
-	if dup.Status != "duplicate" {
-		t.Fatalf("终态补报重发应回 duplicate: %+v", dup)
+	// 新路径零代写：没有 report store，也没有 tool_result store——
+	// 工具输出消息由 session 在直报入账时写，reasoner 只保留 tool_call / assistant 等轨迹。
+	if got := reportStores(mem, ""); len(got) != 0 {
+		t.Fatalf("新路径不得代写补报: %+v", got[0].Report)
 	}
-	if after := len(reportStores(mem, "")); after != before {
-		t.Fatalf("重发的终态补报不应再写账本：%d → %d", before, after)
+	for _, sp := range mem.Stores() {
+		if sp.Kind == "tool_result" {
+			t.Fatalf("新路径不得向 session 发 tool_result store: %+v", sp)
+		}
 	}
 }
 
-// TestCallOpenFailureKeepsDispatchAndSkipsLedger：call_open 失败只降级账本，
-// 派发与补报交付照常；不得用假 call_id 写 report。
-func TestCallOpenFailureKeepsDispatchAndSkipsLedger(t *testing.T) {
+// TestDispatchSyncToolExecutesInStep：同步工具（名册未声明 long_running）在本步内执行，
+// 由 reasoner 用同一个 report_result 入账（帧头带 call_id），不重发派发帧。
+func TestDispatchSyncToolExecutesInStep(t *testing.T) {
 	sc := startStubCenter(t)
-	async := startStubAsync(t, sc, "cmd-no-ledger")
-	s, _, mem := startReportEnv(t, sc, ledgerScript(), func(_ *stubBoss, m *stubMemory) {
-		m.setCallOpenError("账本不可用")
-	})
-	sendUser(t, s, "跑个失败降级用例")
+	slow := startStubSlow(t, sc) // slow__work：同步工具
+	fake := &llm.Fake{Replies: []llm.Message{
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{
+			ID: "call_1", Type: "function",
+			Function: llm.FunctionCall{Name: "slow__work", Arguments: "{}"},
+		}}},
+		{Role: "assistant", Content: "同步完成", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
+	}}
+	s, boss, mem := startReportEnv(t, sc, fake)
+	sendUser(t, s, "跑个同步工具")
 
-	select {
-	case <-async.got:
-	case <-time.After(15 * time.Second):
-		t.Fatal("call_open 失败不应阻塞工具派发")
+	waitDelivery(t, boss, "同步完成")
+	if calls, _ := slow.Stats(); calls != 1 {
+		t.Fatalf("同步工具应在本步内执行一次: %d", calls)
 	}
-	frame := <-async.calls
-	trace := frame.Work
-	waitCallOpens(t, mem, 1) // 确实尝试过 call_open
-
-	// 补报仍交付给模型（受理成功），但账本里一条 report 都不能有。
-	out := reportUntilAccepted(t, s, trace, "cmd-no-ledger", "done", "命令执行完成", true)
-	if out.Status != "accepted" {
-		t.Fatalf("没有 call_id 时补报仍应交付: %+v", out)
+	// 同步调用项 sync=true；reasoner 用 report_result 入账（syncReports 非空）。
+	commits := mem.StepCommits()
+	if len(commits) == 0 || commits[0].Outcome.Calls == nil || !commits[0].Outcome.Calls.ToolCalls[0].Sync {
+		t.Fatalf("同步工具调用项应 sync=true: %+v", commits)
 	}
-	if got := reportStores(mem, ""); len(got) != 0 {
-		t.Fatalf("没有 call_id 时不得写补报（假 id）：%+v", got[0].Report)
+	if len(mem.SyncReports()) == 0 {
+		t.Fatal("同步工具结果应经 report_result 入账")
 	}
-	if got := mem.Stores(); len(got) == 0 {
-		t.Fatal("补报正文仍应落进会话记录（只是不驱动账本）")
+	// 同步执行扣一次工具租约。
+	if charges := mem.LeaseCharges(); len(charges) != 1 || charges[0].ToolCalls != 1 {
+		t.Fatalf("同步执行应扣一次工具租约: %+v", charges)
 	}
 }

@@ -228,7 +228,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		text := rawText(m.Content)
 		contents = append(contents, text)
 		promptChars += len([]rune(text))
-		if m.Role == "user" && (strings.Contains(text, "[工具结果]") || strings.Contains(text, "[后续补报]")) {
+		// M2 S2-2 无状态单步：工具结果以配对的 role=tool 消息回灌（不再是黑板的
+		// 「[工具结果]/「[后续补报]」user 消息）。
+		if m.Role == "tool" {
 			toolResults++
 		}
 		if strings.Contains(text, "你还没有调用 task_status") {
@@ -247,6 +249,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.calls++
 	idx := s.calls
 	step, stepName := s.pick(idx, toolResults, contents)
+	// M2 S2-2：无状态单步把 task_status 判定并入最终答复（不再产出「判定为…」回执）。
+	// 判定证据改看本次响应是否带 task_status 调用——模型确实判定了。
+	if step != nil {
+		for _, tc := range step.Reply.ToolCalls {
+			if tc.Name == "task_status" {
+				judgeSeen = true
+			}
+		}
+	}
 	s.mu.Unlock()
 
 	if step != nil && step.DelayMS > 0 {

@@ -1,6 +1,21 @@
 // 与前端服务 HTTP API 的通信（JSON 进出；失败统一抛 Error，消息即中文提示）。
 import type { AttachmentRef, ConversationView, Overview, PortalMessage, ServiceSettingsView, TaskView, TraceMeta } from './types';
 
+// 会话过期（401）时的动作：整页回到登录页（登录页由服务端渲染，不依赖前端产物）。
+// 抽成可替换的函数是为了能测：jsdom 里做不了真实跳转，但「401 是否触发了回登录页」必须能断言。
+function defaultUnauthorizedHandler(): void {
+  if (typeof window !== 'undefined' && typeof window.location !== 'undefined') {
+    window.location.assign('/login');
+  }
+}
+
+let onUnauthorized: () => void = defaultUnauthorizedHandler;
+
+/** setUnauthorizedHandler 替换（不传则恢复默认）401 时的动作；供测试与特殊宿主使用。 */
+export function setUnauthorizedHandler(fn?: () => void): void {
+  onUnauthorized = fn ?? defaultUnauthorizedHandler;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   let body: unknown = null;
@@ -9,6 +24,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     // 非 JSON 响应（理论上不该出现）
   }
+  // 未登录 / 会话过期：门禁在服务端，这里只负责把用户送回登录页，错误照常抛给调用方。
+  if (res.status === 401) onUnauthorized();
   if (!res.ok) {
     const fromBody = body !== null && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
     throw new Error(typeof fromBody === 'string' ? fromBody : `HTTP ${res.status}`);
@@ -20,8 +37,8 @@ export function fetchOverview(): Promise<Overview> {
   return request<Overview>('/api/overview');
 }
 
-// fetchHistory 取某个任务的记录（门户回填；真相在 memory 服务，门户不自己存）。
-// taskId 为空 = 当前任务（由记忆服务决定）。返回按 seq/落库顺序排好的完整条目（含思考与工具轨迹）。
+// fetchHistory 取某个任务的记录（门户回填；真相在 session 服务，门户不自己存）。
+// taskId 为空 = 当前任务（由会话服务决定）。返回按 seq/落库顺序排好的完整条目（含思考与工具轨迹）。
 export async function fetchHistory(
   limit = 100,
   afterSeq = 0,
@@ -244,8 +261,8 @@ export function sendMessage(
   });
 }
 
-// resumeTask 恢复一个未完结任务：记忆服务把它顶成当前任务，并把这一段记录带回来。
-// 已完结的任务由记忆服务明确拒绝——门户不自己判断能不能继续。
+// resumeTask 恢复一个未完结任务：会话服务把它顶成当前任务，并把这一段记录带回来。
+// 已完结的任务由会话服务明确拒绝——门户不自己判断能不能继续。
 // conversationId 一并带上：任务属于哪个会话必须由门户说明，服务端才能确认"这一步不越界"。
 export async function resumeTask(taskId: string, conversationId = ''): Promise<PortalMessage[]> {
   const r = await request<{

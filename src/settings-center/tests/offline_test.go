@@ -15,11 +15,13 @@ import (
 
 // registerRaw 用原生客户端注册一个服务并保持连接（不跑心跳循环）。
 // hbMS 为声明的心跳间隔（毫秒）；desc 为简介（用于“名片变化”用例）。
+// 夹具连接会自动补上该名字的注册令牌与验签公钥（strict 注册必需）。
 func registerRaw(t *testing.T, url, name string, hbMS int64, desc string, opts ...spv2.ClientOption) *spv2.Client {
 	t.Helper()
 	c := dialCenter(t, url, opts...)
-	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: desc, HeartbeatMS: hbMS})
+	p := protocol.RegisterPayload{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: desc, HeartbeatMS: hbMS}
+	fillRegister(t, c, &p)
+	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register", p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +35,12 @@ func registerRaw(t *testing.T, url, name string, hbMS int64, desc string, opts .
 }
 
 // pullRoster 通过原生 roster 拉取最新全量清单。
+// 严格模式下中心要求 hello 认证：用一次性身份签名（名册外名字的 hello 在 register
+// 时才绑定公钥，roster 是只读调用，仅用于观察名册）。off 模式下多带一个 auth 无副作用。
 func pullRoster(t *testing.T, url string) protocol.RosterPayload {
 	t.Helper()
-	c := dialCenter(t, url)
+	seed, _ := newCenterIdentity(t)
+	c := dialCenter(t, url, signedHello(seed, "test"))
 	var roster protocol.RosterPayload
 	if err := callCenter(t, c, "roster", nil, &roster); err != nil {
 		t.Fatalf("roster 拉取失败: %v", err)
@@ -66,24 +71,19 @@ func waitInRoster(t *testing.T, url, name string, want bool, timeout time.Durati
 	t.Fatalf("等待 %s 出现在名册=%v 超时", name, want)
 }
 
-// newFastCenter 起一个快节奏设置中心（扫描 40ms）。
-func newFastCenter(t *testing.T) (*server.Server, string) {
+// newFastCenter 起一个快节奏设置中心（扫描 40ms），并为 names 生成注册令牌。
+func newFastCenter(t *testing.T, names ...string) (*server.Server, string) {
 	t.Helper()
-	s, err := server.Start(server.Config{
-		Addr:      "127.0.0.1:0",
-		Heartbeat: 100 * time.Millisecond,
-		Sweep:     40 * time.Millisecond,
-	}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
-	return s, centerURL(s)
+	h := startCenterOpts(t, newLogger(), func(cfg *server.Config) {
+		cfg.Heartbeat = 100 * time.Millisecond
+		cfg.Sweep = 40 * time.Millisecond
+	}, names...)
+	return h.Server, centerURL(h)
 }
 
 // TestOfflineSweepAndBroadcast 验证：心跳超时（2× 声明间隔）→ 摘除名册 + 广播事件。
 func TestOfflineSweepAndBroadcast(t *testing.T) {
-	_, url := newFastCenter(t)
+	_, url := newFastCenter(t, "obs", "svc-x")
 
 	// 观察者：以服务身份注册（只有注册连接才在中心广播名单里），坐收 roster 事件
 	var mu sync.Mutex
@@ -140,7 +140,7 @@ func TestOfflineSweepAndBroadcast(t *testing.T) {
 
 // TestByeRemovesImmediately 验证：告别心跳 → 立即摘除（不等超时）。
 func TestByeRemovesImmediately(t *testing.T) {
-	_, url := newFastCenter(t)
+	_, url := newFastCenter(t, "svc-y")
 
 	// 声明心跳 60s：正常超时要等 2 分钟；bye 应立即生效
 	c := registerRaw(t, url, "svc-y", 60000, "告别测试服务")
@@ -159,7 +159,7 @@ func TestByeRemovesImmediately(t *testing.T) {
 
 // TestRegisterDedup 验证重连去重：名片无变化不推进 revision；名片变化才推进。
 func TestRegisterDedup(t *testing.T) {
-	_, url := newFastCenter(t)
+	_, url := newFastCenter(t, "svc-d")
 
 	rev := func() int64 { return pullRoster(t, url).Revision }
 
@@ -187,11 +187,7 @@ func TestRegisterDedup(t *testing.T) {
 // 默认（扫描 5s / 兜底 15s）时，未声明心跳的服务要 ~30s 才判离线；
 // 下发（扫描 100ms / 兜底 300ms）后，同一情形 ~1s 内即被摘除（扫描间隔变更立即重排）。
 func TestSweepSettingsLive(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-f")
 	url := centerURL(s)
 
 	for _, p := range []protocol.SetSettingPayload{

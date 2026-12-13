@@ -11,6 +11,7 @@ import (
 
 	"github.com/NouSart/sump/approval/analysis"
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
 	shell "github.com/NouSart/sump/shell/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -47,31 +48,41 @@ func findPOSIXShell(t *testing.T) string {
 // 这条用例同时钉住"审批看到的方言/解释器"与"实际执行用的"是同一个。
 func TestBashReadOnlyAutoApprovedAndPathBoundary(t *testing.T) {
 	f := setup(t)
-	f.approval(t, analysis.PowerShell{Executable: f.exe})
+	a := f.approval(t, analysis.PowerShell{Executable: f.exe})
 	posix := findPOSIXShell(t)
+	enrollFile, keyFile, authMode := f.auth(t, "shell")
 	sh := shell.New(shell.Config{Name: "shell", Listen: "127.0.0.1:0", Center: f.center, Root: f.root,
-		Shell: posix, ApprovalService: "approval", ApprovalTimeout: 8 * time.Second}, f.logger)
+		Shell: posix, ApprovalService: "approval", ApprovalTimeout: 8 * time.Second,
+		EnrollFile: enrollFile, KeyFile: keyFile, AuthMode: authMode}, f.logger)
 	f.start(t, sh.Service)
 
 	events := make(chan protocol.AsyncResultPayload, 16)
-	c := f.client(t, "observer")
-	c.HandleNative(spv2.Method{Name: "report_result", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
-		var r protocol.AsyncResultPayload
-		if err := call.Frame.DecodeBody(&r); err != nil {
-			return err
-		}
-		events <- r
-		return call.Reply(map[string]string{"status": "accepted"})
+	c := f.clientWith(t, "observer", func(s *service.Service) {
+		s.HandleNative(reportResultMethod(), func(_ context.Context, call *spv2.Call) error {
+			var r protocol.AsyncResultPayload
+			if err := call.Frame.DecodeBody(&r); err != nil {
+				return err
+			}
+			events <- r
+			return call.Reply(map[string]string{"status": "accepted"})
+		})
 	})
 	f.start(t, c)
+	// strict 下目标服务要能在自己的名册里找到调用方（用它登记的公钥验 hello）。
+	waitResolve(t, sh.Service, "approval")
+	waitResolve(t, sh.Service, "observer")
+	waitResolve(t, a.Service, "shell")
+	waitResolve(t, c, "shell")
 
+	// 第四步 D：run 在协议入口要求 shell 能力，令牌由调用方（observer，扮演门户）自己签发。
+	shellTok := f.capToken(t, "observer", protocol.CapShell)
 	for _, tc := range []struct{ name, command, decision, phase string }{
 		{"readonly", "pwd", "allow", "done"},
 		{"escape_dotdot", "cat ../outside.txt", "review", "rejected"},
 		{"write_command", "touch should-not-exist.txt", "review", "rejected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := c.Call(f.ctx, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "")
+			raw, err := f.callWithCap(c, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "", shellTok)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +96,7 @@ func TestBashReadOnlyAutoApprovedAndPathBoundary(t *testing.T) {
 					if r.ItemID != ack.ItemID || !r.Final {
 						continue
 					}
-					var data protocol.ShellEventData
+					var data shellEventDataMini
 					if err := protocol.DecodeRaw(r.Data, &data); err != nil {
 						t.Fatal(err)
 					}

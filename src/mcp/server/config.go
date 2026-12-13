@@ -19,6 +19,12 @@ type Config struct {
 	CallTimeout, ReloadInterval                    time.Duration
 	AsyncTimeout, DeliveryTimeout, JobTTL          time.Duration
 	MaxJobs                                        int
+	// EnrollFile, KeyFile and AuthMode are the connection-authentication startup values
+	// passed straight to the service skeleton: enroll token file (empty = no token;
+	// a path that cannot be read fails startup), signing key file (empty =
+	// data/keys/<service name>.key; "-" = memory only), and inbound auth mode
+	// strict / off (empty = the skeleton's transitional default).
+	EnrollFile, KeyFile, AuthMode string
 }
 
 func (c *Config) defaults() error {

@@ -67,18 +67,23 @@ func startStubCenter(t *testing.T) *stubCenter {
 	srv.Handle("heartbeat", func(context.Context, *spv2.Call) error { return nil })
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
+	t.Cleanup(registerAuthCenter(sc))
 
 	// 工具端点单起一个 /spv2 服务（Actor 必须是 stub-center——SPv2 校验 to == 服务自己的 actor）。
-	sc.tools = newStubEndpoint(t, "stub-center", spv2.Method{Name: "ping", Shape: spv2.ShapeCall})
+	sc.tools = newStubEndpoint(t, "stub-center",
+		spv2.Method{
+			Name: "ping", Shape: spv2.ShapeCall, Tool: true,
+			Input: map[string]any{"type": "object", "description": "{}"},
+		},
+		// 未声明 tool 的对照动作：名册里有它，但它不该出现在模型工具列表里。
+		spv2.Method{Name: "hidden_no_tool", Shape: spv2.ShapeCall},
+	)
 	sc.tools.handle("ping", func(_ context.Context, call *spv2.Call) error {
 		return call.Reply(map[string]any{"pong": true, "who": "stub-center"})
 	})
 	registerStub(t, sc, protocol.RegisterPayload{
 		Name: "stub-center", Addr: sc.tools.URL(), Description: "设置中心测试替身",
-		Provides: []protocol.Provide{
-			{Action: "ping", Tool: true, Output: "pong"},
-			{Action: "hidden_no_tool", Output: "未声明 tool,不应暴露"},
-		},
+		Methods: sc.tools.srv.Card().Methods,
 	})
 	return sc
 }
@@ -140,6 +145,24 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 	}
 }
 
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥与
+// portal 标签（strict 下被测 reasoner 要用它验该身份的 hello；测试身份演的是入口 /
+// 门户，自签的 admin 令牌要按门户口径被 configure 认，见第四步 E3）。登记后广播一次名册。
+func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.mu.Lock()
+	card, ok := sc.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
+	card.Pubkey = pubkey
+	card.Capabilities = []string{protocol.CapPortal}
+	sc.cards[name] = card
+	roster := sc.snapshotLocked()
+	sc.mu.Unlock()
+	sc.broadcast(roster)
+}
+
 // Registers 返回收到的注册 payload 快照（按到达顺序；重注册会再次出现）。
 func (sc *stubCenter) Registers() []protocol.RegisterPayload {
 	sc.mu.Lock()
@@ -157,7 +180,7 @@ func (sc *stubCenter) withSettings(t *testing.T, res protocol.SettingsResult) {
 	defer sc.mu.Unlock()
 	sc.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身",
-		Provides: []protocol.Provide{{Action: "list_settings"}, {Action: "set_setting"}, {Action: "reset_setting"}},
+		Methods: []spv2.Method{{Name: "list_settings"}, {Name: "set_setting"}, {Name: "reset_setting"}},
 	}
 	sc.settings = &res
 }
@@ -171,12 +194,23 @@ type stubEndpoint struct {
 	url  string
 }
 
+// stubDeliverMethod 是测试入口的 deliver 声明（M2 边界 2）：与真实入口（qq /
+// frontend）一致声明幂等 + 保留 1 小时——reasoner 交付帧头带 idempotency_key =
+// deliver_id，同键重发由骨架重放原回执，不重复交付。
+func stubDeliverMethod() spv2.Method {
+	return spv2.Method{
+		Name: "deliver", Shape: spv2.ShapeCall,
+		Idempotent: true, IdempotencyTTLMS: time.Hour.Milliseconds(),
+	}
+}
+
 func newStubEndpoint(t *testing.T, name string, methods ...spv2.Method) *stubEndpoint {
 	t.Helper()
+	// 幂等重放缓存与真实服务骨架同口径：只有名片声明 idempotent 的 method 命中。
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
 		Version: "stub/1", Methods: methods, Limits: spv2.Limits{MaxBody: 4 << 20},
-	})
+	}, spv2.WithIdempotency(spv2.NewIdempotencyCache(time.Hour)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,8 +227,14 @@ func (e *stubEndpoint) URL() string { return e.url }
 func (e *stubEndpoint) handle(name string, h spv2.Handler) { e.srv.Handle(name, h) }
 
 // registerStub 用一次原生 register call 把替身注册进桩中心（注册后连接即可关闭）。
+//
+// Pubkey 一律填测试身份的公钥：strict 下 reasoner 要用它验以该替身名字发起的 hello
+// （例如 session 的唤醒 / stub-boss 的入口消息），替身本身是裸露的 /spv2 服务，不持密钥。
 func registerStub(t *testing.T, sc *stubCenter, p protocol.RegisterPayload) {
 	t.Helper()
+	if p.Pubkey == "" {
+		p.Pubkey = testPubkey(p.Name)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := spv2.Dial(ctx, sc.URL())
@@ -217,12 +257,12 @@ func registerStub(t *testing.T, sc *stubCenter, p protocol.RegisterPayload) {
 func startReasoner(t *testing.T, centerURL string) *server.Server {
 	t.Helper()
 	logger := log.New(os.Stdout, "[reasoner-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            centerURL,
 		HeartbeatInterval: 100 * time.Millisecond,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -234,12 +274,7 @@ func startReasoner(t *testing.T, centerURL string) *server.Server {
 
 func dialReasoner(t *testing.T, s *server.Server) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), s.WsURL(), "reasoner", "test")
 }
 
 // outcome 把原生 reply 摊平成测试关心的两件事：成功数据 / 错误文本。
@@ -255,13 +290,27 @@ func jump(t *testing.T, c *spv2.Client, action string, input any, ctx context.Co
 	return callFrom(t, c, "test", "w-test", action, input, ctx)
 }
 
+// jumpConfigure 以 from=test 下发一条 configure：第四步 C 起改设置必须持 admin 能力，
+// 所以帧头带上一条由 test 身份签发的管理令牌（其它 method 仍然走不带令牌的 jump）。
+func jumpConfigure(t *testing.T, c *spv2.Client, p protocol.ConfigurePayload, ctx context.Context) outcome {
+	t.Helper()
+	return callCapFrom(t, c, "test", "w-test", "configure", p, testAdminToken(t, "test"), ctx)
+}
+
 // callFrom 以 from 的身份向 reasoner 发起一次原生 call。
 func callFrom(t *testing.T, c *spv2.Client, from, work, action string, input any, ctx context.Context) outcome {
+	t.Helper()
+	return callCapFrom(t, c, from, work, action, input, "", ctx)
+}
+
+// callCapFrom 与 callFrom 相同，但把能力令牌填进帧头 cap（空串 = 不带令牌）。
+func callCapFrom(t *testing.T, c *spv2.Client, from, work, action string, input any, cap string, ctx context.Context) outcome {
 	t.Helper()
 	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = cap
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return outcome{Error: err.Error()}
@@ -314,9 +363,9 @@ func sendFrom(t *testing.T, s *server.Server, from string, payload any) {
 	if mp.Sender == nil {
 		mp.Sender = &protocol.Sender{Channel: "private", Name: "boss", Owner: true}
 	}
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", from)
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), "message", mp)
 	if err != nil {
 		t.Fatal(err)

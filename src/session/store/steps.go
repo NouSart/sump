@@ -1,0 +1,716 @@
+package store
+
+// 单步认领与提交（第三步 M2 S1a）：step_open / step_commit 的持久化状态机。
+//
+//   - ClaimTrigger：原子认领。completed 只回 ACK；他人持有未过期租约回 ErrTriggerConflict；
+//     否则发新 ULID claim_id + 租约（lease_until），状态置 running。触发不存在时就地建行。
+//   - CommitStepAtomic：先校验围栏（claim_id 必须等于当前存活租约的 claim_id），再在
+//     **同一个事务**里落消息 / 开账 / 交付意图 / 催办并释放认领（lease_until 清空，
+//     claim_id 保留作审计与重放围栏）。围栏不过一律 ErrTriggerConflict 且零副作用。
+//   - 重放：提交已落账（completed / completing 且 claim_id 匹配、租约已释放）时，
+//     同一 claim_id 的再次提交返回既有事实（calls → state=exists；final → 原 deliver_id），
+//     不重复写消息、不重复开账；outcome 种类与已落账事实不符仍回 conflict。
+//
+// 开账去重键是 (work, trigger_kind, trigger_item, call_index)（step_calls 表）：
+// 同一触发重放返回既有 call_id，不产生第二行 calls。call_id 的分配复用
+// createCallVia（call_open 的同一份内部逻辑），不复制第二套。
+//
+// 催办计数落账本：同一 work 的 reminder 触发条数（trigger_states 里 kind=reminder 的行），
+// 最多两条；超过后按「继续」在 reasoning 消息的 meta 里记账（参照 reasoner 收尾门禁语义）。
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/NouSart/sump/spv2"
+)
+
+// ErrDeliveryNotFound 表示该 (work, trigger) 没有交付意图行。
+var ErrDeliveryNotFound = errors.New("交付意图不存在")
+
+// TriggerClaim 是 ClaimTrigger 的回执。
+// CompletedAck=true 表示触发已 completed：只补 ACK，没有认领（ClaimID 为空）。
+type TriggerClaim struct {
+	State        string // running / completing / completed
+	ClaimID      string
+	LeaseUntil   time.Time
+	CompletedAck bool
+}
+
+// ClaimTrigger 原子认领一次触发（step_open 的持久化半边）。
+// lease 必须为正；now 由调用方给（测试可控时钟）。
+func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease time.Duration, now time.Time) (TriggerClaim, error) {
+	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
+		return TriggerClaim{}, errors.New("ClaimTrigger: work / kind / item 必填")
+	}
+	if lease <= 0 {
+		return TriggerClaim{}, fmt.Errorf("ClaimTrigger: 租约时长必须为正，收到 %s", lease)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TriggerClaim{}, fmt.Errorf("开始认领事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, _, leaseUntil, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return TriggerClaim{}, err
+	}
+	switch {
+	case state == TriggerStateCompleted:
+		// 已完成：只补 ACK，不重新组装、不发新认领。
+		return TriggerClaim{State: state, CompletedAck: true}, nil
+	case state == TriggerStateRunning && leaseUntil.After(now):
+		return TriggerClaim{}, fmt.Errorf("%w: 触发（%s/%s/%s）已被认领且租约未过期（至 %s）",
+			ErrTriggerConflict, work, kind, item, leaseUntil.UTC().Format(time.RFC3339Nano))
+	}
+
+	claimID := spv2.NewID()
+	until := now.Add(lease)
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	// completing 的触发被认领后仍保持 completing（交付还没被入口确认，
+	// 认领只是为了重发同一 deliver_id；改成 running 会丢掉「待确认交付」这个事实）。
+	nextState := TriggerStateRunning
+	if state == TriggerStateCompleting {
+		nextState = TriggerStateCompleting
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
+		 VALUES(?,?,?,?,NULL,NULL,?,?,?,?)
+		 ON CONFLICT(work, trigger_kind, trigger_item) DO UPDATE SET
+		   state       = excluded.state,
+		   claim_id    = excluded.claim_id,
+		   lease_until = excluded.lease_until,
+		   updated_at  = excluded.updated_at`,
+		work, kind, item, nextState, claimID, until.UTC().Format(time.RFC3339Nano), stamp, stamp); err != nil {
+		return TriggerClaim{}, fmt.Errorf("认领触发（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return TriggerClaim{}, fmt.Errorf("提交认领: %w", err)
+	}
+	return TriggerClaim{State: nextState, ClaimID: claimID, LeaseUntil: until}, nil
+}
+
+// EnsureTriggerPending 把触发持久化为待处理（M2 S1b 的 wake 持久化半边）：
+// 不存在时建为 pending（无认领、无租约）；已存在则原样保留——completed 不重新打开，
+// running / completing 的既有围栏也不动。返回触发的当前状态（调用方据此决定要不要通知）。
+func (s *Store) EnsureTriggerPending(ctx context.Context, work, kind, item string, now time.Time) (string, error) {
+	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
+		return "", errors.New("EnsureTriggerPending: work / kind / item 必填")
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
+		 VALUES(?,?,?,'pending',NULL,NULL,'','',?,?)
+		 ON CONFLICT(work, trigger_kind, trigger_item) DO NOTHING`,
+		work, kind, item, stamp, stamp); err != nil {
+		return "", fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	state, _, err := s.GetTriggerState(ctx, work, kind, item)
+	if err != nil {
+		return "", err
+	}
+	return state, nil
+}
+
+// TriggerLease 读触发的认领围栏（claim_id / lease_until；无记录时全空）。只读。
+func (s *Store) TriggerLease(ctx context.Context, work, kind, item string) (claimID, leaseUntil string, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT claim_id, lease_until FROM trigger_states
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
+		work, kind, item).Scan(&claimID, &leaseUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("读取触发认领（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	return claimID, leaseUntil, nil
+}
+
+// triggerRowVia 读触发行的状态与围栏（ex 可以是库句柄或事务句柄）。
+// 无记录时 state 为空串（调用方按待处理处理）。
+func triggerRowVia(ctx context.Context, ex execer, work, kind, item string) (state, claimID string, leaseUntil time.Time, err error) {
+	var lease string
+	err = ex.QueryRowContext(ctx,
+		`SELECT state, claim_id, lease_until FROM trigger_states
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
+		work, kind, item).Scan(&state, &claimID, &lease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", "", time.Time{}, fmt.Errorf("读取触发状态（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	if lease != "" {
+		t, perr := parseSnapshotTime(lease)
+		if perr != nil {
+			return "", "", time.Time{}, fmt.Errorf("解析触发（%s/%s/%s）的 lease_until %q: %w", work, kind, item, lease, perr)
+		}
+		leaseUntil = t
+	}
+	return state, claimID, leaseUntil, nil
+}
+
+// ---------- step_commit ----------
+
+// StepCallInput 是 outcome=calls 里一次工具调用的开账输入。
+// Name 是模型侧工具名（service__action）；Trace 是给人看的轨迹原文；
+// Arguments 是 JSON 参数原文（进 meta，供组装回灌）。
+type StepCallInput struct {
+	Service   string
+	Action    string
+	Name      string
+	Arguments string
+	Trace     string
+	// M2 S1b：派发选项，开账时随 calls 行落库（wake 空 = each）。
+	Wake  string
+	Sync  bool
+	Input []byte
+}
+
+// StepJudgementInput 是判定（protocol.StepJudgement 的持久化形态；meta 里按 snake_case 落）。
+type StepJudgementInput struct {
+	Status string `json:"status"` // done / continue
+	Title  string `json:"title,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Silent bool   `json:"silent,omitempty"`
+}
+
+// StepCommitInput 是 step_commit 单事务落账的全部事实（server 层准备好后传入）。
+type StepCommitInput struct {
+	Work        string
+	TriggerKind string
+	TriggerItem string
+	ClaimID     string
+
+	ConversationID string
+	TaskID         string
+
+	Reasoning   string // 思考文本（空 = 不写）
+	OutcomeKind string // calls / final / parked
+	Text        string // calls 伴随文本 / final 正文 / parked 文本
+	Silent      bool   // final：静默收尾
+	Reason      string // parked：停车原因
+	Calls       []StepCallInput
+	Judgement   *StepJudgementInput
+	// DeliverPayload 是 final 非静默时的 deliver 载荷（msgpack 字节，原样落 deliveries.payload）。
+	DeliverPayload []byte
+	Now            time.Time
+}
+
+// StepCallReceipt 是一次工具调用的开账回执：State 取 new / exists。
+type StepCallReceipt struct {
+	Index  int
+	CallID string
+	State  string
+}
+
+// StepCommitReceipt 是 step_commit 的回执。Replayed=true 表示本次是已落账提交的重放，
+// 没有新写入；ReminderItem 是 parked 缺判定时登记的催办触发 item（空 = 未登记）。
+type StepCommitReceipt struct {
+	Calls        []StepCallReceipt
+	DeliverID    string
+	Replayed     bool
+	ReminderItem string
+}
+
+// CommitStepAtomic 校验围栏后在单事务里落账本步结果并释放认领。
+// 围栏不过（claim_id 不匹配 / 租约过期 / 状态不对）一律 ErrTriggerConflict 且零副作用。
+func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepCommitReceipt, error) {
+	if strings.TrimSpace(in.Work) == "" || strings.TrimSpace(in.TriggerKind) == "" || strings.TrimSpace(in.TriggerItem) == "" {
+		return StepCommitReceipt{}, errors.New("CommitStepAtomic: work / trigger 必填")
+	}
+	if strings.TrimSpace(in.ClaimID) == "" {
+		return StepCommitReceipt{}, errors.New("CommitStepAtomic: claim_id 必填")
+	}
+	if strings.TrimSpace(in.ConversationID) == "" {
+		return StepCommitReceipt{}, errors.New("CommitStepAtomic: conversation_id 必填")
+	}
+	switch in.OutcomeKind {
+	case "calls":
+		if len(in.Calls) == 0 {
+			return StepCommitReceipt{}, errors.New("CommitStepAtomic: outcome=calls 必须带 tool_calls")
+		}
+	case "final":
+		if !in.Silent && len(in.DeliverPayload) == 0 {
+			return StepCommitReceipt{}, errors.New("CommitStepAtomic: outcome=final 非静默必须带交付载荷")
+		}
+	case "parked":
+	default:
+		return StepCommitReceipt{}, fmt.Errorf("CommitStepAtomic: outcome 种类 %q 非法（calls|final|parked）", in.OutcomeKind)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return StepCommitReceipt{}, fmt.Errorf("开始提交事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, claimID, leaseUntil, err := triggerRowVia(ctx, tx, in.Work, in.TriggerKind, in.TriggerItem)
+	if err != nil {
+		return StepCommitReceipt{}, err
+	}
+	live := state == TriggerStateRunning && claimID == in.ClaimID && leaseUntil.After(in.Now)
+	if !live {
+		// 重放：提交已落账并释放认领（lease_until 清空），同一 claim_id 再来只回既有事实。
+		if (state == TriggerStateCompleted || state == TriggerStateCompleting) && claimID == in.ClaimID && leaseUntil.IsZero() {
+			return s.replayStepCommit(ctx, tx, in)
+		}
+		return StepCommitReceipt{}, fmt.Errorf("%w: 触发（%s/%s/%s）的认领围栏不匹配（state=%s，claim 过期或不属于本次提交）",
+			ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, state)
+	}
+
+	now := in.Now.UTC().Format(time.RFC3339Nano)
+	var out StepCommitReceipt
+
+	if strings.TrimSpace(in.Reasoning) != "" {
+		if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+			ConversationID: in.ConversationID, Role: "assistant", Kind: "reasoning",
+			Content: in.Reasoning, TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+		}); err != nil {
+			return StepCommitReceipt{}, fmt.Errorf("落 reasoning 消息: %w", err)
+		}
+	}
+
+	switch in.OutcomeKind {
+	case "calls":
+		out, err = s.commitCalls(ctx, tx, in, now)
+	case "final":
+		out, err = s.commitFinal(ctx, tx, in, now)
+	case "parked":
+		out, err = s.commitParked(ctx, tx, in, now)
+	}
+	if err != nil {
+		return StepCommitReceipt{}, err
+	}
+
+	// 三个分支都至少落一条消息：会话活跃时间与消息同进同退。
+	if err := touchConversationVia(ctx, tx, in.ConversationID, in.Now); err != nil {
+		return StepCommitReceipt{}, fmt.Errorf("刷新会话 %s 的活跃时间: %w", in.ConversationID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return StepCommitReceipt{}, fmt.Errorf("提交 step_commit: %w", err)
+	}
+	return out, nil
+}
+
+// replayStepCommit 是已落账提交的重放路径：只读既有事实，零写入。
+// outcome 种类与已落账事实不符（如已开账却改口 final）仍回 conflict。
+func (s *Store) replayStepCommit(ctx context.Context, tx *sql.Tx, in StepCommitInput) (StepCommitReceipt, error) {
+	rows, err := listStepCallsVia(ctx, tx, in.Work, in.TriggerKind, in.TriggerItem)
+	if err != nil {
+		return StepCommitReceipt{}, err
+	}
+	dlv, dlvErr := getDeliveryVia(ctx, tx, in.Work, in.TriggerKind, in.TriggerItem)
+	hasDelivery := dlvErr == nil
+	if dlvErr != nil && !errors.Is(dlvErr, ErrDeliveryNotFound) {
+		return StepCommitReceipt{}, dlvErr
+	}
+	if len(rows) > 0 && in.OutcomeKind != "calls" {
+		return StepCommitReceipt{}, fmt.Errorf("%w: 触发（%s/%s/%s）已按 calls 落账，重放不得改口 %s",
+			ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, in.OutcomeKind)
+	}
+	if hasDelivery && in.OutcomeKind != "final" {
+		return StepCommitReceipt{}, fmt.Errorf("%w: 触发（%s/%s/%s）已按 final 落账，重放不得改口 %s",
+			ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, in.OutcomeKind)
+	}
+	out := StepCommitReceipt{Replayed: true}
+	switch in.OutcomeKind {
+	case "calls":
+		if len(rows) != len(in.Calls) {
+			return StepCommitReceipt{}, fmt.Errorf("%w: 触发（%s/%s/%s）已开账 %d 个调用，重放带来 %d 个",
+				ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, len(rows), len(in.Calls))
+		}
+		for _, r := range rows {
+			out.Calls = append(out.Calls, StepCallReceipt{Index: r.index, CallID: r.callID, State: "exists"})
+		}
+	case "final":
+		if hasDelivery {
+			out.DeliverID = dlv.DeliverID
+		}
+	}
+	return out, nil
+}
+
+// commitCalls 落 assistant 消息 + 工具调用轨迹 + calls 行，触发置 completed。
+func (s *Store) commitCalls(ctx context.Context, tx *sql.Tx, in StepCommitInput, now string) (StepCommitReceipt, error) {
+	var out StepCommitReceipt
+	if strings.TrimSpace(in.Text) != "" {
+		if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+			ConversationID: in.ConversationID, Role: "assistant", Kind: "assistant",
+			Content: in.Text, Meta: judgementMeta(nil, in.Judgement), TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+		}); err != nil {
+			return out, fmt.Errorf("落 assistant 消息: %w", err)
+		}
+	}
+	for i, c := range in.Calls {
+		var existing string
+		err := tx.QueryRowContext(ctx,
+			`SELECT call_id FROM step_calls WHERE work = ? AND trigger_kind = ? AND trigger_item = ? AND call_index = ?`,
+			in.Work, in.TriggerKind, in.TriggerItem, i).Scan(&existing)
+		if err == nil {
+			out.Calls = append(out.Calls, StepCallReceipt{Index: i, CallID: existing, State: "exists"})
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return out, fmt.Errorf("查开账去重键: %w", err)
+		}
+		// 异步调用（sync=false，对应名册 long_running）可暂停，与 call_open 的
+		// pausable=long_running 同口径；同步调用由 agent 本步执行，不可暂停。
+		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, !c.Sync, 0, 0,
+			CallOptions{Wake: c.Wake, Sync: c.Sync, Input: c.Input})
+		if err != nil {
+			return out, fmt.Errorf("为工具调用 %d 开账: %w", i, err)
+		}
+		trace := c.Trace
+		if strings.TrimSpace(trace) == "" {
+			trace = c.Name + " " + c.Arguments
+		}
+		meta := map[string]any{"tool": c.Name, "call_id": callID, "arguments": c.Arguments}
+		if i == 0 && in.Judgement != nil && strings.TrimSpace(in.Text) == "" {
+			// 没有伴随 assistant 文本时，判定记在首条工具轨迹的 meta 里（只记一份）。
+			meta["judgement"] = in.Judgement
+		}
+		if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+			ConversationID: in.ConversationID, Role: "assistant", Kind: "tool_call",
+			Content: trace, Meta: metaJSON(meta), TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+		}); err != nil {
+			return out, fmt.Errorf("落工具调用轨迹 %d: %w", i, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO step_calls(work, trigger_kind, trigger_item, call_index, call_id, created_at) VALUES(?,?,?,?,?,?)`,
+			in.Work, in.TriggerKind, in.TriggerItem, i, callID, now); err != nil {
+			return out, fmt.Errorf("记开账去重键 %d: %w", i, err)
+		}
+		out.Calls = append(out.Calls, StepCallReceipt{Index: i, CallID: callID, State: "new"})
+	}
+	if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleted, now); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// commitFinal 落 assistant 消息与交付意图行；静默收尾不建交付意图、直接收口。
+// 静默文本按 reasoner 的既有语义落 reasoning（它没有对任何人说过这句话）。
+func (s *Store) commitFinal(ctx context.Context, tx *sql.Tx, in StepCommitInput, now string) (StepCommitReceipt, error) {
+	var out StepCommitReceipt
+	kind := "assistant"
+	meta := map[string]any{}
+	if in.Judgement != nil {
+		meta["judgement"] = in.Judgement
+	}
+	if in.Silent {
+		kind = "reasoning"
+		meta["silent"] = true
+	}
+	if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+		ConversationID: in.ConversationID, Role: "assistant", Kind: kind,
+		Content: in.Text, Meta: metaJSON(meta), TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+	}); err != nil {
+		return out, fmt.Errorf("落 final 消息: %w", err)
+	}
+	if in.Silent {
+		if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleted, now); err != nil {
+			return out, err
+		}
+		return out, nil
+	}
+	deliverID := DeliveryIDFor(in.Work, in.TriggerKind, in.TriggerItem)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO deliveries(deliver_id, work, trigger_kind, trigger_item, payload, state, created_at, updated_at)
+		 VALUES(?,?,?,?,?,'pending',?,?)
+		 ON CONFLICT(deliver_id) DO NOTHING`,
+		deliverID, in.Work, in.TriggerKind, in.TriggerItem, in.DeliverPayload, now, now); err != nil {
+		return out, fmt.Errorf("落交付意图 %s: %w", deliverID, err)
+	}
+	out.DeliverID = deliverID
+	if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleting, now); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// commitParked 落 reasoning 消息；缺判定时登记催办（同一 work 最多两次，
+// 超过后按「继续」在 meta 里记账）；触发置 completed。
+func (s *Store) commitParked(ctx context.Context, tx *sql.Tx, in StepCommitInput, now string) (StepCommitReceipt, error) {
+	var out StepCommitReceipt
+	judgement := in.Judgement
+	remind := false
+	if judgement == nil {
+		var n int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'reminder'`,
+			in.Work).Scan(&n); err != nil {
+			return out, fmt.Errorf("统计催办次数: %w", err)
+		}
+		if n < 2 {
+			remind = true
+		} else {
+			judgement = &StepJudgementInput{Status: "continue", Note: "两次催办仍未判定，按继续记账"}
+		}
+	}
+	content := in.Text
+	if strings.TrimSpace(content) == "" {
+		content = in.Reason
+	}
+	meta := map[string]any{"parked_reason": in.Reason}
+	if judgement != nil {
+		meta["judgement"] = judgement
+	}
+	itemID, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+		ConversationID: in.ConversationID, Role: "assistant", Kind: "reasoning",
+		Content: content, Meta: metaJSON(meta), TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+	})
+	if err != nil {
+		return out, fmt.Errorf("落 parked reasoning 消息: %w", err)
+	}
+	if remind {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
+			 VALUES(?, 'reminder', ?, 'pending', NULL, NULL, '', '', ?, ?)`,
+			in.Work, itemID, now, now); err != nil {
+			return out, fmt.Errorf("登记催办触发: %w", err)
+		}
+		out.ReminderItem = itemID
+	}
+	if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleted, now); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// finishTriggerVia 收口本步：置目标状态并释放认领（lease_until 清空；claim_id 保留，
+// 供审计与同 claim 重放围栏）。completed_at 只在 completed 时落。
+func finishTriggerVia(ctx context.Context, tx *sql.Tx, in StepCommitInput, state, now string) error {
+	var completedAt any
+	if state == TriggerStateCompleted {
+		completedAt = now
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE trigger_states SET state = ?, completed_at = COALESCE(?, completed_at), lease_until = '', updated_at = ?
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
+		state, completedAt, now, in.Work, in.TriggerKind, in.TriggerItem); err != nil {
+		return fmt.Errorf("收口触发（%s/%s/%s → %s）: %w", in.Work, in.TriggerKind, in.TriggerItem, state, err)
+	}
+	return nil
+}
+
+// judgementMeta 把判定（可空）合进 meta JSON；base 可空。全空时返回空串。
+func judgementMeta(base map[string]any, j *StepJudgementInput) string {
+	if base == nil {
+		base = map[string]any{}
+	}
+	if j != nil {
+		base["judgement"] = j
+	}
+	return metaJSON(base)
+}
+
+// metaJSON 把 meta 序列化成 JSON 文本（空 map → 空串，与既有记录口径一致）。
+func metaJSON(m map[string]any) string {
+	if len(m) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// ---------- 交付意图 ----------
+
+// DeliveryRow 是 deliveries 表的一行。
+type DeliveryRow struct {
+	DeliverID   string
+	Work        string
+	TriggerKind string
+	TriggerItem string
+	Payload     []byte
+	State       string
+	CreatedAt   string
+	UpdatedAt   string
+}
+
+// DeliveryIDFor 由 (work, trigger) 确定交付意图 id：同一触发重发永远是同一个 id
+// （reasoner 发 deliver 时以它作幂等键，入口侧按键去重）。
+func DeliveryIDFor(work, kind, item string) string {
+	sum := sha256.Sum256([]byte(work + "\x00" + kind + "\x00" + item))
+	return "dlv-" + hex.EncodeToString(sum[:])
+}
+
+// GetDelivery 按触发读交付意图；没有行时返回 ErrDeliveryNotFound。
+func (s *Store) GetDelivery(ctx context.Context, work, kind, item string) (DeliveryRow, error) {
+	return getDeliveryVia(ctx, s.db, work, kind, item)
+}
+
+// DeliveryStateSent 是交付意图的「已发送」状态（M2 S1c）：trigger_complete 收口
+// completing 触发时落；pending（建表默认值）表示交付已落账、还没送达入口。
+const DeliveryStateSent = "sent"
+
+// completeDeliveryVia 把 completing 的触发收口为 completed，并把交付意图行标为已发送
+// （M2 S1c：reasoner 交付成功后调 trigger_complete）。单事务：交付行与触发状态同进同退。
+// 已 completed 幂等成功（并发收口 / 重试）；completing 却没有交付意图行是显式冲突
+// （不静默收口一个不存在的交付）；其它状态一律 ErrTriggerConflict 且零副作用。
+func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始交付收口事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return err
+	}
+	if state == TriggerStateCompleted {
+		return nil
+	}
+	if state != TriggerStateCompleting {
+		return fmt.Errorf("触发（%s/%s/%s）当前状态 %s，不能按交付收口: %w", work, kind, item, state, ErrTriggerConflict)
+	}
+	row, err := getDeliveryVia(ctx, tx, work, kind, item)
+	if errors.Is(err, ErrDeliveryNotFound) {
+		return fmt.Errorf("触发（%s/%s/%s）处于 completing 但没有交付意图行: %w", work, kind, item, ErrTriggerConflict)
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE deliveries SET state = ?, updated_at = ? WHERE deliver_id = ?`,
+		DeliveryStateSent, now, row.DeliverID); err != nil {
+		return fmt.Errorf("标交付意图 %s 为已发送: %w", row.DeliverID, err)
+	}
+	// 收口同时释放认领（lease_until 清空；claim_id 保留作审计），与 finishTriggerVia 同口径。
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE trigger_states SET state = ?, completed_at = ?, lease_until = '', updated_at = ?
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ? AND state = ?`,
+		TriggerStateCompleted, now, now, work, kind, item, TriggerStateCompleting); err != nil {
+		return fmt.Errorf("收口触发（%s/%s/%s → completed）: %w", work, kind, item, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交交付收口: %w", err)
+	}
+	return nil
+}
+
+// UnacceptedStepCalls 列举该触发「已开账、未受理」的调用（M2 S1c 补派发的数据来源）：
+// step_calls 去重键联 calls 行，exec 仍停在 created（受理补报会推进 created→running）。
+// 按开账下标排序；返回的 Input 是开账时保存的派发载荷原样，重发不得换 call_id。
+func (s *Store) UnacceptedStepCalls(ctx context.Context, work, kind, item string) ([]CallRow, error) {
+	rows, err := s.db.QueryContext(ctx, selectCallSQL+
+		` JOIN step_calls sc ON sc.call_id = c.id
+		 WHERE sc.work = ? AND sc.trigger_kind = ? AND sc.trigger_item = ? AND c.exec_state = ?
+		 ORDER BY sc.call_index`, work, kind, item, CallExecCreated)
+	if err != nil {
+		return nil, fmt.Errorf("列举触发（%s/%s/%s）的未受理调用: %w", work, kind, item, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CallRow
+	for rows.Next() {
+		r, err := scanCallRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func getDeliveryVia(ctx context.Context, ex execer, work, kind, item string) (DeliveryRow, error) {
+	var out DeliveryRow
+	err := ex.QueryRowContext(ctx,
+		`SELECT deliver_id, work, trigger_kind, trigger_item, payload, state, created_at, updated_at
+		 FROM deliveries WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
+		work, kind, item).Scan(&out.DeliverID, &out.Work, &out.TriggerKind, &out.TriggerItem,
+		&out.Payload, &out.State, &out.CreatedAt, &out.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeliveryRow{}, fmt.Errorf("%w: %s/%s/%s", ErrDeliveryNotFound, work, kind, item)
+	}
+	if err != nil {
+		return DeliveryRow{}, fmt.Errorf("读取交付意图（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	return out, nil
+}
+
+// ---------- 开账去重键 ----------
+
+type stepCallRow struct {
+	index  int
+	callID string
+}
+
+func listStepCallsVia(ctx context.Context, tx *sql.Tx, work, kind, item string) ([]stepCallRow, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT call_index, call_id FROM step_calls
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ? ORDER BY call_index`,
+		work, kind, item)
+	if err != nil {
+		return nil, fmt.Errorf("列举开账去重键: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []stepCallRow
+	for rows.Next() {
+		var r stepCallRow
+		if err := rows.Scan(&r.index, &r.callID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ---------- 任务范围组装的读路径 ----------
+
+// RecentMessagesByTask 取某任务最近的消息（跨该任务的全部 work，按 seq 升序返回）。
+// work_id 为空的行不属于任何 work（R-014 T4），不进来。limit<=0 用默认 50。
+func (s *Store) RecentMessagesByTask(ctx context.Context, taskID string, limit int) ([]MessageRow, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, role, kind, content, meta, work_id, visibility, seq FROM messages
+		 WHERE task_id = ? AND work_id != ''
+		 ORDER BY seq DESC, id DESC LIMIT ?`,
+		taskID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询任务 %s 的消息: %w", taskID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]MessageRow, 0, limit)
+	for rows.Next() {
+		var id int64
+		var m MessageRow
+		if err := rows.Scan(&id, &m.Role, &m.Kind, &m.Content, &m.Meta, &m.WorkID, &m.Visibility, &m.Seq); err != nil {
+			return nil, err
+		}
+		m.ItemID = strconv.FormatInt(id, 10)
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+// CountWorksOfTask 统计登记到该任务的 work 数（step_open 回执的来源范围说明用）。
+func (s *Store) CountWorksOfTask(ctx context.Context, taskID string) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM works WHERE task = ?`, taskID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("统计任务 %s 的 work 数: %w", taskID, err)
+	}
+	return n, nil
+}

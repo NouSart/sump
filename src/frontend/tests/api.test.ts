@@ -10,6 +10,7 @@ import { WebSocket } from 'ws';
 import { startFrontend, type FrontendHandle } from '../src/server/app.ts';
 import { SPv2RemoteError, decodeFrame, dialSPv2Once, encodeFrame } from '../src/server/spv2.ts';
 import { newID } from '../src/server/protocol.ts';
+import { portalMethods } from '../src/server/service.ts';
 import { StubNativeCenter } from './stub-native-center.ts';
 import { StubNativeService, type NativeCall } from './stub-native-service.ts';
 import { waitFor } from './util.ts';
@@ -31,9 +32,11 @@ async function startWithCenter(centerURL: string, heartbeatMS = 50): Promise<Fro
       webDir: await makeWebDir(),
       heartbeatMS,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       trustedHosts: [],
+      // 本文件测 HTTP / SSE / 信任栅栏，不测连接认证：显式 off（服务默认已是 strict）。
+      authMode: 'off',
     },
     silent,
   );
@@ -131,7 +134,7 @@ test('overview：连接状态 + 名册 + 设置清单', async (t) => {
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'reasoner', addr: 'ws://127.0.0.1:8/spv2', provides: [{ action: 'message' }] },
+      { name: 'reasoner', addr: 'ws://127.0.0.1:8/spv2', methods: [{ name: 'message' }] },
     ],
     revision: 5,
   };
@@ -356,7 +359,7 @@ test('SSE：初始 status/roster + 名册广播实时推送', async (t) => {
 
 // ---------- 门户 ----------
 
-test('门户：注册载荷里带着 deliver（名册里看得见）', async (t) => {
+test('门户：注册载荷的 methods 里有 deliver（名册里看得见）', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
   const handle = await startWithCenter(centerURL);
@@ -366,9 +369,143 @@ test('门户：注册载荷里带着 deliver（名册里看得见）', async (t)
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
-  const reg = stub.registrations[0] as { provides?: { action: string }[] } | undefined;
-  const actions = reg?.provides?.map((p) => p.action) ?? [];
-  assert.ok(actions.includes('deliver'), `注册载荷应含 deliver，实际: ${JSON.stringify(actions)}`);
+  const reg = stub.registrations[0] as { methods?: { name: string }[] } | undefined;
+  const names = reg?.methods?.map((m) => m.name) ?? [];
+  assert.ok(names.includes('deliver'), `注册载荷的 methods 应含 deliver，实际: ${JSON.stringify(names)}`);
+  // 名片上不再有第二份能力清单：provides 字段已从协议删除，注册载荷里不该再出现它。
+  assert.ok(!('provides' in (reg ?? {})), `注册载荷不该再带 provides: ${JSON.stringify(reg)}`);
+});
+
+test('门户：portalMethods 覆盖迁移前的能力清单，散文迁进 Schema 顶层 description', () => {
+  // 迁移前手写的动作清单（acbf325 的 src/frontend/src/server/service.ts）作为显式期望：
+  // 名称、不是工具、Schema 顶层 description 与迁移前一字不差。
+  const legacy = [
+    { name: 'deliver', input: '{text, conversation_id}', output: '回执（已送达面板）' },
+    { name: 'timer_state', input: '{boss?, seq, timers[]}', output: '回执（已登记展示；accepted 说明这条快照有没有被采纳）' },
+    { name: 'approval_pending', input: '{item_id, command, work_dir, reason_code, summary, expires_ms}', output: '回执（已登记待审；用户裁决经 approval_decide 送回 approval）' },
+    { name: 'progress', input: '{conversation_id, seq, kind, content, meta, at}', output: '回执（已登记实况）' },
+    { name: 'report_result', input: '{item_id, phase, text, final, data}', output: '回执（accepted = 是否认领）' },
+  ];
+  const byName = new Map(portalMethods.map((m) => [m.name, m]));
+  const descOf = (schema: Record<string, unknown> | undefined): string => {
+    const d = schema?.description;
+    return typeof d === 'string' ? d : '';
+  };
+  for (const want of legacy) {
+    const got = byName.get(want.name);
+    assert.ok(got, `名片丢了迁移前声明的动作 ${want.name}`);
+    assert.equal(got.tool ?? false, false, `${want.name}.tool 应与迁移前一致`);
+    assert.equal(got.long_running ?? false, false, `${want.name}.long_running 应与迁移前一致`);
+    assert.equal(got.batchable ?? false, false, `${want.name}.batchable 应与迁移前一致`);
+    assert.equal(descOf(got.input), want.input, `${want.name}.input 的 description 应与迁移前一致`);
+    assert.equal(descOf(got.output), want.output, `${want.name}.output 的 description 应与迁移前一致`);
+    assert.ok((got.description ?? '').length > 0, `${want.name} 应有一句人话说明（method.description）`);
+  }
+  // 名片覆盖全部 method（与骨架「名片即注册内容」同一规则）；新增的 hello 不是工具。
+  assert.deepEqual([...byName.keys()].sort(), portalMethods.map((m) => m.name).sort());
+  const hello = byName.get('hello');
+  assert.ok(hello, '名片应覆盖 hello');
+  assert.equal(hello.tool ?? false, false, 'hello 不是工具');
+});
+
+test('门户：注册载荷里带着 methods（真实 Schema）', async (t) => {
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const handle = await startWithCenter(centerURL);
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  await waitFor(() => stub.registrations.length > 0, 3000, '注册到达');
+
+  type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
+  const reg = stub.registrations[0] as {
+    methods?: { name?: string; input?: Schema; output?: Schema }[];
+  };
+  const methods = reg.methods ?? [];
+  const byName = new Map(methods.map((m) => [m.name ?? '', m]));
+  for (const name of ['deliver', 'progress', 'hello']) {
+    assert.ok(byName.has(name), `methods 缺 ${name}，实际: ${methods.map((m) => m.name).join(',')}`);
+  }
+  for (const m of methods) {
+    for (const [label, schema] of [
+      ['input', m.input],
+      ['output', m.output],
+    ] as const) {
+      assert.equal(schema?.type, 'object', `${m.name}.${label} 应是 object schema`);
+      assert.ok(Object.keys(schema?.properties ?? {}).length > 0, `${m.name}.${label} 是空占位 schema`);
+      for (const req of schema?.required ?? []) {
+        assert.ok(req in (schema?.properties ?? {}), `${m.name}.${label} 的 required ${req} 不在 properties 中`);
+      }
+    }
+  }
+});
+
+test('验收：门户 /spv2 hello 卡 methods 与注册载荷一致，且每条都是带 Schema 的真声明', async (t) => {
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const handle = await startWithCenter(centerURL);
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  await waitFor(() => stub.registrations.length > 0, 3000, '注册到达');
+
+  // 从注册载荷取 methods
+  type Schema = { type?: string; properties?: Record<string, unknown>; required?: string[] };
+  const reg = stub.registrations[0] as {
+    methods?: { name?: string; input?: Schema; output?: Schema }[];
+  };
+
+  // 直连门户 /spv2 hello 取卡
+  const url = `ws://${handle.addr}/spv2`;
+  const ws = new WebSocket(url);
+  t.after(() => ws.close());
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve());
+    ws.once('error', reject);
+  });
+
+  const helloFrame = encodeFrame({
+    v: 'spv2.1', id: newID(), type: 'call', work: newID(),
+    from: { kind: 'service', id: 'verify-probe' }, to: { kind: 'service', id: 'frontend' },
+    method: 'hello', content_type: 'application/msgpack',
+    body: encode({ protocol: 'spv2.1', capabilities: ['msgpack'] }),
+  } as never);
+  ws.send(helloFrame);
+
+  const reply = await new Promise<Record<string, unknown>>((resolve) => {
+    ws.once('message', (data) => resolve(
+      decodeFrame(new Uint8Array(data as Buffer)) as unknown as Record<string, unknown>,
+    ));
+  });
+  ws.close();
+
+  const card = (reply.body as Uint8Array) ? decode(new Uint8Array(reply.body as Uint8Array)) as { card?: { methods?: { name?: string; input?: Schema; output?: Schema }[] } } : {};
+  const helloMethods = (card as Record<string, unknown>).card as { methods?: { name?: string; input?: Schema; output?: Schema }[] } | undefined;
+  assert.ok(helloMethods?.methods, 'hello 卡应有 methods');
+  const hm = helloMethods!.methods!;
+
+  // 注册的 methods 与 hello 卡的 methods 名称集合一致
+  const regNames = new Set((reg.methods ?? []).map((m) => m.name ?? ''));
+  const helloNames = new Set(hm.map((m) => m.name ?? ''));
+  for (const name of regNames) {
+    assert.ok(helloNames.has(name), `注册有 ${name} 但 hello 卡没有，hello: ${[...helloNames].join(',')}`);
+  }
+  for (const name of helloNames) {
+    assert.ok(regNames.has(name), `hello 有 ${name} 但注册没有，reg: ${[...regNames].join(',')}`);
+  }
+
+  // hello 卡上的每条 method 也都是真 Schema（名册 / hello 卡是同一份声明，不能一边空一边满）
+  for (const m of hm) {
+    for (const [label, schema] of [
+      ['input', m.input],
+      ['output', m.output],
+    ] as const) {
+      assert.equal(schema?.type, 'object', `hello 卡 ${m.name}.${label} 应是 object schema`);
+      assert.ok(Object.keys(schema?.properties ?? {}).length > 0, `hello 卡 ${m.name}.${label} 是空占位 schema`);
+    }
+  }
 });
 
 test('门户：注册名片里声明五个只读设置项（参数进面板看得见，但不接受下发）', async (t) => {
@@ -402,11 +539,11 @@ test('门户：注册名片里声明五个只读设置项（参数进面板看�
   assert.match(byKey.get('addr')?.default ?? '', /^127\.0\.0\.1:\d+$/);
 });
 
-test('门户：GET /api/history 直连 memory 取历史（中心只给地址，不转发）', async (t) => {
-  const memory = await startStubService({
+test('门户：GET /api/history 直连 session 取历史（中心只给地址，不转发）', async (t) => {
+  const session = await startStubService({
     ok: true,
     data: {
-      conversation_id: 'web:private:owner',
+      conversation_id: 'frontend:private:owner',
       messages: [
         { role: 'user', content: '上一轮的问题', at: '2026-10-17T10:00:00Z' },
         { role: 'assistant', content: '上一轮的答复', at: '2026-10-17T10:00:02Z' },
@@ -418,7 +555,7 @@ test('门户：GET /api/history 直连 memory 取历史（中心只给地址，�
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -426,24 +563,24 @@ test('门户：GET /api/history 直连 memory 取历史（中心只给地址，�
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
   const res = await fetch(`http://${handle.addr}/api/history?limit=7`);
   assert.equal(res.status, 200);
   const body = (await res.json()) as { conversationId?: string; messages?: { role?: string; content?: string }[] };
-  assert.equal(body.conversationId, 'web:private:owner');
+  assert.equal(body.conversationId, 'frontend:private:owner');
   assert.equal(body.messages?.length, 2);
   assert.equal(body.messages?.[0]?.content, '上一轮的问题');
 
-  assert.equal(memory.calls.length, 1, '应恰好跳一次');
-  assert.equal(memory.calls[0]?.method, 'history');
-  assert.deepEqual(memory.calls[0]?.input, { conversation_id: 'web:private:owner', limit: 7, after_seq: 0 });
+  assert.equal(session.calls.length, 1, '应恰好跳一次');
+  assert.equal(session.calls[0]?.method, 'history');
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'frontend:private:owner', limit: 7, after_seq: 0 });
 
-  // 增量拉取：after_seq 原样带给 memory（门户不自己判断"哪些是新的"）
+  // 增量拉取：after_seq 原样带给 session（门户不自己判断"哪些是新的"）
   await fetch(`http://${handle.addr}/api/history?limit=9&after_seq=12`);
-  assert.deepEqual(memory.calls[1]?.input, { conversation_id: 'web:private:owner', limit: 9, after_seq: 12 });
+  assert.deepEqual(session.calls[1]?.input, { conversation_id: 'frontend:private:owner', limit: 9, after_seq: 12 });
 });
 
 test('门户：GET /api/history 目标不在名册里 → 明确的错误而不是空列表', async (t) => {
@@ -460,10 +597,10 @@ test('门户：GET /api/history 目标不在名册里 → 明确的错误而不�
   const res = await fetch(`http://${handle.addr}/api/history`);
   assert.notEqual(res.status, 200);
   const body = (await res.json()) as { error?: string };
-  assert.match(body.error ?? '', /memory/);
+  assert.match(body.error ?? '', /session/);
 });
-test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
-  const memory = await startStubService({
+test('门户：GET /api/tasks 直连 session 列出任务', async (t) => {
+  const session = await startStubService({
     ok: true,
     data: { tasks: [{ id: 't1', name: '写测试', status: 'active' }] },
   });
@@ -472,7 +609,7 @@ test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -480,24 +617,24 @@ test('门户：GET /api/tasks 直连 memory 列出任务', async (t) => {
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
   const res = await fetch(`http://${handle.addr}/api/tasks`);
   assert.equal(res.status, 200);
   const body = (await res.json()) as { conversationId?: string; tasks?: { id?: string; name?: string }[] };
-  assert.equal(body.conversationId, 'web:private:owner');
+  assert.equal(body.conversationId, 'frontend:private:owner');
   assert.equal(body.tasks?.length, 1);
   assert.equal(body.tasks?.[0]?.id, 't1');
 
-  assert.equal(memory.calls.length, 1, '应恰好跳一次');
-  assert.equal(memory.calls[0]?.method, 'task_list');
-  assert.deepEqual(memory.calls[0]?.input, { conversation_id: 'web:private:owner' });
+  assert.equal(session.calls.length, 1, '应恰好跳一次');
+  assert.equal(session.calls[0]?.method, 'task_list');
+  assert.deepEqual(session.calls[0]?.input, { conversation_id: 'frontend:private:owner' });
 });
 
 test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) => {
-  const memory = await startStubService({
+  const session = await startStubService({
     ok: true,
     data: {
       task: { id: 't1', name: '写测试', status: 'active' },
@@ -509,7 +646,7 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   stub.roster = {
     services: [
       { name: 'frontend', addr: 'ws://127.0.0.1:9/spv2' },
-      { name: 'memory', addr: memory.url },
+      { name: 'session', addr: session.url },
     ],
     revision: 1,
   };
@@ -517,7 +654,7 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   t.after(async () => {
     await handle.close();
     await stub.stop();
-    await memory.stop();
+    await session.stop();
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
@@ -530,16 +667,16 @@ test('门户：POST /api/tasks/resume 恢复任务并带回记录', async (t) =>
   assert.equal(body.task?.id, 't1');
   assert.equal(body.task?.status, 'active');
   assert.equal(body.messages?.[0]?.content, '之前的消息');
-  assert.equal(memory.calls[0]?.method, 'task_resume');
-  assert.deepEqual(memory.calls[0]?.input, { task_id: 't1' });
+  assert.equal(session.calls[0]?.method, 'task_resume');
+  assert.deepEqual(session.calls[0]?.input, { task_id: 't1' });
 
-  // 缺 task_id：门户自己拦下（400），不打扰 memory。
-  const before = memory.calls.length;
+  // 缺 task_id：门户自己拦下（400），不打扰 session。
+  const before = session.calls.length;
   const bad = await postJSON(`http://${handle.addr}/api/tasks/resume`, {});
   assert.equal(bad.status, 400);
   const badBody = (await bad.json()) as { error?: string };
   assert.match(badBody.error ?? '', /task_id/);
-  assert.equal(memory.calls.length, before, '参数不合法时不应跳转');
+  assert.equal(session.calls.length, before, '参数不合法时不应跳转');
 });
 
 test('语言包：列目录 / 按语言读取 / 非法标识 400', async (t) => {
@@ -564,7 +701,7 @@ test('语言包：列目录 / 按语言读取 / 非法标识 400', async (t) => 
       webDir: await makeWebDir(),
       heartbeatMS: 50,
       reasoner: 'reasoner',
-      memory: 'memory',
+      session: 'session',
       approval: 'approval',
       localesDir: locales,
       lang: 'zh-CN',
@@ -623,13 +760,13 @@ test('门户：POST /api/message 跳 message 给 reasoner，只回受理回执',
 
   const res = await postJSON(`http://${handle.addr}/api/message`, { text: '你好' });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true, conversationId: 'web:private:owner' });
+  assert.deepEqual(await res.json(), { ok: true, conversationId: 'frontend:private:owner' });
 
   assert.equal(reasoner.calls.length, 1, '应恰好跳一次');
   assert.equal(reasoner.calls[0]?.method, 'message');
   assert.deepEqual(reasoner.calls[0]?.input, {
     text: '你好',
-    conversation: 'web:private:owner',
+    conversation: 'frontend:private:owner',
     sender: { channel: 'private', owner: true },
   });
   // from 必须是门户自己：原生链路里回答沿 from 回来，少了它回答就没有回程
@@ -648,7 +785,7 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   });
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
 
-  // spec §6.5：deliver 要先问 memory 的 work 行；这里起一个记忆替身并让它进名册。
+  // spec §6.5：deliver 要先问 session 的 work 行；这里起一个会话替身并让它进名册。
   const mem = new StubNativeService();
   mem.replyFor = (method) =>
     method === 'work_get'
@@ -658,9 +795,9 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   t.after(async () => {
     await mem.stop();
   });
-  stub.roster = { services: [{ name: 'memory', addr: memURL }], revision: 9 };
+  stub.roster = { services: [{ name: 'session', addr: memURL }], revision: 9 };
   stub.broadcastRoster();
-  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'memory'), 3000, 'memory 入名册');
+  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'session'), 3000, 'session 入名册');
 
   // 先订阅再投递，否则事件赶在订阅之前。
   const res = await fetch(`http://${handle.addr}/api/events`, { signal: ctrl.signal });
@@ -693,7 +830,7 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
   const ev = await readEvent();
   assert.match(ev, /event: deliver/);
   assert.match(ev, /任务完成/);
-  assert.match(ev, /web:private:owner/, '未给 conversation_id 时用单用户默认会话');
+  assert.match(ev, /frontend:private:owner/, '未给 conversation_id 时用单用户默认会话');
 });
 
 test('门户：deliver 来源不是 work.agent/owner → permission_denied（不静默放行）', async (t) => {
@@ -711,9 +848,9 @@ test('门户：deliver 来源不是 work.agent/owner → permission_denied（不
   t.after(async () => {
     await mem.stop();
   });
-  stub.roster = { services: [{ name: 'memory', addr: memURL }], revision: 9 };
+  stub.roster = { services: [{ name: 'session', addr: memURL }], revision: 9 };
   stub.broadcastRoster();
-  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'memory'), 3000, 'memory 入名册');
+  await waitFor(() => (handle.link.roster?.services ?? []).some((x) => x.name === 'session'), 3000, 'session 入名册');
   // agent 但 authority=none：不能 deliver（runtime 不是随便写的）。
   const denied = await rawDeliver(handle.addr, { kind: 'agent', id: 'reasoner', authority: 'none' }, 'w-deliver', { text: 'x' });
   assert.equal(denied.status, 'error');
@@ -768,7 +905,7 @@ test('门户：progress 从 WS 端点进来 → 回执 + SSE 推给浏览器；�
     'frontend',
     'progress',
     {
-      conversation_id: 'web:private:owner',
+      conversation_id: 'frontend:private:owner',
       seq: 7,
       kind: 'tool_call',
       content: 'Get-Date',
@@ -827,7 +964,7 @@ test('门户：timer 推来快照 → 回执 + SSE 全量推给浏览器；旧�
       'frontend',
       'timer_state',
       {
-        boss: 'web:private:owner',
+        boss: 'frontend:private:owner',
         seq,
         timers: [{ item_id: 'job-1', caller: 'reasoner', ms: 30000, fire_at: '2030-01-01T00:00:00Z', note: '等构建' }],
       },
@@ -859,7 +996,7 @@ test('待审命令：approval_pending 推到面板 → 用户裁决经 approval_
     await stubApproval.stop();
   });
   // 名册里要有 approval（门户要能从名册解析出它的地址去送裁决）。
-  stub.roster = { services: [{ name: 'approval', addr: stubApproval.url, provides: [] }], revision: 2 };
+  stub.roster = { services: [{ name: 'approval', addr: stubApproval.url }], revision: 2 };
   await waitFor(() => handle.link.connected, 3000, '前端接入中心');
   stub.broadcastRoster();
   await waitFor(() => (handle.link.roster?.services ?? []).length > 0, 3000, '名册到达');

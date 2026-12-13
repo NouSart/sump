@@ -21,12 +21,12 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// startBrokenMemory 起一个"存不进去"的记忆替身：store 一律回失败。
-func startBrokenMemory(t *testing.T, center *stubCenter) *stubMemory {
+// startBrokenSession 起一个"存不进去"的会话替身：store 一律回失败。
+func startBrokenSession(t *testing.T, center *stubCenter) *stubSession {
 	t.Helper()
-	sm := &stubMemory{}
+	sm := &stubSession{}
 	srv, err := spv2.NewServer(spv2.Card{
-		Protocol: spv2.ProtocolVersion, Name: "memory", Actor: spv2.ServiceRef("memory"),
+		Protocol: spv2.ProtocolVersion, Name: "session", Actor: spv2.ServiceRef("session"),
 		Version: "stub/1", Methods: []spv2.Method{
 			{Name: "work_open", Shape: spv2.ShapeCall},
 			{Name: "store", Shape: spv2.ShapeCall},
@@ -39,19 +39,19 @@ func startBrokenMemory(t *testing.T, center *stubCenter) *stubMemory {
 	sm.srv = srv
 	srv.Handle("work_open", func(_ context.Context, call *spv2.Call) error {
 		sm.mu.Lock()
-		sm.workOpens = append(sm.workOpens, memoryWorkOpen{FrameWork: call.Frame.Work})
+		sm.workOpens = append(sm.workOpens, sessionWorkOpen{FrameWork: call.Frame.Work})
 		sm.mu.Unlock()
 		return call.Reply(protocol.WorkOpenResult{TaskID: "t-stub"})
 	})
 	srv.Handle("store", func(_ context.Context, call *spv2.Call) error {
 		sm.mu.Lock()
-		sm.stores = append(sm.stores, memoryStore{})
+		sm.stores = append(sm.stores, sessionStore{})
 		sm.mu.Unlock()
-		return call.ReplyError(spv2.CodeInternal, "记忆库写不进去", false, nil)
+		return call.ReplyError(spv2.CodeInternal, "会话库写不进去", false, nil)
 	})
 	sm.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sm.http.Close)
-	registerService(t, center, "memory", sm.URL())
+	registerService(t, center, "session", sm.URL())
 	return sm
 }
 
@@ -78,19 +78,19 @@ func TestQuietStoreFailureIsVisible(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	al := startStubReasoner(t, sc)
-	broken := startBrokenMemory(t, sc)
+	broken := startBrokenSession(t, sc)
 	var logs syncBuffer
 	qq := startQQWithLog(t, sc, nc, "2271917353", io.MultiWriter(os.Stdout, &logs))
 	_ = al
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "第一句", false))
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "第二句", false))
 
-	// 两次都真的打到了记忆服务（证明失败是"落了但没成功"，不是压根没调）。
+	// 两次都真的打到了会话服务（证明失败是"落了但没成功"，不是压根没调）。
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && broken.storesLen() < 2 {
 		time.Sleep(20 * time.Millisecond)
@@ -126,11 +126,11 @@ func TestQuietStoreOpensWorkThenStores(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "随便聊聊", false))
@@ -162,7 +162,7 @@ func TestQuietStoreSkipsStoreWhenWorkOpenFails(t *testing.T) {
 	sc := startStubCenter(t)
 	nc := startStubNapCat(t)
 	startStubReasoner(t, sc)
-	sm := startStubMemory(t, sc)
+	sm := startStubSession(t, sc)
 	sm.mu.Lock()
 	sm.failWorkOpen = true
 	sm.mu.Unlock()
@@ -170,7 +170,7 @@ func TestQuietStoreSkipsStoreWhenWorkOpenFails(t *testing.T) {
 	qq := startQQWithLog(t, sc, nc, "2271917353", io.MultiWriter(os.Stdout, &logs))
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "登记不了", false))

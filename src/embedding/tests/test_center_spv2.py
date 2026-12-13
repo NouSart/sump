@@ -157,8 +157,14 @@ async def wait_until(cond: Callable[[], bool], timeout: float, desc: str) -> Non
 
 
 def make_service(center_url: str, heartbeat_ms: int = 100) -> Service:
+    # 本文件测中心链路（注册 / 心跳 / 名册），不测鉴权：显式 off（服务默认口径已是 strict）。
     return Service(
-        Config(addr="127.0.0.1:0", center=center_url, heartbeat_ms=heartbeat_ms),
+        Config(
+            addr="127.0.0.1:0",
+            center=center_url,
+            heartbeat_ms=heartbeat_ms,
+            auth_mode=spv2.AUTH_MODE_OFF,
+        ),
         FakeBackend(dim=32),
         log,
     )
@@ -202,7 +208,6 @@ def _center_link() -> CenterLink:
         center_url="ws://127.0.0.1:9999/spv2",
         self_url="ws://127.0.0.1:9999/spv2",
         description="夹具服务",
-        provides=[{"action": "ping", "output": "pong", "tool": True}],
         settings=[{"key": "demo.setting", "default": "5m"}],
         heartbeat_ms=15000,
         log=logging.getLogger("test"),
@@ -263,7 +268,12 @@ def test_native_register_heartbeat_and_roster() -> None:
             assert body["heartbeat_ms"] == 100
             assert body["title"] == "向量"
             assert body["settings"] == []
-            assert body["provides"][0]["action"] == "embed"
+            assert "provides" not in body
+            # 注册名片带完整 methods（与 hello 卡同源）：embed 有真实 input/output Schema
+            methods = {m["name"]: m for m in body["methods"]}
+            assert "hello" in methods
+            assert methods["embed"]["input"]["properties"]["texts"]["type"] == "array"
+            assert methods["embed"]["output"]["properties"]["vectors"]["type"] == "array"
 
             # register 回复带回名册
             assert "settings-center" in svc.link.roster
@@ -285,12 +295,12 @@ def test_native_register_heartbeat_and_roster() -> None:
                 {
                     "services": [
                         {"name": "settings-center", "addr": "ws://127.0.0.1:1/spv2"},
-                        {"name": "memory", "addr": "ws://127.0.0.1:9201/spv2"},
+                        {"name": "session", "addr": "ws://127.0.0.1:9201/spv2"},
                     ],
                     "revision": 2,
                 },
             )
-            await wait_until(lambda: "memory" in svc.link.roster, 5, "roster 事件更新")
+            await wait_until(lambda: "session" in svc.link.roster, 5, "roster 事件更新")
 
             # settings 是已知事件：静默忽略，连接与动作不受影响
             await center.broadcast_native("settings", {"cause": "set_setting", "service": "x", "results": []})

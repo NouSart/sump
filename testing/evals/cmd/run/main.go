@@ -124,7 +124,9 @@ func run(args []string) int {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fail(err)
 	}
-	binNames := append([]string{"settings-center", "memory", "reasoner"}, preset.Services...)
+	// session / experience 是独立二进制（各自注册到设置中心），reasoner 直接按名册调用它们。
+	// 库文件仍是 memory.db / experience.db（存储兼容：文件名与表结构不变）。
+	binNames := append([]string{"settings-center", "session", "experience", "reasoner"}, preset.Services...)
 	bins, err := runner.BuildBinariesCached(root, binDir, binNames, *rebuild)
 	if err != nil {
 		return fail(err)
@@ -156,14 +158,14 @@ func run(args []string) int {
 		ExtraServices: preset.Services,
 		Settings:      merged,
 		PolicyPath:    policyPath,
-		SkipMemory:    preset.NoMemory,
+		SkipSession:   preset.NoSession,
 		Logf:          logf,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("启动服务栈失败: %w", err))
 	}
 	defer stack.Close()
-	fmt.Printf("  服务栈就绪 center=%s memory=%s reasoner=%s\n", stack.CenterURL, stack.MemoryURL, stack.ReasonerURL)
+	fmt.Printf("  服务栈就绪 center=%s session=%s reasoner=%s\n", stack.CenterURL, stack.SessionURL, stack.ReasonerURL)
 	if *keep {
 		fmt.Printf("  临时目录（保留）：%s\n", workDir)
 	}
@@ -248,14 +250,14 @@ var suitePresets = map[string]struct {
 	Services   []string
 	Settings   map[string]string
 	PolicyPath string
-	NoMemory   bool
+	NoSession  bool
 }{
 	"smoke":         {},
 	"gate":          {},
 	"orchestration": {},
 	"fault":         {},
-	// nodep：故意不起记忆服务——最真实的"依赖缺席"故障。
-	"nodep": {NoMemory: true},
+	// nodep：故意不起会话服务——最真实的"依赖缺席"故障。
+	"nodep": {NoSession: true},
 	"shell": {
 		Services: []string{"approval", "shell"},
 		// 评测里没有人点"批准"：把审批放宽到「工作区内全放行」，

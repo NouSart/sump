@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/files/payloads"
 	"github.com/NouSart/sump/files/server"
 	"github.com/NouSart/sump/files/store"
 	"github.com/NouSart/sump/protocol"
@@ -76,8 +77,22 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	sc.mu.Lock()
 	sc.regs = append(sc.regs, reg)
 	sc.mu.Unlock()
+	// strict：入站 hello 要用名册里的公钥验签——中心自己的身份与测试调用方身份
+	// 都必须在这里带上公钥（真实名册也公开各服务的 pubkey）。
+	//
+	// 测试调用方扮演门户（替自己的主体签发令牌直调 files 的写入方法），所以名片声明
+	// portal：第四步 D 收口起，普通服务自签的令牌不构成能力（见 service.RequireCap）。
 	roster := protocol.RosterPayload{
-		Services: []protocol.ServiceCard{{Name: "settings-center", Addr: sc.URL()}},
+		Services: []protocol.ServiceCard{
+			{Name: "settings-center", Addr: sc.URL(), Pubkey: testIdentityPubkey("settings-center")},
+			{Name: "test", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("test"),
+				Description:  "测试调用方身份（占位地址，不可投递）",
+				Capabilities: []string{protocol.CapPortal}},
+			// reasoner 是「无关签发者」用例用的身份：名册里有公钥、令牌能验签，
+			// 但它不是发起调用的那条连接（见 capability_test.go）。
+			{Name: "reasoner", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("reasoner"),
+				Description: "无关签发者身份（占位地址，不可投递）"},
+		},
 		Revision: 1,
 	}
 	return call.Reply(roster)
@@ -97,8 +112,21 @@ type outcome struct {
 const testMaxMessageBytes = 256 << 20
 
 // callService 向 files 发一次原生 call（短连接）；错误回执映射成 outcome，传输错误单独返回。
+// strict：连接以 from 的身份签名，帧的 from.id 因此必须等于连接身份。
+//
+// 第四步 D3-1b 起写入类 method 要求 files.write：这里统一带上 from 自己签发的
+// files.write 令牌（模拟入口服务替主体调用）。只读 method 不要求能力，带上也无妨——
+// 令牌只被验签、不改变语义。要验「缺失 / 不足即拒绝」的用例必须走 callServiceWithToken
+// 显式给令牌（空串 = 不带），绝不能走这个便捷函数。
 func callService(addr, work, from, action string, input any) (outcome, error) {
-	c, err := spv2.Dial(context.Background(), addr, spv2.WithClientMaxMessageBytes(testMaxMessageBytes))
+	return callServiceWithToken(addr, work, from, filesWriteToken(from), action, input)
+}
+
+// callServiceWithToken 同 callService，但令牌由用例显式给出（"" = 不带令牌）。
+func callServiceWithToken(addr, work, from, token, action string, input any) (outcome, error) {
+	c, err := spv2.Dial(context.Background(), addr,
+		spv2.WithClientMaxMessageBytes(testMaxMessageBytes),
+		spv2.WithHelloAuthSigner(testIdentitySigner(from)))
 	if err != nil {
 		return outcome{}, err
 	}
@@ -107,6 +135,7 @@ func callService(addr, work, from, action string, input any) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	f.Cap = token
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	resp, err := c.Call(ctx, f)
@@ -132,26 +161,35 @@ func call(t *testing.T, url, action string, input any) outcome {
 // startFiles 起真 files 服务（存根中心 + 临时库）。
 func startFiles(t *testing.T, centerURL string, readMaxChars int) *server.Server {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"), filepath.Join(t.TempDir(), "files"))
+	srv, _ := startFilesIn(t, centerURL, readMaxChars)
+	return srv
+}
+
+// startFilesIn 同 startFiles，另返回库所在的临时目录根（元数据库 + 文件二进制都在里面）：
+// 能力拒绝用例拿它比对目录快照，证明「一个文件都没多、字节没变」。
+func startFilesIn(t *testing.T, centerURL string, readMaxChars int) (*server.Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "m.db"), filepath.Join(root, "files"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	logger := log.New(os.Stdout, "[files-test] ", log.LstdFlags)
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name: "files", Listen: "127.0.0.1:0", Center: centerURL,
 		HeartbeatInterval: 200 * time.Millisecond, Store: st,
 		ReadMaxChars: readMaxChars,
 		// httptest 对端在 127.0.0.1：走下载逃生闸（默认（生产）口径的拒绝由 fetch_guard_test.go 覆盖）。
 		FetchAllowLoopback: true,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Shutdown)
-	return srv
+	return srv, root
 }
 
 // ---------- 用例 ----------
@@ -181,11 +219,11 @@ func TestSaveFetchReadFlow(t *testing.T) {
 	}
 
 	// fetch → base64 回转一致（含文件名）
-	rp2 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: sr.ID})
+	rp2 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: sr.ID})
 	if !rp2.OK {
 		t.Fatalf("fetch 失败: %s", rp2.Error)
 	}
-	var fr protocol.FileFetchResult
+	var fr payloads.FileFetchResult
 	if err := protocol.DecodeRaw(rp2.Data, &fr); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +277,7 @@ func TestSaveFetchReadFlow(t *testing.T) {
 	if rp7 := call(t, srv.WsURL(), "read", protocol.FileReadPayload{ID: "不存在"}); rp7.OK {
 		t.Fatal("不存在的 id（read）应报错")
 	}
-	if rp8 := call(t, srv.WsURL(), "fetch", protocol.FileFetchPayload{ID: "不存在"}); rp8.OK {
+	if rp8 := call(t, srv.WsURL(), "fetch", payloads.FileFetchPayload{ID: "不存在"}); rp8.OK {
 		t.Fatal("不存在的 id（fetch）应报错")
 	}
 
@@ -292,9 +330,9 @@ func TestToolExposure(t *testing.T) {
 	}
 	tools := map[string]bool{}
 	for _, reg := range sc.Registers() {
-		for _, p := range reg.Provides {
-			if p.Tool {
-				tools[p.Action] = true
+		for _, m := range reg.Methods {
+			if m.Tool {
+				tools[m.Name] = true
 			}
 		}
 	}

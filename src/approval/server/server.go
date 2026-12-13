@@ -31,6 +31,11 @@ type Config struct {
 	ReviewTTL time.Duration
 	// MaxPending 是同时挂起的上限（默认 32）；满了按 review 直接返回，不排队。
 	MaxPending int
+	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
+	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
+	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
+	EnrollFile, KeyFile, AuthMode string
 }
 
 type Server struct {
@@ -96,15 +101,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Portal != "" {
 		actionTimeout = cfg.ReviewTTL + 30*time.Second
 	}
+	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
+	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
+	// native.go 对应 Schema 的 description，见 methods_contract_test.go 的迁移前清单。
 	s.Service = service.New(service.Config{Name: cfg.Name, Title: "审批", Listen: cfg.Listen, Center: cfg.Center,
 		ActionTimeout: actionTimeout, Logger: cfg.Logger,
+		EnrollFile: cfg.EnrollFile, KeyFile: cfg.KeyFile, AuthMode: cfg.AuthMode,
 		Description: "终端命令处理与审批：返回终端裁决和 LLM 反馈，由 shell 补报到模型；白名单直过，其余挂起等门户用户裁决",
-		Provides: []protocol.Provide{
-			{Action: protocol.ApprovalAction, Input: "{schema_version,item_id,plan}", Output: "{decision,reason_code,llm_feedback,plan_digest,policy_version}"},
-			{Action: protocol.ApprovalDecideAction, Input: "{item_id,decision(allow|deny),note?}", Output: "{status,item_id,decision}（仅门户可调）"},
-			{Action: protocol.ApprovalListAction, Input: "{}", Output: "{items:[{item_id,command,work_dir,reason_code,summary,expires_ms}]}（仅门户可调）"},
-			{Action: "capabilities", Input: "{}", Output: "{dialects,other_dialects,review_*}（能自动分析的方言、其它方言的处理方式、第二层状态）"},
-		},
 	})
 	// 声明档位的同时就把它设成引擎的初值：设置中心不在线也不影响默认口径
 	// （中心下发的全量对齐会再覆盖一次，幂等）。

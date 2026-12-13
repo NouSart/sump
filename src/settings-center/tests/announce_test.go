@@ -18,11 +18,7 @@ import (
 // 乱序旧报丢弃、秘密只回标记、只读项也能回传、未声明键拒绝。
 func TestReportSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0", SettingsPath: path}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenterOpts(t, newLogger(), func(cfg *server.Config) { cfg.SettingsPath = path }, "svc-r")
 	url := centerURL(s)
 
 	svc := startStubService(t, "svc-r")

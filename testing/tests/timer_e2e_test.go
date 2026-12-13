@@ -5,6 +5,7 @@ package tests
 //
 // 验四件事：受理即回执（长计时也不等）、到点补报跳回调用方、撤销后不再到点、
 // 以及设置热链（经中心改 timer.max_ms 后新上限立即生效）。
+// 全部进程与替身按严格模式启动 / 登记（注册令牌 + 独立签名密钥 + 严格入站，见 auth_harness_test.go）。
 
 import (
 	"context"
@@ -18,6 +19,17 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// timerStatePayloadMini 是 TimerStatePayload 的最小投影。
+// 不 import timer/payloads（测试不依赖业务服务模块）。
+type timerStatePayloadMini struct {
+	Seq    int64           `msgpack:"seq"`
+	Timers []timerItemMini `msgpack:"timers"`
+}
+type timerItemMini struct {
+	ItemID string `msgpack:"item_id"`
+	MS     int64  `msgpack:"ms"`
+}
+
 // e2eCaller 是调用方替身：像任何服务一样注册进真中心，并收 timer 调回来的补报。
 type e2eCaller struct {
 	srv *httptest.Server
@@ -26,7 +38,9 @@ type e2eCaller struct {
 	got []protocol.AsyncResultPayload
 }
 
-func startE2ECaller(t *testing.T, centerURL, name string) *e2eCaller {
+// startE2ECaller 起调用方替身并以严格口径登记：像任何服务一样进名册（签名 hello + 注册令牌
+// + 公钥），并收 timer 调回来的补报。
+func startE2ECaller(t *testing.T, h *authHarness, name string) *e2eCaller {
 	t.Helper()
 	c := &e2eCaller{}
 	srv := newStubServer(t, name, "端到端调用方替身", spv2.Method{Name: "report_result", Shape: spv2.ShapeCall})
@@ -41,7 +55,7 @@ func startE2ECaller(t *testing.T, centerURL, name string) *e2eCaller {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	c.srv = serveStub(t, srv)
-	registerService(t, centerURL, name, c.URL(), "端到端调用方替身")
+	h.RegisterStub(t, srv, c.URL())
 	return c
 }
 
@@ -100,15 +114,17 @@ type e2ePortal struct {
 	srv *httptest.Server
 
 	mu  sync.Mutex
-	got []protocol.TimerStatePayload
+	got []timerStatePayloadMini
 }
 
-func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
+// startE2EPortal 起门户替身并以严格口径登记：只收 timer 推来的计时快照（真门户是 node
+// 进程，这里验的是推的链路本身）。
+func startE2EPortal(t *testing.T, h *authHarness, name string) *e2ePortal {
 	t.Helper()
 	p := &e2ePortal{}
 	srv := newStubServer(t, name, "端到端口户替身", spv2.Method{Name: "timer_state", Shape: spv2.ShapeCall})
 	srv.Handle("timer_state", func(_ context.Context, call *spv2.Call) error {
-		var st protocol.TimerStatePayload
+		var st timerStatePayloadMini
 		if err := call.Frame.DecodeBody(&st); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
@@ -118,19 +134,19 @@ func startE2EPortal(t *testing.T, centerURL, name string) *e2ePortal {
 		return call.Reply(map[string]string{"status": "accepted"})
 	})
 	p.srv = serveStub(t, srv)
-	registerService(t, centerURL, name, p.URL(), "端到端口户替身")
+	h.RegisterStub(t, srv, p.URL())
 	return p
 }
 
 func (p *e2ePortal) URL() string { return wsURL(p.srv) }
 
 // waitTimers 等一条满足条件的快照（快照按 seq 认，不认到达顺序）。
-func (p *e2ePortal) waitTimers(t *testing.T, ok func(protocol.TimerStatePayload) bool, timeout time.Duration, what string) protocol.TimerStatePayload {
+func (p *e2ePortal) waitTimers(t *testing.T, ok func(timerStatePayloadMini) bool, timeout time.Duration, what string) timerStatePayloadMini {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		p.mu.Lock()
-		got := append([]protocol.TimerStatePayload(nil), p.got...)
+		got := append([]timerStatePayloadMini(nil), p.got...)
 		p.mu.Unlock()
 		for _, st := range got {
 			if ok(st) {
@@ -142,11 +158,16 @@ func (p *e2ePortal) waitTimers(t *testing.T, ok func(protocol.TimerStatePayload)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	t.Fatalf("等门户快照超时（%s）；已收到 %d 条", what, len(p.got))
-	return protocol.TimerStatePayload{}
+	return timerStatePayloadMini{}
 }
 
 func TestTimerSleepWakeE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	// 严格模式（第四步 B）：先把全部名字登记（含两个替身），再生成引导材料、起中心。
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "timer", "e2e-caller", "e2e-portal")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	timerBin := buildServiceNamed(t, "github.com/NouSart/sump/timer", "sump-timer")
 
 	scPort := freePort(t)
@@ -156,23 +177,26 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 
 	// -settings ""：测试中心的覆盖值不落盘——否则本用例设的 max_ms=500 会写进
 	// 仓库的 data/settings.json，下次跑（新中心读到旧覆盖）就在前面的用例上翻车。
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", "")
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", "",
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// 调用方替身先注册（timer 到点时要能在名册里找到它）；门户替身也注册（验推快照这条链路）。
-	caller := startE2ECaller(t, centerURL, "e2e-caller")
-	portal := startE2EPortal(t, centerURL, "e2e-portal")
+	caller := startE2ECaller(t, h, "e2e-caller")
+	portal := startE2EPortal(t, h, "e2e-portal")
 
-	startProc(t, timerBin,
+	startProc(t, timerBin, append(h.Args("timer"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", timerPort),
 		"-center", centerURL,
 		"-portal", "e2e-portal",
-	)
+	)...)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "timer", 60*time.Second)
+	h.WaitRosterHas(t, "timer", 60*time.Second)
 
-	cl := dialSPV2(t, timerURL)
+	cl := h.DialAs(t, "e2e-caller", timerURL)
 
 	// 断言 a：受理即回执——400ms 的计时，回执不该等它（真进程上同样成立）。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -195,7 +219,7 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 	}
 
 	// 断言 a2：timer 把**快照**推给了门户（真进程链路；门户据此画倒计时）。
-	if st := portal.waitTimers(t, func(s protocol.TimerStatePayload) bool { return len(s.Timers) == 1 }, 10*time.Second, "受理后的计时"); st.Timers[0].ItemID != res.ItemID {
+	if st := portal.waitTimers(t, func(s timerStatePayloadMini) bool { return len(s.Timers) == 1 }, 10*time.Second, "受理后的计时"); st.Timers[0].ItemID != res.ItemID {
 		t.Fatalf("门户快照里的计时项不符: %+v", st.Timers)
 	}
 
@@ -208,7 +232,7 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 		t.Fatalf("补报文本为空")
 	}
 	// 到点 → 门户必须收到一条不含它的快照，倒计时才会消失。
-	portal.waitTimers(t, func(s protocol.TimerStatePayload) bool { return len(s.Timers) == 0 }, 10*time.Second, "到点后的空快照")
+	portal.waitTimers(t, func(s timerStatePayloadMini) bool { return len(s.Timers) == 0 }, 10*time.Second, "到点后的空快照")
 
 	// 断言 c：撤销后不再到点，且撤销立刻发一条终态补报（调用方的在途记账靠它释放）。
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
@@ -240,9 +264,10 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 	caller.absent(t, "done", res2.ItemID, 1800*time.Millisecond)
 
 	// 断言 d：设置热链——经中心把 timer.max_ms 改成 500，新上限立刻生效（900ms 被拒）。
+	// 改设置要 admin 能力（第四步 C）：连接用调用方身份 e2e-caller，帧带中心签发的管理令牌。
 	ctx4, cancel4 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel4()
-	rp4 := callJump(t, obs, "settings-center", "set_setting",
+	rp4 := h.AdminJump(t, h.DialAs(t, "e2e-caller", centerURL), "e2e-caller", "settings-center", "set_setting",
 		protocol.SetSettingPayload{Service: "timer", Key: "max_ms", Value: "500"}, ctx4)
 	if !rp4.OK {
 		t.Fatalf("set_setting 被拒: %s", rp4.Error)

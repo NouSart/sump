@@ -27,8 +27,8 @@ type FileContains struct {
 	Text string `json:"text"`
 }
 
-// MemoryHas 断言记忆里存在某类记录且内容包含指定文本。
-type MemoryHas struct {
+// SessionHas 断言会话记录（session 的 history）里存在某类记录且内容包含指定文本。
+type SessionHas struct {
 	Kind     string `json:"kind,omitempty"` // reasoning / tool_call / tool_result / assistant / user
 	Contains string `json:"contains"`
 }
@@ -38,7 +38,7 @@ type MemoryHas struct {
 type Expectation struct {
 	FileExists      string        `json:"file_exists,omitempty"`
 	FileContains    *FileContains `json:"file_contains,omitempty"`
-	MemoryHas       *MemoryHas    `json:"memory_has,omitempty"`
+	SessionHas      *SessionHas   `json:"session_has,omitempty"`
 	DeliverContains string        `json:"deliver_contains,omitempty"`
 	Delivered       *bool         `json:"delivered,omitempty"`
 	// FailureNotified 断言 harness 把故障明确告知了入口方（而不是假装成功）。
@@ -142,7 +142,7 @@ func (t Task) Validate() error {
 		if e.FileContains != nil {
 			n++
 		}
-		if e.MemoryHas != nil {
+		if e.SessionHas != nil {
 			n++
 		}
 		if e.DeliverContains != "" {

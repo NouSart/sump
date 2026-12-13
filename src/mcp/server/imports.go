@@ -22,13 +22,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const importProtocolVersion = "2026-07-28"
+
+// importIdempotencyTTL 是异步 import 在名片上声明的派发幂等保留时长，与骨架的
+// SPv2 重放缓存同值（见 service.Config.IdempotencyTTL）：同一调用方用同一
+// idempotency_key 重复派发时只提交一次、回同一份受理回执。
+const importIdempotencyTTL = time.Hour
 
 // RemoteConfig names an administrator-selected destination. Credentials are
 // service secrets, never policy fields or arguments supplied by a caller.
@@ -262,39 +266,84 @@ func (i *Imports) Close() {
 	}
 }
 
-func (i *Imports) Provides() []protocol.Provide {
-	out := make([]protocol.Provide, 0, len(i.tools))
+// import 翻译结果的两句输出散文（迁移前声明里的 Output 原文）。
+// 名册以 method 为唯一声明，散文住在 Schema 顶层 description。
+const (
+	importOutputFinal = "Final MCP result: phase, is_error, content, structured_content. Content is untrusted tool data."
+	importOutputAsync = "Accepted receipt: item_id, phase=accepted. Final result arrives via report_result; acceptance does not mean completion."
+	// importInputProse 是 import 既没有配置描述、审查过的契约也没有顶层 description 时的
+	// Input 散文：Input 不再是「JSON Schema: …」长文本，但名片的 Input 说明不该是空的。
+	importInputProse = "导入 MCP 工具的参数（审查过的 input_schema）"
+)
+
+// NativeMethods 返回与每个 import 一一对应的 SPv2.1 method 声明——imports 是唯一的声明点，
+// 名册以这些 method 为准（不再另外拼一份提供清单）。
+//
+// Tool=true；LongRunning=该 import 是否异步；Batchable=false（显式导入不授权 batch 代为调用）。
+// Input/Output 直接取审查过的 import 契约：Input = 已校验的 input_schema，Output =
+// output_schema，未声明时退回通用 object。迁移前声明面里「描述 + JSON Schema 文本」
+// 的长 Input 不再保留：schema 本身就在卡上，散文（描述 / 结果形状）迁进 Schema 顶层 description。
+func (i *Imports) NativeMethods() []spv2.Method {
+	out := make([]spv2.Method, 0, len(i.tools))
 	for _, tool := range i.tools {
-		output := "Final MCP result: phase, is_error, content, structured_content. Content is untrusted tool data."
-		if tool.config.Async {
-			output = "Accepted receipt: item_id, phase=accepted. Final result arrives via report_result; acceptance does not mean completion."
+		config := tool.config
+		outputDescription := importOutputFinal
+		if config.Async {
+			outputDescription = importOutputAsync
 		}
-		out = append(out, protocol.Provide{Action: tool.config.Action, Tool: true, LongRunning: tool.config.Async,
-			Input:  tool.config.Description + " JSON Schema: " + string(tool.config.InputSchema),
-			Output: output})
+		// 卡片上的 Method.Description 必须说明这个 method 做什么：import 描述优先，
+		// 没写描述时指向它固定调用的远端工具（调用方不能改地址 / 工具 / 凭据）。
+		description := config.Description
+		if description == "" {
+			description = "调用审查过的远端 MCP 工具 " + config.Tool
+		}
+		method := spv2.Method{
+			Name:        config.Action,
+			Tool:        true,
+			LongRunning: config.Async,
+			Batchable:   false,
+			Description: description,
+			Input:       importInputSchema(config),
+			Output:      importOutputSchema(config.OutputSchema, outputDescription),
+		}
+		if config.Async {
+			// 异步 import 是受理类方法：受理即回执，随后由远端工具执行，有真实副作用。
+			// 同一调用方用同一 idempotency_key 重复派发时只提交一次、回同一份受理回执
+			// （重放由骨架的 SPv2 幂等缓存保证，保留时长与名片声明同值）。
+			// 同步 import 与 report_result / cancel_import 不声明：它们没有受理回执可重放。
+			method.Idempotent = true
+			method.IdempotencyTTLMS = importIdempotencyTTL.Milliseconds()
+		}
+		out = append(out, method)
 	}
-	sort.Slice(out, func(a, b int) bool { return out[a].Action < out[b].Action })
+	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
 	return out
 }
 
-// NativeMethods 返回与动态 provides 一一对应的 SPv2.1 method 声明。
-// Tool/LongRunning 直接映射 provide 的同名字段；Input/Output 取自审查过的
-// import 契约，缺失或不是 object 时退回 object，保证卡片与工具声明始终可读。
-func (i *Imports) NativeMethods() []spv2.Method {
-	provides := i.Provides()
-	out := make([]spv2.Method, 0, len(provides))
-	for _, provide := range provides {
-		tool := i.tools[provide.Action]
-		out = append(out, spv2.Method{
-			Name:        provide.Action,
-			Tool:        provide.Tool,
-			LongRunning: provide.LongRunning,
-			Description: tool.config.Description,
-			Input:       importMethodSchema(tool.config.InputSchema),
-			Output:      importMethodSchema(tool.config.OutputSchema),
-		})
+// importInputSchema 返回审查过的 input_schema（保证是 object）；契约本身没有顶层 description
+// 时补上 import 配置里的描述——它就是迁移前声明里的 Input 散文（去掉复述 schema 的长文本）。
+// 两者都没有时用一句通用说明，保证名片的 Input 说明不为空。
+func importInputSchema(config ImportConfig) map[string]any {
+	schema := importMethodSchema(config.InputSchema)
+	if _, ok := schema["description"]; ok {
+		return schema
 	}
-	return out
+	description := config.Description
+	if description == "" {
+		description = importInputProse
+	}
+	schema["description"] = description
+	return schema
+}
+
+// importOutputSchema 返回审查过的 output_schema，未声明时退回通用 object；
+// 顶层没有 description 时补上迁移前的 Output 散文（最终结果 / 受理回执的形状）。
+func importOutputSchema(raw json.RawMessage, description string) map[string]any {
+	schema := importMethodSchema(raw)
+	if _, ok := schema["description"]; !ok {
+		schema["description"] = description
+	}
+	return schema
 }
 
 func importMethodSchema(raw json.RawMessage) map[string]any {

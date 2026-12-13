@@ -44,8 +44,7 @@ func (c *callingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResul
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: `{"digest":{"goal":"跑了一次工具","outcome":"成功"},"notes":[]}`}}, nil
 	}
 	c.turn++
-	switch c.turn {
-	case 1:
+	if c.turn == 1 {
 		var calls []llm.ToolCall
 		for i, name := range c.tools {
 			calls = append(calls, llm.ToolCall{
@@ -55,14 +54,12 @@ func (c *callingLLM) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResul
 			})
 		}
 		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: calls}}, nil
-	case 2:
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{
-			ID: "call_judge", Type: "function",
-			Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
-		}}}}, nil
-	default:
-		return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复"}}, nil
 	}
+	// 无状态单步：工具结果入账后唤醒，判定+最终答复合一即交付。
+	return llm.ChatResult{Message: llm.Message{Role: "assistant", Content: "任务答复", ToolCalls: []llm.ToolCall{{
+		ID: "call_judge", Type: "function",
+		Function: llm.FunctionCall{Name: "task_status", Arguments: `{"status":"done"}`},
+	}}}}, nil
 }
 
 func TestReflectPublishesCapabilitiesFromToolCalls(t *testing.T) {
@@ -78,13 +75,13 @@ func TestReflectPublishesCapabilitiesFromToolCalls(t *testing.T) {
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
-		Memory:            "memory",
+		Session:           "session",
 		NotifyMode:        "each",
 		LLM:               client,
 		Reflect:           true,
 		Share:             true,
 	}
-	s := server.New(cfg, log.New(os.Stdout, "[cap-test] ", log.LstdFlags))
+	s := server.New(strictConfig(t, cfg), log.New(os.Stdout, "[cap-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

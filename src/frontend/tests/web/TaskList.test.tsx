@@ -11,7 +11,7 @@ import type { ConversationView, TaskView } from '../../src/web/types';
 const tZh: Translate = (key, fallback) => fallback ?? key;
 
 const conv: ConversationView = {
-  id: 'web:private:owner',
+  id: 'frontend:private:owner',
   title: '主会话',
   entry: 'web',
   status: 'active',
@@ -20,15 +20,15 @@ const conv: ConversationView = {
 };
 const other: ConversationView = {
   ...conv,
-  id: 'web:private:owner-x1',
+  id: 'frontend:private:owner-x1',
   title: '另一个会话',
   updated_at: '2026-10-16T09:00:00Z',
 };
-const untitled: ConversationView = { ...conv, id: 'web:private:owner-x2', title: '' };
+const untitled: ConversationView = { ...conv, id: 'frontend:private:owner-x2', title: '' };
 
 const active: TaskView = {
   id: 't-active',
-  conversation_id: 'web:private:owner',
+  conversation_id: 'frontend:private:owner',
   name: '进行中的任务',
   status: 'active',
   created_at: '2026-10-17T10:00:00Z',

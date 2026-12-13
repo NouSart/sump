@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
-	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/shell/payloads"
 )
 
 // waitDelay 是一次命令被终止后，Wait 等待其 I/O 收尾的最长时间。
@@ -34,8 +34,8 @@ var killProcessTree = killTree
 // 超时属于执行结果（TimedOut=true，退出码 -1）。
 // limit 是本条命令的输出上限快照：由调用方读一次后传入——“实际截断”与“补报文案里的数字”
 // 共用同一个值，中途改设置不改变本次执行的口径。
-func (s *Server) runCommand(j *job, limit int64) (protocol.ShellEventData, error) {
-	res := protocol.ShellEventData{Command: j.command, WorkDir: j.workDir}
+func (s *Server) runCommand(j *job, limit int64) (payloads.ShellEventData, error) {
+	res := payloads.ShellEventData{Command: j.command, WorkDir: j.workDir}
 	var exe string
 	var args []string
 	var err error
@@ -168,7 +168,7 @@ func lookShell(name string) (string, error) {
 
 // renderDone 把执行结果整理成一条可直接阅读的文本（补报的 Text 字段）。
 // 超时但终止失败时不得说“被终止”——原因原文照写（数据字段里也有）。
-func renderDone(j *job, res protocol.ShellEventData, limit int64) string {
+func renderDone(j *job, res payloads.ShellEventData, limit int64) string {
 	var b strings.Builder
 	switch {
 	case res.TimedOut && res.Error != "":
@@ -184,7 +184,7 @@ func renderDone(j *job, res protocol.ShellEventData, limit int64) string {
 
 // renderCancelled 把「被 owner_control 确认取消」的结果整理成可读文本。
 // 单独一条分支：被取消不是超时，也不能说成「执行完成」。
-func renderCancelled(j *job, res protocol.ShellEventData, limit int64) string {
+func renderCancelled(j *job, res payloads.ShellEventData, limit int64) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "命令已被取消（退出码 %d，耗时 %dms）\n", res.ExitCode, res.DurationMS)
 	writeResultBody(&b, j, res, limit)
@@ -192,7 +192,7 @@ func renderCancelled(j *job, res protocol.ShellEventData, limit int64) string {
 }
 
 // renderCancelUnconfirmed 说明「取消了，但没确认停住」：进程可能仍在运行，不假报成功。
-func renderCancelUnconfirmed(j *job, res protocol.ShellEventData, limit int64) string {
+func renderCancelUnconfirmed(j *job, res payloads.ShellEventData, limit int64) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "取消未能确认终止（进程可能仍在运行；退出码 %d，耗时 %dms）：%s\n", res.ExitCode, res.DurationMS, res.Error)
 	writeResultBody(&b, j, res, limit)
@@ -200,7 +200,7 @@ func renderCancelUnconfirmed(j *job, res protocol.ShellEventData, limit int64) s
 }
 
 // writeResultBody 追加命令原文、执行环境与两路输出（三种终态文案共用的部分）。
-func writeResultBody(b *strings.Builder, j *job, res protocol.ShellEventData, limit int64) {
+func writeResultBody(b *strings.Builder, j *job, res payloads.ShellEventData, limit int64) {
 	fmt.Fprintf(b, "$ %s\n", j.command)
 	if res.Shell != "" {
 		fmt.Fprintf(b, "（shell: %s，目录: %s）\n", res.Shell, j.workDir)
