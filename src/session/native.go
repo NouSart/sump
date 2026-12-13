@@ -320,6 +320,9 @@ func (s *Server) registerNative() {
 	// ---------- 公开 method：work / task 登记（reasoner 建链前调用） ----------
 	s.HandleNative(workOpenMethod(), s.nativeWorkOpen)
 
+	// ---------- 内部 method：能力令牌的账本裁定（第四步 D 收口） ----------
+	s.HandleNative(capVerifyMethod(), s.nativeCapVerify)
+
 	// ---------- 内部 method：上下文原材料 / 整理池 / 设置声明 ----------
 	s.HandleNative(spv2.Method{
 		Name:        "staged_pending",

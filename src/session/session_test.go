@@ -285,6 +285,8 @@ func TestCardOnlySessionDomain(t *testing.T) {
 		"work_get", "work_latest", "lease_charge", "lease_release", "work_update", "work_sweep",
 		"work_cancel", "work_renew", "message_post", "message_claim", "message_ack", "message_nack",
 		"context", "staged_pending", "staged_mark", "staged_retry", "settings_schema",
+		// 第四步 D 收口经确认的新增：能力令牌的账本裁定（非工具）
+		"cap_verify",
 		// 骨架自带
 		"configure", "hello", "health", "metrics",
 	}
