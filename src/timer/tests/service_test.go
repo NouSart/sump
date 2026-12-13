@@ -212,6 +212,25 @@ func signHelloAs(name string, seed []byte) spv2.HelloAuthSigner {
 // pubkey 返回替身名字的公钥（登记名册条目时带上）。
 func (sc *stubCenter) pubkey(name string) string { return sc.ids.pubkey(name) }
 
+// adminToken 用替身中心自己的密钥签一条含 admin 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 C 起 configure 只接受「持 admin 能力的调用方」或「设置中心自己的连接身份」；
+// 以普通身份（caller / e2e-caller）下发设置的用例必须带上这样一条令牌。签发者是名册里的
+// settings-center（名册条目带它的公钥），被测服务据此验签。
+func (sc *stubCenter) adminToken(t *testing.T) string {
+	t.Helper()
+	token, err := protocol.SignCapability(sc.ids.seed("settings-center"), protocol.CapabilityClaims{
+		V: 1, Iss: "settings-center", Sub: "owner:timer-test", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("签发管理令牌失败: %v", err)
+	}
+	return token
+}
+
 // dialAs 以已登记身份 name 连接 timer 的 /spv2，返回可用于收发帧的客户端（测试结束自动关闭）。
 //
 // 名册是异步广播的：刚登记的身份可能还没到对端，所以这里只重试**握手**（握手错误在客户端
@@ -385,10 +404,17 @@ type outcome struct {
 // request 对 timer 发起一次原生 call（from 是调用方替身的名字）。
 func request(t *testing.T, c *spv2.Client, from, action string, input any) outcome {
 	t.Helper()
+	return requestCap(t, c, from, "", action, input)
+}
+
+// requestCap 与 request 相同，但把能力令牌填进帧头 cap（改设置类 method 用）。
+func requestCap(t *testing.T, c *spv2.Client, from, cap, action string, input any) outcome {
+	t.Helper()
 	call, err := spv2.NewCall("trace-1", spv2.ServiceRef(from), spv2.ServiceRef("timer"), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = cap
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	resp, err := c.Call(ctx, call)
@@ -396,6 +422,13 @@ func request(t *testing.T, c *spv2.Client, from, action string, input any) outco
 		return outcome{Error: err.Error()}
 	}
 	return outcome{OK: true, Data: resp.Body}
+}
+
+// configureAs 以 from 身份下发一条 timer 设置（带中心签发的管理令牌）。
+// 第四步 C 起 configure 必须持 admin 能力，所以走 requestCap 而不是 request。
+func configureAs(t *testing.T, sc *stubCenter, c *spv2.Client, from, key, value string) outcome {
+	t.Helper()
+	return requestCap(t, c, from, sc.adminToken(t), "configure", protocol.ConfigurePayload{Key: key, Value: value})
 }
 
 // sleep 发起一次计时并断言受理回执的形状（受理即回执：phase=queued + 句柄非空）。
@@ -755,7 +788,8 @@ func TestCeilingSetting(t *testing.T) {
 	cl := sc.dialAs(t, "caller", "ws://"+listenAddr(t, sc))
 
 	setMax := func(ms string) outcome {
-		return request(t, cl, "caller", "configure", protocol.ConfigurePayload{Key: "max_ms", Value: ms})
+		// 改设置要持 admin 能力（第四步 C）：带中心签发的管理令牌。
+		return configureAs(t, sc, cl, "caller", "max_ms", ms)
 	}
 	if rp := setMax("82800000"); !rp.OK { // 23h
 		t.Fatalf("23h 应被接受: %s", rp.Error)
