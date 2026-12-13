@@ -16,6 +16,7 @@ import (
 	"reflect"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/settings-center/bootstrap"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -80,11 +81,57 @@ func (s *Server) checkEnrollToken(reg protocol.RegisterPayload) error {
 	}
 	sum := sha256.Sum256([]byte(reg.EnrollToken))
 	got := fmt.Sprintf("%x", sum)
-	want, registered := s.enrollment[reg.Name]
-	if !registered || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+	entry, registered := s.enrollment[reg.Name]
+	if !registered || subtle.ConstantTimeCompare([]byte(got), []byte(entry.Hash)) != 1 {
 		return fmt.Errorf("服务名 %q 的注册令牌缺失或与登记不符", reg.Name)
 	}
 	return nil
+}
+
+// checkPortalTag 校验「名片声明 portal 能力标签」只能来自引导清单里登记为门户的名字。
+//
+// 为什么要有这一条：portal 标签是「可以替自己的主体签发能力令牌」的资格（见
+// service.RequireCap 的直调口径与 session 的跨会话口径）。若只凭注册载荷自报，
+// 任何完成注册的服务都能给自己加这个标签，标签就等于没有约束。准入放在引导清单里
+// （与注册令牌同级，由 settings-center -bootstrap -portal 授予），注册时在这里核对。
+//
+// 与鉴定模式的关系：**两种模式都校验**。off 模式不校验注册令牌（保持本地调试口径），
+// 但标签与清单不一致仍然拒绝——放宽的是「谁在注册」，不是「谁能当门户」。
+//
+// 反向不强制：清单里是门户、名片却没声明标签是允许的（门户可以以后放弃标签）。
+func (s *Server) checkPortalTag(reg protocol.RegisterPayload) error {
+	if !hasTag(reg.Capabilities, protocol.CapPortal) {
+		return nil
+	}
+	if entry, ok := s.enrollment[reg.Name]; ok && entry.Portal {
+		return nil
+	}
+	return fmt.Errorf("服务名 %q 在名片里声明了 %q 能力标签，但该名字未被登记为门户（引导清单里 portal=false）；门户标记由 settings-center -bootstrap -portal <服务名> 授予",
+		reg.Name, protocol.CapPortal)
+}
+
+// hasTag 判断名片的能力标签里有没有 want（空名字 / 空标签都不算）。
+func hasTag(tags []string, want string) bool {
+	if want == "" {
+		return false
+	}
+	for _, got := range tags {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
+
+// countPortals 数清单里登记为门户的服务名（启动日志用）。
+func countPortals(m bootstrap.Manifest) int {
+	n := 0
+	for _, entry := range m {
+		if entry.Portal {
+			n++
+		}
+	}
+	return n
 }
 
 func newNativeServer(s *Server) (*spv2.Server, error) {
@@ -357,6 +404,11 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 	}
 	if err := s.checkEnrollToken(reg); err != nil {
 		return call.ReplyError(spv2.CodePermissionDenied, err.Error(), false, nil)
+	}
+	// 门户标签准入（第四步 E1 加固）：名片声明 portal 必须是引导清单登记过的名字。
+	// 与鉴权模式无关；同样发生在名册 / 设置声明的任何改动之前（拒绝即零副作用）。
+	if err := s.checkPortalTag(reg); err != nil {
+		return call.ReplyError(spv2.CodePermissionDenied, "register: "+err.Error(), false, nil)
 	}
 	if s.authMode == AuthModeStrict {
 		// 这条连接已经用载荷公钥验过 hello：待验证记录用完了，清掉（不留给下一条连接）。

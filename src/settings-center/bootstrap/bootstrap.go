@@ -1,11 +1,14 @@
 // Package bootstrap 生成设置中心的「引导材料」：注册令牌清单、各服务的注册令牌、主人令牌。
 //
 // 文件布局（都在 <data>/bootstrap/ 下）：
-//   - enrollment.json：服务名 → 注册令牌的 SHA-256（十六进制）。**不存明文令牌**。
+//   - enrollment.json：服务名 → {注册令牌的 SHA-256（十六进制）, 是否门户}。**不存明文令牌**。
 //   - <服务名>.token：该服务的注册令牌明文（服务启动时用 -enroll 指定）。
 //   - owner.token：主人令牌明文（门户登录用；A 步只负责生成）。
 //
 // 幂等：已存在的令牌文件与清单条目一律复用，不覆盖；只有缺失的那一边才补。
+// 门户标记是**准入**而不是自称：只有清单里登记为门户的名字，才允许在注册名片上声明
+// portal 能力标签（见 settings-center server 的 checkPortalTag）。没有显式传 -portal 时
+// 沿用清单里已有的标记（新建条目为非门户）；显式传了就以最新一次为准。
 // 令牌是 32 字节随机数的无填充 base64url（43 个字符）。
 //
 // 权限：目录 0700、文件 0600。Windows 上 os.Chmod 只能切换只读位，设置不了 ACL；
@@ -24,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -39,9 +43,18 @@ const (
 	tokenBytes = 32
 )
 
-// Manifest 是「服务名 → 注册令牌的 SHA-256（十六进制）」。
+// Entry 是清单里一个服务名的登记项。
+type Entry struct {
+	// Hash 是注册令牌的 SHA-256（十六进制小写）。明文令牌只在 <服务名>.token 里。
+	Hash string `json:"hash"`
+	// Portal 表示该名字被登记为门户：它的注册名片可以声明 portal 能力标签，
+	// 从而可以替自己的主体签发能力令牌（见 protocol.CapPortal）。
+	Portal bool `json:"portal"`
+}
+
+// Manifest 是「服务名 → 登记项（令牌哈希 + 门户标记）」。
 // 明文令牌只在各自的 <服务名>.token 里，清单里永远不出现。
-type Manifest map[string]string
+type Manifest map[string]Entry
 
 // Dir 返回引导材料目录。
 func Dir(dataDir string) string { return filepath.Join(dataDir, DirName) }
@@ -65,27 +78,46 @@ func HashToken(token string) string {
 
 // LoadManifest 读取清单。文件不存在返回 os.ErrNotExist（调用方据此区分"首次引导"与"数据坏了"）。
 // 内容做形状校验：名字非空、哈希是 64 位十六进制；不合法直接报错，不猜。
+//
+// 兼容旧格式：条目是字符串时按「只有哈希、非门户」读入（旧引导没有门户概念，
+// 不要凭空把它当成门户——那等于把能力授予放宽）。保留的旧条目会在下一次 Save 时迁成新形状。
 func LoadManifest(path string) (Manifest, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("解析注册令牌清单 %s 失败: %w", path, err)
 	}
-	if m == nil {
-		m = Manifest{}
-	}
-	for name, hash := range m {
+	m := make(Manifest, len(parsed))
+	for name, item := range parsed {
 		if strings.TrimSpace(name) == "" {
 			return nil, fmt.Errorf("注册令牌清单 %s 里有空服务名", path)
 		}
-		if !validHash(hash) {
+		entry, err := decodeEntry(item)
+		if err != nil {
+			return nil, fmt.Errorf("注册令牌清单 %s 里 %q 的登记项非法: %w", path, name, err)
+		}
+		if !validHash(entry.Hash) {
 			return nil, fmt.Errorf("注册令牌清单 %s 里 %q 的哈希不是 64 位十六进制", path, name)
 		}
+		m[name] = entry
 	}
 	return m, nil
+}
+
+// decodeEntry 解析一个登记项：新版是 {hash, portal} 对象，旧版是裸的哈希字符串。
+func decodeEntry(raw json.RawMessage) (Entry, error) {
+	var hash string
+	if err := json.Unmarshal(raw, &hash); err == nil {
+		return Entry{Hash: hash}, nil
+	}
+	var entry Entry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return Entry{}, err
+	}
+	return entry, nil
 }
 
 // Save 原子写清单（同目录临时文件 + rename），权限 0600。
@@ -124,6 +156,12 @@ func (m Manifest) Save(path string) error {
 type Options struct {
 	DataDir  string   // 数据目录（引导材料落在 <DataDir>/bootstrap/）
 	Services []string // 需要注册令牌的服务名（逗号分隔由调用方解析；这里接受切片）
+	// Portals 是门户服务名（可以替自己的主体签发能力令牌的名字）。
+	// PortalSet 为 true 时以它为准：清单里在其中的名字标为门户，其余名字标为非门户
+	// （重复执行是幂等的，后一次覆盖前一次）；为 false 时保留清单里已有的标记，
+	// 只有本次新建的条目落「非门户」。
+	Portals   []string
+	PortalSet bool
 }
 
 // Result 是一次引导的结果：路径与"哪些新建、哪些复用"。幂等执行第二次时 Created 为空。
@@ -137,6 +175,9 @@ type Result struct {
 	Regenerated    []string          // 只有哈希在：令牌明文已丢，只能重发（会更新该条哈希）
 	OwnerCreated   bool              // 本次新生成主人令牌
 	PermissionNote string            // 平台权限限制的如实说明（Windows：未设置 ACL）
+	Portals        []string          // 本次之后的门户服务名（按名字排序）
+	PortalsWritten bool              // 本次是否按 -portal 重写了门户标记
+	UnknownPortals []string          // -portal 里不在清单中的名字（没有生效，控制台提示）
 }
 
 // Ensure 幂等地生成引导材料：已存在的一律复用，不覆盖。
@@ -174,11 +215,12 @@ func Ensure(opts Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
-		hash, hasHash := manifest[name]
+		entry, ok := manifest[name]
+		hasHash := ok && entry.Hash != ""
 
 		switch {
 		case hasHash && tokenExists:
-			if got := HashToken(token); got != hash {
+			if got := HashToken(token); got != entry.Hash {
 				return res, fmt.Errorf("服务 %q 的注册令牌文件 %s 与清单里的哈希不符（清单 %s）：两边都像对的，先决定以哪边为准再启动",
 					name, tokenPath, res.ManifestPath)
 			}
@@ -191,10 +233,13 @@ func Ensure(opts Options) (Result, error) {
 			if err := writeTokenFile(tokenPath, fresh); err != nil {
 				return res, err
 			}
-			manifest[name] = HashToken(fresh)
+			// 密钥重发只换哈希：门户标记是准入决定，不随令牌明文丢失而改动。
+			entry.Hash = HashToken(fresh)
+			manifest[name] = entry
 			res.Regenerated = append(res.Regenerated, name)
 		case !hasHash && tokenExists:
-			manifest[name] = HashToken(token)
+			entry.Hash = HashToken(token)
+			manifest[name] = entry
 			res.Recovered = append(res.Recovered, name)
 		default:
 			fresh, err := newToken()
@@ -204,7 +249,7 @@ func Ensure(opts Options) (Result, error) {
 			if err := writeTokenFile(tokenPath, fresh); err != nil {
 				return res, err
 			}
-			manifest[name] = HashToken(fresh)
+			manifest[name] = Entry{Hash: HashToken(fresh)}
 			res.Created = append(res.Created, name)
 		}
 	}
@@ -220,6 +265,30 @@ func Ensure(opts Options) (Result, error) {
 			return res, err
 		}
 		res.OwnerCreated = true
+	}
+
+	// 门户标记：显式传了 -portal 就以它为准（清单里未列出的名字标为非门户）；
+	// 没传就沿用清单里已有的标记，新建条目保持「非门户」。
+	portalSet := map[string]bool{}
+	for _, name := range normalizeNames(opts.Portals) {
+		portalSet[name] = true
+	}
+	if opts.PortalSet {
+		for name, entry := range manifest {
+			entry.Portal = portalSet[name]
+			manifest[name] = entry
+		}
+		res.PortalsWritten = true
+	}
+	for _, name := range sortedNames(manifest) {
+		if manifest[name].Portal {
+			res.Portals = append(res.Portals, name)
+		}
+	}
+	for _, name := range normalizeNames(opts.Portals) {
+		if _, ok := manifest[name]; !ok {
+			res.UnknownPortals = append(res.UnknownPortals, name)
+		}
 	}
 
 	if err := manifest.Save(res.ManifestPath); err != nil {
@@ -250,6 +319,16 @@ func normalizeNames(names []string) []string {
 		out = append(out, name)
 	}
 	return out
+}
+
+// sortedNames 返回清单里的服务名（排序后，控制台与结果的可重复输出用）。
+func sortedNames(m Manifest) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // readTokenFile 读取令牌明文：去首尾空白；空文件按损坏报错（不拿空令牌注册）。

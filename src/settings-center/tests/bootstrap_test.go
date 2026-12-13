@@ -24,9 +24,9 @@ func readFileString(t *testing.T, path string) string {
 }
 
 // loadManifestJSON 直接读清单原文（不经过 bootstrap 的校验），用于断言"没有明文令牌"。
-func loadManifestJSON(t *testing.T, path string) map[string]string {
+func loadManifestJSON(t *testing.T, path string) bootstrap.Manifest {
 	t.Helper()
-	var m map[string]string
+	var m bootstrap.Manifest
 	if err := json.Unmarshal([]byte(readFileString(t, path)), &m); err != nil {
 		t.Fatalf("清单不是合法的 JSON 对象: %v", err)
 	}
@@ -89,10 +89,10 @@ func TestBootstrapManifestStoresHashesOnly(t *testing.T) {
 	if !ok {
 		t.Fatalf("清单里没有 gamma: %+v", manifest)
 	}
-	if got != bootstrap.HashToken(token) {
-		t.Fatalf("清单哈希与令牌文件不符: %q != %q", got, bootstrap.HashToken(token))
+	if got.Hash != bootstrap.HashToken(token) {
+		t.Fatalf("清单哈希与令牌文件不符: %q != %q", got.Hash, bootstrap.HashToken(token))
 	}
-	if got == token {
+	if got.Hash == token {
 		t.Fatal("清单里出现了明文令牌")
 	}
 	owner := strings.TrimSpace(readFileString(t, res.OwnerTokenPath))
@@ -173,7 +173,7 @@ func TestBootstrapRepairsHalfStates(t *testing.T) {
 	if betaToken == strings.TrimSpace(betaBefore) {
 		t.Fatal("重发后令牌应变化")
 	}
-	if got := loadManifestJSON(t, regenerated.ManifestPath)["beta"]; got != bootstrap.HashToken(betaToken) {
+	if got := loadManifestJSON(t, regenerated.ManifestPath)["beta"].Hash; got != bootstrap.HashToken(betaToken) {
 		t.Fatal("重发后清单哈希应跟着更新")
 	}
 
@@ -183,6 +183,100 @@ func TestBootstrapRepairsHalfStates(t *testing.T) {
 	}
 	if _, err := bootstrap.Ensure(opts); err == nil {
 		t.Fatal("令牌文件与清单哈希不符时应报错，而不是猜一边算数")
+	}
+}
+
+// TestBootstrapPortalMarks：门户标记随 -portal 落进清单，幂等；不传 -portal 时沿用已有标记；
+// 显式传了就以最新一次为准（未列出的名字标为非门户）。
+func TestBootstrapPortalMarks(t *testing.T) {
+	dir := t.TempDir()
+	// 首次：alpha 门户、beta 非门户（未列出）。
+	first, err := bootstrap.Ensure(bootstrap.Options{
+		DataDir: dir, Services: []string{"alpha", "beta"},
+		Portals: []string{"alpha"}, PortalSet: true,
+	})
+	if err != nil {
+		t.Fatalf("首次引导失败: %v", err)
+	}
+	if !first.PortalsWritten {
+		t.Fatal("显式传了 -portal，结果应标记为已重写")
+	}
+	if got := strings.Join(first.Portals, ","); got != "alpha" {
+		t.Fatalf("首次门户应为 alpha，实际 %q", got)
+	}
+	manifest := loadManifestJSON(t, first.ManifestPath)
+	if !manifest["alpha"].Portal || manifest["beta"].Portal {
+		t.Fatalf("清单门户标记不对: %+v", manifest)
+	}
+	before := readFileString(t, first.ManifestPath)
+
+	// 第二次：不传 -portal（PortalSet=false）→ 沿用清单标记，文件逐字节不变（幂等）。
+	second, err := bootstrap.Ensure(bootstrap.Options{DataDir: dir, Services: []string{"alpha", "beta"}})
+	if err != nil {
+		t.Fatalf("第二次引导失败: %v", err)
+	}
+	if second.PortalsWritten {
+		t.Fatal("没传 -portal 不应重写门户标记")
+	}
+	if got := strings.Join(second.Portals, ","); got != "alpha" {
+		t.Fatalf("未传 -portal 时应沿用 alpha，实际 %q", got)
+	}
+	if got := readFileString(t, second.ManifestPath); got != before {
+		t.Fatalf("未传 -portal 的重复执行不应改写清单:\n第一次: %s\n第二次: %s", before, got)
+	}
+
+	// 第三次：显式改口 → beta 成为门户、alpha 退回非门户（以最新一次为准）。
+	third, err := bootstrap.Ensure(bootstrap.Options{
+		DataDir: dir, Services: []string{"alpha", "beta"},
+		Portals: []string{"beta"}, PortalSet: true,
+	})
+	if err != nil {
+		t.Fatalf("第三次引导失败: %v", err)
+	}
+	if got := strings.Join(third.Portals, ","); got != "beta" {
+		t.Fatalf("最新一次应以 beta 为准，实际 %q", got)
+	}
+	manifest = loadManifestJSON(t, third.ManifestPath)
+	if manifest["alpha"].Portal || !manifest["beta"].Portal {
+		t.Fatalf("重写后的门户标记不对: %+v", manifest)
+	}
+	if got, want := manifest["beta"].Hash, loadManifestJSON(t, first.ManifestPath)["beta"].Hash; got != want {
+		t.Fatalf("重写门户标记不应改动令牌哈希: %q != %q", got, want)
+	}
+
+	// 未登记的名字：不生效，但如实回报。
+	fourth, err := bootstrap.Ensure(bootstrap.Options{
+		DataDir: dir, Services: []string{"alpha", "beta"},
+		Portals: []string{"beta", "typo-name"}, PortalSet: true,
+	})
+	if err != nil {
+		t.Fatalf("第四次引导失败: %v", err)
+	}
+	if got := strings.Join(fourth.UnknownPortals, ","); got != "typo-name" {
+		t.Fatalf("不在清单里的门户名应被回报，实际 %q", got)
+	}
+}
+
+// TestBootstrapReadsLegacyManifest：旧格式（名字 → 哈希字符串）仍能读入，按非门户处理。
+func TestBootstrapReadsLegacyManifest(t *testing.T) {
+	dir := t.TempDir()
+	path := bootstrap.ManifestPath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hash := bootstrap.HashToken("legacy-token")
+	if err := os.WriteFile(path, []byte(`{"alpha":"`+hash+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := bootstrap.LoadManifest(path)
+	if err != nil {
+		t.Fatalf("旧格式清单应能读入: %v", err)
+	}
+	if got := m["alpha"].Hash; got != hash {
+		t.Fatalf("旧格式哈希读错: %q != %q", got, hash)
+	}
+	if m["alpha"].Portal {
+		t.Fatal("旧格式没有门户信息，不能凭空当成门户")
 	}
 }
 

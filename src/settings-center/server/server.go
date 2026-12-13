@@ -2,10 +2,12 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -44,8 +46,8 @@ type Config struct {
 	Sweep        time.Duration // 离线扫描间隔（默认 5s）
 	// AuthMode 是注册鉴权模式：strict / off；空 = DefaultAuthMode（strict）。
 	AuthMode string
-	// EnrollmentPath 是「服务名 → 注册令牌哈希」清单（引导生成的 data/bootstrap/enrollment.json）。
-	// strict 模式必需且必须可读；off 模式不读它。
+	// EnrollmentPath 是「服务名 → 令牌哈希 + 门户标记」清单（引导生成的 data/bootstrap/enrollment.json）。
+	// strict 模式必需且必须可读；off 模式尽量读（读不到时只影响声明 portal 标签的注册）。
 	EnrollmentPath string
 	// KeyFile 是设置中心自己的 Ed25519 私钥种子文件（32 字节种子的无填充 base64url）。
 	// 空 = data/keys/settings-center.key；"-" = 只放内存；不存在则生成，存在则读取。
@@ -68,9 +70,10 @@ type Server struct {
 	logger   *log.Logger
 
 	// authMode / enrollment 是注册鉴权口径（Start 时定死，运行期只读）：
-	// enrollment 是「服务名 → 注册令牌 SHA-256（hex）」；strict 模式下注册据此校验。
+	// enrollment 是「服务名 → 令牌哈希 + 门户标记」；strict 模式下注册据此校验令牌，
+	// portal 标签准入（两种模式都校验，见 native.go 的 checkPortalTag）也据此判定。
 	authMode   string
-	enrollment map[string]string
+	enrollment bootstrap.Manifest
 	// keyMu / keySeed / keyPub / keyReady 是设置中心自己的签名密钥（Start 时加载，
 	// 之后只读）。出站连接的 hello 用它签名；自己的名册条目公开对应的公钥。
 	keyMu    sync.Mutex
@@ -108,16 +111,27 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	if cfg.EnrollmentPath == "" {
 		cfg.EnrollmentPath = filepath.Join("data", "bootstrap", "enrollment.json")
 	}
-	var enrollment map[string]string
+	var enrollment bootstrap.Manifest
+	manifest, manifestErr := bootstrap.LoadManifest(cfg.EnrollmentPath)
 	if cfg.AuthMode == AuthModeStrict {
-		m, err := bootstrap.LoadManifest(cfg.EnrollmentPath)
-		if err != nil {
-			return nil, fmt.Errorf("strict 模式读取注册令牌清单失败（先跑 -bootstrap 生成 %s）: %w", cfg.EnrollmentPath, err)
+		if manifestErr != nil {
+			return nil, fmt.Errorf("strict 模式读取注册令牌清单失败（先跑 -bootstrap 生成 %s）: %w", cfg.EnrollmentPath, manifestErr)
 		}
-		enrollment = m
-		logger.Printf("注册鉴权: strict（清单 %s，%d 个服务名）", cfg.EnrollmentPath, len(m))
+		enrollment = manifest
+		logger.Printf("注册鉴权: strict（清单 %s，%d 个服务名，%d 个门户）", cfg.EnrollmentPath, len(manifest), countPortals(manifest))
 	} else {
 		logger.Printf("警告: 注册鉴权 off（仅供本地调试）——register 不校验注册令牌，不可对外暴露；部署请用默认的 -auth-mode strict")
+		// 门户标签准入与鉴权模式无关：off 模式也读清单，只是读不到时只影响「声明 portal 的注册」
+		// （一律拒绝），不影响既有的一键本地调试路径（其它注册照常放行）。
+		switch {
+		case manifestErr == nil:
+			enrollment = manifest
+			logger.Printf("门户标签准入: 按清单 %s 校验（%d 个门户）", cfg.EnrollmentPath, countPortals(manifest))
+		case errors.Is(manifestErr, os.ErrNotExist):
+			logger.Printf("警告: 找不到引导清单 %s——声明 portal 标签的注册一律拒绝（先跑 -bootstrap -portal <门户名>）", cfg.EnrollmentPath)
+		default:
+			logger.Printf("警告: 引导清单 %s 读不出来（%v）——声明 portal 标签的注册一律拒绝", cfg.EnrollmentPath, manifestErr)
+		}
 	}
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
