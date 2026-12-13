@@ -136,7 +136,8 @@ SUMP $Version · win-x64 · 构建产物集合
      模型 bge-small-zh-v1.5 不随包分发，缺席时退化为 bigram
   4. data\ 与 logs\ 在首次运行时生成；备份只需 data\
   5. 服务间 WS 默认连接认证 strict：首次启动先跑 settings-center -bootstrap 生成 data\bootstrap\ 的注册令牌与主人令牌，
-     各服务用 -key / -enroll 指向自己的密钥与令牌；-auth-mode off 仅供本地调试。WS 仍是明文，仍只应部署在可信本机 / 内网
+     各服务用 -key / -enroll 指向自己的密钥与令牌；门户（frontend / qq）还要用 -portal frontend,qq 登记，
+     否则它们名片的 portal 标签会在注册时被拒；-auth-mode off 仅供本地调试。WS 仍是明文，仍只应部署在可信本机 / 内网
 "@
 if (-not $IncludeNodeModules) {
     $manifest += "  6. 本包未含 frontend\node_modules：门户启动前必须先 npm ci --omit=dev`n"

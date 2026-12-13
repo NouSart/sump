@@ -10,6 +10,8 @@
 # 注：embedding 需要 Python ≥ 3.12；首次运行自动建 venv + 装依赖；模型缺席时以 fake 后端启动（语义召回不可用，控制台会显著警告）
 # 注：首次运行会自动生成引导材料（data/bootstrap/：注册令牌 + 主人令牌）并打印文件位置；已有则复用。
 #     各服务用 -enroll 指定自己的注册令牌文件（二进制还不认识该开关时自动跳过，不影响启动）。
+# 注：门户（frontend / qq）在引导清单里用 -portal 登记：只有登记为门户的名字，才允许在注册名片上
+#     声明 portal 能力标签（替自己的主体签发能力令牌）；门户启动行还带 -owner-token 指向主人令牌。
 # 注：连接认证默认严格（strict）：本脚本给门户与 embedding 显式传 -key/-enroll/-auth-mode，
 #     密钥在 data\keys\、令牌在 data\bootstrap\；-auth-mode off 仅供本地调试，不可对外暴露。
 param(
@@ -51,6 +53,10 @@ New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 # 以及手动运行的 approval CLI（approval-cli：固定名字，供 `approval send` 用注册令牌登记）。
 # 主人令牌与各服务注册令牌都由 settings-center -bootstrap 幂等生成。
 $serviceNames = @('session', 'experience', 'embedding', 'images', 'files', 'qq', 'shell', 'approval', 'approval-cli', 'batch', 'timer', 'mcp', 'reasoner', 'frontend')
+
+# 门户：可以替自己的主体签发能力令牌的服务名（qq 与 frontend）。引导时用 -portal 写进清单，
+# 注册时设置中心据此放行名片的 portal 标签；门户名字只在这里定义一份。
+$portalNames = @('qq', 'frontend')
 
 # Get-EnrollArgs：给一个 Go 服务补 -enroll 参数（仅当该二进制已经认识这个开关）。
 # 为什么探测而不是固定塞：run-local 先构建全部二进制，各服务主程序接入 Config.EnrollFile
@@ -252,11 +258,11 @@ $ownerTokenFile = Join-Path $bootstrapDir 'owner.token'
 $missingTokens  = @(Get-MissingTokenNames $bootstrapDir $serviceNames)
 if (-not (Test-Path -LiteralPath $enrollManifest)) {
     Write-Host '[引导] 首次运行：生成引导材料（注册令牌 + 主人令牌）...' -ForegroundColor Cyan
-    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',')
+    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',') -portal ($portalNames -join ',')
     if ($LASTEXITCODE -ne 0) { throw '引导失败：settings-center -bootstrap 退出码非 0' }
 } elseif ($missingTokens.Count -gt 0) {
     Write-Host ('[引导] 补齐缺失的服务注册令牌：{0}（已存在的一律复用）' -f ($missingTokens -join '、')) -ForegroundColor Cyan
-    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',')
+    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',') -portal ($portalNames -join ',')
     if ($LASTEXITCODE -ne 0) { throw '引导失败：settings-center -bootstrap 退出码非 0' }
 } else {
     Write-Host '[引导] 已存在 data\bootstrap\enrollment.json，复用已有引导材料' -ForegroundColor DarkGray
@@ -373,7 +379,7 @@ try {
     $reasoner = Start-Process -FilePath (Join-Path $binDir 'reasoner.exe') -ArgumentList $reasonerArgs -PassThru -WindowStyle Hidden
 
     Write-Host '[9/9] 启动 frontend ...' -ForegroundColor Cyan
-    $frontend = Start-Process -FilePath 'node' -ArgumentList 'dist/server/index.js', '-addr', $FrontendAddr, '-center', "ws://$CenterAddr/spv2", '-approval', 'approval', '-key', ('"' + (Join-Path $dataDir 'keys\frontend.key') + '"'), '-enroll', ('"' + (Join-Path $dataDir 'bootstrap\frontend.token') + '"'), '-auth-mode', 'strict' -WorkingDirectory $frontendDir -PassThru -WindowStyle Hidden
+    $frontend = Start-Process -FilePath 'node' -ArgumentList 'dist/server/index.js', '-addr', $FrontendAddr, '-center', "ws://$CenterAddr/spv2", '-approval', 'approval', '-key', ('"' + (Join-Path $dataDir 'keys\frontend.key') + '"'), '-enroll', ('"' + (Join-Path $dataDir 'bootstrap\frontend.token') + '"'), '-owner-token', ('"' + $ownerTokenFile + '"'), '-auth-mode', 'strict' -WorkingDirectory $frontendDir -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $FrontendAddr 60 $frontend)) { throw 'frontend 未在 60 秒内就绪' }
 
     Write-Host ''
