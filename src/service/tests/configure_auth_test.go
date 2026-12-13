@@ -4,7 +4,7 @@ package tests
 //
 // 规则：configure 只接受
 //  1. 设置中心自己的连接身份（严格模式下由 hello 验签确立），或
-//  2. 带验签通过、含 admin 能力的令牌的调用方。
+//  2. 带验签通过、含 admin 能力、且签发者是设置中心管理凭据或门户服务的令牌的调用方。
 //
 // 其余来源一律 permission_denied，配置不变、应用回调不触发（零副作用）；
 // off 模式同样生效（控制面收口与连接认证模式无关）。
@@ -13,6 +13,7 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,13 +86,17 @@ func TestConfigureAcceptsSettingsCenter(t *testing.T) {
 	}
 }
 
-// TestConfigureAcceptsAdminCapability：其它服务带 admin 能力也能下发；不带能力则被拒。
+// TestConfigureAcceptsAdminCapability：门户服务带 admin 能力也能下发；不带能力则被拒。
 func TestConfigureAcceptsAdminCapability(t *testing.T) {
 	sc := startStubCenter(t)
 	s, applied := startConfigureService(t, sc, "svc-cfg-admin", service.AuthModeStrict)
 
 	seed, pub := newTestIdentity(t)
-	sc.PutCard(protocol.ServiceCard{Name: "admin-caller", Addr: "ws://127.0.0.1:1/spv2", Pubkey: pub})
+	// 调用方在名册上声明 portal：只有门户签发的 admin 令牌才构成 configure 能力。
+	sc.PutCard(protocol.ServiceCard{
+		Name: "admin-caller", Addr: "ws://127.0.0.1:1/spv2", Pubkey: pub,
+		Capabilities: []string{protocol.CapPortal},
+	})
 	waitRosterHas(t, s, "admin-caller")
 	c := dialCapCaller(t, s.WsURL(), "admin-caller", seed)
 
@@ -107,6 +112,52 @@ func TestConfigureAcceptsAdminCapability(t *testing.T) {
 	}
 	if got := applied(); len(got) != 1 || got[0] != "batch" {
 		t.Fatalf("应用回调应被调用 1 次且值为 batch，实际 %+v", got)
+	}
+}
+
+// TestConfigureRejectsNonPortalAdminToken：非门户服务自签的 admin 令牌不构成 configure
+// 能力（第四步 E3 红队验收发现的漏洞：以前只验签 + 查 caps，不核对签发者）。
+//
+// 拒绝发生在设置改动与应用回调之前；同一条连接换成门户签发的令牌就能成功，
+// 证明拒绝的是「签发者」这一维，不是连接或载荷。
+func TestConfigureRejectsNonPortalAdminToken(t *testing.T) {
+	sc := startStubCenter(t)
+	s, applied := startConfigureService(t, sc, "svc-cfg-nonportal", service.AuthModeStrict)
+
+	seed, pub := newTestIdentity(t)
+	// 名册里合法、但名片不声明 portal 的普通服务。
+	sc.PutCard(protocol.ServiceCard{Name: "nonportal-caller", Addr: "ws://127.0.0.1:1/spv2", Pubkey: pub})
+	waitRosterHas(t, s, "nonportal-caller")
+	c := dialCapCaller(t, s.WsURL(), "nonportal-caller", seed)
+
+	claims := capClaims()
+	claims.Iss = "nonportal-caller"
+	selfSigned := capToken(t, seed, claims)
+	err := configureFrom(t, c, "nonportal-caller", "svc-cfg-nonportal", selfSigned, "demo.mode", "batch")
+	expectPermissionDenied(t, err, "非门户服务自签 admin 令牌的 configure")
+	if !strings.Contains(err.Error(), "门户") {
+		t.Fatalf("拒绝信息应指明签发者不是门户，实际: %v", err)
+	}
+	if strings.Contains(err.Error(), selfSigned) {
+		t.Fatal("拒绝信息不得回显令牌内容")
+	}
+	if got := s.SettingValue("demo.mode"); got != "each" {
+		t.Fatalf("被拒后配置不应改变，实际 %q", got)
+	}
+	if got := applied(); len(got) != 0 {
+		t.Fatalf("被拒后应用回调不应执行，实际 %+v", got)
+	}
+
+	// 正向对照：同一连接、同一载荷，换成门户（设置中心管理凭据）签发的 admin 令牌 → 成功。
+	portalToken := capToken(t, sc.selfSeed, capClaims())
+	if err := configureFrom(t, c, "nonportal-caller", "svc-cfg-nonportal", portalToken, "demo.mode", "batch"); err != nil {
+		t.Fatalf("门户签发的 admin 令牌应被受理: %v", err)
+	}
+	if got := s.SettingValue("demo.mode"); got != "batch" {
+		t.Fatalf("门户令牌生效值应为 batch，实际 %q", got)
+	}
+	if got := applied(); len(got) != 1 || got[0] != "batch" {
+		t.Fatalf("门户令牌应触发 1 次应用回调，实际 %+v", got)
 	}
 }
 

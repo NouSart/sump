@@ -87,7 +87,12 @@ func newStubCenter(t *testing.T, recordHelloAuth bool) *stubCenter {
 		selfSeed: selfPriv.Seed(),
 		selfPub:  base64.RawURLEncoding.EncodeToString(selfPub),
 		cards: map[string]protocol.ServiceCard{
-			"settings-center": {Name: "settings-center", Addr: url, Pubkey: base64.RawURLEncoding.EncodeToString(selfPub)},
+			"settings-center": {
+				Name: "settings-center", Addr: url, Pubkey: base64.RawURLEncoding.EncodeToString(selfPub),
+				// 设置中心是部署凭据的签发者：configure 的令牌路径认它的 admin 令牌
+				//（与 set_setting / 执行类服务直调的口径一致，见 service.adminIssuerAllowed）。
+				Capabilities: []string{protocol.CapPortal},
+			},
 		},
 	}
 	card := spv2.Card{
