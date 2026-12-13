@@ -197,11 +197,68 @@ func signHelloAs(name string, seed []byte) spv2.HelloAuthSigner {
 // pubkey 返回替身名字的公钥（登记名册条目时带上）。
 func (sc *stubCenter) pubkey(name string) string { return sc.ids.pubkey(name) }
 
-// dialAs 以已登记身份 name 连接 batch 的 /spv2，返回可用于收发帧的客户端（测试结束自动关闭）。
+// shellToken 用 name 自己的签名密钥签一枚含 shell 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 D 的口径：入口服务（门户 / qq / reasoner）替自己的主体调用执行类服务时，
+// 令牌的签发者就是它**自己的连接身份**。测试客户端以某个身份连接，就用那个身份的
+// 密钥签——令牌既合法，也不需要伪造别人的身份。
+func (sc *stubCenter) shellToken(t *testing.T, name string) string {
+	t.Helper()
+	token, err := protocol.SignCapability(sc.ids.seed(name), protocol.CapabilityClaims{
+		V: 1, Iss: name, Sub: "owner:" + name, Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapShell},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("签发 %q 的 shell 令牌失败: %v", name, err)
+	}
+	return token
+}
+
+// testClient 是带自动能力令牌的测试客户端：调用时帧头没带令牌就补上一枚
+// 由它自己签发的 shell 令牌（模拟入口服务替主体调用）。
+//
+// batch 的 run 从第四步 D 起要求 shell 能力，既有用例全是以测试身份直调 run。
+// 这里是**只做加法**的迁移：用例代码不变，令牌由这一个助手统一带上。
+// 要验"没有能力"的用例必须用 dialRaw 拿裸客户端——绝不能让助手替被拒绝的路径补上令牌。
+type testClient struct {
+	*spv2.Client
+	t    *testing.T
+	sc   *stubCenter
+	name string
+}
+
+// Call 发一帧（帧头没有令牌时补上自己的那枚）。
+func (c *testClient) Call(ctx context.Context, f spv2.Frame) (spv2.Frame, error) {
+	return c.Client.Call(ctx, c.withCap(f))
+}
+
+// CallDecode 同 Call，把响应体解进 dst。
+func (c *testClient) CallDecode(ctx context.Context, f spv2.Frame, dst any) error {
+	return c.Client.CallDecode(ctx, c.withCap(f), dst)
+}
+
+// withCap 只在帧头令牌为空时补上自己的那枚：只读查询带不带令牌都按原规则走，
+// 显式传入的令牌（若有）不被覆盖。
+func (c *testClient) withCap(f spv2.Frame) spv2.Frame {
+	if f.Cap == "" {
+		f.Cap = c.sc.shellToken(c.t, c.name)
+	}
+	return f
+}
+
+// dialAs 以已登记身份 name 连接 batch 的 /spv2，返回可收发帧的测试客户端（测试结束自动关闭）。
 //
 // 名册是异步广播的：刚补登记的身份可能还没到对端，所以这里只重试**握手**（握手错误在客户端
 // 是粘住的，每次换一条新连接），不重试任何业务调用——业务错误一律原样交给用例断言。
-func (sc *stubCenter) dialAs(t *testing.T, name, addr string) *spv2.Client {
+func (sc *stubCenter) dialAs(t *testing.T, name, addr string) *testClient {
+	t.Helper()
+	return &testClient{Client: sc.dialRaw(t, name, addr), t: t, sc: sc, name: name}
+}
+
+// dialRaw 与 dialAs 相同，但不自动带能力令牌（验"缺失 / 不足即拒绝"的用例用它）。
+func (sc *stubCenter) dialRaw(t *testing.T, name, addr string) *spv2.Client {
 	t.Helper()
 	sc.ensureCaller(t, name)
 	seed := sc.ids.seed(name)
@@ -329,7 +386,7 @@ type caller struct {
 	name   string
 	srv    *spv2.Server
 	http   *httptest.Server
-	client *spv2.Client // 打 batch /spv2 的连接
+	client *testClient // 打 batch /spv2 的连接（自动带自己签发的 shell 令牌）
 }
 
 func startCaller(t *testing.T, sc *stubCenter, name, batchURL string, reports chan protocol.AsyncResultPayload) *caller {

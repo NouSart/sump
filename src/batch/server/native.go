@@ -9,6 +9,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
@@ -254,7 +255,14 @@ func nativeReply(call *spv2.Call, out any, err error) error {
 	return call.Reply(out)
 }
 
+// nativeRun 是 run 的原生入口。协议入口的能力检查（第四步 D）：run 会把批量的每一项
+// 真的发给目标服务执行（外部动作），调用方必须持 `shell` 能力。拒绝发生在建任务之前——
+// 不落库、不占在飞槽位、不调用目标服务、不发任何补报（零副作用）。
+// status / result / list 是只读查询，control 是暂停 / 恢复 / 停止，都不要求能力（按既有身份规则）。
 func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
+	if err := s.RequireCap(call, protocol.CapShell); err != nil {
+		return err
+	}
 	// 帧头 from / work 是结果归属与链路；call_id / report_to 决定补报路由（第三步 M1）。
 	out, err := s.run(dispatchRequest{
 		caller:   call.Frame.From.ID,

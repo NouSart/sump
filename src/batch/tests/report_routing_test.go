@@ -119,7 +119,7 @@ func runFrame(t *testing.T, work, from, callID, idemKey string, reportTo *spv2.R
 }
 
 // dispatchRun 发一帧 run 并解出受理回执（未受理即失败）。
-func dispatchRun(t *testing.T, c *spv2.Client, f spv2.Frame) payloads.BatchRunResult {
+func dispatchRun(t *testing.T, c *testClient, f spv2.Frame) payloads.BatchRunResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
