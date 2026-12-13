@@ -485,6 +485,247 @@ func stringLit(e ast.Expr) (string, bool) {
 	return v, true
 }
 
+// ---------- 第 3 条防退化硬约束：不得复活 memory / facade 服务或名片 ----------
+
+// forbiddenCardNames 是已删除的两个门面名：memory 门面（会话 + 经验混在一个进程里）与
+// facade（纯业务流量中转）。服务或名片再叫回这两个名字，等于把拆掉的单点接回来。
+var forbiddenCardNames = []string{"memory", "facade"}
+
+// TestNoFacadeOrMemoryService 守住第 3 条：src/ 下不得再有名为 memory / facade 的服务模块，
+// 任何服务的名片也不得用这两个名字。
+func TestNoFacadeOrMemoryService(t *testing.T) {
+	root := repoRoot(t)
+	for _, problem := range facadeOrMemoryDirProblems(t, filepath.Join(root, "src")) {
+		t.Error(problem)
+	}
+	found := 0
+	err := filepath.WalkDir(filepath.Join(root, "src"), func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "node_modules", "dist", ".venv", "vendor", ".git", "data":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		names, cards, perr := cardNamesInFile(path)
+		if perr != nil {
+			return perr
+		}
+		found += cards
+		rel, _ := filepath.Rel(root, path)
+		for _, n := range names {
+			if isForbiddenCardName(n.name) {
+				t.Errorf("%s:%d: 服务名片名 %q——memory / facade 是被拆掉的门面，不得作为服务名复活", filepath.ToSlash(rel), n.line, n.name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("扫描 src 名片失败: %v", err)
+	}
+	if found == 0 {
+		t.Fatal("一张 spv2.Card 字面量都没扫到，门禁在空转（检查 cardNamesInFile）")
+	}
+}
+
+// facadeOrMemoryDirProblems 返回 src/ 下非法的服务模块目录：
+// src 的一级子目录（服务槽位）与任何带 go.mod 的模块目录都不许叫 memory / facade。
+func facadeOrMemoryDirProblems(t *testing.T, srcDir string) []string {
+	t.Helper()
+	seen := map[string]bool{}
+	var problems []string
+	record := func(path string, isModule bool) {
+		if seen[path] {
+			return
+		}
+		seen[path] = true
+		kind := "目录"
+		if isModule {
+			kind = "服务模块目录（带 go.mod）"
+		}
+		problems = append(problems, fmt.Sprintf("%s: %s 名为 %q——memory / facade 是被拆掉的门面，不得作为服务复活", filepath.ToSlash(path), kind, filepath.Base(path)))
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatalf("读 %s 失败: %v", srcDir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && isForbiddenCardName(e.Name()) {
+			record(filepath.Join(srcDir, e.Name()), false)
+		}
+	}
+	err = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "node_modules", "dist", ".venv", "vendor", ".git", "data":
+				return filepath.SkipDir
+			}
+			if path != srcDir && isForbiddenCardName(d.Name()) {
+				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+					record(path, true)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 %s 失败: %v", srcDir, err)
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func isForbiddenCardName(name string) bool {
+	for _, bad := range forbiddenCardNames {
+		if name == bad {
+			return true
+		}
+	}
+	return false
+}
+
+// cardName 是源码里一张服务名片的名字（位置用于失败信息）。
+type cardName struct {
+	line int
+	name string
+}
+
+// cardNamesInFile 解析一个 Go 文件，取出 `spv2.Card{Name: "..."}` 的字面量名字，
+// 并返回扫到的 Card 字面量总数（用于「扫描器在看空气」的空转检查）。
+func cardNamesInFile(path string) ([]cardName, int, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	return cardNamesInSource(path, src)
+}
+
+// cardNamesInSource 是 cardNamesInFile 的纯函数版本，供自检用合成源码直接调用。
+func cardNamesInSource(filename string, src []byte) ([]cardName, int, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []cardName
+	cards := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok || !isCardType(lit.Type) {
+			return true
+		}
+		cards++
+		for _, elt := range lit.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok || key.Name != "Name" {
+				continue
+			}
+			if v, ok := stringLit(kv.Value); ok {
+				out = append(out, cardName{line: fset.Position(kv.Pos()).Line, name: v})
+			}
+		}
+		return true
+	})
+	return out, cards, nil
+}
+
+// isCardType 判断类型是不是 `Card` / `spv2.Card`。
+func isCardType(e ast.Expr) bool {
+	switch t := e.(type) {
+	case *ast.Ident:
+		return t.Name == "Card"
+	case *ast.SelectorExpr:
+		return t.Sel.Name == "Card"
+	}
+	return false
+}
+
+// TestNoFacadeOrMemoryServiceRules 是上述门禁的自检：名片字面量与目录判定都要按预期红 / 绿。
+func TestNoFacadeOrMemoryServiceRules(t *testing.T) {
+	t.Run("名片叫 memory 要红", func(t *testing.T) {
+		names, cards, err := cardNamesInSource("x.go", []byte(`package x
+import "p/spv2"
+var c = spv2.Card{Name: "memory"}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cards != 1 {
+			t.Fatalf("名片字面量计数不对：%d", cards)
+		}
+		if len(names) != 1 || !isForbiddenCardName(names[0].name) {
+			t.Fatalf("没有抓住名片 memory：%v", names)
+		}
+	})
+
+	t.Run("名片叫 session 不红", func(t *testing.T) {
+		names, _, err := cardNamesInSource("x.go", []byte(`package x
+var c = Card{Name: "session"}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(names) != 1 || isForbiddenCardName(names[0].name) {
+			t.Fatalf("误报：%v", names)
+		}
+	})
+
+	t.Run("method 名不参与名片判定", func(t *testing.T) {
+		names, cards, err := cardNamesInSource("x.go", []byte(`package x
+import "p/spv2"
+var m = spv2.Method{Name: "facade"}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cards != 0 || len(names) != 0 {
+			t.Fatalf("method 字面量被当成名片：cards=%d names=%v", cards, names)
+		}
+	})
+
+	t.Run("服务模块目录叫 memory 要红", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, "memory")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module mem\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		problems := facadeOrMemoryDirProblems(t, root)
+		if len(problems) != 1 || !strings.Contains(problems[0], "memory") {
+			t.Fatalf("没有抓住 memory 服务模块目录：%v", problems)
+		}
+	})
+
+	t.Run("业务子目录叫 memory 不算服务模块", func(t *testing.T) {
+		root := t.TempDir()
+		nested := filepath.Join(root, "experience", "memory")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "experience", "go.mod"), []byte("module exp\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if problems := facadeOrMemoryDirProblems(t, root); len(problems) != 0 {
+			t.Fatalf("业务子目录被误判成服务模块：%v", problems)
+		}
+	})
+}
+
 // ---------- 规则自检：用合成扫描结果证明门禁真的会红 ----------
 
 // TestMethodsGateRules 是门禁自身的回归测试：每条规则的"该红"与"该绿"都钉死，
