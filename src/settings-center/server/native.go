@@ -297,6 +297,7 @@ func serviceCardSchema() map[string]any {
 		"methods":      schemaArrayOf(methodSchema()),
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
 		"pubkey":       schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
+		"capabilities": schemaArrayOf(schemaString("能力标签，例如 portal（可以替自己的主体签发能力令牌）")),
 	}, "name", "addr")
 }
 
@@ -318,6 +319,7 @@ func registerSchema() map[string]any {
 		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
 		"enroll_token": schemaString("注册令牌明文（鉴权严格时必填；中心只保存它的哈希）"),
 		"pubkey":       schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
+		"capabilities": schemaArrayOf(schemaString("能力标签，例如 portal（可以替自己的主体签发能力令牌）")),
 	}, "name", "addr")
 }
 
