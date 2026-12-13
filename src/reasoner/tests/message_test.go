@@ -22,7 +22,7 @@ func TestHumanMessageRegistersAndWakesOnly(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "好的"}}}
 	s, _, mem := startAttrEnv(t, fake)
 	mem.setWorkEntry("owner")
-	c := dialNative(t, s)
+	c := dialNative(t, s, "owner")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	call, err := spv2.NewCall("w-msg-human", spv2.HumanRef("owner"), spv2.ServiceRef("reasoner"), "message", protocol.MessagePayload{
@@ -71,7 +71,6 @@ func TestMessageRejectsNonEntrySender(t *testing.T) {
 	s, _, mem := startAttrEnv(t, fake)
 	// 该 work 的入口是 stub-boss（不是下面任何一个发送方身份）。
 	mem.setWorkEntry("stub-boss")
-	c := dialNative(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -87,6 +86,8 @@ func TestMessageRejectsNonEntrySender(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// strict 下每个 from 一条自己的签名连接：合法登记身份但并非该 work 的入口 → 拒绝。
+			c := dialNative(t, s, tc.from.ID)
 			call, err := spv2.NewCall("w-non-entry", tc.from, spv2.ServiceRef("reasoner"), "message", tc.body)
 			if err != nil {
 				t.Fatal(err)
@@ -115,7 +116,7 @@ func TestMessageRejectsNonEntrySender(t *testing.T) {
 func TestA2AMessageEnqueuesAndWakesTarget(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "hi"}}}
 	s, _, mem := startAttrEnv(t, fake)
-	c := dialNative(t, s)
+	c := dialNative(t, s, "A")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	call, err := spv2.NewCall("w-src", spv2.AgentRef("A"), spv2.ServiceRef("reasoner"), "message", protocol.MessagePayload{

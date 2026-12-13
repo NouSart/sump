@@ -83,14 +83,14 @@ func startReportEnv(t *testing.T, sc *stubCenter, fake *llm.Fake, setup ...func(
 		configure(boss, mem)
 	}
 	logger := log.New(os.Stdout, "[report-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -110,9 +110,9 @@ type asyncOutcome struct {
 // fireReport 以“异步服务”的身份向 reasoner 送一条入站补报（保留 method，恒 ignored）。
 func fireReport(t *testing.T, s *server.Server, trace, item, phase, text string, final bool) asyncOutcome {
 	t.Helper()
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", "stub-async")
 	call, err := spv2.NewCall(trace, spv2.ServiceRef("stub-async"), spv2.ServiceRef("reasoner"), "report_result",
 		protocol.AsyncResultPayload{ItemID: item, Phase: phase, Text: text, Final: final})
 	if err != nil {

@@ -35,14 +35,14 @@ func TestTaskGate(t *testing.T) {
 	}}
 
 	logger := log.New(os.Stdout, "[task-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -110,10 +110,10 @@ func TestTaskContinue(t *testing.T) {
 	}}
 
 	logger := log.New(os.Stdout, "[task-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

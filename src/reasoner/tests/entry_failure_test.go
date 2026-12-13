@@ -82,14 +82,14 @@ func TestEntryFailureNotifiesBoss(t *testing.T) {
 				}
 			}
 			fake := &countingLLM{}
-			s := server.New(server.Config{
+			s := server.New(strictConfig(t, server.Config{
 				Name:              "reasoner",
 				Listen:            "127.0.0.1:0",
 				Center:            sc.URL(),
 				HeartbeatInterval: 100 * time.Millisecond,
 				Session:           "session",
 				LLM:               fake,
-			}, log.New(io.Discard, "", 0))
+			}), log.New(io.Discard, "", 0))
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			t.Cleanup(cancel)
 			if err := s.Start(ctx); err != nil {
@@ -100,7 +100,7 @@ func TestEntryFailureNotifiesBoss(t *testing.T) {
 			// 入口方是 stub-boss（SPv2 没有 boss 字段：from 就是结果归属方）。
 			callCtx, callCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer callCancel()
-			rp := callFrom(t, dialReasoner(t, s), "stub-boss", "w-entry-fail", "message",
+			rp := callFrom(t, dialAs(t, callCtx, s.WsURL(), "reasoner", "stub-boss"), "stub-boss", "w-entry-fail", "message",
 				protocol.MessagePayload{
 					Text:         "记住：我喜欢乌龙茶。",
 					Conversation: "conv-entry-fail",

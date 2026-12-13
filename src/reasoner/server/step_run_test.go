@@ -92,7 +92,30 @@ func startStepCenter(t *testing.T) *stepCenter {
 	http := httptest.NewServer(srv.Handler())
 	t.Cleanup(http.Close)
 	c.url = "ws" + strings.TrimPrefix(http.URL, "http") + "/spv2"
+	t.Cleanup(registerAuthCenter(c))
 	return c
+}
+
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
+// （strict 下被测 reasoner 要用它验该身份的 hello）。登记后广播一次名册。
+// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
+func (c *stepCenter) enrollIdentity(name, pubkey string) {
+	c.mu.Lock()
+	card, ok := c.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	card.Pubkey = pubkey
+	c.cards[name] = card
+	roster := c.rosterLocked()
+	conns := make([]*spv2.Call, 0, len(c.conns))
+	for _, conn := range c.conns {
+		conns = append(conns, conn)
+	}
+	c.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.SendEvent("roster", roster)
+	}
 }
 
 func (c *stepCenter) rosterLocked() protocol.RosterPayload {
@@ -114,7 +137,7 @@ func (c *stepCenter) register(t *testing.T, name, addr string, methods []spv2.Me
 	}
 	defer conn.Close()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 测试替身", Methods: methods})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 测试替身", Methods: methods, Pubkey: testPubkey(name)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,11 +637,11 @@ func startStepEnv(t *testing.T, opts stepEnvOpts) *stepEnv {
 	if opts.client != nil {
 		client = opts.client
 	}
-	env.s = New(Config{
+	env.s = New(strictTestConfig(t, Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: c.url,
 		HeartbeatInterval: 100 * time.Millisecond, Session: sessionName,
 		LLM: client, SecretFile: "-", Reflect: opts.reflect,
-	}, log.New(io.Discard, "", 0))
+	}), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 	if err := env.s.Start(ctx); err != nil {

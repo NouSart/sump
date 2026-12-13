@@ -28,15 +28,11 @@ func nativeCall(t *testing.T, from, method string, body any) spv2.Frame {
 	return f
 }
 
-// dialNative 连上 reasoner 的 /spv2（WsURL 现在已以 /spv2 结尾）。
-func dialNative(t *testing.T, s *server.Server) *spv2.Client {
+// dialNative 以 name 的登记身份连上 reasoner 的 /spv2（strict 下连接身份在握手时确定，
+// 所以每条连接只能以自己声明的 from 身份发帧；WsURL 现在已以 /spv2 结尾）。
+func dialNative(t *testing.T, s *server.Server, name string) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), s.WsURL(), "reasoner", name)
 }
 
 // TestReasonerNativeMethods 校验原生 method 声明与不依赖 v1 动作的分支。
@@ -46,7 +42,7 @@ func TestReasonerNativeMethods(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := dialNative(t, s)
+	c := dialNative(t, s, "tester")
 
 	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("reasoner"))
 	if err != nil {
@@ -154,14 +150,14 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "原生答复", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}}}}
 	logger := log.New(os.Stdout, "[native-chain] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -170,7 +166,7 @@ func TestReasonerNativeUserMessageBoss(t *testing.T) {
 	t.Cleanup(s.Shutdown)
 	mem.setReasonerURL(s.WsURL())
 
-	c := dialNative(t, s)
+	c := dialNative(t, s, "stub-boss")
 	// 原生 call 的 from 是 stub-boss：它既是入口，也是结果归属方。
 	f, err := spv2.NewCall("w-native-chain", spv2.ServiceRef("stub-boss"), spv2.ServiceRef("reasoner"), "message",
 		protocol.MessagePayload{Text: "你好", Sender: &protocol.Sender{Channel: "private", Name: "boss", Owner: true}})

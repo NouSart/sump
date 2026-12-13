@@ -947,7 +947,8 @@ func (m *stubMemory) notifyResume(work, kind, item string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		c, err := spv2.Dial(ctx, url)
+		// 严格模式下 reasoner 验 hello：以本替身的服务名签名（名册里注册的公钥与之一致）。
+		c, err := spv2.Dial(ctx, url, spv2.WithHelloAuthSigner(testSigner(name)))
 		if err != nil {
 			return
 		}

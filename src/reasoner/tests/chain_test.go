@@ -129,14 +129,14 @@ func TestInferChain(t *testing.T) {
 	}}
 
 	logger := log.New(os.Stdout, "[chain-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -281,14 +281,14 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 	}}
 
 	logger := log.New(os.Stdout, "[gate-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := s.Start(ctx); err != nil {
@@ -389,7 +389,7 @@ func TestResumeMethodContract(t *testing.T) {
 	if !strings.Contains(rp.Error, "permission_denied") {
 		t.Fatalf("非会话来源应回 permission_denied: %s", rp.Error)
 	}
-	rp = callFrom(t, c, "session", "w-resume", "resume", legacy, ctx)
+	rp = callFrom(t, dialAs(t, ctx, s.WsURL(), "reasoner", "session"), "session", "w-resume", "resume", legacy, ctx)
 	if rp.OK {
 		t.Fatal("旧式 context 载荷不应被新 resume 接住")
 	}

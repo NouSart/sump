@@ -81,7 +81,7 @@ func TestReflectPublishesCapabilitiesFromToolCalls(t *testing.T) {
 		Reflect:           true,
 		Share:             true,
 	}
-	s := server.New(cfg, log.New(os.Stdout, "[cap-test] ", log.LstdFlags))
+	s := server.New(strictConfig(t, cfg), log.New(os.Stdout, "[cap-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

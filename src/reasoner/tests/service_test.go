@@ -67,6 +67,7 @@ func startStubCenter(t *testing.T) *stubCenter {
 	srv.Handle("heartbeat", func(context.Context, *spv2.Call) error { return nil })
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
+	t.Cleanup(registerAuthCenter(sc))
 
 	// 工具端点单起一个 /spv2 服务（Actor 必须是 stub-center——SPv2 校验 to == 服务自己的 actor）。
 	sc.tools = newStubEndpoint(t, "stub-center",
@@ -144,6 +145,22 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 	}
 }
 
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
+// （strict 下被测 reasoner 要用它验该身份的 hello）。登记后广播一次名册。
+func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.mu.Lock()
+	card, ok := sc.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
+	card.Pubkey = pubkey
+	sc.cards[name] = card
+	roster := sc.snapshotLocked()
+	sc.mu.Unlock()
+	sc.broadcast(roster)
+}
+
 // Registers 返回收到的注册 payload 快照（按到达顺序；重注册会再次出现）。
 func (sc *stubCenter) Registers() []protocol.RegisterPayload {
 	sc.mu.Lock()
@@ -208,8 +225,14 @@ func (e *stubEndpoint) URL() string { return e.url }
 func (e *stubEndpoint) handle(name string, h spv2.Handler) { e.srv.Handle(name, h) }
 
 // registerStub 用一次原生 register call 把替身注册进桩中心（注册后连接即可关闭）。
+//
+// Pubkey 一律填测试身份的公钥：strict 下 reasoner 要用它验以该替身名字发起的 hello
+// （例如 session 的唤醒 / stub-boss 的入口消息），替身本身是裸露的 /spv2 服务，不持密钥。
 func registerStub(t *testing.T, sc *stubCenter, p protocol.RegisterPayload) {
 	t.Helper()
+	if p.Pubkey == "" {
+		p.Pubkey = testPubkey(p.Name)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := spv2.Dial(ctx, sc.URL())
@@ -232,12 +255,12 @@ func registerStub(t *testing.T, sc *stubCenter, p protocol.RegisterPayload) {
 func startReasoner(t *testing.T, centerURL string) *server.Server {
 	t.Helper()
 	logger := log.New(os.Stdout, "[reasoner-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            centerURL,
 		HeartbeatInterval: 100 * time.Millisecond,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
@@ -249,12 +272,7 @@ func startReasoner(t *testing.T, centerURL string) *server.Server {
 
 func dialReasoner(t *testing.T, s *server.Server) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), s.WsURL(), "reasoner", "test")
 }
 
 // outcome 把原生 reply 摊平成测试关心的两件事：成功数据 / 错误文本。
@@ -329,9 +347,9 @@ func sendFrom(t *testing.T, s *server.Server, from string, payload any) {
 	if mp.Sender == nil {
 		mp.Sender = &protocol.Sender{Channel: "private", Name: "boss", Owner: true}
 	}
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", from)
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), "message", mp)
 	if err != nil {
 		t.Fatal(err)

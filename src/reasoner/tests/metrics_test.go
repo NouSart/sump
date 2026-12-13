@@ -27,11 +27,11 @@ func TestLLMAndToolMetricsOnMetricsEndpoint(t *testing.T) {
 			{Role: "assistant", Content: "已经 ping 过了"},
 		},
 	}
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond, Session: "session",
 		LLM: fake, LLMModel: "frozen-model",
-	}, log.New(os.Stdout, "[metrics-test] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[metrics-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

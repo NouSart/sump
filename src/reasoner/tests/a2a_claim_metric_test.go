@@ -18,7 +18,7 @@ func TestA2APostFailureSurfaced(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "收到", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 	s, _, mem := startAttrEnv(t, fake)
 	mem.SetA2APostError(errors.New("队列坏了"))
-	c := dialNative(t, s)
+	c := dialNative(t, s, "peer-agent")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

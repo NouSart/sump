@@ -21,11 +21,7 @@ func fireResumeStep(t *testing.T, s *Server, from string, p protocol.ResumePaylo
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, s.WsURL())
-	if err != nil {
-		t.Fatalf("拨号 reasoner 失败: %v", err)
-	}
-	defer c.Close()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", from)
 	call, err := spv2.NewCall(p.Work, spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), "resume", p)
 	if err != nil {
 		t.Fatal(err)
@@ -148,11 +144,7 @@ func TestResumeStepWorkMismatch(t *testing.T) {
 	env := startStepEnv(t, stepEnvOpts{})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, env.s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := dialAs(t, ctx, env.s.WsURL(), "reasoner", "session")
 	call, err := spv2.NewCall("other-work", spv2.ServiceRef("session"), spv2.ServiceRef("reasoner"), "resume",
 		protocol.ResumePayload{Work: "w-step", Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"}})
 	if err != nil {

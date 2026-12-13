@@ -37,7 +37,7 @@ func startAsyncEnv(t *testing.T, sc *stubCenter, client llm.Client, notify strin
 		opt(&cfg)
 	}
 	logger := log.New(os.Stdout, "[async-test] ", log.LstdFlags)
-	s := server.New(cfg, logger)
+	s := server.New(strictConfig(t, cfg), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {

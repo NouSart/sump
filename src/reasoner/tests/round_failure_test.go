@@ -37,14 +37,14 @@ func startEnvWithLLM(t *testing.T, sc *stubCenter, client llm.Client) (*server.S
 	t.Helper()
 	boss := startStubBoss(t, sc)
 	mem := startStubMemory(t, sc)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond,
 		Session:           "session",
 		LLM:               client,
-	}, log.New(io.Discard, "", 0))
+	}), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {
@@ -68,9 +68,9 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 	fake := &failLLM{err: errors.New("LLM 连接被重置")}
 	s, boss, mem := startEnvWithLLM(t, sc, fake)
 
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", "stub-boss")
 
 	sendFrom(t, s, "stub-boss", map[string]any{"text": "现在几点了"})
 

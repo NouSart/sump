@@ -27,7 +27,7 @@ func startSlowReasoner(t *testing.T, fake *llm.Fake, slowSleep time.Duration, li
 	slow := startStubSlowSleep(t, sc, slowSleep)
 
 	logger := log.New(os.Stdout, "[settings-live-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
@@ -35,7 +35,7 @@ func startSlowReasoner(t *testing.T, fake *llm.Fake, slowSleep time.Duration, li
 		Session:           "session",
 		ToolConcurrency:   limit,
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {

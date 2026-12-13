@@ -25,10 +25,10 @@ func TestLLMUsageChargesTokenLease(t *testing.T) {
 			{Role: "assistant", Content: "好的", ToolCalls: []llm.ToolCall{taskStatusCall("call_judge", `{"status":"done"}`)}},
 		},
 	}
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: sc.URL(),
 		HeartbeatInterval: 100 * time.Millisecond, Session: "session", LLM: fake,
-	}, log.New(os.Stdout, "[token-test] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[token-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 	if err := s.Start(ctx); err != nil {

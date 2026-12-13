@@ -20,7 +20,7 @@ func TestMessageStreamsProgressAndEnd(t *testing.T) {
 	t.Skip("流式答复随黑板退役，待 M2 之后另行设计（出口标准「不在 M2 范围」）")
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "流式答复"}}}
 	s, _, _ := startAttrEnv(t, fake)
-	c := dialNative(t, s)
+	c := dialNative(t, s, "stub-boss")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef("stub-boss"), spv2.ServiceRef("reasoner"), "message", protocol.MessagePayload{

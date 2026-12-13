@@ -30,9 +30,9 @@ func TestUserHoldCancelsCallAndWork(t *testing.T) {
 		t.Fatal("tool was not dispatched")
 	}
 
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", "stub-boss")
 	call, err := spv2.NewCall(original.Work, spv2.ServiceRef("stub-boss"), spv2.ServiceRef("reasoner"), "user_hold",
 		protocol.UserHoldPayload{ConversationID: "default", Hold: protocol.UserHoldSecondary, PausedItems: []string{"call-1"}})
 	if err != nil {

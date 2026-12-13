@@ -34,9 +34,9 @@ func resumePayload(work, source, item, callID, phase, text string, final bool) p
 // fireResume 以 from 的身份向 reasoner 发一帧 resume（帧头 work = 载荷 Work）。
 func fireResume(t *testing.T, s *server.Server, from string, p protocol.ResumePayload) (asyncOutcome, error) {
 	t.Helper()
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", from)
 	call, err := spv2.NewCall(p.Work, spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), "resume", p)
 	if err != nil {
 		t.Fatal(err)
@@ -158,9 +158,9 @@ func TestResumeWorkMismatch(t *testing.T) {
 	sc := startStubCenter(t)
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "hi"}}}
 	s, _, mem := startReportEnv(t, sc, fake)
-	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	c := dialAs(t, ctx, s.WsURL(), "reasoner", "session")
 	call, err := spv2.NewCall("other-work", spv2.ServiceRef("session"), spv2.ServiceRef("reasoner"), "resume",
 		protocol.ResumePayload{Work: "w-resume", Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"}})
 	if err != nil {

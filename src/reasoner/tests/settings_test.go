@@ -44,7 +44,7 @@ func startSettingsReasoner(t *testing.T, sc *stubCenter, cfg server.Config) *ser
 		cfg.SecretFile = filepath.Join(t.TempDir(), "secret.json")
 	}
 	logger := log.New(os.Stdout, "[settings-test] ", log.LstdFlags)
-	s := server.New(cfg, logger)
+	s := server.New(strictConfig(t, cfg), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {

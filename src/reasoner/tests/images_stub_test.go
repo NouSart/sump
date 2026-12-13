@@ -85,7 +85,7 @@ func TestImagePrefetch(t *testing.T) {
 	fake := &llm.Fake{Replies: []llm.Message{{Role: "assistant", Content: "图看完了", ToolCalls: []llm.ToolCall{judgeDone()}}}}
 
 	logger := log.New(os.Stdout, "[img-test] ", log.LstdFlags)
-	s := server.New(server.Config{
+	s := server.New(strictConfig(t, server.Config{
 		Name:              "reasoner",
 		Listen:            "127.0.0.1:0",
 		Center:            sc.URL(),
@@ -93,7 +93,7 @@ func TestImagePrefetch(t *testing.T) {
 		Session:           "session",
 		Images:            "images",
 		LLM:               fake,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel) // ctx 需活到测试结束：骨架的后台工作（心跳 / 设置拉取）挂在它上面
 	if err := s.Start(ctx); err != nil {
