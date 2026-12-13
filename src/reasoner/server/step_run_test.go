@@ -179,6 +179,14 @@ type stepHistoryEntry struct {
 	Meta    string
 }
 
+// stepSessionFrame 是替身收到的一帧的帧头摘要（方法名 + 能力令牌），
+// 用来断言「账本类调用不带 cap」「派发帧原样带上 cap」（第四步 D3-2）。
+// 令牌是凭据：这里只在测试进程内比较，不打印到任何持久化材料。
+type stepSessionFrame struct {
+	Method string
+	Cap    string
+}
+
 type stepSessionStub struct {
 	mu             sync.Mutex
 	openResp       protocol.StepOpenResponse
@@ -207,6 +215,7 @@ type stepSessionStub struct {
 	workGets  int
 	taskLists int
 	histories int
+	frames    []stepSessionFrame
 }
 
 // stepSessionSnap 是替身收到的请求快照（不含锁，可安全按值传递）。
@@ -225,6 +234,7 @@ type stepSessionSnap struct {
 	workGets  int
 	taskLists int
 	histories int
+	frames    []stepSessionFrame
 }
 
 func (m *stepSessionStub) snapshot() stepSessionSnap {
@@ -245,7 +255,26 @@ func (m *stepSessionStub) snapshot() stepSessionSnap {
 		workGets:  m.workGets,
 		taskLists: m.taskLists,
 		histories: m.histories,
+		frames:    append([]stepSessionFrame(nil), m.frames...),
 	}
+}
+
+// noteFrame 记下这一次调用的方法名与帧头能力令牌（调用方不持锁）。
+func (m *stepSessionStub) noteFrame(method string, call *spv2.Call) {
+	m.mu.Lock()
+	m.frames = append(m.frames, stepSessionFrame{Method: method, Cap: call.Frame.Cap})
+	m.mu.Unlock()
+}
+
+// capsOf 取替身收到的某个方法的全部帧头令牌（按到达顺序）。
+func capsOf(frames []stepSessionFrame, method string) []string {
+	var out []string
+	for _, f := range frames {
+		if f.Method == method {
+			out = append(out, f.Cap)
+		}
+	}
+	return out
 }
 
 func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSessionStub {
@@ -270,6 +299,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 	}
 	srv, url := stepEndpoint(t, name, methods...)
 	srv.Handle("step_open", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("step_open", call)
 		var req protocol.StepOpenRequest
 		if err := call.Frame.DecodeBody(&req); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
@@ -284,6 +314,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(resp)
 	})
 	srv.Handle("step_commit", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("step_commit", call)
 		var req protocol.StepCommitRequest
 		if err := call.Frame.DecodeBody(&req); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
@@ -316,6 +347,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(resp)
 	})
 	srv.Handle("store", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("store", call)
 		var p protocol.StorePayload
 		_ = call.Frame.DecodeBody(&p)
 		m.mu.Lock()
@@ -325,6 +357,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(protocol.StoreResult{ItemID: fmt.Sprintf("item-%d", n), Seq: int64(n)})
 	})
 	srv.Handle("trigger_complete", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("trigger_complete", call)
 		var p protocol.TriggerCompletePayload
 		if err := call.Frame.DecodeBody(&p); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
@@ -335,6 +368,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(protocol.TriggerCompleteResult{Completed: true})
 	})
 	srv.Handle("wake", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("wake", call)
 		var p protocol.WakePayload
 		if err := call.Frame.DecodeBody(&p); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
@@ -345,6 +379,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(protocol.WakeResult{Pending: true})
 	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("report_result", call)
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
@@ -358,6 +393,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		})
 	})
 	srv.Handle("lease_charge", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("lease_charge", call)
 		var req struct {
 			Work  string      `msgpack:"work"`
 			Delta spv2.Charge `msgpack:"delta"`
@@ -371,6 +407,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
 	})
 	srv.Handle("work_update", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("work_update", call)
 		var req struct {
 			Work   string `msgpack:"work"`
 			Status string `msgpack:"status"`
@@ -384,6 +421,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(map[string]any{"status": req.Status})
 	})
 	srv.Handle("work_get", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("work_get", call)
 		var req struct {
 			Work string `msgpack:"work"`
 		}
@@ -443,6 +481,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		return call.Reply(map[string]any{"ok": true})
 	})
 	srv.Handle("task_list", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("task_list", call)
 		m.mu.Lock()
 		m.taskLists++
 		status := m.taskStatus
@@ -455,6 +494,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		})
 	})
 	srv.Handle("history", func(_ context.Context, call *spv2.Call) error {
+		m.noteFrame("history", call)
 		m.mu.Lock()
 		m.histories++
 		entries := append([]stepHistoryEntry(nil), m.historyEntries...)
@@ -492,6 +532,7 @@ type stepDeliverRec struct {
 	Payload protocol.DeliverPayload
 	IdemKey string
 	From    spv2.Ref
+	Cap     string
 }
 
 type stepPortalStub struct {
@@ -518,7 +559,7 @@ func startStepPortal(t *testing.T, c *stepCenter, declaresProgress bool) *stepPo
 		var dp protocol.DeliverPayload
 		_ = call.Frame.DecodeBody(&dp)
 		p.mu.Lock()
-		p.delivers = append(p.delivers, stepDeliverRec{Payload: dp, IdemKey: call.Frame.IdempotencyKey, From: call.Frame.From})
+		p.delivers = append(p.delivers, stepDeliverRec{Payload: dp, IdemKey: call.Frame.IdempotencyKey, From: call.Frame.From, Cap: call.Frame.Cap})
 		p.mu.Unlock()
 		return call.Reply(map[string]any{"ok": true})
 	})

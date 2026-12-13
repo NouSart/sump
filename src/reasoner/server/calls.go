@@ -5,7 +5,7 @@ package server
 // M2 S2-3：旧的派发接线（openToolCall / dispatchToolCall）与回退路径的代写
 // （relayAcceptance / relayReport / reportPhaseOf / reportFingerprint / nextReport）
 // 已整体删除——新流程里每个工具调用都在 step_commit(calls) 时开账（一定带 call_id），
-// 派发帧头由 stepDispatchHeader 构造（call_id / report_to / idempotency_key），
+// 派发帧头由 stepDispatchHeader 构造（call_id / report_to / idempotency_key / cap），
 // 受理与补报由工具直报会话服务；同步调用由 stepRunSync 用同一个 report_result 入账。
 // 不存在「没有 call_id」的派发，也就不需要回退代写。
 

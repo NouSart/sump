@@ -20,6 +20,17 @@ package server
 // 入口去硬编码（M2 边界 2）：交付与实况的目标一律取该 work 的入口（step_open 回执
 // context.work.entry，或经 work_get 查到的 entry）；不使用 isPortalFrom，不出现
 // "frontend" / "qq" 字面量。
+//
+// 能力令牌的逐跳透传（第四步 D3-2）：本服务是无状态单步，触发这一步的唤醒帧里没有
+// 令牌，令牌由会话账本保存、随 step_open 的回执带回（回执的 cap）。本步把它只放在内存里
+// （随请求生灭，不落任何表），并在**代表用户对外发起**的调用上原样带上：
+//   - 派发工具调用（异步 / 同步 / 补派发，都是模型要求的外部动作）；
+//   - 代表用户读写会话的调用（本步没有这类调用：账本读写都以 work 的 agent 身份进行）。
+//
+// 反过来，本服务以 agent 身份执行的账本操作（step_commit / store 写 assistant 与
+// reasoning / trigger_complete / wake / work_get / task_list / history / lease_*）
+// **不带**令牌：这些调用按 work 的 agent 身份授权，与用户的能力无关。令牌是凭据原文，
+// 不写进日志、错误信息或任何落盘材料。
 
 import (
 	"context"
@@ -142,6 +153,8 @@ func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protoco
 //   - 同步调用（sync=true，M2 S2-2）：没有远端受理方，重发帧无人补报——改为在本步内
 //     直接执行并用 report_result 入账（与首次派发时同步工具的做法完全一致：执行前扣租约、
 //     出错也补报 failed）。同步调用崩溃在「开账后、执行前」时租约尚未扣，这里补扣补执行。
+//
+// 令牌来源：补派发阶段没有新的认领，令牌同样取自本次 step_open 的回执（open.Cap）。
 func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse) (map[string]any, error) {
 	for _, item := range open.Redispatch {
 		if item.Sync {
@@ -156,11 +169,11 @@ func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protoc
 				},
 				svc: item.Service, action: item.Action, rawIn: item.Input, sync: true,
 			}
-			s.stepRunSync(ctx, work, open.Context, p, item.CallID, nil)
+			s.stepRunSync(ctx, work, open.Context, p, item.CallID, nil, open.Cap)
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
-		_, err := s.CallWithHeader(cctx, item.Service, item.Action, item.Input, work, s.stepDispatchHeader(item.CallID))
+		_, err := s.CallWithHeader(cctx, item.Service, item.Action, item.Input, work, s.stepDispatchHeader(item.CallID, open.Cap))
 		cancel()
 		if err != nil {
 			// 无回执不代表远端未执行：不重放；租约到期后由 session 对账兜底（标败或再补派发）。
@@ -376,10 +389,10 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 			wg.Add(1)
 			go func(p stepCallPlan, callID string) {
 				defer wg.Done()
-				s.stepRunSync(ctx, work, base, p, callID, sem)
+				s.stepRunSync(ctx, work, base, p, callID, sem, open.Cap)
 			}(p, item.CallID)
 		} else {
-			s.stepDispatchAsync(ctx, work, p, item.CallID)
+			s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
 			asyncDispatched = true
 		}
 	}
@@ -394,7 +407,8 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 // stepDispatchAsync 派发一次异步调用：帧头带 call_id / report_to / idempotency_key，
 // 工具把受理与补报直报会话服务。执行前按现有做法扣租约；扣不到就不派发
 // （调用停在未受理态，由 session 对账的受理超时标败兜底，不静默放行）。
-func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallPlan, callID string) {
+// cap 是本步从 step_open 回执拿到的令牌，原样进帧头（第四步 D3-2：中间方不伪造、不增权）。
+func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallPlan, callID, cap string) {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 	defer cancel()
@@ -403,7 +417,7 @@ func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallP
 		s.logger.Printf("stepRun: 租约扣减失败，不派发（work=%s call=%s）: %v", work, callID, err)
 		return
 	}
-	data, err := s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID))
+	data, err := s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID, cap))
 	s.recordTool(p.call.Function.Name, start, err)
 	if err != nil {
 		// 无回执不代表远端未执行：不重放工具调用；对账兜底。
@@ -423,7 +437,9 @@ func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallP
 // report_id 生成一次、report_seq 从 1 开始；终态 final=true，phase 用 done 或 failed，
 // 文本与数据的形状参照工具直报的做法。出错也补报 failed——不让调用悬挂。
 // item_id 用 call_id：同步调用没有远端受理句柄，执行方就是本服务，账本标识即句柄。
-func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID string, sem chan struct{}) {
+// cap 只进**派发帧**（代表用户请求外部能力）；随后的 report_result 是本服务以 agent
+// 身份补报账本，不带令牌。
+func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID string, sem chan struct{}, cap string) {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 	defer cancel()
@@ -445,7 +461,7 @@ func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.Co
 	default:
 		if err = s.chargeBeforeTool(cctx, work); err == nil {
 			var raw msgpack.RawMessage
-			raw, err = s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID))
+			raw, err = s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID, cap))
 			if err == nil {
 				text, data = rawToJSONText(raw), raw
 			}
@@ -860,10 +876,12 @@ func (s *Server) stepTriggerComplete(ctx context.Context, work string, trigger p
 }
 
 // stepDispatchHeader 是派发帧的账本帧头：call_id / report_to（会话服务名取配置）/
-// idempotency_key = call_id（与首次派发完全相同，工具侧按幂等键只执行一次）。
-func (s *Server) stepDispatchHeader(callID string) service.CallHeader {
+// idempotency_key = call_id（与首次派发完全相同，工具侧按幂等键只执行一次）/
+// cap = 本步从 step_open 回执拿到的能力令牌原文（空串 = 该 work 没有令牌，帧头不带 cap）。
+// 令牌只转发不加工：中间方不得伪造或增权，下一跳的协议入口会按自己的名册再验一次签。
+func (s *Server) stepDispatchHeader(callID, cap string) service.CallHeader {
 	rt := spv2.ServiceRef(s.sessionName())
-	return service.CallHeader{CallID: callID, ReportTo: &rt, IdempotencyKey: callID}
+	return service.CallHeader{CallID: callID, ReportTo: &rt, IdempotencyKey: callID, Cap: cap}
 }
 
 // stepRecord 落一条本步轨迹（思考 / 失败原文）：store 的 client_item_id 由
