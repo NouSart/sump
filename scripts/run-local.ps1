@@ -10,6 +10,8 @@
 # 注：embedding 需要 Python ≥ 3.12；首次运行自动建 venv + 装依赖；模型缺席时以 fake 后端启动（语义召回不可用，控制台会显著警告）
 # 注：首次运行会自动生成引导材料（data/bootstrap/：注册令牌 + 主人令牌）并打印文件位置；已有则复用。
 #     各服务用 -enroll 指定自己的注册令牌文件（二进制还不认识该开关时自动跳过，不影响启动）。
+# 注：连接认证默认严格（strict）：本脚本给门户与 embedding 显式传 -key/-enroll/-auth-mode，
+#     密钥在 data\keys\、令牌在 data\bootstrap\；-auth-mode off 仅供本地调试，不可对外暴露。
 param(
     [string]$CenterAddr = '127.0.0.1:9000',
     [string]$EmbeddingAddr = '127.0.0.1:9601',
@@ -67,6 +69,14 @@ function Get-EnrollArgs([string]$exe, [string]$name, [string[]]$ProbeArgs = @())
         return @()
     }
     return @('-enroll', ('"' + $tokenFile + '"'))
+}
+
+# Get-MissingTokenNames：引导目录里还没有令牌文件的服务名。
+# 为什么需要单独探一次：门户与 embedding 的启动行**硬带** -enroll（令牌文件读不到就启动失败），
+# 而引导清单可能是在这两个名字进入 $serviceNames 之前生成的——只按「清单存在就跳过引导」
+# 会在那种旧清单上起不来。settings-center -bootstrap 本身幂等：已有的令牌与主人令牌一律复用。
+function Get-MissingTokenNames([string]$BootstrapDir, [string[]]$Names) {
+    return @($Names | Where-Object { -not (Test-Path -LiteralPath (Join-Path $BootstrapDir ($_ + '.token'))) })
 }
 
 function Assert-PortFree([string]$Addr) {
@@ -234,12 +244,18 @@ if ($null -ne $rebuildWhy) {
     Write-Host '  强制重建：cd frontend; npm run build' -ForegroundColor DarkGray
 }
 
-# 引导材料：首次运行生成，之后复用（settings-center -bootstrap 幂等）。
+# 引导材料：首次运行生成，之后复用（settings-center -bootstrap 幂等）；旧清单缺某个服务的
+# 令牌时补登记一次——门户与 embedding 的启动行硬带 -enroll，缺文件就起不来。
 $bootstrapDir   = Join-Path $dataDir 'bootstrap'
 $enrollManifest = Join-Path $bootstrapDir 'enrollment.json'
 $ownerTokenFile = Join-Path $bootstrapDir 'owner.token'
+$missingTokens  = @(Get-MissingTokenNames $bootstrapDir $serviceNames)
 if (-not (Test-Path -LiteralPath $enrollManifest)) {
     Write-Host '[引导] 首次运行：生成引导材料（注册令牌 + 主人令牌）...' -ForegroundColor Cyan
+    & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',')
+    if ($LASTEXITCODE -ne 0) { throw '引导失败：settings-center -bootstrap 退出码非 0' }
+} elseif ($missingTokens.Count -gt 0) {
+    Write-Host ('[引导] 补齐缺失的服务注册令牌：{0}（已存在的一律复用）' -f ($missingTokens -join '、')) -ForegroundColor Cyan
     & (Join-Path $binDir 'settings-center.exe') -bootstrap -data $dataDir -services ($serviceNames -join ',')
     if ($LASTEXITCODE -ne 0) { throw '引导失败：settings-center -bootstrap 退出码非 0' }
 } else {
@@ -247,8 +263,9 @@ if (-not (Test-Path -LiteralPath $enrollManifest)) {
 }
 Write-Host ''
 Write-Host "主人令牌文件: $ownerTokenFile" -ForegroundColor Yellow
-Write-Host '  本地登录：浏览器打开 http://127.0.0.1:9501/，出示该文件里的主人令牌。' -ForegroundColor Yellow
-Write-Host '  （门户登录校验在后续小步接通；本步只生成与提示，不会自动登录。）' -ForegroundColor DarkGray
+Write-Host "门户地址:     http://$FrontendAddr/" -ForegroundColor Yellow
+Write-Host '登录方式:     打开门户 → 出示主人令牌登录（令牌明文就在上面那个文件里）' -ForegroundColor Yellow
+Write-Host '  （门户侧的登录校验在后续小步接通；在此之前打开门户即可使用面板。）' -ForegroundColor DarkGray
 Write-Host ''
 
 Write-Host '[3/9] 准备 embedding（venv + 依赖 + 模型检测）...' -ForegroundColor Cyan
@@ -315,7 +332,7 @@ try {
     if (-not (Wait-Port $sessionAddr 60 $memSession)) { throw 'session 未在 60 秒内就绪' }
     $memExperience = Start-Process -FilePath (Join-Path $binDir 'experience.exe') -ArgumentList (@('-addr', $experienceAddr, '-db', $dbFile, '-shared-db', $sharedFile, '-center', "ws://$CenterAddr/spv2", '-embedding', 'embedding') + (Get-EnrollArgs (Join-Path $binDir 'experience.exe') 'experience')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $experienceAddr 60 $memExperience)) { throw 'experience 未在 60 秒内就绪' }
-    $emb = Start-Process -FilePath $embPython -ArgumentList (@('-m', 'sump_embedding') + $embeddingArgs) -WorkingDirectory $root -PassThru -WindowStyle Hidden
+    $emb = Start-Process -FilePath $embPython -ArgumentList (@('-m', 'sump_embedding', '-key', ('"' + (Join-Path $dataDir 'keys\embedding.key') + '"'), '-enroll', ('"' + (Join-Path $dataDir 'bootstrap\embedding.token') + '"'), '-auth-mode', 'strict') + $embeddingArgs) -WorkingDirectory $root -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $EmbeddingAddr 60 $emb)) { throw 'embedding 未在 60 秒内就绪（首次启动需加载模型，或依赖缺失——见上方日志）' }
 
     Write-Host '[6/9] 启动 images + files + qq ...' -ForegroundColor Cyan
@@ -356,7 +373,7 @@ try {
     $reasoner = Start-Process -FilePath (Join-Path $binDir 'reasoner.exe') -ArgumentList $reasonerArgs -PassThru -WindowStyle Hidden
 
     Write-Host '[9/9] 启动 frontend ...' -ForegroundColor Cyan
-    $frontend = Start-Process -FilePath 'node' -ArgumentList 'dist/server/index.js', '-addr', $FrontendAddr, '-center', "ws://$CenterAddr/spv2", '-approval', 'approval' -WorkingDirectory $frontendDir -PassThru -WindowStyle Hidden
+    $frontend = Start-Process -FilePath 'node' -ArgumentList 'dist/server/index.js', '-addr', $FrontendAddr, '-center', "ws://$CenterAddr/spv2", '-approval', 'approval', '-key', ('"' + (Join-Path $dataDir 'keys\frontend.key') + '"'), '-enroll', ('"' + (Join-Path $dataDir 'bootstrap\frontend.token') + '"'), '-auth-mode', 'strict' -WorkingDirectory $frontendDir -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $FrontendAddr 60 $frontend)) { throw 'frontend 未在 60 秒内就绪' }
 
     Write-Host ''

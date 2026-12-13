@@ -63,3 +63,66 @@ func TestRunLocalSessionOwnerPeers(t *testing.T) {
 		}
 	}
 }
+
+// startLineWith 返回 run-local.ps1 里唯一一条「Start-Process 且带 marker」的启动行。
+// marker 用启动行独有的字面量（门户是入口脚本路径，embedding 是模块名）：同一个词在
+// 构建 / 依赖安装行里也会出现，那不是接线。
+func startLineWith(t *testing.T, script, marker string) string {
+	t.Helper()
+	var found []string
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "Start-Process") && strings.Contains(l, marker) {
+			found = append(found, l)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("run-local.ps1 里带 %s 的启动行应恰好 1 处，实际 %d 处", marker, len(found))
+	}
+	return found[0]
+}
+
+// TestRunLocalAuthParams 门户与 embedding 的启动行必须显式带上连接认证的三个参数。
+// 两个服务的缺省口径已是 strict（off 只能显式指定，仅供本地调试），而密钥与注册令牌
+// 必须各自指向自己的文件：少了任何一个，一键启动要么起不来（令牌读不到即失败），
+// 要么拿别人的令牌注册——那等于把身份接错。
+func TestRunLocalAuthParams(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "scripts", "run-local.ps1"))
+	if err != nil {
+		t.Fatalf("读 run-local.ps1 失败: %v", err)
+	}
+	script := string(raw)
+
+	// 引导清单必须包含两者：没有它们的注册令牌，上面的 -enroll 指过去也读不到。
+	var bootstrapLine string
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "$serviceNames = @(") {
+			bootstrapLine = l
+		}
+	}
+	if bootstrapLine == "" {
+		t.Fatal("run-local.ps1 里找不到 $serviceNames 的引导清单")
+	}
+	for _, name := range []string{"frontend", "embedding"} {
+		if !strings.Contains(bootstrapLine, "'"+name+"'") {
+			t.Fatalf("引导清单里没有 %s（settings-center -bootstrap 就不会给它发注册令牌）：%s", name, strings.TrimSpace(bootstrapLine))
+		}
+	}
+
+	for _, c := range []struct{ marker, name string }{
+		{"'dist/server/index.js'", "frontend"},
+		{"'sump_embedding'", "embedding"},
+	} {
+		line := startLineWith(t, script, c.marker)
+		wants := []string{
+			"'-key'", "keys\\" + c.name + ".key",
+			"'-enroll'", "bootstrap\\" + c.name + ".token",
+			"'-auth-mode', 'strict'",
+		}
+		for _, want := range wants {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s 的启动行缺 %q：%s", c.name, want, strings.TrimSpace(line))
+			}
+		}
+	}
+}
