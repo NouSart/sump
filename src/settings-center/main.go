@@ -24,7 +24,7 @@ func main() {
 	keyFile := flag.String("key", "", "设置中心自己的 Ed25519 私钥种子文件（空 = <data>/keys/settings-center.key；- = 只放内存）")
 	hb := flag.Duration("hb", 15*time.Second, "心跳间隔预期（服务未声明心跳时用于离线判定）")
 	sweep := flag.Duration("sweep", 5*time.Second, "离线扫描间隔")
-	authMode := flag.String("auth-mode", server.TransitionalDefaultAuthMode, "注册鉴权模式：strict（校验注册令牌）/ off（过渡期调试；启动日志会警告）")
+	authMode := flag.String("auth-mode", server.DefaultAuthMode, "注册鉴权模式：strict（校验注册令牌，默认）/ off（仅供本地调试；启动日志会警告）")
 	bootstrapMode := flag.Bool("bootstrap", false, "只生成引导材料（幂等；不启动服务）后退出")
 	services := flag.String("services", "", "引导时需要的服务名（逗号分隔；已登记的保留，新名字追加）")
 	flag.Parse()

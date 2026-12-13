@@ -201,8 +201,11 @@ func TestStrictRegisterEnrollToken(t *testing.T) {
 
 // TestOffModeKeepsRegistrationBehavior：off 模式不校验令牌，也不要求 pubkey；
 // 带了 pubkey 仍登记进名册（协议加法不因模式丢字段）。
+//
+// 这里显式要求 AuthMode=off：本用例验证的正是「off 模式的行为」，默认已经是 strict。
+// 也刻意不走 startCenter 夹具——夹具会自动补令牌与公钥，那样就测不出「不带身份字段」了。
 func TestOffModeKeepsRegistrationBehavior(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, log.New(io.Discard, "", 0))
+	s, err := server.Start(server.Config{Addr: "127.0.0.1:0", AuthMode: server.AuthModeOff}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,14 +252,16 @@ func heartbeatByeCall(t *testing.T, c *spv2.Client, name string) error {
 // TestByeOnlyFromRegisteredConnection：别的连接（含已注册成另一个名字的连接）发 bye
 // 一律 permission_denied、名册不变；注册了该名字的连接发 bye 才摘除。
 func TestByeOnlyFromRegisteredConnection(t *testing.T) {
-	s := startMethodCenter(t)
+	s := startMethodCenter(t, "svc-bye", "svc-other")
 	url := centerURL(s)
 
 	c1 := registerRaw(t, url, "svc-bye", 60000, "bye 归属测试")
 	waitInRoster(t, url, "svc-bye", true, 3*time.Second)
 
-	// 另一条连接（没注册任何名字）冒充 svc-bye 发 bye。
-	stranger := dialCenter(t, url)
+	// 另一条「没注册任何名字」的连接冒充 svc-bye 发 bye：strict 下每条连接都有 hello 身份，
+	// 所以这条用另一个名字连接、帧却自称 svc-bye —— 在分发到处理器之前就被拒。
+	strangerSeed, _ := newCenterIdentity(t)
+	stranger := dialSigned(t, url, "svc-stranger", strangerSeed)
 	expectCode(t, heartbeatByeCall(t, stranger, "svc-bye"), spv2.CodePermissionDenied, "陌生连接的 bye")
 	waitInRoster(t, url, "svc-bye", true, time.Second)
 

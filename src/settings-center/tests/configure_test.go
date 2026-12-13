@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -133,11 +132,7 @@ func registerService(t *testing.T, url, name, addr string, settings []protocol.S
 // TestConfigurePush 验证：注册即全量下发（预设值）；set_setting / reset_setting 单键下发；
 // 每一步的送达结果都以 settings 事件广播（cause 区分）。
 func TestConfigurePush(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-c")
 	url := centerURL(s)
 
 	stub := startStubService(t, "svc-c")
@@ -182,11 +177,7 @@ func TestConfigurePush(t *testing.T) {
 
 // TestRegisterPushAll 验证：重注册（服务重启）时中心全量下发**生效值**（覆盖 ?? 预设）。
 func TestRegisterPushAll(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-p")
 	url := centerURL(s)
 
 	stub := startStubService(t, "svc-p")
@@ -221,11 +212,7 @@ func TestRegisterPushAll(t *testing.T) {
 // TestSelfSettings 验证：设置中心自身也是服务——两项声明、非法值下发失败（事件 ok=false），
 // 合法值本地生效（事件 ok=true，list_settings 显示覆盖）。
 func TestSelfSettings(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-obs")
 	url := centerURL(s)
 
 	// 未注册的连接收不到广播：用注册服务作为观察者。
@@ -303,11 +290,7 @@ func (s *syncBuffer) String() string {
 // set_setting 本身仍成功（受理回执不等待送达结果）。
 func TestConfigurePushRejected(t *testing.T) {
 	var buf syncBuffer
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, log.New(&buf, "[center-test] ", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenterLog(t, log.New(&buf, "[center-test] ", 0), "svc-r")
 	url := centerURL(s)
 
 	stub := startStubService(t, "svc-r")
@@ -336,11 +319,7 @@ func TestConfigurePushRejected(t *testing.T) {
 // set 受理回执**立即**返回（不等待下发重试）；下发经有界重试失败后，
 // 以 settings 事件回传 ok=false（未送达 + 原因）。
 func TestSetWhenOffline(t *testing.T) {
-	s, err := server.Start(server.Config{Addr: "127.0.0.1:0"}, newLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
+	s := startCenter(t, "svc-off")
 	url := centerURL(s)
 
 	// 名片地址指向死端口：中心一切下发都会失败（服务自身连接仍正常）。

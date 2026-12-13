@@ -56,8 +56,8 @@ func callConnKey(call *spv2.Call) uintptr {
 	return f.Pointer()
 }
 
-// validatePubkey 校验注册载荷里的 Ed25519 公钥：空 = 未提供（过渡期允许）；
-// 非空时必须是 32 字节、无填充 base64url（RFC 8032）。
+// validatePubkey 校验注册载荷里的 Ed25519 公钥：空 = 未提供（格式校验放过它，
+// strict 下由 checkRegisterHelloAuth 统一拒绝）；非空时必须是 32 字节、无填充 base64url（RFC 8032）。
 func validatePubkey(pubkey string) error {
 	if pubkey == "" {
 		return nil

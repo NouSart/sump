@@ -6,34 +6,18 @@ package tests
 import (
 	"context"
 	"fmt"
-	"io"
-	"log"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
-
-func verifyCenter(t *testing.T) *server.Server {
-	t.Helper()
-	s, err := server.Start(server.Config{
-		Addr: "127.0.0.1:0", SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
-	}, log.New(io.Discard, "", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
-	return s
-}
 
 // TestVerifySchemaChangePropagates: 同一服务名用不同的 Schema 重新注册 →
 // revision 递增，roster 带新 Schema，其他未变服务条目不变。
 func TestVerifySchemaChangePropagates(t *testing.T) {
-	s := verifyCenter(t)
+	s := startCenter(t, "svc-chg", "spec-b")
 	c := dialCenter(t, centerURL(s))
 
 	// 注册 svc-a，methods 带 v1
@@ -56,8 +40,10 @@ func TestVerifySchemaChangePropagates(t *testing.T) {
 		t.Fatalf("v1 注册不正确: %+v", card1.Methods)
 	}
 
-	// 注册 spec-b（不同服务），作为不变参照
-	regRef, err := registerMethods(t, c, protocol.RegisterPayload{
+	// 注册 spec-b（不同服务），作为不变参照。
+	// strict 下一条连接只有一个身份（from.id 必须等于连接身份），所以换一条连接注册。
+	cRef := dialCenter(t, centerURL(s))
+	regRef, err := registerMethods(t, cRef, protocol.RegisterPayload{
 		Name: "spec-b", Addr: "ws://127.0.0.1:2/spv2",
 		Methods: []spv2.Method{
 			{
@@ -72,8 +58,9 @@ func TestVerifySchemaChangePropagates(t *testing.T) {
 	}
 	refCard, _ := cardByName(regRef, "spec-b")
 
-	// 同名覆盖 svc-a，Schema 变化（v1→v2，新增属性）
-	reg2, err := registerMethods(t, c, protocol.RegisterPayload{
+	// 同名覆盖 svc-a，Schema 变化（v1→v2，新增属性）：同样换一条连接（身份仍是 svc-chg）。
+	cChg := dialCenter(t, centerURL(s))
+	reg2, err := registerMethods(t, cChg, protocol.RegisterPayload{
 		Name: "svc-chg", Addr: "ws://127.0.0.1:1/spv2",
 		Methods: []spv2.Method{
 			{
@@ -126,7 +113,7 @@ func TestVerifySchemaChangePropagates(t *testing.T) {
 
 // TestVerifyZeroSideEffectsOnReject: 超限被拒后名册 revision 不变、该服务不在名册中。
 func TestVerifyZeroSideEffectsOnReject(t *testing.T) {
-	s := verifyCenter(t)
+	s := startCenter(t, "svc-safe", "svc-bad")
 	c := dialCenter(t, centerURL(s))
 
 	// 先注册正常服务获取 baseline revision
@@ -146,12 +133,13 @@ func TestVerifyZeroSideEffectsOnReject(t *testing.T) {
 	baselineRev := reg.Revision
 	baselineServices := len(reg.Services)
 
-	// 尝试注册超限服务
+	// 尝试注册超限服务（strict 下换一条连接：身份是 svc-bad）
 	method := spv2.Method{
 		Name: "huge", Shape: spv2.ShapeCall, Version: 1,
 		Input: map[string]any{"type": "object", "description": strings.Repeat("x", protocol.MaxMethodSchemaBytes)},
 	}
-	_, err = registerMethods(t, c, protocol.RegisterPayload{
+	cBad := dialCenter(t, centerURL(s))
+	_, err = registerMethods(t, cBad, protocol.RegisterPayload{
 		Name: "svc-bad", Addr: "ws://127.0.0.1:2/spv2", Methods: []spv2.Method{method},
 	})
 	if err == nil {
@@ -177,7 +165,7 @@ func TestVerifyZeroSideEffectsOnReject(t *testing.T) {
 // TestVerifySelfCardMethodsRealSchemas: 设置中心自身 methods 有真实 properties，
 // 不是裸 {"type":"object"} 占位。逐个检验 register/set_setting/ping 等方法。
 func TestVerifySelfCardMethodsRealSchemas(t *testing.T) {
-	s := verifyCenter(t)
+	s := startCenter(t)
 	c := dialCenter(t, centerURL(s))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -248,7 +236,7 @@ func TestVerifySelfCardMethodsRealSchemas(t *testing.T) {
 
 // TestVerifyCardSizeLimitRejectionDetails: 整卡 methods 超 256KiB，details 含正确字段。
 func TestVerifyCardSizeLimitRejectionDetails(t *testing.T) {
-	s := verifyCenter(t)
+	s := startCenter(t, "svc-card-huge-verify")
 	c := dialCenter(t, centerURL(s))
 
 	chunk := strings.Repeat("x", 14<<10)

@@ -7,34 +7,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
 
-func startMethodCenter(t *testing.T) *server.Server {
+// startMethodCenter 起一个 strict 设置中心；names 是要在用例里注册的名字
+// （strict 注册要出示令牌，名字必须先在引导清单里声明）。
+func startMethodCenter(t *testing.T, names ...string) *centerHarness {
 	t.Helper()
-	s, err := server.Start(server.Config{
-		Addr: "127.0.0.1:0", SettingsPath: filepath.Join(t.TempDir(), "settings.json"),
-	}, log.New(io.Discard, "", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Shutdown() })
-	return s
+	return startCenter(t, names...)
 }
 
 // registerMethods 发一条带 methods 的 register，返回回执名册或错误。
+// 夹具连接会自动补上该名字的注册令牌与验签公钥（strict 注册必需）。
 func registerMethods(t *testing.T, c *spv2.Client, p protocol.RegisterPayload) (protocol.RosterPayload, error) {
 	t.Helper()
+	fillRegister(t, c, &p)
 	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(p.Name), spv2.ServiceRef("settings-center"), "register", p)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +79,7 @@ func toInt64(v any) int64 {
 // TestRegisterRejectsOversizedMethodSchema：单 method input+output 超 16KiB →
 // invalid_argument，details 带 method/实际字节/上限；名册与设置声明都不留痕迹。
 func TestRegisterRejectsOversizedMethodSchema(t *testing.T) {
-	s := startMethodCenter(t)
+	s := startMethodCenter(t, "svc-huge")
 	c := dialCenter(t, centerURL(s))
 
 	method := spv2.Method{
@@ -129,7 +122,7 @@ func TestRegisterRejectsOversizedMethodSchema(t *testing.T) {
 // TestRegisterRejectsOversizedCardMethods：整卡 methods 超 256KiB 同样拒绝，
 // details 的 scope=card 且给出实际字节数与上限。
 func TestRegisterRejectsOversizedCardMethods(t *testing.T) {
-	s := startMethodCenter(t)
+	s := startMethodCenter(t, "svc-card-huge")
 	c := dialCenter(t, centerURL(s))
 
 	chunk := strings.Repeat("x", 14<<10) // 单个 14KiB，20 个合计 > 256KiB
@@ -163,7 +156,7 @@ func TestRegisterRejectsOversizedCardMethods(t *testing.T) {
 
 // TestRegisterPassesMethodsThrough：通过校验的 methods 原样进入注册回执与 roster 拉取。
 func TestRegisterPassesMethodsThrough(t *testing.T) {
-	s := startMethodCenter(t)
+	s := startMethodCenter(t, "svc-methods")
 	c := dialCenter(t, centerURL(s))
 
 	methods := []spv2.Method{
