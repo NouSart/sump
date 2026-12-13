@@ -1,6 +1,6 @@
 # approval 服务
 
-> **读者**：改审批规则、排查「命令为什么没执行」的人 ｜ **读完能做**：知道裁决从哪来、档位怎么影响结果、数据在哪 ｜ **状态**：有效（解释与富通知未实现） ｜ **最后校验**：2026-11-01
+> **读者**：改审批规则、排查「命令为什么没执行」的人 ｜ **读完能做**：知道裁决从哪来、档位怎么影响结果、数据在哪 ｜ **状态**：有效（解释与富通知未实现） ｜ **最后校验**：2026-12-12
 
 **命令审批**：shell 执行前把命令交来裁决。两层——规则的自动判定（第一层）+ 人的裁决（第二层）。
 细节口径见 [../concepts/approval.md](../concepts/approval.md)。
@@ -15,6 +15,31 @@
 ## 端口
 
 默认 `127.0.0.1:9901`（`scripts/run-local.ps1` 的 `-ApprovalAddr`）。子命令 `serve`（`run-local` 已带）。
+
+## 命令行 `send`
+
+`approval send` 以固定名字 **`approval-cli`** 注册成客户端，经 `shell.run` 提交命令并等待补报；
+默认 strict 的设置中心也接受它（注册令牌按这个名字登记）。
+
+```powershell
+.\bin\sump-approval.exe send -command 'Get-Date' `
+  -center ws://127.0.0.1:9000/spv2 `
+  -enroll data\bootstrap\approval-cli.token `
+  -key data\keys\approval-cli.key
+```
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `-command` | 空 | 提交给 shell 的命令（通过审批后真实执行） |
+| `-work-dir` | 空 | 执行目录，默认 shell 根目录 |
+| `-center` | `ws://127.0.0.1:9000/spv2` | 设置中心 |
+| `-enroll` | 空 | 注册令牌文件；**默认 strict 下必填**：留空 = 不带令牌，注册被拒（`permission_denied`） |
+| `-key` | 空 | 签名密钥文件；空 = `data\keys\approval-cli.key`（不存在则生成），`-` = 只放内存 |
+| `-auth-mode` | 空 | 入站连接认证口径：空 = 默认 strict，`off` 仅供本地调试 |
+
+- 固定名字与 `scripts/run-local.ps1` 的引导名单一致（首次运行会生成 `data/bootstrap/approval-cli.token`）。
+- 若现有的 `data/bootstrap/enrollment.json` 是旧版本生成的（没有 `approval-cli`），补跑一次引导：
+  它会为新名字补令牌，已登记的名字与令牌保留（幂等），然后按上面的命令带 `-enroll` 使用。
 
 ## 动作
 
