@@ -370,7 +370,8 @@ func TestFailedSecretPersistenceDoesNotAuthorizeToken(t *testing.T) {
 	}
 	// The secret destination is deliberately a directory: atomic rename must
 	// fail, without depending on OS-specific permission or administrator rules.
-	// strict：configure 的调用方是设置中心，连接用它的登记身份签名。
+	// strict：configure 的调用方是设置中心，连接用它的登记身份签名；第四步 C 起改设置
+	// 还要持 admin 能力——替身名册里中心名片是占位地址，服务反查不到中心身份，所以带令牌。
 	c, err := spv2.Dial(t.Context(), s.WsURL(), spv2.WithHelloAuthSigner(testIdentitySigner("settings-center")))
 	if err != nil {
 		t.Fatal(err)
@@ -382,10 +383,14 @@ func TestFailedSecretPersistenceDoesNotAuthorizeToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = testIdentityAdminToken(t, "settings-center")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if _, err = c.Call(ctx, call); err == nil {
-		t.Fatal("secret persistence unexpectedly succeeded")
+	_, err = c.Call(ctx, call)
+	// 断言不能只看「有错误」：被鉴权拒掉也会返回错误，那样这条用例就测不到落盘失败了。
+	// 这里要求错误来自秘密落盘（configure 已经过鉴权、走到了持久化那一步）。
+	if err == nil || !strings.Contains(err.Error(), "秘密落盘失败") {
+		t.Fatalf("configure 应因秘密落盘失败被拒（不是鉴权拒绝）: %v", err)
 	}
 	if _, err = s.verifyToken(ctx, replacement, nil); err == nil {
 		t.Fatal("rejected credential was authorized")

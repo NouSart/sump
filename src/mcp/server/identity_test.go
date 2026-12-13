@@ -99,6 +99,25 @@ func testRoster(cards []protocol.ServiceCard) protocol.RosterPayload {
 	return protocol.RosterPayload{Services: out, Revision: 1}
 }
 
+// testIdentityAdminToken 用测试身份 issuer 的私钥签一条含 admin 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 C 起各服务的 configure 只接受「持 admin 能力的调用方」或「设置中心自己的连接身份」；
+// 进程内替身名册里的中心名片是占位地址（testIdentityPlaceholderAddr），服务反查不到
+// 「谁是中心」，所以以 settings-center 身份发 configure 时要带这条令牌（名册里有它的公钥）。
+func testIdentityAdminToken(t *testing.T, issuer string) string {
+	t.Helper()
+	token, err := protocol.SignCapability(testIdentitySeed(issuer), protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: "owner:mcp-test", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("用 %q 的密钥签发管理令牌失败: %v", issuer, err)
+	}
+	return token
+}
+
 // dialIdentity 以 name 的身份连接 addr：hello 用该身份的密钥签名，
 // 之后这条连接上的帧都必须以 name 为 from.id（strict 的同一口径）。
 func dialIdentity(t *testing.T, addr, name string) *spv2.Client {
