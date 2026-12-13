@@ -74,13 +74,15 @@ func TestBashReadOnlyAutoApprovedAndPathBoundary(t *testing.T) {
 	waitResolve(t, a.Service, "shell")
 	waitResolve(t, c, "shell")
 
+	// 第四步 D：run 在协议入口要求 shell 能力，令牌由调用方（observer，扮演门户）自己签发。
+	shellTok := f.capToken(t, "observer", protocol.CapShell)
 	for _, tc := range []struct{ name, command, decision, phase string }{
 		{"readonly", "pwd", "allow", "done"},
 		{"escape_dotdot", "cat ../outside.txt", "review", "rejected"},
 		{"write_command", "touch should-not-exist.txt", "review", "rejected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := c.Call(f.ctx, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "")
+			raw, err := f.callWithCap(c, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "", shellTok)
 			if err != nil {
 				t.Fatal(err)
 			}

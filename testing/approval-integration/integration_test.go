@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vmihailenco/msgpack/v5"
+
 	"github.com/NouSart/sump/approval/analysis"
 	"github.com/NouSart/sump/approval/engine"
 	"github.com/NouSart/sump/approval/policy"
@@ -219,12 +221,29 @@ func reportResultMethod() spv2.Method {
 	return spv2.Method{Name: "report_result", Shape: spv2.ShapeCall}
 }
 
+// callWithCap 发起一次**带能力令牌**的调用：执行类入口（shell.run）与裁决（approval.decide）
+// 从第四步 D 起要求相应能力，令牌由调用方身份自己签发（替身客户端扮演门户）。
+func (f *fixture) callWithCap(c *service.Service, to, action string, payload any, trace, token string) (msgpack.RawMessage, error) {
+	return c.CallWithHeader(f.ctx, to, action, payload, trace, service.CallHeader{Cap: token})
+}
+
+// capToken 用已登记身份 issuer 的密钥签一枚带指定能力的能力令牌（10 分钟）。
+func (f *fixture) capToken(t *testing.T, issuer string, caps ...string) string {
+	t.Helper()
+	token, err := authtest.Token(f.h, issuer, protocol.RoleOwner, caps...)
+	if err != nil {
+		t.Fatalf("签发 %q 的能力令牌失败: %v", issuer, err)
+	}
+	return token
+}
+
 // startDecisions 起门户的裁决循环：收到待审项后按 decide 回调调用 approval_decide。
 //
 // 裁决必须由**门户身份**发出：approval 只接受门户发来的裁决；strict 下这个身份就是
 // hello 验签得到的连接身份。生产里门户同时也是该 work 的入口，所以夹具让同一个替身
 // 既发起命令 / 消息（work 入口），又收待审、发裁决——不引入第三个身份。
-func (f *fixture) startDecisions(t *testing.T, p *service.Service, pending <-chan protocol.PendingApproval, decide func(protocol.PendingApproval) (string, string)) {
+// 第四步 D：裁决在协议入口要求 approve 能力，令牌由 p 自己的身份签发（approveTok）。
+func (f *fixture) startDecisions(t *testing.T, p *service.Service, pending <-chan protocol.PendingApproval, approveTok string, decide func(protocol.PendingApproval) (string, string)) {
 	t.Helper()
 	go func() {
 		for {
@@ -237,8 +256,9 @@ func (f *fixture) startDecisions(t *testing.T, p *service.Service, pending <-cha
 					continue
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_, err := p.Call(ctx, "approval", protocol.ApprovalDecideAction,
-					protocol.ApprovalDecision{ItemID: item.ItemID, Decision: decision, Note: note}, "")
+				_, err := p.CallWithHeader(ctx, "approval", protocol.ApprovalDecideAction,
+					protocol.ApprovalDecision{ItemID: item.ItemID, Decision: decision, Note: note}, "",
+					service.CallHeader{Cap: approveTok})
 				cancel()
 				if err != nil {
 					t.Logf("门户裁决送达失败: %v", err)
@@ -265,11 +285,15 @@ func (f *fixture) client(t *testing.T, name string) *service.Service {
 }
 
 // clientWith 同 client，但允许在 Start 之前挂 handlers（骨架的 method 清单在 Start 时定死）。
+//
+// 替身客户端扮演的是**入口**（门户 / 网页终端）：名片声明 portal 能力标签，它自签的
+// 能力令牌才构成能力（第四步 D 收紧：普通服务自签的令牌不算能力，见 service.RequireCap）。
 func (f *fixture) clientWith(t *testing.T, name string, add func(*service.Service)) *service.Service {
 	t.Helper()
 	enrollFile, keyFile, authMode := f.auth(t, name)
 	s := service.New(service.Config{Name: name, Listen: "127.0.0.1:0", Center: f.center, Logger: f.logger,
-		EnrollFile: enrollFile, KeyFile: keyFile, AuthMode: authMode})
+		EnrollFile: enrollFile, KeyFile: keyFile, AuthMode: authMode,
+		Capabilities: []string{protocol.CapPortal}})
 	if add != nil {
 		add(s)
 	}
@@ -394,7 +418,8 @@ func TestTerminalApprovalAndFeedback(t *testing.T) {
 	} {
 		t.Run(tc.decision, func(t *testing.T) {
 			start := time.Now()
-			raw, err := c.Call(f.ctx, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "trace-check")
+			raw, err := f.callWithCap(c, "shell", "run", protocol.ShellRunPayload{Command: tc.command}, "trace-check",
+				f.capToken(t, "observer", protocol.CapShell))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -499,7 +524,8 @@ func TestMissingApprovalFailsClosedAndEarlyFeedbackRetries(t *testing.T) {
 	f.start(t, c)
 	waitResolve(t, sh.Service, "late-observer")
 	waitResolve(t, c, "shell")
-	if _, err := c.Call(f.ctx, "shell", "run", protocol.ShellRunPayload{Command: "Write-Output should-not-run"}, "trace"); err != nil {
+	if _, err := f.callWithCap(c, "shell", "run", protocol.ShellRunPayload{Command: "Write-Output should-not-run"}, "trace",
+		f.capToken(t, "late-observer", protocol.CapShell)); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -619,7 +645,10 @@ func TestRealReasonerReceivesApprovalAndExecutionFeedback(t *testing.T) {
 	waitResolve(t, sh.Service, "approval")         // shell 解析 approval
 	waitResolve(t, a.Service, "shell")             // approval 验 shell 的 hello
 	// 入口发起 message；reasoner 同步向 memory 要 context 后开黑板（resume 已删）。
-	if _, err := boss.Call(f.ctx, "reasoner", "message", protocol.MessagePayload{Text: "运行示例命令", Conversation: "approval-fixture", Sender: &protocol.Sender{Channel: "private", Owner: true}}, "trace-llm"); err != nil {
+	// 第四步 D：门户随帧带自己签发的主人令牌（reasoner 原样转发给会话落账）。
+	if _, err := boss.CallWithHeader(f.ctx, "reasoner", "message",
+		protocol.MessagePayload{Text: "运行示例命令", Conversation: "approval-fixture", Sender: &protocol.Sender{Channel: "private", Owner: true}},
+		"trace-llm", service.CallHeader{Cap: f.capToken(t, "user-service-stub", protocol.CapShell, protocol.CapApprove)}); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 	approved, done := false, false
@@ -677,13 +706,16 @@ func TestUserReviewSecondLayer(t *testing.T) {
 				})
 			})
 			f.start(t, c)
-			f.startDecisions(t, c, pending, func(item protocol.PendingApproval) (string, string) {
-				select {
-				case seen <- item:
-				default:
-				}
-				return tc.decision, "集成测试"
-			})
+			// 第四步 D：shell.run 要 shell 能力、裁决要 approve 能力，令牌都由门户自己的身份签发。
+			portalShellTok := f.capToken(t, "portal", protocol.CapShell)
+			f.startDecisions(t, c, pending, f.capToken(t, "portal", protocol.CapApprove),
+				func(item protocol.PendingApproval) (string, string) {
+					select {
+					case seen <- item:
+					default:
+					}
+					return tc.decision, "集成测试"
+				})
 			// 挂起与否由 **approval 自己的名册** 决定：必须等它看到门户，
 			// 等观察者 c 的名册只能证明广播推进到 c，不能证明推进到 approval。
 			waitResolve(t, a.Service, "portal")
@@ -696,7 +728,7 @@ func TestUserReviewSecondLayer(t *testing.T) {
 			waitResolve(t, c, "approval")
 
 			// Get-Process 不在白名单 → 第一层 review → 第二层挂起等门户。
-			raw, err := c.Call(f.ctx, "shell", "run", protocol.ShellRunPayload{Command: "Get-Process"}, "trace-review")
+			raw, err := f.callWithCap(c, "shell", "run", protocol.ShellRunPayload{Command: "Get-Process"}, "trace-review", portalShellTok)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -847,13 +879,14 @@ func TestLLMReviewChain(t *testing.T) {
 		})
 	})
 	f.start(t, boss)
-	f.startDecisions(t, boss, pending, func(item protocol.PendingApproval) (string, string) {
-		select {
-		case pendingSeen <- item:
-		default:
-		}
-		return protocol.DecisionAllow, "集成测试自动批准"
-	})
+	f.startDecisions(t, boss, pending, f.capToken(t, "portal", protocol.CapApprove),
+		func(item protocol.PendingApproval) (string, string) {
+			select {
+			case pendingSeen <- item:
+			default:
+			}
+			return protocol.DecisionAllow, "集成测试自动批准"
+		})
 	// approval 只有在**自己的名册**里看到门户时才挂起；否则会按“无人裁决”直接 review。
 	waitResolve(t, a.Service, "portal")
 	// strict 下目标服务要用名册公钥验调用方的 hello：每个方向都要先等对端看见调用方。
@@ -879,7 +912,11 @@ func TestLLMReviewChain(t *testing.T) {
 	waitResolve(t, sh.Service, "reasoner") // shell 验 reasoner 的工具调用 hello
 	waitResolve(t, r.Service, "session")   // reasoner 解析 session（会话服务的名册另半边由广播保证）
 	// 入口发起 message；reasoner 同步向 memory 要 context 后开黑板（resume 已删）。
-	if _, err := boss.Call(f.ctx, "reasoner", "message", protocol.MessagePayload{Text: "看看现在有哪些进程", Conversation: "llm-review", Sender: &protocol.Sender{Channel: "private", Owner: true}}, "trace-llm-review"); err != nil {
+	// 第四步 D：门户随帧带自己签发的主人令牌——reasoner 转发给会话落账，
+	// 工具调用再经账本（cap_verify）裁定。
+	if _, err := boss.CallWithHeader(f.ctx, "reasoner", "message",
+		protocol.MessagePayload{Text: "看看现在有哪些进程", Conversation: "llm-review", Sender: &protocol.Sender{Channel: "private", Owner: true}},
+		"trace-llm-review", service.CallHeader{Cap: f.capToken(t, "portal", protocol.CapShell, protocol.CapApprove)}); err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
 
