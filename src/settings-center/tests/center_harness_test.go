@@ -93,7 +93,14 @@ func startCenterLog(t *testing.T, logger *log.Logger, names ...string) *centerHa
 func startCenterOpts(t *testing.T, logger *log.Logger, tune func(*server.Config), names ...string) *centerHarness {
 	t.Helper()
 	dir := t.TempDir()
-	res, err := bootstrap.Ensure(bootstrap.Options{DataDir: dir, Services: names})
+	// 夹具把设置中心登记为门户：管理令牌由中心自己的密钥签发（adminToken），而
+	// set_setting / reset_setting 只认门户签发的 admin 令牌。中心不在 names 里也补进去——
+	// 它的门户标记要写进引导清单，中心启动后才会把自己的名片标成 portal。
+	services := append([]string{"settings-center"}, names...)
+	res, err := bootstrap.Ensure(bootstrap.Options{
+		DataDir: dir, Services: services,
+		Portals: []string{"settings-center"}, PortalSet: true,
+	})
 	if err != nil {
 		t.Fatalf("生成引导材料失败: %v", err)
 	}

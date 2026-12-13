@@ -4,8 +4,9 @@ package tests
 // admin 能力的调用方，所以测试要能签一条这样的令牌。
 //
 // 谁签：设置中心自己——它自己的私钥种子就在夹具的临时目录里（data/keys/settings-center.key），
-// 名册里它的名片带着对应公钥，所以验签方（中心）能验得过。测试身份（各服务的密钥）
-// 也可以签，只要那个名字在名册里登记了公钥；夹具默认用中心自己的密钥。
+// 名册里它的名片带着对应公钥；夹具还把它登记为门户（引导清单 portal=true），所以
+// set_setting / reset_setting 会认这条令牌（只认门户签发的 admin 令牌，见 capability.go）。
+// 非门户服务自签的 admin 令牌应被拒，回归用例见 admin_capability_test.go。
 
 import (
 	"context"

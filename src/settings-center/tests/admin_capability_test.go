@@ -9,6 +9,7 @@ package tests
 //   - 读接口（list_settings）保持现状：不需要令牌。
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +98,98 @@ func TestSetSettingRequiresAdminCapability(t *testing.T) {
 	}
 	if v := findSetting(t, afterAdmin, "svc-cap", "demo.setting"); v.Value != "batch" || !v.Overridden {
 		t.Fatalf("admin 调用后设置应已覆盖: %+v", v)
+	}
+}
+
+// TestSetSettingRejectsNonPortalAdminToken：非门户服务自签的 admin 令牌不构成管理能力
+// （第四步 E3 红队验收发现的漏洞：以前只验签 + 查 caps，不核对签发者）。
+//
+// 拒绝发生在任何设置改动之前：值不变、没有 configure 下发、没有 settings 事件。
+// 正向对照：同一连接改用门户（夹具里登记为门户的设置中心）签发的 admin 令牌 → 成功。
+func TestSetSettingRejectsNonPortalAdminToken(t *testing.T) {
+	h := startCenter(t, "svc-np", "svc-np-attacker")
+	url := centerURL(h)
+	stub := startStubService(t, "svc-np")
+	_, events := registerService(t, url, "svc-np", stub.URL(), []protocol.Setting{{Key: "demo.setting", Default: "each"}})
+	stub.waitGot(t, 1, 5*time.Second)
+	events.wait(t, 1, 5*time.Second)
+	basePushes := stubConfigureCount(stub)
+	baseEvents := events.eventCount()
+
+	// 攻击者：名册里合法、但名片不声明 portal 的普通服务。
+	atkID := h.identity("svc-np-attacker")
+	atk := dialSigned(t, url, "svc-np-attacker", atkID.seed)
+	if _, err := registerIdentity(t, atk, protocol.RegisterPayload{
+		Name: "svc-np-attacker", Addr: "ws://127.0.0.1:2/spv2",
+		EnrollToken: h.token(t, "svc-np-attacker"), Pubkey: atkID.pub,
+	}); err != nil {
+		t.Fatalf("非门户服务应能正常注册（它是合法服务）: %v", err)
+	}
+	if card, ok := cardByName(pullRoster(t, url), "svc-np-attacker"); !ok || len(card.Capabilities) != 0 {
+		t.Fatalf("攻击者的名片不应带 portal 标签: %+v", card)
+	}
+
+	selfSigned, err := protocol.SignCapability(atkID.seed, protocol.CapabilityClaims{
+		V: 1, Iss: "svc-np-attacker", Sub: "owner:self", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin}, Exp: time.Now().Add(10 * time.Minute).Unix(),
+		Jti: spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("签发攻击者令牌失败: %v", err)
+	}
+	readValue := func() string {
+		t.Helper()
+		var out protocol.SettingsResult
+		if err := callAsFrom(t, atk, "svc-np-attacker", "list_settings",
+			protocol.SettingsListPayload{Service: "svc-np"}, &out); err != nil {
+			t.Fatalf("读设置失败: %v", err)
+		}
+		return findSetting(t, out, "svc-np", "demo.setting").Value
+	}
+	assertNoChange := func(what string) {
+		t.Helper()
+		if v := readValue(); v != "each" {
+			t.Fatalf("%s 被拒后设置不应改变，实际 %q", what, v)
+		}
+		if got := stubConfigureCount(stub); got != basePushes {
+			t.Fatalf("%s 被拒后不应下发 configure，实际多出 %d 条", what, got-basePushes)
+		}
+		if got := events.eventCount(); got != baseEvents {
+			t.Fatalf("%s 被拒后不应广播 settings 事件，实际 %d → %d 条", what, baseEvents, got)
+		}
+	}
+
+	deny := func(what, method string, input any) {
+		t.Helper()
+		err := callAsFromCap(t, atk, "svc-np-attacker", selfSigned, method, input, nil)
+		expectCode(t, err, spv2.CodePermissionDenied, what)
+		if !strings.Contains(err.Error(), "门户") {
+			t.Fatalf("%s：拒绝信息应指明签发者不是门户，实际: %v", what, err)
+		}
+		if strings.Contains(err.Error(), selfSigned) {
+			t.Fatalf("%s：拒绝信息不得回显令牌内容", what)
+		}
+		assertNoChange(what)
+	}
+	deny("非门户自签 admin 令牌的 set_setting", "set_setting",
+		protocol.SetSettingPayload{Service: "svc-np", Key: "demo.setting", Value: "hacked"})
+	deny("非门户自签 admin 令牌的 reset_setting", "reset_setting",
+		protocol.ResetSettingPayload{Service: "svc-np", Key: "demo.setting"})
+
+	// 正向对照：门户签发的 admin 令牌被受理并真的下发。
+	if err := callAsFromCap(t, atk, "svc-np-attacker", h.adminToken(t), "set_setting",
+		protocol.SetSettingPayload{Service: "svc-np", Key: "demo.setting", Value: "hacked"}, nil); err != nil {
+		t.Fatalf("门户签发的 admin 令牌应被受理: %v", err)
+	}
+	if v := readValue(); v != "hacked" {
+		t.Fatalf("门户令牌应改掉设置，实际 %q", v)
+	}
+	got := stub.waitGot(t, basePushes+1, 5*time.Second)
+	if last := got[len(got)-1]; last.Key != "demo.setting" || last.Value != "hacked" || !last.Overridden {
+		t.Fatalf("门户令牌的 configure 下发内容不符: %+v", last)
+	}
+	if evs := events.wait(t, baseEvents+1, 5*time.Second); evs[len(evs)-1].Cause != "set_setting" {
+		t.Fatalf("门户令牌应广播 set_setting 事件: %+v", evs[len(evs)-1])
 	}
 }
 

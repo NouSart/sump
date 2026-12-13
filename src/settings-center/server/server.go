@@ -151,6 +151,13 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		_ = ln.Close()
 		return nil, fmt.Errorf("加载设置中心签名密钥失败（密钥文件 %s）: %w", s.keyFileName(), err)
 	}
+	// 中心自己的名片也照引导清单的「门户」标记声明能力标签：清单是门户资格的唯一来源
+	//（与 checkPortalTag 对其它服务的准入同一口径）。清单没把中心登记为门户时，
+	// 中心的密钥只能签 hello / 部署凭据，签出来的 admin 令牌不被 set_setting 认。
+	selfCaps := []string(nil)
+	if entry, ok := s.enrollment[selfServiceName]; ok && entry.Portal {
+		selfCaps = []string{protocol.CapPortal}
+	}
 	h.PutSelf(protocol.ServiceCard{
 		Name:        selfServiceName,
 		Title:       "设置中心",
@@ -159,7 +166,8 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		Methods:     selfMethods(), // 与 hello 卡同一份声明，不维护第二份
 		// 中心自己的验签公钥：各服务 strict 时用名册里的这一项验中心的 hello 签名
 		//（中心主动连接下发设置走的就是这条路）。同一密钥文件 → 重启后公钥不变。
-		Pubkey: s.keyPub,
+		Pubkey:       s.keyPub,
+		Capabilities: selfCaps,
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
 	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
