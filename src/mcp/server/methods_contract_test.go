@@ -238,7 +238,7 @@ type cancelImportOutput struct {
 // 解码与回复的字段（schemacheck 反射比对）。
 func TestMCPFixedMethodSchemas(t *testing.T) {
 	s := startGateway(t, Config{}, nil, `{}`)
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "probe-schema")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	card, err := c.Hello(ctx, spv2.ServiceRef("probe-schema"), spv2.ServiceRef("mcp"))

@@ -18,16 +18,11 @@ func nativeServerURL(s *Server) string {
 	return s.WsURL()
 }
 
-func dialNativeMCP(t *testing.T, s *Server) *spv2.Client {
+// dialNativeMCP 以 identity 的登记身份连 mcp 的原生 /spv2（strict：hello 带签名，
+// 之后帧的 from.id 必须等于 identity）。
+func dialNativeMCP(t *testing.T, s *Server, identity string) *spv2.Client {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	c, err := spv2.Dial(ctx, nativeServerURL(s))
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialIdentity(t, nativeServerURL(s), identity)
 }
 
 // /spv2 的 import method 直接解 Frame.Body，卡片声明来自 import 配置生成的 method。
@@ -41,7 +36,7 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 	})
 	policy, _ := json.Marshal(exportPolicy{Exports: []string{}, Remotes: []RemoteConfig{{ID: "demo", URL: remote.URL}}, Imports: []ImportConfig{lookupImport()}})
 	s := startGateway(t, Config{}, nil, string(policy))
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "probe")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -81,7 +76,9 @@ func TestNativeImportMethodAndCall(t *testing.T) {
 // report_result / cancel_import 同样走原生 method，不合成 v1 信封。
 func TestNativeReportAndCancelImport(t *testing.T) {
 	s := startGateway(t, Config{}, nil, `{}`)
-	c := dialNativeMCP(t, s)
+	// strict：一条连接只有一个身份——补报以 timer 发、取消以 reasoner 发，各用各的登记连接。
+	timerConn := dialNativeMCP(t, s, "timer")
+	reasonerConn := dialNativeMCP(t, s, "reasoner")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -96,7 +93,7 @@ func TestNativeReportAndCancelImport(t *testing.T) {
 	report, _ := spv2.NewCall(trace, spv2.ServiceRef("timer"), spv2.ServiceRef("mcp"), "report_result",
 		protocol.AsyncResultPayload{ItemID: "item-1", Phase: "done", Text: "ok", Final: true})
 	var reportOut map[string]any
-	if err := c.CallDecode(ctx, report, &reportOut); err != nil {
+	if err := timerConn.CallDecode(ctx, report, &reportOut); err != nil {
 		t.Fatalf("原生 report_result 失败: %v", err)
 	}
 	if reportOut["accepted"] != true {
@@ -109,7 +106,7 @@ func TestNativeReportAndCancelImport(t *testing.T) {
 
 	cancelCall, _ := spv2.NewCall("work-cancel", spv2.ServiceRef("reasoner"), spv2.ServiceRef("mcp"), "cancel_import", map[string]any{"item_id": "missing"})
 	var cancelOut map[string]any
-	if err := c.CallDecode(ctx, cancelCall, &cancelOut); err != nil {
+	if err := reasonerConn.CallDecode(ctx, cancelCall, &cancelOut); err != nil {
 		t.Fatalf("原生 cancel_import 失败: %v", err)
 	}
 	if cancelOut["status"] != "unknown" {
@@ -142,7 +139,7 @@ func TestNativeAsyncImportReceiptAndReport(t *testing.T) {
 	config.Async = true
 	policy, _ := json.Marshal(exportPolicy{Exports: []string{}, Remotes: []RemoteConfig{{ID: "demo", URL: remote.URL}}, Imports: []ImportConfig{config}})
 	s := startGateway(t, Config{AsyncTimeout: 5 * time.Second}, []protocol.ServiceCard{{Name: "reasoner", Addr: caller.URL()}}, string(policy))
-	c := dialNativeMCP(t, s)
+	c := dialNativeMCP(t, s, "reasoner")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 

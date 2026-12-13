@@ -21,7 +21,7 @@ func main() {
 	flag.StringVar(&cfg.Center, "center", "ws://127.0.0.1:9000/spv2", "settings center WebSocket URL")
 	flag.StringVar(&cfg.EnrollFile, "enroll", "", "enroll token file (empty = no token; a path that cannot be read fails startup)")
 	flag.StringVar(&cfg.KeyFile, "key", "", "Ed25519 signing key seed file (empty = data/keys/<service name>.key; - = memory only)")
-	flag.StringVar(&cfg.AuthMode, "auth-mode", "", "inbound connection auth mode: strict / off (empty = the skeleton's transitional default)")
+	flag.StringVar(&cfg.AuthMode, "auth-mode", "", "inbound connection auth mode: strict / off (empty = strict, the default; off is for local debugging only)")
 	flag.StringVar(&cfg.HTTP.Listen, "http-addr", "127.0.0.1:9903", "MCP Streamable HTTP listen address")
 	flag.StringVar(&cfg.ConfigPath, "config", "data/mcp.json", "explicit imports and exports configuration")
 	flag.StringVar(&cfg.SecretFile, "secret-file", "data/mcp-secret.json", "service-owned secret file")

@@ -118,17 +118,11 @@ func startLedgerImportGateway(t *testing.T, endpoint string, cards []protocol.Se
 	return startGateway(t, Config{AsyncTimeout: 5 * time.Second}, cards, string(policy))
 }
 
-// dialGateway 以 SUMP 调用方身份连上 mcp 的原生 /spv2，用来发带账本帧头的派发帧。
-func dialGateway(t *testing.T, s *Server) *spv2.Client {
+// dialGateway 以 SUMP 调用方身份（identity）连上 mcp 的原生 /spv2，用来发带账本帧头的
+// 派发帧。strict：一条连接只有一个身份，帧的 from.id 必须等于 identity。
+func dialGateway(t *testing.T, s *Server, identity string) *spv2.Client {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cl, err := spv2.Dial(ctx, s.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cl.Close() })
-	return cl
+	return dialIdentity(t, s.WsURL(), identity)
 }
 
 // importDispatchFrame 构造一帧带账本帧头的导入派发：from 是派发来源，
@@ -184,7 +178,7 @@ func TestAsyncImportRoutesReportsToReportTo(t *testing.T) {
 		origin.card("origin"),
 		target.card("ledger-target"),
 	})
-	cl := dialGateway(t, s)
+	cl := dialGateway(t, s, "origin")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	receipt := dispatchImport(t, cl, importDispatchFrame(t, "w-ledger", "origin", "call-m1", "call-m1", &reportTo))
@@ -246,7 +240,7 @@ func TestAsyncImportWithoutReportToKeepsLegacyPath(t *testing.T) {
 	})
 	origin := startImportReportSink(t, "origin")
 	s := startLedgerImportGateway(t, remote.URL, []protocol.ServiceCard{origin.card("origin")})
-	cl := dialGateway(t, s)
+	cl := dialGateway(t, s, "origin")
 
 	// 带 call_id 但没有 report_to：证明「发不发受理补报」由 report_to 决定，不看 call_id。
 	receipt := dispatchImport(t, cl, importDispatchFrame(t, "w-plain", "origin", "call-plain", "", nil))
@@ -297,7 +291,7 @@ func TestDuplicateAsyncImportDispatchSubmitsOnce(t *testing.T) {
 	})
 	target := startImportReportSink(t, "ledger-target")
 	s := startLedgerImportGateway(t, remote.URL, []protocol.ServiceCard{target.card("ledger-target")})
-	cl := dialGateway(t, s)
+	cl := dialGateway(t, s, "reasoner")
 
 	reportTo := spv2.ServiceRef("ledger-target")
 	first := dispatchImport(t, cl, importDispatchFrame(t, "w-idem", "reasoner", "call-idem-1", "call-idem-1", &reportTo))

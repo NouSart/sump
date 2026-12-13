@@ -101,7 +101,8 @@ func startGatewayCaptured(t *testing.T, cfg Config, cards []protocol.ServiceCard
 				return nil, err
 			}
 			regs.add(reg)
-			return protocol.RosterPayload{Services: cards, Revision: 1}, nil
+			// strict：名册要带上各测试身份的公钥，入站 hello 才验得过。
+			return testRoster(cards), nil
 		}
 		return map[string]any{"ok": true}, nil
 	})
@@ -112,6 +113,13 @@ func startGatewayCaptured(t *testing.T, cfg Config, cards []protocol.ServiceCard
 	cfg.SecretFile = filepath.Join(dir, "secret.json")
 	cfg.ConfigPath = filepath.Join(dir, "mcp.json")
 	cfg.Logger = log.New(io.Discard, "", 0)
+	// 显式 strict（默认也是它）；密钥只放内存，测试不往仓库目录写文件。
+	if cfg.AuthMode == "" {
+		cfg.AuthMode = "strict"
+	}
+	if cfg.KeyFile == "" {
+		cfg.KeyFile = "-"
+	}
 	if err := os.WriteFile(cfg.ConfigPath, []byte(exports), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +370,8 @@ func TestFailedSecretPersistenceDoesNotAuthorizeToken(t *testing.T) {
 	}
 	// The secret destination is deliberately a directory: atomic rename must
 	// fail, without depending on OS-specific permission or administrator rules.
-	c, err := spv2.Dial(t.Context(), s.WsURL())
+	// strict：configure 的调用方是设置中心，连接用它的登记身份签名。
+	c, err := spv2.Dial(t.Context(), s.WsURL(), spv2.WithHelloAuthSigner(testIdentitySigner("settings-center")))
 	if err != nil {
 		t.Fatal(err)
 	}
