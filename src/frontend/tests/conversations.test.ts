@@ -58,6 +58,8 @@ async function startPortal(roster: { name: string; addr: string }[]): Promise<{ 
       lang: 'zh-CN',
       shell: 'shell',
       trustedHosts: [],
+      // 本文件不测连接认证：显式 off（服务默认已是 strict）。
+      authMode: 'off',
     },
     silent,
   );

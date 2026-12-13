@@ -36,7 +36,22 @@ npm run test:web     # 面板组件测试（vitest + jsdom + Testing Library，�
 npm start            # 启动（需先 build）：node dist/server/index.js -addr 127.0.0.1:9501 -center ws://127.0.0.1:9000/spv2
 ```
 
-常用参数：`-addr`（HTTP/WS 监听，支持 `[::1]:9501`；**不接受 `0.0.0.0` / `::` 通配**——注册进名册的 ws 地址必须能回连，局域网请绑定具体地址）、`-center`（设置中心地址）、`-name`（服务名，默认 frontend）、`-web`（静态目录，默认 `dist/web`）、`-heartbeat-ms`、`-reasoner`（用户消息的跳转目标，默认 reasoner）、`-trusted-hosts`（额外放行的 Host，逗号分隔；留给反向代理 / 局域网域名）。
+常用参数：`-addr`（HTTP/WS 监听，支持 `[::1]:9501`；**不接受 `0.0.0.0` / `::` 通配**——注册进名册的 ws 地址必须能回连，局域网请绑定具体地址）、`-center`（设置中心地址）、`-name`（服务名，默认 frontend）、`-web`（静态目录，默认 `dist/web`）、`-heartbeat-ms`、`-reasoner`（用户消息的跳转目标，默认 reasoner）、`-trusted-hosts`（额外放行的 Host，逗号分隔；留给反向代理 / 局域网域名）、连接认证的 `-key` / `-enroll` / `-auth-mode`（见下节）。
+
+## 连接认证（第四步 B）
+
+门户自持一把 Ed25519 签名密钥：出站连接的 hello 带 `auth = {name, ts, nonce, sig}`，注册载荷上报本服务公钥
+`pubkey`（配了令牌文件时再带 `enroll_token`）；入站 `/spv2` 在 `-auth-mode strict` 下用名册里对端的公钥验签，
+通过后连接身份 = `auth.name`，此后帧的 `from.id` 必须等于它。
+
+| 参数 | 缺省 | 语义 |
+| --- | --- | --- |
+| `-key <文件>` | `data/keys/frontend.key` | Ed25519 私钥种子（32 字节、无填充 base64url）。不存在则生成；内容坏了 → 启动失败，**不静默重新生成**；`-` = 只放内存（重启换身份，仅本机调试） |
+| `-enroll <文件>` | 空（注册载荷不带 `enroll_token`） | 注册令牌文件（`data/bootstrap/frontend.token`，由 `settings-center -bootstrap` 幂等生成）；配了却读不到 / 为空 → 启动失败，不静默降级成无令牌注册 |
+| `-auth-mode strict\|off` | `strict` | 入站验签口径。`strict` 要求 hello 带可验签的 `auth`（ts ±300 秒、nonce 10 分钟内不重复、名册里该名字的公钥验签、`auth.name` 必须等于声明的 actor）；失败回 `permission_denied` 并断开。**`off` 只能显式指定，仅供本地调试**：入站不验签、`from` 是发送方自称，启动日志会打警告，不可对外暴露 |
+
+`run-local.ps1` 起门户时会显式传这三个参数（密钥在 `data/keys/`，令牌在 `data/bootstrap/`）。
+
 
 ## 结构
 

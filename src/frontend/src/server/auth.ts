@@ -28,10 +28,10 @@ import type { HelloAuth } from './protocol.ts';
 export type AuthMode = 'strict' | 'off';
 
 /**
- * 过渡期默认值：与 Go 骨架的 TransitionalDefaultAuthMode 一致。
- * B 步先把密钥、签名、验签与连接身份做出来；测试迁移完成后再改成 strict。
+ * 入站连接认证的默认口径：strict（与 Go 骨架的 DefaultAuthMode 一致）。
+ * off 只能显式指定，仅供本地调试（启动日志会打警告），不是部署形态。
  */
-export const DefaultAuthMode: AuthMode = 'off';
+export const DefaultAuthMode: AuthMode = 'strict';
 
 /** parseAuthMode 把命令行取值解析成认证模式；非法值报错（不静默退回默认）。 */
 export function parseAuthMode(raw: string): AuthMode {

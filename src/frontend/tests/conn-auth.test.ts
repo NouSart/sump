@@ -513,9 +513,9 @@ test('入站 strict：replay 同一个 nonce 的连接被拒', async () => {
   });
 });
 
-test('入站 off（默认）：不验签，from 仍是发送方自称，行为与接入认证之前一致', async () => {
+test('入站 off（显式指定）：不验签，from 仍是发送方自称，行为与接入认证之前一致', async () => {
   const counters: Counters = { timers: 0, progress: 0 };
-  // 不传 helloAuth = off。
+  // 不传 helloAuth = off（默认口径已是 strict，这里是低层端点的显式接线）。
   const wss = createSPv2WSS('frontend', () => {}, portalHandlers(counters), []);
   await servePortal(wss, async (url) => {
     // 老客户端：hello 只有 protocol / capabilities，没有 actor / auth。
@@ -525,7 +525,7 @@ test('入站 off（默认）：不验签，from 仍是发送方自称，行为�
     const ok = await session.call('timer_state', { seq: 1, timers: [] }, 'timer');
     assert.deepEqual(ok.body, { accepted: true });
 
-    // off 不校验 from.id：谁自称都能执行（这正是过渡期要被 strict 替换掉的行为）。
+    // off 不校验 from.id：谁自称都能执行（这正是 strict 要替换掉的行为；off 只能显式开）。
     const other = await session.call('progress', { seq: 1, kind: 'reasoning', content: 'x', at: '' }, 'someone-else');
     assert.equal(other.status, 'ok');
     assert.equal(counters.progress, 1);
@@ -590,5 +590,81 @@ test('端到端 strict：名册里的公钥验签通过后，门户按连接身�
   const denied = await session.call('timer_state', { seq: 2, timers: [] }, 'shell');
   assert.equal(denied.status, 'error');
   assert.equal(denied.error?.code, 'permission_denied');
+  session.close();
+});
+
+// ---------- 默认口径：strict（off 必须显式，且启动日志警告） ----------
+
+test('默认即严格：不传 authMode 的门户就按 strict 跑，没有 auth 的 hello 被拒', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sump-default-'));
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const logs: string[] = [];
+  const handle = await startFrontend(
+    {
+      name: 'frontend',
+      addr: '127.0.0.1:0',
+      centerURL,
+      webDir: dir,
+      heartbeatMS: 50,
+      reasoner: 'reasoner',
+      session: 'session',
+      approval: 'approval',
+      trustedHosts: [],
+      keyFile: '-',
+      // 刻意不传 authMode：默认口径必须就是 strict（off 只能显式指定）。
+    },
+    (m) => logs.push(m),
+  );
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  assert.ok(
+    logs.some((m) => /连接认证: strict/.test(m)),
+    `启动日志应说明本次是 strict：${logs.join(' | ')}`,
+  );
+  await waitFor(() => handle.link.connected, 3000, '门户接入中心');
+
+  // 老客户端：hello 只有 protocol / capabilities，没有 actor / auth。
+  const session = await openRaw(`ws://${handle.addr}/spv2`, { protocol: 'spv2.1', capabilities: ['msgpack'] });
+  assert.equal(session.helloReply.status, 'error', '默认（strict）下不带 auth 的 hello 必须被拒');
+  assert.equal(session.helloReply.error?.code, 'permission_denied');
+  session.close();
+});
+
+test('显式 off：入站不验签（与接入之前一致），启动日志打警告说清仅供本地调试', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sump-off-'));
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const logs: string[] = [];
+  const handle = await startFrontend(
+    {
+      name: 'frontend',
+      addr: '127.0.0.1:0',
+      centerURL,
+      webDir: dir,
+      heartbeatMS: 50,
+      reasoner: 'reasoner',
+      session: 'session',
+      approval: 'approval',
+      trustedHosts: [],
+      keyFile: '-',
+      authMode: 'off', // 显式关闭：只有本地调试才这么写。
+    },
+    (m) => logs.push(m),
+  );
+  t.after(async () => {
+    await handle.close();
+    await stub.stop();
+  });
+  assert.ok(
+    logs.some((m) => /警告/.test(m) && /off/.test(m) && /仅供本地调试/.test(m)),
+    `off 模式启动日志必须警告（仅供本地调试）：${logs.join(' | ')}`,
+  );
+  await waitFor(() => handle.link.connected, 3000, '门户接入中心');
+
+  const session = await openRaw(`ws://${handle.addr}/spv2`, { protocol: 'spv2.1', capabilities: ['msgpack'] });
+  assert.equal(session.helloReply.status, 'ok', 'off 模式必须接受不带 auth 的 hello');
   session.close();
 });

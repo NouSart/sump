@@ -214,11 +214,16 @@ test('parseHelloAuth：形状不对就是 undefined（不猜、不补默认值�
   });
 });
 
-test('parseAuthMode：只接受 strict / off，默认仍是 off', () => {
-  assert.equal(DefaultAuthMode, 'off', '过渡期默认必须是 off，不能顺手改成严格');
+test('parseAuthMode：只接受 strict / off，默认即严格', () => {
+  assert.equal(DefaultAuthMode, 'strict', '默认口径必须是 strict：off 只能显式指定');
   assert.equal(parseAuthMode('strict'), 'strict');
   assert.equal(parseAuthMode('off'), 'off');
   assert.throws(() => parseAuthMode('on'), /未知的连接认证模式/);
+});
+
+test('默认即严格：DefaultAuthMode 是 strict（off 不再是缺省，只能显式关闭）', () => {
+  assert.equal(DefaultAuthMode, 'strict');
+  assert.notEqual(DefaultAuthMode, 'off');
 });
 
 test('HelloNonceCache：窗口内重放返回 true，过期后可再用，条目会被清掉', () => {

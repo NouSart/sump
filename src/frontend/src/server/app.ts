@@ -62,7 +62,7 @@ export interface FrontendConfig {
   keyFile?: string;
   /** 注册令牌文件（data/bootstrap/<服务名>.token）；配了却读不到 → 启动失败。 */
   enrollFile?: string;
-  /** 入站连接认证模式（缺省 off：过渡期保持现有行为）。 */
+  /** 入站连接认证模式（缺省 strict；off 仅供本地调试，启动日志会打警告）。 */
   authMode?: AuthMode;
 }
 
@@ -207,11 +207,11 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     pubkey: identity.key.publicKey,
     helloAuth: identity.signHelloAuth,
   });
-  // 启动日志说清本次的入站验签口径：off 是过渡期取值，strict 才是最终形态。
+  // 启动日志说清本次的入站验签口径：strict 是默认与部署形态，off 仅供本地调试（打警告）。
   if (authMode === 'strict') {
     log('连接认证: strict（入站 hello 验签；帧的 from.id 必须等于连接身份）');
   } else {
-    log('连接认证: off（过渡期默认）——入站不验签，from 是发送方自称，仅限本机调试');
+    log('警告: 连接认证 off（仅供本地调试）——入站不验签，from 是发送方自称，不可对外暴露');
   }
 
   server.on(

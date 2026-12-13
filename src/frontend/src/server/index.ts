@@ -8,7 +8,8 @@
 //
 // 连接认证（第四步 B）：-key 是本服务 Ed25519 私钥种子文件（缺省 data/keys/<name>.key，
 // '-' = 只放内存），出站连接的 hello.auth 用它签；-enroll 指定注册令牌文件（缺省不带令牌，
-// 配了却读不到则启动失败）；-auth-mode 是入站验签口径（缺省 off，过渡期与现状一致）。
+// 配了却读不到则启动失败）；-auth-mode 是入站验签口径（**缺省 strict**；off 只能显式指定，
+// 仅供本地调试，启动日志会打警告，不是部署形态）。
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFrontend, type FrontendConfig } from './app.ts';
@@ -73,7 +74,8 @@ function resolveFlags(argv: string[]): FrontendConfig {
       .split(',')
       .map((h) => h.trim())
       .filter((h) => h !== ''),
-    // 连接认证：密钥缺省按名字落到 data/keys/<服务名>.key；令牌文件缺省不带（老行为）。
+    // 连接认证：密钥缺省按名字落到 data/keys/<服务名>.key；令牌文件缺省不带（老行为）；
+    // 入站口径缺省 strict（DefaultAuthMode），off 必须显式写出来。
     keyFile: raw.key ?? defaultKeyFile(name),
     enrollFile: raw.enroll,
     authMode: raw['auth-mode'] === undefined ? DefaultAuthMode : parseAuthMode(raw['auth-mode']),

@@ -35,6 +35,8 @@ async function startWithCenter(centerURL: string, heartbeatMS = 50): Promise<Fro
       session: 'session',
       approval: 'approval',
       trustedHosts: [],
+      // 本文件测 HTTP / SSE / 信任栅栏，不测连接认证：显式 off（服务默认已是 strict）。
+      authMode: 'off',
     },
     silent,
   );

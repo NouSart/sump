@@ -550,7 +550,8 @@ export interface SPv2PortalHandlers {
 // 避免同一 HTTP server 上两个 upgrade 监听互相抢/互相 destroy。
 // methods 是给 hello 卡用的 method 声明（与注册名片同一份，见 app.ts 的 portalMethods）。
 // helloAuth 是**可选**的入站验签器（strict 模式才传）：传了才要求 hello.auth 可验签，
-// 不传时行为与接入连接认证之前完全一致（过渡期默认，见 auth.ts 的 DefaultAuthMode）。
+// 不传时行为与接入连接认证之前完全一致（低层端点的接线参数；服务口径默认 strict，
+// 见 auth.ts 的 DefaultAuthMode，由 app.ts 按配置装配）。
 //
 // 幂等重放（M2 边界 2：交付端到端精确一次）：reasoner 交付时帧头带
 // idempotency_key = deliver_id，会话服务在 completing 阶段会以同一 deliver_id 重发。
