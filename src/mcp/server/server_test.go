@@ -39,6 +39,9 @@ func newNativePeer(t *testing.T, name string, methods []string, fn func(call *sp
 	for _, method := range methods {
 		card.Methods = append(card.Methods, spv2.Method{Name: method, Shape: spv2.ShapeCall})
 	}
+	// 每个对端同时扮演账本：带 work + report_to 的派发会让 mcp 来问 cap_verify
+	// （第四步 D 收口：能力由账本裁定，工具有 work 时不再自己猜签发者）。
+	card.Methods = append(card.Methods, spv2.Method{Name: "cap_verify", Shape: spv2.ShapeCall})
 	srv, err := spv2.NewServer(card)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +55,14 @@ func newNativePeer(t *testing.T, name string, methods []string, fn func(call *sp
 			return call.Reply(out)
 		})
 	}
+	srv.Handle("cap_verify", func(_ context.Context, call *spv2.Call) error {
+		// 替身不读会话库：带了令牌就回「账本确认、具备 shell」
+		// （这些用例验的是补报路由 / 幂等，不是能力口径）。
+		if call.Frame.Cap == "" {
+			return call.Reply(protocol.CapVerifyResult{OK: false})
+		}
+		return call.Reply(protocol.CapVerifyResult{OK: true, Caps: []string{protocol.CapShell}})
+	})
 	p := &nativePeer{}
 	p.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(p.http.Close)

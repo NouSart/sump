@@ -75,6 +75,16 @@ func testIdentitySigner(name string) spv2.HelloAuthSigner {
 	}
 }
 
+// hasCapability 判断名片的能力标签里有没有 want（只增不重的辅助）。
+func hasCapability(caps []string, want string) bool {
+	for _, got := range caps {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
+
 // testRoster 把用例给的名册补成 strict 口径：每张名片带上该名字的测试公钥，
 // 并给会连 mcp 的测试身份补一张带公钥的占位名片（已存在则不重复）。
 func testRoster(cards []protocol.ServiceCard) protocol.RosterPayload {
@@ -83,6 +93,12 @@ func testRoster(cards []protocol.ServiceCard) protocol.RosterPayload {
 	for _, card := range cards {
 		if card.Pubkey == "" {
 			card.Pubkey = testIdentityPubkey(card.Name)
+		}
+		// 进程内替身（reasoner / timer / origin …）在这些用例里扮演的是**入口**：
+		// 它们替自己的主体签发能力令牌直调 mcp 的导入方法，所以名片声明 portal
+		// （第四步 D 收口起，普通服务自签的令牌不构成能力，见 service.RequireCap）。
+		if !hasCapability(card.Capabilities, protocol.CapPortal) {
+			card.Capabilities = append(card.Capabilities, protocol.CapPortal)
 		}
 		seen[card.Name] = true
 		out = append(out, card)
@@ -94,6 +110,9 @@ func testRoster(cards []protocol.ServiceCard) protocol.RosterPayload {
 		out = append(out, protocol.ServiceCard{
 			Name: name, Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey(name),
 			Description: "测试调用方身份（占位地址，不可投递）",
+			// 测试调用方扮演门户（替自己的主体签发令牌直调 mcp 的导入方法）：
+			// 第四步 D 收口起，普通服务自签的令牌不构成能力（见 service.RequireCap）。
+			Capabilities: []string{protocol.CapPortal},
 		})
 	}
 	return protocol.RosterPayload{Services: out, Revision: 1}
