@@ -294,6 +294,7 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 		Owner:          w.Owner.ID,
 		Entry:          w.Entry.ID,
 		TaskName:       task.Name,
+		EntryTitles:    s.entryTitles(), // 入口怎么显示看名册名片，不写死门户名
 		History:        history,
 		ToolCalls:      toolCalls,
 		ToolResults:    toolResults,

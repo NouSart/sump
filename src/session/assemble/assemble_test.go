@@ -47,6 +47,13 @@ func cloneInput(in Input) Input {
 	}
 	out.Grants = append([]Grant(nil), in.Grants...)
 	out.Images = append([]ImageRef(nil), in.Images...)
+	if in.EntryTitles != nil {
+		titles := make(map[string]string, len(in.EntryTitles))
+		for k, v := range in.EntryTitles {
+			titles[k] = v
+		}
+		out.EntryTitles = titles
+	}
 	if in.Degraded != nil {
 		d := *in.Degraded
 		out.Degraded = &d
@@ -327,12 +334,15 @@ func TestHistoryMisplacedToolRecordExcluded(t *testing.T) {
 
 func TestExperienceAndSharedSections(t *testing.T) {
 	in := testInput()
+	// 入口的展示名由门户在名册名片上声明（EntryTitles 是调用方从名册投影出来的查表）：
+	// 组装不认识任何具体门户名，只认名片。
+	in.EntryTitles = map[string]string{"frontend": "门户"}
 	in.Experience = []LineHead{
 		{Text: "修过网关", Count: 2, Score: 0.31, TaskID: "t-9"},
 		{Text: "查过日志", Count: 5, Score: 0.82},
 	}
 	in.Shared = []SessionDigest{{
-		Entry: "web", Title: "部署面板", Goal: "上线新面板", Outcome: "已上线",
+		Entry: "frontend", Title: "部署面板", Goal: "上线新面板", Outcome: "已上线",
 		Capabilities: []string{"shell", "files"},
 	}}
 	out := mustAssemble(t, in)
@@ -351,6 +361,48 @@ func TestExperienceAndSharedSections(t *testing.T) {
 	}
 	if strings.Index(content, "查过日志") > strings.Index(content, "修过网关") {
 		t.Errorf("经验线头应按分数降序（0.82 在 0.31 前）:\n%s", content)
+	}
+}
+
+// TestEntryLabelComesFromCardTitle 钉住入口展示名的来源：只认名册名片声明的 title
+// （EntryTitles 是调用方从名册投影的查表）；查不到就原样显示服务名，不编名字。
+func TestEntryLabelComesFromCardTitle(t *testing.T) {
+	cases := []struct {
+		name   string
+		entry  string
+		titles map[string]string
+		want   string
+	}{
+		{"名片声明了展示名", "frontend", map[string]string{"frontend": "门户"}, "门户"},
+		{"入口名大小写不敏感", "QQ", map[string]string{"qq": "QQ"}, "QQ"},
+		{"名片没声明 title", "frontend", map[string]string{"frontend": "  "}, "frontend"},
+		{"入口不在名册里", "qq", map[string]string{"frontend": "门户"}, "qq"},
+		{"没有名册（nil）", "qq", nil, "qq"},
+		{"空入口没有名片可查", "", map[string]string{"frontend": "门户"}, "会话"},
+		{"shell 是通用入口类别", "shell", nil, "终端"},
+		{"名片 title 优先于 shell 兜底", "shell", map[string]string{"shell": "命令行"}, "命令行"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := entryLabel(c.entry, c.titles); got != c.want {
+				t.Fatalf("entryLabel(%q) = %q，期望 %q", c.entry, got, c.want)
+			}
+		})
+	}
+}
+
+// TestSharedLineFallsBackToServiceName 是回落路径的渲染级证据：
+// 名册里没有这个入口时，「其他会话」一行显示的是服务名本身，而不是一个猜出来的名字。
+func TestSharedLineFallsBackToServiceName(t *testing.T) {
+	in := testInput()
+	in.Shared = []SessionDigest{{Entry: "qq", Title: "聊天", Goal: "答疑", Outcome: "完成"}}
+	out := mustAssemble(t, in)
+	content := out.Messages[0].Content
+	if !strings.Contains(content, "- qq「聊天」：答疑；完成") {
+		t.Fatalf("名册里查不到的入口应原样显示服务名，实际内容:\n%s", content)
+	}
+	if strings.Contains(content, "QQ「聊天」") {
+		t.Fatalf("没有名片声明时不该凭空冒出展示名:\n%s", content)
 	}
 }
 
@@ -381,6 +433,7 @@ func complexInput() Input {
 	}
 	in.Experience = []LineHead{{Text: "修过网关", Count: 3, Score: 0.5, TaskID: "t-2"}}
 	in.Shared = []SessionDigest{{Entry: "qq", Title: "聊天", Goal: "答疑", Outcome: "完成", Capabilities: []string{"memory"}}}
+	in.EntryTitles = map[string]string{"qq": "QQ"}
 	in.Grants = []Grant{{RefKind: "message", RefID: "h1"}}
 	in.Images = []ImageRef{{ID: "img-1", Gist: "报错截图", Status: "stored", First: true}}
 	in.Degraded = &Degraded{Level: "warn", Reason: "images 不可用", Since: "2026-11-24T11:00:00Z", RepairHint: "检查 images 服务"}

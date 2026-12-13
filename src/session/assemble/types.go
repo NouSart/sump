@@ -180,6 +180,12 @@ type Input struct {
 	Grants     []Grant
 	Images     []ImageRef
 
+	// EntryTitles 是「入口服务名（小写）→ 该服务在名册名片上声明的展示名（serviceCard.title）」。
+	// 由调用方从名册投影后传进来：组装是纯函数，不碰名册、也不缓存名单。
+	// 查不到（名册里没有这个入口，或名片没声明 title）就原样显示服务名——
+	// 显示退化而已，不在这里编一个名字。
+	EntryTitles map[string]string
+
 	Config   Config
 	Trigger  Trigger
 	Degraded *Degraded

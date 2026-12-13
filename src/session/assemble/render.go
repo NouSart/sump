@@ -56,7 +56,7 @@ func (b *builder) memoryBlock() (string, string) {
 	if len(b.in.Shared) > 0 {
 		lines := make([]string, 0, len(b.in.Shared))
 		for _, s := range b.in.Shared {
-			lines = append(lines, sharedLine(s))
+			lines = append(lines, sharedLine(s, b.in.EntryTitles))
 		}
 		// 同一段边界说明：别的会话只有摘要，读不到对话与工具输出。
 		sections = append(sections, "（其他会话）\n"+
@@ -168,14 +168,15 @@ func experienceLine(h LineHead) string {
 
 // sharedLine 渲染一条“别的会话在做什么”的摘要，与 experience/share.go 的 sessionLines 同形：
 // “- 门户「标题」：目标；结果（用到 a/b）”。
-func sharedLine(d SessionDigest) string {
+// 入口怎么显示看名册名片（EntryTitles），这里不认识任何具体门户名。
+func sharedLine(d SessionDigest, entryTitles map[string]string) string {
 	name := strings.TrimSpace(d.Title)
 	if name == "" {
 		name = "未命名会话"
 	}
 	var sb strings.Builder
 	sb.WriteString("- ")
-	sb.WriteString(entryLabel(d.Entry))
+	sb.WriteString(entryLabel(d.Entry, entryTitles))
 	sb.WriteString("「")
 	sb.WriteString(name)
 	sb.WriteString("」")
@@ -207,20 +208,25 @@ func joinDigest(goal, outcome string) string {
 	}
 }
 
-// entryLabel 把入口服务名翻成人话（未知入口原样显示），与 experience/share.go 同口径。
-func entryLabel(entry string) string {
-	switch strings.ToLower(strings.TrimSpace(entry)) {
-	case "web", "frontend":
-		return "门户"
-	case "qq":
-		return "QQ"
-	case "shell":
-		return "终端"
-	case "":
+// entryLabel 把入口渲染成给人看的一列，与 experience/share.go 同口径：
+//   - 先查名册名片声明的展示名（entryTitles 由调用方从名册投影，纯函数不碰名册）；
+//   - 名册里没有这个入口、或名片没声明 title 时，原样显示服务名（不编名字、不猜）；
+//   - 空入口没有名片可查，仍显示「会话」。
+//
+// shell 是通用的入口类别（终端），不是某个门户的名字，保留兜底；它注册后名片上的
+// title 优先于这条兜底。
+func entryLabel(entry string, titles map[string]string) string {
+	name := strings.ToLower(strings.TrimSpace(entry))
+	if name == "" {
 		return "会话"
-	default:
-		return entry
 	}
+	if title := strings.TrimSpace(titles[name]); title != "" {
+		return title
+	}
+	if name == "shell" {
+		return "终端"
+	}
+	return entry
 }
 
 // truncateText 按字符（rune，不切坏 UTF-8）截断文本，超长时追加 TruncationMark。

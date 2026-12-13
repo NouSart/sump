@@ -348,6 +348,7 @@ func (s *Server) assembleStepContext(ctx context.Context, w spv2.Work, work, kin
 		Owner:          w.Owner.ID,
 		Entry:          w.Entry.ID,
 		TaskName:       task.Name,
+		EntryTitles:    s.entryTitles(), // 入口怎么显示看名册名片，不写死门户名
 		History:        history,
 		ToolCalls:      toolCalls,
 		ToolResults:    toolResults,
