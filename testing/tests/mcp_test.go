@@ -177,7 +177,7 @@ func runMCPBidirectional(t *testing.T, useTLS bool) {
 		if !view.Secret || view.Value != "" || view.Default != "" {
 			t.Fatalf("secret declaration leaked: %s", key)
 		}
-		rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "mcp", Key: key, Value: value}, ctx)
+		rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "mcp", Key: key, Value: value}, ctx)
 		if !rp.OK || bytes.Contains(rp.Data, []byte(value)) {
 			t.Fatalf("secret update rejected or leaked: %s", key)
 		}

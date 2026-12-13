@@ -264,10 +264,10 @@ func TestTimerSleepWakeE2E(t *testing.T) {
 	caller.absent(t, "done", res2.ItemID, 1800*time.Millisecond)
 
 	// 断言 d：设置热链——经中心把 timer.max_ms 改成 500，新上限立刻生效（900ms 被拒）。
-	// 严格模式下改设置也要有登记身份的连接：用调用方身份 e2e-caller（管理面能力收口是 C 步）。
+	// 改设置要 admin 能力（第四步 C）：连接用调用方身份 e2e-caller，帧带中心签发的管理令牌。
 	ctx4, cancel4 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel4()
-	rp4 := callJumpFrom(t, h.DialAs(t, "e2e-caller", centerURL), "e2e-caller", "settings-center", "set_setting",
+	rp4 := h.AdminJump(t, h.DialAs(t, "e2e-caller", centerURL), "e2e-caller", "settings-center", "set_setting",
 		protocol.SetSettingPayload{Service: "timer", Key: "max_ms", Value: "500"}, ctx4)
 	if !rp4.OK {
 		t.Fatalf("set_setting 被拒: %s", rp4.Error)

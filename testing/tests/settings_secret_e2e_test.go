@@ -151,7 +151,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	const secret = "sk-e2e-秘密-4c21"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "llm.key", Value: secret,
 	}, ctx)
 	cancel()
@@ -181,7 +181,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 只读项：改它被明确拒绝，中心盘上也不留痕
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "addr", Value: "0.0.0.0:1",
 	}, ctx)
 	cancel()
@@ -191,7 +191,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 普通项：中心传值真的到具体服务里并生效（真进程：受理回执 + 结果事件都 ok）
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{
 		Service: "reasoner", Key: "llm.model", Value: "model-e2e",
 	}, ctx)
 	cancel()
@@ -256,7 +256,7 @@ func TestSettingsSecretE2E(t *testing.T) {
 
 	// 清空：推空值过去让服务自己清（中心依旧不留值）
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "reset_setting", protocol.ResetSettingPayload{
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{
 		Service: "reasoner", Key: "llm.key",
 	}, ctx)
 	cancel()

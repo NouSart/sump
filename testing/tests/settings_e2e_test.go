@@ -120,7 +120,7 @@ func TestSettingsHotPathE2E(t *testing.T) {
 
 	// 1) set max_mb=1：受理回执立即返回（含新值视图）——不等待服务送达。
 	setCtx, setCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
 	setCancel()
 	if !rp.OK {
 		t.Fatalf("set_setting 未被受理: %s", rp.Error)
@@ -177,7 +177,7 @@ func TestSettingsHotPathE2E(t *testing.T) {
 
 	// 5) reset：回落预设（32MB）→ 事件 ok，2MiB 可保存。
 	resetCtx, resetCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs, "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
+	rp = h.AdminJump(t, obs, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
 	resetCancel()
 	if !rp.OK {
 		t.Fatalf("reset_setting 未被受理: %s", rp.Error)
@@ -281,7 +281,7 @@ func TestSettingsCenterRestartE2E(t *testing.T) {
 
 	// 写覆盖并确认生效（下发事件 ok）→ 2MiB 保存被拒。
 	setCtx, setCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp := callJump(t, obs, "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
+	rp := h.AdminJump(t, obs, "e2e-observer", "settings-center", "set_setting", protocol.SetSettingPayload{Service: "images", Key: "max_mb", Value: "1"}, setCtx)
 	setCancel()
 	if !rp.OK {
 		t.Fatalf("set_setting 未被受理: %s", rp.Error)
@@ -309,7 +309,7 @@ func TestSettingsCenterRestartE2E(t *testing.T) {
 
 	// reset → 回落预设（32MB）→ 2MiB 可保存。
 	resetCtx, resetCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	rp = callJump(t, obs2, "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
+	rp = h.AdminJump(t, obs2, "e2e-observer", "settings-center", "reset_setting", protocol.ResetSettingPayload{Service: "images", Key: "max_mb"}, resetCtx)
 	resetCancel()
 	if !rp.OK {
 		t.Fatalf("reset_setting 未被受理: %s", rp.Error)

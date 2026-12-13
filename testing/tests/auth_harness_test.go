@@ -209,6 +209,47 @@ func (h *authHarness) AttachCenter(t *testing.T, centerURL string) {
 	}
 }
 
+// AdminToken 用已登记的 issuer 的私钥签发一条**含 admin 能力的 owner 令牌**。
+//
+// 第四步 C 起，set_setting / reset_setting 与各服务的 configure 只接受持 admin 能力的
+// 调用方（或设置中心自己的连接身份），所以这些调用要带上这条令牌。issuer 必须事先
+// Enroll（它的公钥会在名册里，接收方据此验签）；端到端里通常用 "settings-center"。
+func (h *authHarness) AdminToken(t *testing.T, issuer string) string {
+	t.Helper()
+	h.requireEnrolled(issuer)
+	claims := protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: "owner:e2e-harness", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  "jti-admin-" + spv2.NewID(),
+	}
+	token, err := protocol.SignCapability(h.keySeed(t, issuer), claims)
+	if err != nil {
+		t.Fatalf("用 %q 的密钥签发管理令牌失败: %v", issuer, err)
+	}
+	return token
+}
+
+// AdminJump 以 from 身份发起一次带管理令牌的原生调用（改设置类 method 用）。
+// 令牌由设置中心签发（端到端里中心自己的私钥在 data/keys/settings-center.key）；
+// from 必须等于 c 的连接身份。
+func (h *authHarness) AdminJump(t *testing.T, c *spv2.Client, from, to, action string, input any, ctx context.Context) callResult {
+	t.Helper()
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef(to), action, input)
+	if err != nil {
+		t.Fatalf("构造 %s→%s.%s 调用失败: %v", from, to, action, err)
+	}
+	call.Cap = h.AdminToken(t, settingsCenterIssuer)
+	resp, err := c.Call(ctx, call)
+	if err != nil {
+		return callResult{Error: err.Error()}
+	}
+	return callResult{OK: true, Data: resp.Body}
+}
+
+// settingsCenterIssuer 是设置中心的服务名（管理令牌的默认签发者）。
+const settingsCenterIssuer = "settings-center"
+
 // RegisterStub 把测试进程内的替身服务（newStubServer + serveStub）以 strict 口径登记进
 // 设置中心：签名 hello、提交该名字的注册令牌与验签公钥。登记连接保持到测试结束（替身
 // 因此在名册里保持在线），并周期性心跳。
