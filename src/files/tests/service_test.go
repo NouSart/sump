@@ -79,11 +79,15 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	sc.mu.Unlock()
 	// strict：入站 hello 要用名册里的公钥验签——中心自己的身份与测试调用方身份
 	// 都必须在这里带上公钥（真实名册也公开各服务的 pubkey）。
+	//
+	// 测试调用方扮演门户（替自己的主体签发令牌直调 files 的写入方法），所以名片声明
+	// portal：第四步 D 收口起，普通服务自签的令牌不构成能力（见 service.RequireCap）。
 	roster := protocol.RosterPayload{
 		Services: []protocol.ServiceCard{
 			{Name: "settings-center", Addr: sc.URL(), Pubkey: testIdentityPubkey("settings-center")},
 			{Name: "test", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("test"),
-				Description: "测试调用方身份（占位地址，不可投递）"},
+				Description:  "测试调用方身份（占位地址，不可投递）",
+				Capabilities: []string{protocol.CapPortal}},
 			// reasoner 是「无关签发者」用例用的身份：名册里有公钥、令牌能验签，
 			// 但它不是发起调用的那条连接（见 capability_test.go）。
 			{Name: "reasoner", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("reasoner"),
