@@ -121,9 +121,11 @@ func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	enrollIdentity(name)
 	deadline := time.Now().Add(testHandshakeWait)
 	for {
+		// 每次重试都重新登记一次：假中心的名册广播是「先拍快照、后异步发送」，
+		// 先拍快照的旧广播可能覆盖掉刚补的公钥；重新广播能让名册收敛到最后状态。
+		enrollIdentity(name)
 		c, err := spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(testSigner(name)))
 		if err != nil {
 			t.Fatalf("以 %q 身份连接 %s 失败: %v", name, addr, err)
