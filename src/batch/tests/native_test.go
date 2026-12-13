@@ -18,11 +18,8 @@ func TestNativeSPV2MethodsRegistered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	addr := f.batch.WsURL()
-	c, err := spv2.Dial(ctx, addr)
-	if err != nil {
-		t.Fatalf("连接 %s 失败: %v", addr, err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
+	// strict：以已登记的 probe 身份连接（帧的 from.id 必须等于连接身份）。
+	c := f.center.dialAs(t, "probe", addr)
 
 	card, err := c.Hello(ctx, spv2.ServiceRef("probe"), spv2.ServiceRef("batch"))
 	if err != nil {

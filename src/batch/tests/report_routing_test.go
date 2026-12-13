@@ -365,10 +365,7 @@ func TestRunCardDeclaresDispatchIdempotency(t *testing.T) {
 // startBatchWithCenter 起一个 batch 实例（设置中心用调用方给的替身）。
 func startBatchWithCenter(t *testing.T, sc *stubCenter) *server.Server {
 	t.Helper()
-	b := server.New(server.Config{
-		Name: "batch", Listen: "127.0.0.1:0", Center: sc.URL(),
-		DBPath: t.TempDir() + "/batch.db",
-	}, log.New(testWriter{t}, "[batch] ", 0))
+	b := server.New(batchConfig(t, sc, "batch", t.TempDir()+"/batch.db"), log.New(testWriter{t}, "[batch] ", 0))
 	if err := b.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

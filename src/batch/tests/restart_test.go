@@ -19,9 +19,7 @@ func TestRestartTurnsRunningIntoPaused(t *testing.T) {
 	dbPath := t.TempDir() + "/batch.db"
 
 	startBatch := func() *server.Server {
-		b := server.New(server.Config{
-			Name: "batch", Listen: "127.0.0.1:0", Center: sc.URL(), DBPath: dbPath,
-		}, log.New(testWriter{t}, "[batch] ", 0))
+		b := server.New(batchConfig(t, sc, "batch", dbPath), log.New(testWriter{t}, "[batch] ", 0))
 		if err := b.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}

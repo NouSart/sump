@@ -17,7 +17,8 @@ import (
 
 func helloBatchCard(t *testing.T, f *fixture) spv2.Card {
 	t.Helper()
-	c := dial(t, f.batch.WsURL())
+	// strict：以已登记身份取卡（Hello 的 actor 必须等于连接身份）。
+	c := f.center.dialAs(t, "probe-schema", f.batch.WsURL())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	card, err := c.Hello(ctx, spv2.ServiceRef("probe-schema"), spv2.ServiceRef("batch"))

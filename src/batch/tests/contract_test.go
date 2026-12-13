@@ -516,9 +516,9 @@ func TestResumeOnStart(t *testing.T) {
 	startTarget(t, sc)
 	dbPath := t.TempDir() + "/batch.db"
 	boot := func(resume bool) *server.Server {
-		b := server.New(server.Config{
-			Name: "batch", Listen: "127.0.0.1:0", Center: sc.URL(), DBPath: dbPath, ResumeOnStart: resume,
-		}, log.New(testWriter{t}, "[batch] ", 0))
+		cfg := batchConfig(t, sc, "batch", dbPath)
+		cfg.ResumeOnStart = resume
+		b := server.New(cfg, log.New(testWriter{t}, "[batch] ", 0))
 		if err := b.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
