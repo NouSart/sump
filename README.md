@@ -78,7 +78,7 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 
 | 我想…… | 去哪 |
 | --- | --- |
-| 先把它跑起来 | [docs/quickstart.md](./docs/quickstart.md)（一条命令起全栈，门户 <http://127.0.0.1:9501/>） |
+| 先把它跑起来 | [docs/quickstart.md](./docs/quickstart.md)（一条命令起全栈，门户 <http://127.0.0.1:9501/>）；首次运行生成 `data/bootstrap/owner.token`，打开门户粘进去登录，细节见 quickstart §1.1 |
 | 写一个自己的服务 | [docs/guides/add-a-service.md](./docs/guides/add-a-service.md) |
 | 改协议 / 核心 | [docs/concepts/protocol.md](./docs/concepts/protocol.md) + [AGENTS.md](./AGENTS.md)（红线） |
 | 理解它为什么长这样 | [docs/concepts/architecture.md](./docs/concepts/architecture.md) |
@@ -111,10 +111,10 @@ SUMP 是一个 harness 级的 AI 架构，希望实现harness上的「涌现」�
 
 ```text
 src/          要跑、要发布的东西
-  ├─ 12 个服务（approval / batch / experience / files / images / mcp /
+  ├─ 12 个 Go 服务进程（approval / batch / experience / files / images / mcp /
   │              qq / reasoner / session / settings-center / shell / timer）
   ├─ protocol/  service/        两个 Go 库（不是服务）
-  └─ frontend/  embedding/      门户（TS）与向量服务（Python）
+  └─ frontend/  embedding/      门户（TS）与向量服务（Python），两条额外进程
 testing/      只用来验证，不进发布物
   ├─ tests/                     跨服务真进程 e2e
   ├─ evals/                     评测器（含异变测试）

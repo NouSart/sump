@@ -28,6 +28,9 @@
 - [ ] **`RequireCap` 的账本裁定用 5 秒有界后台上下文** — `service.RequireCap(call, cap)` 的签名没有 `ctx`，`cap_verify` 那次调用用 `context.WithTimeout(context.Background(), 5s)` 派生（`src/service/capability.go` 的 `capVerifyTimeout`）。后果：调用方已断开时，工具仍可能等最多 5 秒才拒绝。要彻底对齐得把 `RequireCap` 改成收 `ctx`，shell / batch / mcp / files / approval 的调用点各加一个参数（第四步 D 收口 §7 第 1 条）。
 - [ ] **令牌在有效期内被经手的已登记服务重放不在防护范围** — 能力令牌逐跳原样透传，协议没有吊销清单、也没有「这枚令牌只属于哪个主体 / 哪条连接」的绑定：拿到令牌的中间服务可以在 `exp` 前重放它，接收方只验签与能力名，看不出来。现状只能用短有效期缓解（门户 12 小时、qq 群友 1 小时）。要收口得设计吊销 + 主体绑定，属协议加法。威胁模型登记在 [docs/concepts/protocol.md §10.4](docs/concepts/protocol.md#104-威胁模型)。
 - [ ] **两条 memory 用例以 `-auth-mode off` 起栈** — `testing/tests/memory_native_test.go` 的 `TestMemoryNativeSPv2` 与 `TestRememberRecallInjection`（`session_stack_test.go` 的 `startSessionStack` 里写死 `-auth-mode off`）验的是 method 行为与记忆注入，用的是「裸拨号 + 帧里自称 `from.id`」的旧身份模型。要升级到严格模式得整体迁到 `authHarness` 并重写身份断言（第四步 D 收口 §7 第 8 条）。
+- [ ] **核心服务里残留的门户名硬编码** — 第 4 条防退化硬约束（[AGENTS.md](AGENTS.md)）新增的门禁 `testing/tests/hardcoded_service_names_test.go` 只冻结了存量、不许新增；仍未解耦的是三处非测试代码：`src/session/store/conversations.go` 的 `PortalEntry = "frontend"`（旧门户命名空间一次性迁移常量）、`src/session/assemble/render.go` 与 `src/experience/share.go` 的 `entryLabel`（把入口服务名翻成「门户 / QQ / 终端」）。方向是改由门户在名片上声明标签、通用服务按标签渲染；口径未定前不动协议、不改生产代码，修好一处就删一条 `hardcodedLegacy` 登记（过期豁免会被门禁报红）。
+- [ ] **OS 级执行边界** — 第四步出口标准明确不在本次范围：`shell` / 文件等高危动作仍靠能力令牌 + 审批裁决，而不是 OS 级权限组（独立用户 / 沙箱 / 文件系统白名单）。要做时先定支持的平台、隔离粒度与「拿不到隔离时 fail-closed 还是降级」，另立阶段评审。
+- [ ] **evolver / builder 服务组** — 自进化闭环（隔离沙箱里写新服务、跑过门禁后注册上线 / 热替换）没有随四步重构引入：前置是 OS 级执行边界、可丢弃沙箱与可复现的门禁，缺一不可。另立阶段评审，当前不建空服务、不预声明 method。
 
 ## 部署与生态
 

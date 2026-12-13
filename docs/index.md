@@ -1,6 +1,6 @@
 # 文档地图
 
-> **读者**：第一次进仓库、想知道「这件事该看哪篇」的人 ｜ **读完能做**：直达那一篇，不再逐个翻 ｜ **最后校验**：2026-12-12
+> **读者**：第一次进仓库、想知道「这件事该看哪篇」的人 ｜ **读完能做**：直达那一篇，不再逐个翻 ｜ **最后校验**：2026-12-13
 
 ## 按「我想做什么」找
 
@@ -20,9 +20,9 @@
 | 交 PR、跑测试、看提交规矩 | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 | 我是 AI 代理，先看红线 | [../AGENTS.md](../AGENTS.md) |
 | 接手团队待办 | [../TODO.md](../TODO.md) |
-| 查历史（旧设计、进度、验收快照） | [archive/](archive/) |
+| 查历史（旧设计、进度、验收快照、审计与根因分析） | [archive/](archive/) |
 | 查实验结论（LLM 判官 vs 规则等） | [../experiments/](../experiments/) |
-| 评测 harness 本身（不是模型） | [../evals/README.md](../testing/evals/README.md) |
+| 评测 harness 本身（不是模型） | [testing/evals/README.md](../testing/evals/README.md) |
 | 打一个可分发的包（win-x64） | [../automation/README.md](../automation/README.md) |
 
 ## 每篇的定位
@@ -43,7 +43,10 @@
 | [archive/v1-to-v2.md](archive/v1-to-v2.md) | 想追溯取舍的人 | 历史，勿据此开发 | 2026-10-30 |
 | [archive/progress-log.md](archive/progress-log.md) | 想查批次进度的人 | 历史 | 2026-10-30 |
 | [archive/mcp-acceptance-2026-10.md](archive/mcp-acceptance-2026-10.md) | 想查验收范围的人 | 历史快照 | 2026-10-30 |
-| [../evals/README.md](../testing/evals/README.md) | 想给编排层打分的人 | 有效（首版，含已知红项） | 2026-12-12 |
+| [archive/audit-2026-11-14-health-readiness.md](archive/audit-2026-11-14-health-readiness.md) | 想查 /readyz 健康探针那次改动的审计证据 | 历史审计快照，勿据此开发 | 2026-11-14 |
+| [archive/audit-2026-11-15-wishful-programming.md](archive/audit-2026-11-15-wishful-programming.md) | 想查「许愿式编程」全仓审计的结论与证据 | 历史审计快照，勿据此开发 | 2026-11-15 |
+| [archive/audit-2026-11-18-shared-path-root-cause.md](archive/audit-2026-11-18-shared-path-root-cause.md) | 想查共享库相对路径泄露的根因与防线缺口 | 历史分析，问题仍由 TODO 跟踪 | 2026-11-18 |
+| [testing/evals/README.md](../testing/evals/README.md) | 想给编排层打分的人 | 有效（首版，含已知红项） | 2026-12-12 |
 
 ## 文档的规矩
 

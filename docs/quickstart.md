@@ -89,20 +89,20 @@ src\settings-center\settings-center.exe -bootstrap -data data -services "session
 
 ```powershell
 # 单个模块（推荐先跑一遍确认环境正常）
-cd protocol; go test ./... -count=1; cd ..
+cd src\protocol; go test ./... -count=1; cd ..\..
 
 # 跨服务真进程端到端（约 20 秒）
-cd tests; go test ./... -count=1; cd ..
+cd testing\tests; go test ./... -count=1; cd ..\..
 
 # 前端（类型检查 + 构建 + 测试）
-cd frontend; npm install; npm test; cd ..
+cd src\frontend; npm install; npm test; cd ..\..
 
 # embedding（Python）
-cd embedding
+cd src\embedding
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[onnx,dev]"
 .\.venv\Scripts\python.exe -m pytest tests -q
-cd ..
+cd ..\..
 ```
 
 ## 4. 长期运行
