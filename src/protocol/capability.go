@@ -43,6 +43,14 @@ const (
 	CapSessionWrite = "session.write"
 )
 
+// 名册卡片上的能力标签（ServiceCard.Capabilities 的取值，**不是**令牌 caps 的取值）。
+const (
+	// CapPortal 表示「该服务可以替自己的主体签发能力令牌」（门户 / qq）。
+	// 不带 work 的直调（例如网页终端直调 shell）只认这种服务自签的令牌；
+	// 普通服务自签的令牌不构成能力（见 service.RequireCap）。
+	CapPortal = "portal"
+)
+
 // 令牌角色（token 的 role 取值）。
 const (
 	// RoleOwner 是主人：可以持有任何能力（具体授予什么仍由 caps 决定）。
@@ -121,8 +129,23 @@ func (c CapabilityClaims) GuestLegal() error {
 	}
 }
 
-// SignCapability 用 Ed25519 私钥种子（32 字节）签发一条能力令牌。
+// CapVerifyResult 是 session 的 cap_verify 回执：由**账本**裁定一枚能力令牌。
 //
+// 为什么要有这一跳：reasoner 是无状态单步，执行类服务（shell / batch / mcp / files 写 /
+// approval）没有会话账本，按骨架的 CapsFor 只能核对「调用方是谁」，无法判断一枚令牌是不是
+// 这条 work 的入口签发的。让执行类服务相信帧头里自称的入口名，等于把签发者判定交给发送方；
+// 所以改由账本回答：帧头令牌与 works.cap_token 逐字节相同、且 claims.iss 等于该 work 的
+// entry 时 ok=true，并把令牌声明里的能力原样交回，由工具自己核对「我需要的那项在不在」。
+//
+// 只增不改：这是一条新 method 的回执形状，既有 method 的载荷不变。
+type CapVerifyResult struct {
+	// OK 表示账本认可了这枚令牌（ok=false 时不区分失败原因，避免成为探测接口）。
+	OK bool `msgpack:"ok" json:"ok"`
+	// Caps 是账本认可的那枚令牌声明里的能力名（ok=false 时为空）。
+	Caps []string `msgpack:"caps" json:"caps"`
+}
+
+// SignCapability 用 Ed25519 私钥种子（32 字节）签发一条能力令牌。
 // 返回 base64url(payload) + "." + base64url(sig)；payload 是 claims 按结构体字段顺序
 // 编码一次的 JSON，签名就针对这串字节。种子长度非法或编码失败都返回错误——
 // 不返回「半条」令牌，也不返回空签名（空签名永远验不过，等于把错误推给对端）。

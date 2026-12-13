@@ -59,6 +59,11 @@ type RegisterPayload struct {
 	// 鉴权严格（默认）时注册必须提供：设置中心用它验这条连接的 hello 签名并写进名册条目；
 	// 空 = 未提供，只有 off 调试模式的注册会被接受。
 	Pubkey string `msgpack:"pubkey,omitempty"`
+	// Capabilities 是服务的公开能力标签（字符串数组，只增不改；没有声明时线上不出现该键）。
+	// 第四步 D 起，"portal" 表示「可以替自己的主体签发能力令牌」（门户 / qq）：
+	// 不带 work 的直调（例如网页终端直调 shell）只认这种服务自签的令牌，
+	// 普通服务自签的令牌不构成能力（见 service.RequireCap）。
+	Capabilities []string `msgpack:"capabilities,omitempty"`
 }
 
 // ServiceCard 是 roster 中一个服务的公开部分。
@@ -72,18 +77,21 @@ type ServiceCard struct {
 	// Pubkey 是该服务的 Ed25519 验签公钥（32 字节、无填充 base64url）；空 = 未登记。
 	// 名册公开这一项，供各服务校验 hello 签名与能力令牌的签发者。
 	Pubkey string `msgpack:"pubkey,omitempty"`
+	// Capabilities 是该服务的公开能力标签（见 RegisterPayload.Capabilities）。
+	Capabilities []string `msgpack:"capabilities,omitempty"`
 }
 
 // Card 返回名片去掉私有部分（settings）后的公开视图。
 func (r RegisterPayload) Card() ServiceCard {
 	return ServiceCard{
-		Name:        r.Name,
-		Addr:        r.Addr,
-		Title:       r.Title,
-		Description: r.Description,
-		Methods:     r.Methods,
-		HeartbeatMS: r.HeartbeatMS,
-		Pubkey:      r.Pubkey,
+		Name:         r.Name,
+		Addr:         r.Addr,
+		Title:        r.Title,
+		Description:  r.Description,
+		Methods:      r.Methods,
+		HeartbeatMS:  r.HeartbeatMS,
+		Pubkey:       r.Pubkey,
+		Capabilities: r.Capabilities,
 	}
 }
 

@@ -20,6 +20,8 @@ var exportsCapability = map[string]bool{
 	"CapApprove":      true,
 	"CapSessionRead":  true,
 	"CapSessionWrite": true,
+	// 名册卡片上的能力标签（不是令牌 caps 的取值）
+	"CapPortal": true,
 
 	// capability.go — guest 的封顶表
 	"GuestForbiddenCaps": true,
@@ -27,6 +29,9 @@ var exportsCapability = map[string]bool{
 	// capability.go — 助手
 	"SignCapability":  true,
 	"ParseCapability": true,
+
+	// capability.go — 账本裁定的回执（第四步 D 收口）
+	"CapVerifyResult": true,
 }
 
 func TestExportsCapability(t *testing.T) {
