@@ -19,15 +19,11 @@ import (
 )
 
 // deliverWithKey 向 qq 发一次带幂等键的原生 deliver，返回成功与否与回执体原始字节。
-func deliverWithKey(t *testing.T, qqURL, text, key string) (bool, []byte) {
+func deliverWithKey(t *testing.T, sc *stubCenter, qqURL, text, key string) (bool, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qqURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := sc.dialAs(t, "reasoner", "qq", qqURL)
 	call, err := spv2.NewCall("trace-deliver", spv2.AgentRef("reasoner").WithAuthority(spv2.AuthorityRuntime), spv2.ServiceRef("qq"), "deliver",
 		protocol.DeliverPayload{Text: text, ConversationID: "qq:private:2271917353"})
 	if err != nil {
@@ -77,13 +73,13 @@ func TestDeliverIdempotentReplay(t *testing.T) {
 		t.Fatalf("deliver 应声明 idempotent:true 且保留 1 小时: idempotent=%v ttl_ms=%d", m.Idempotent, m.IdempotencyTTLMS)
 	}
 
-	ok1, body1 := deliverWithKey(t, qq.WsURL(), "最终答复", "dlv-same")
+	ok1, body1 := deliverWithKey(t, sc, qq.WsURL(), "最终答复", "dlv-same")
 	if !ok1 {
 		t.Fatal("第一次 deliver 应成功")
 	}
 	nc.waitAction(t, "send_msg", 5*time.Second)
 
-	ok2, body2 := deliverWithKey(t, qq.WsURL(), "最终答复", "dlv-same")
+	ok2, body2 := deliverWithKey(t, sc, qq.WsURL(), "最终答复", "dlv-same")
 	if !ok2 {
 		t.Fatal("同键重放应返回原成功回执，而不是报错")
 	}
@@ -97,7 +93,7 @@ func TestDeliverIdempotentReplay(t *testing.T) {
 	}
 
 	// 不同键：各自生效（第二条消息真的发出去）。
-	ok3, _ := deliverWithKey(t, qq.WsURL(), "另一份答复", "dlv-other")
+	ok3, _ := deliverWithKey(t, sc, qq.WsURL(), "另一份答复", "dlv-other")
 	if !ok3 {
 		t.Fatal("不同键的 deliver 应各自生效")
 	}

@@ -329,7 +329,7 @@ func TestGroupObserveOnlyRecords(t *testing.T) {
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "随便聊聊", false))
@@ -372,7 +372,7 @@ func TestGroupMentionOnlyReasonsWhenMentioned(t *testing.T) {
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "mention"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "mention"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 
@@ -397,7 +397,7 @@ func TestGroupModeRejectsUnknownValue(t *testing.T) {
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "chatty"})
+	rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "chatty"})
 	if rp.OK || !strings.Contains(rp.Error, "observe") {
 		t.Fatalf("非法群聊策略应被拒并说明取值范围: %+v", rp)
 	}
@@ -441,7 +441,7 @@ func TestGroupQuietImageOnlyMessage(t *testing.T) {
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	ev := groupTextEvent(t, 67890, 12345, "", false)

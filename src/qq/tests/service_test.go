@@ -7,7 +7,11 @@ package tests
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -16,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,10 +30,15 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/qq/server"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/spv2"
 )
 
 // ---------- 设置中心替身（SPv2：注册是 call、名册是 event）----------
+
+// callerPlaceholderAddr 是「纯调用方身份」在名册里的占位地址：只为让名字连同公钥进名册
+// （strict 下每条入站连接都要有名册公钥），它不提供可达的 /spv2。
+const callerPlaceholderAddr = "ws://127.0.0.1:1/spv2"
 
 type stubCenter struct {
 	srv  *spv2.Server
@@ -37,6 +47,7 @@ type stubCenter struct {
 	mu    sync.Mutex
 	cards map[string]protocol.ServiceCard
 	calls map[string]*spv2.Call
+	ids   *identityKeys // 替身身份的签名密钥（strict 下名册要带公钥）
 }
 
 func startStubCenter(t *testing.T) *stubCenter {
@@ -54,7 +65,7 @@ func startStubCenter(t *testing.T) *stubCenter {
 	}
 	sc := &stubCenter{
 		srv: srv, cards: map[string]protocol.ServiceCard{},
-		calls: map[string]*spv2.Call{},
+		calls: map[string]*spv2.Call{}, ids: newIdentityKeys(),
 	}
 	srv.Handle("register", sc.handleRegister)
 	srv.Handle("list_settings", func(_ context.Context, call *spv2.Call) error {
@@ -62,7 +73,10 @@ func startStubCenter(t *testing.T) *stubCenter {
 	})
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
-	sc.cards["settings-center"] = protocol.ServiceCard{Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身"}
+	sc.cards["settings-center"] = protocol.ServiceCard{
+		Name: "settings-center", Addr: sc.URL(), Description: "设置中心替身",
+		Pubkey: sc.pubkey("settings-center"),
+	}
 	return sc
 }
 
@@ -121,6 +135,7 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 }
 
 // registerService 用一个原生 call 把替身登记进名册（地址就是替身自己的 /spv2）。
+// strict 下名册条目要带该身份的公钥：被测服务据此验它入站连接的 hello 签名。
 func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 	t.Helper()
 	c, err := spv2.Dial(context.Background(), sc.URL())
@@ -129,7 +144,7 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall("w-reg-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身"})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身", Pubkey: sc.pubkey(name)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +154,103 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 	if err := c.CallDecode(ctx, call, &roster); err != nil {
 		t.Fatalf("%s 注册失败: %v", name, err)
 	}
+}
+
+// ---------- 严格鉴权的替身身份（第四步 B）----------
+
+// identityKeys 给替身身份发签名密钥：strict 下名册要带每条连接的公钥、连接要签名，
+// 且帧的 from.id 必须等于连接身份。同一个名字只生成一次密钥——同一个身份既可能先以
+// 「纯调用方」占位、后来又由真替身注册真实地址，两处必须复用同一把，否则名册里的公钥
+// 和连接签名对不上。
+type identityKeys struct {
+	mu    sync.Mutex
+	seeds map[string][]byte
+}
+
+func newIdentityKeys() *identityKeys { return &identityKeys{seeds: map[string][]byte{}} }
+
+// seed 返回名字的 Ed25519 种子（32 字节；没有就现生成），返回副本。
+func (k *identityKeys) seed(name string) []byte {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if s, ok := k.seeds[name]; ok {
+		return append([]byte(nil), s...)
+	}
+	s := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(s); err != nil {
+		panic("生成替身签名密钥失败: " + err.Error())
+	}
+	k.seeds[name] = s
+	return append([]byte(nil), s...)
+}
+
+// pubkey 返回名字的无填充 base64url 公钥（名册条目里登记的就是它）。
+func (k *identityKeys) pubkey(name string) string {
+	pub := ed25519.NewKeyFromSeed(k.seed(name)).Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub)
+}
+
+// signHelloAs 返回用 name 的密钥签 hello.auth 的 signer：actor 与 name 不一致时握手失败
+// （strict 下连接身份就是 from.id，绝不降级成「不带认证的 hello」）。
+func signHelloAs(name string, seed []byte) spv2.HelloAuthSigner {
+	return func(req spv2.HelloRequest) (*spv2.HelloAuth, error) {
+		if req.Actor.ID != name {
+			return nil, fmt.Errorf("身份 %q 的连接声明了 actor %q：strict 下 from.id 必须等于连接身份", name, req.Actor.ID)
+		}
+		nonceRaw := make([]byte, 16)
+		if _, err := rand.Read(nonceRaw); err != nil {
+			return nil, fmt.Errorf("生成 hello nonce 失败: %w", err)
+		}
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		nonce := base64.RawURLEncoding.EncodeToString(nonceRaw)
+		return &spv2.HelloAuth{Name: name, TS: ts, Nonce: nonce, Sig: spv2.SignHello(seed, name, nonce, ts)}, nil
+	}
+}
+
+// pubkey 返回替身名字的公钥（登记名册条目时带上）。
+func (sc *stubCenter) pubkey(name string) string { return sc.ids.pubkey(name) }
+
+// dialAs 以已登记身份 name 连接 service 的 /spv2，返回可用于收发帧的客户端（测试结束自动关闭）。
+//
+// 名册是异步广播的：刚补登记的身份可能还没到对端，所以这里只重试**握手**（握手错误在客户端
+// 是粘住的，每次换一条新连接），不重试任何业务调用——业务错误一律原样交给用例断言。
+func (sc *stubCenter) dialAs(t *testing.T, name, service, addr string) *spv2.Client {
+	t.Helper()
+	sc.ensureCaller(t, name)
+	seed := sc.ids.seed(name)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c, err := spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(signHelloAs(name, seed)))
+		if err != nil {
+			cancel()
+			t.Fatalf("以 %q 身份连接 %s 失败: %v", name, addr, err)
+		}
+		_, herr := c.Hello(ctx, spv2.ServiceRef(name), spv2.ServiceRef(service))
+		cancel()
+		if herr == nil {
+			t.Cleanup(func() { _ = c.Close() })
+			return c
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("以 %q 身份连接 %s（服务 %q）握手失败: %v", name, addr, service, herr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// ensureCaller 给 name 在名册里补一条「纯调用方身份」（占位地址 + 公钥）；已有条目不动
+// （真替身注册的真实地址优先，稍后注册也会覆盖占位地址）。
+func (sc *stubCenter) ensureCaller(t *testing.T, name string) {
+	t.Helper()
+	sc.mu.Lock()
+	_, ok := sc.cards[name]
+	sc.mu.Unlock()
+	if ok {
+		return
+	}
+	registerService(t, sc, name, callerPlaceholderAddr)
 }
 
 // ---------- stub NapCat（模拟正向 WS 服务端；OneBot 自己的协议，不是 SUMP）----------
@@ -331,15 +443,16 @@ type reasonerRequest struct {
 }
 
 type stubReasoner struct {
-	srv  *spv2.Server
-	http *httptest.Server
-	mu   sync.Mutex
-	reqs []reasonerRequest
+	srv    *spv2.Server
+	http   *httptest.Server
+	center *stubCenter // strict 下用它取自己的签名密钥（以登记身份连接被测服务）
+	mu     sync.Mutex
+	reqs   []reasonerRequest
 }
 
 func startStubReasoner(t *testing.T, center *stubCenter) *stubReasoner {
 	t.Helper()
-	a := &stubReasoner{}
+	a := &stubReasoner{center: center}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: "reasoner", Actor: spv2.ServiceRef("reasoner"),
 		Version: "stub/1", Methods: []spv2.Method{{Name: "message", Shape: spv2.ShapeCall}},
@@ -401,15 +514,12 @@ func (a *stubReasoner) snapshot() []reasonerRequest {
 }
 
 // sendDeliver 模拟链终点向 qq 交付结果（原生 deliver；原生帧里来源即结果归属）。
+// strict 下这条连接必须以 reasoner 的登记身份签名，from.id 才是它。
 func (a *stubReasoner) sendDeliver(t *testing.T, qqURL, text, cid string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qqURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := a.center.dialAs(t, "reasoner", "qq", qqURL)
 	call, err := spv2.NewCall("trace-deliver", spv2.AgentRef("reasoner").WithAuthority(spv2.AuthorityRuntime), spv2.ServiceRef("qq"), "deliver",
 		protocol.DeliverPayload{Text: text, ConversationID: cid})
 	if err != nil {
@@ -579,6 +689,9 @@ func startQQWithLog(t *testing.T, sc *stubCenter, nc *stubNapCat, owner string, 
 		Images:            "images",
 		// 秘密项落盘：指到临时目录，别写进仓库工作目录
 		SecretFile: filepath.Join(t.TempDir(), "qq-secret.json"),
+		// 第四步 B：被测服务显式跑在严格模式（骨架默认也是它），签名密钥同样落在临时目录。
+		AuthMode: service.AuthModeStrict,
+		KeyFile:  filepath.Join(t.TempDir(), "qq.key"),
 	}, logger)
 	// t.Context()：随测试结束取消——napcat 连接循环需要活的 ctx，不能用 defer cancel()。
 	if err := srv.Start(t.Context()); err != nil {

@@ -23,11 +23,8 @@ func TestNativeDeliver(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qq.WsURL())
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	defer c.Close()
+	// strict：以已登记的 reasoner 身份连接（帧的 from.id 必须等于连接身份）。
+	c := sc.dialAs(t, "reasoner", "qq", qq.WsURL())
 
 	card, err := c.Hello(ctx, spv2.ServiceRef("reasoner"), spv2.ServiceRef("qq"))
 	if err != nil {
@@ -83,11 +80,6 @@ func TestDeliverAcceptsLedgerIdentity(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qq.WsURL())
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	defer c.Close()
 
 	for _, tc := range []struct {
 		name string
@@ -98,6 +90,8 @@ func TestDeliverAcceptsLedgerIdentity(t *testing.T) {
 		{"work.owner 身份", spv2.HumanRef("owner")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// strict 下 from.id 必须等于连接身份：以该身份自己的密钥连接。
+			c := sc.dialAs(t, tc.from.ID, "qq", qq.WsURL())
 			call, err := spv2.NewCall("trace-ledger-deliver", tc.from, spv2.ServiceRef("qq"), "deliver",
 				protocol.DeliverPayload{Text: "账本事实交付", ConversationID: "qq:private:2271917353"})
 			if err != nil {
@@ -124,11 +118,6 @@ func TestDeliverRejectsUnauthorizedSource(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, qq.WsURL())
-	if err != nil {
-		t.Fatalf("连接 /spv2 失败: %v", err)
-	}
-	defer c.Close()
 
 	cases := []struct {
 		name string
@@ -141,6 +130,9 @@ func TestDeliverRejectsUnauthorizedSource(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// strict 下 from.id 必须等于连接身份：每个越权身份都用自己的密钥连接，
+			// 这样被拒的原因只能是「身份不属于该 work」，不是「帧冒用别人的 from」。
+			c := sc.dialAs(t, tc.from.ID, "qq", qq.WsURL())
 			call, err := spv2.NewCall("trace-unauth", tc.from, spv2.ServiceRef("qq"), "deliver",
 				protocol.DeliverPayload{Text: "x", ConversationID: "qq:private:2271917353"})
 			if err != nil {

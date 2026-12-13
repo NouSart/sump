@@ -84,7 +84,7 @@ func TestQuietStoreFailureIsVisible(t *testing.T) {
 	_ = al
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "第一句", false))
@@ -130,7 +130,7 @@ func TestQuietStoreOpensWorkThenStores(t *testing.T) {
 	qq := startQQ(t, sc, nc, "2271917353")
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "随便聊聊", false))
@@ -170,7 +170,7 @@ func TestQuietStoreSkipsStoreWhenWorkOpenFails(t *testing.T) {
 	qq := startQQWithLog(t, sc, nc, "2271917353", io.MultiWriter(os.Stdout, &logs))
 	nc.waitConn(t, 5*time.Second)
 
-	if rp := pushConfigure(t, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
+	if rp := pushConfigure(t, sc, qq.WsURL(), protocol.ConfigurePayload{Key: "group.mode", Value: "observe"}); !rp.OK {
 		t.Fatalf("group.mode 应可热改: %+v", rp)
 	}
 	nc.sendEvent(t, groupTextEvent(t, 67890, 12345, "登记不了", false))

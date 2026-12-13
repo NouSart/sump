@@ -27,7 +27,7 @@ func TestDeliverAcceptsRetcodeOnlySuccess(t *testing.T) {
 		}
 	})
 
-	rp := deliverOnce(t, qq.WsURL(), "回复内容", "qq:private:2271917353")
+	rp := deliverOnce(t, sc, qq.WsURL(), "回复内容", "qq:private:2271917353")
 	if !rp.OK {
 		t.Fatalf("只带 retcode:0 的成功响应被 deliver 判成失败: %s", rp.Error)
 	}
@@ -54,7 +54,7 @@ func TestDeliverFailsOnNonzeroRetcodeWithoutStatus(t *testing.T) {
 		}
 	})
 
-	rp := deliverOnce(t, qq.WsURL(), "回复内容", "qq:private:2271917353")
+	rp := deliverOnce(t, sc, qq.WsURL(), "回复内容", "qq:private:2271917353")
 	if rp.OK {
 		t.Fatal("retcode=1400 时 deliver 不应报成功")
 	}
@@ -81,7 +81,7 @@ func TestDeliverFailsOnSignallessReply(t *testing.T) {
 		}
 	})
 
-	rp := deliverOnce(t, qq.WsURL(), "回复内容", "qq:private:2271917353")
+	rp := deliverOnce(t, sc, qq.WsURL(), "回复内容", "qq:private:2271917353")
 	if rp.OK {
 		t.Fatal("两个信号都没有的响应不该被判成成功")
 	}
