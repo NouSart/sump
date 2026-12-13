@@ -11,6 +11,7 @@ import (
 
 	"github.com/NouSart/sump/files/docmodel"
 	"github.com/NouSart/sump/files/store"
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -247,7 +248,20 @@ func (s *Server) registerNativeMethods() {
 
 // ---------- 原生 handler ----------
 
+// requireFilesWrite 是写入类 method 的入口能力检查（第四步 D3-1b）：
+// save / write / edit_* / patch 都会改变库里的文件，必须持 `files.write` 能力。
+//
+// 拒绝发生在任何解析、下载、读库与写盘之前：越权请求零副作用（不建文件、不动字节）。
+// 只读 method（fetch / read / outline / read_range / find / verify）不要求能力。
+// 判定口径见 service.RequireCap：签发者必须是调用方自己的连接身份（入口服务替主体调用）。
+func (s *Server) requireFilesWrite(call *spv2.Call) error {
+	return s.RequireCap(call, protocol.CapFilesWrite)
+}
+
 func (s *Server) nativeSave(_ context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.save(call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
@@ -272,6 +286,9 @@ func (s *Server) nativeRead(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeWrite(_ context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.write(call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
@@ -280,6 +297,9 @@ func (s *Server) nativeWrite(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeEditWord(_ context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.editWord(call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
@@ -288,6 +308,9 @@ func (s *Server) nativeEditWord(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeEditPpt(_ context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.editPpt(call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
@@ -296,6 +319,9 @@ func (s *Server) nativeEditPpt(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeEditPdf(_ context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.editPdf(call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)
@@ -328,6 +354,9 @@ func (s *Server) nativeFind(ctx context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativePatch(ctx context.Context, call *spv2.Call) error {
+	if err := s.requireFilesWrite(call); err != nil {
+		return err
+	}
 	out, err := s.docPatch(ctx, call.Frame.Body)
 	if err != nil {
 		return replyNativeError(call, err)

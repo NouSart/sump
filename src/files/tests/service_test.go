@@ -84,6 +84,10 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 			{Name: "settings-center", Addr: sc.URL(), Pubkey: testIdentityPubkey("settings-center")},
 			{Name: "test", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("test"),
 				Description: "测试调用方身份（占位地址，不可投递）"},
+			// reasoner 是「无关签发者」用例用的身份：名册里有公钥、令牌能验签，
+			// 但它不是发起调用的那条连接（见 capability_test.go）。
+			{Name: "reasoner", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("reasoner"),
+				Description: "无关签发者身份（占位地址，不可投递）"},
 		},
 		Revision: 1,
 	}
@@ -105,7 +109,17 @@ const testMaxMessageBytes = 256 << 20
 
 // callService 向 files 发一次原生 call（短连接）；错误回执映射成 outcome，传输错误单独返回。
 // strict：连接以 from 的身份签名，帧的 from.id 因此必须等于连接身份。
+//
+// 第四步 D3-1b 起写入类 method 要求 files.write：这里统一带上 from 自己签发的
+// files.write 令牌（模拟入口服务替主体调用）。只读 method 不要求能力，带上也无妨——
+// 令牌只被验签、不改变语义。要验「缺失 / 不足即拒绝」的用例必须走 callServiceWithToken
+// 显式给令牌（空串 = 不带），绝不能走这个便捷函数。
 func callService(addr, work, from, action string, input any) (outcome, error) {
+	return callServiceWithToken(addr, work, from, filesWriteToken(from), action, input)
+}
+
+// callServiceWithToken 同 callService，但令牌由用例显式给出（"" = 不带令牌）。
+func callServiceWithToken(addr, work, from, token, action string, input any) (outcome, error) {
 	c, err := spv2.Dial(context.Background(), addr,
 		spv2.WithClientMaxMessageBytes(testMaxMessageBytes),
 		spv2.WithHelloAuthSigner(testIdentitySigner(from)))
@@ -117,6 +131,7 @@ func callService(addr, work, from, action string, input any) (outcome, error) {
 	if err != nil {
 		return outcome{}, err
 	}
+	f.Cap = token
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	resp, err := c.Call(ctx, f)
@@ -142,7 +157,16 @@ func call(t *testing.T, url, action string, input any) outcome {
 // startFiles 起真 files 服务（存根中心 + 临时库）。
 func startFiles(t *testing.T, centerURL string, readMaxChars int) *server.Server {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "m.db"), filepath.Join(t.TempDir(), "files"))
+	srv, _ := startFilesIn(t, centerURL, readMaxChars)
+	return srv
+}
+
+// startFilesIn 同 startFiles，另返回库所在的临时目录根（元数据库 + 文件二进制都在里面）：
+// 能力拒绝用例拿它比对目录快照，证明「一个文件都没多、字节没变」。
+func startFilesIn(t *testing.T, centerURL string, readMaxChars int) (*server.Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "m.db"), filepath.Join(root, "files"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +185,7 @@ func startFiles(t *testing.T, centerURL string, readMaxChars int) *server.Server
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Shutdown)
-	return srv
+	return srv, root
 }
 
 // ---------- 用例 ----------

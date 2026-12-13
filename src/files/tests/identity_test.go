@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/files/server"
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -72,4 +73,26 @@ func testAuthConfig(cfg server.Config) server.Config {
 	cfg.AuthMode = "strict"
 	cfg.KeyFile = "-"
 	return cfg
+}
+
+// testCapabilityToken 用 name 自己的签名密钥签一枚能力令牌（10 分钟）。
+// role / caps 由用例给：owner + files.write 是放行路径，guest（caps 为空）与
+// 别的签发者是拒绝路径。签发者必须已登记进名册，否则骨架验签时就拒（名册没有公钥）。
+//
+// 不带 *testing.T：令牌是测试客户端每次拨号都要带的东西，助手统一从这里取；
+// 签不出来直接 panic，绝不把「签不出令牌」悄悄降级成「没带令牌」。
+func testCapabilityToken(name, role string, caps []string) string {
+	token, err := protocol.SignCapability(testIdentitySeed(name), protocol.CapabilityClaims{
+		V: 1, Iss: name, Sub: "owner:" + name, Role: role,
+		Caps: caps, Exp: time.Now().Add(10 * time.Minute).Unix(), Jti: spv2.NewID(),
+	})
+	if err != nil {
+		panic("签发 " + name + " 的能力令牌失败: " + err.Error())
+	}
+	return token
+}
+
+// filesWriteToken 是 name 自签的 files.write 令牌（第四步 D3-1b 的放行凭据）。
+func filesWriteToken(name string) string {
+	return testCapabilityToken(name, protocol.RoleOwner, []string{protocol.CapFilesWrite})
 }

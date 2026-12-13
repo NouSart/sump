@@ -61,12 +61,15 @@ func TestNativeSPV2Methods(t *testing.T) {
 	}
 
 	// save：body 是纯 payload，原生 handler 直接 DecodeRaw。
+	// 第四步 D3-1b 起写入类 method 要求 files.write：以测试身份自签一枚令牌带上
+	// （只读方法不要求能力，下面几处照旧不带）。
 	data := []byte("hello native spv2\n")
 	saveCall, err := spv2.NewCall("work-native", spv2.ServiceRef("test"), spv2.ServiceRef("files"), "save",
 		protocol.FileSavePayload{Data: base64.StdEncoding.EncodeToString(data), Filename: "native.txt", Mime: "text/plain"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	saveCall.Cap = filesWriteToken("test")
 	saveResp, err := c.Call(ctx, saveCall)
 	if err != nil {
 		t.Fatalf("原生 save 失败: %v", err)

@@ -21,6 +21,11 @@ SUMP v2 的文件库：独立 SQLite 元数据 + 二进制目录，支持保存�
 | `patch` | `{id, anchor?, exact_anchor?, operations:[{op, node, range?, text?, anchor?, exact_anchor?}]}` | `{id, applied, digest, exact_digest, diff, warnings}` | LLM 工具；按节点地址就地改 `.docx`；`op` = `replace_text`/`delete_node`，整批原子 |
 | `verify` | `{id, digest?, contains?, not_contains?}` | `{id, ok, digest, failures}` | LLM 工具；改完自查（指纹 + 片段核对），不通过也只是回事实不报错 |
 
+**入口能力要求（第四步 D3-1b）**：会改变库内容的动作（`save` / `write` / `edit_word` / `edit_ppt` / `edit_pdf` / `patch`）
+要求在帧头 `cap` 带一条验签通过、含 `files.write` 能力的令牌，签发者必须是调用方自己的连接身份（入口服务替主体调用）；
+缺失或能力不足回 `permission_denied`，且在解析、下载、读库与写盘之前拒绝（零副作用）。
+只读动作（`fetch` / `read` / `outline` / `read_range` / `find` / `verify`）不要求能力。
+
 ## 限制
 
 - 单文件上限默认 100MiB，可通过 `-max-mb` 或设置中心 `max_mb` 调整。
