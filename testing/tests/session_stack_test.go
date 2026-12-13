@@ -207,15 +207,24 @@ func composeExperience(ctx context.Context, experienceURL, from, work string, re
 	if resp.Completed {
 		return nil
 	}
-	cid := strings.TrimSpace(resp.Task.ConversationID)
-	if cid == "" {
-		cid = "default"
-	}
 	conn, err := spv2.Dial(ctx, experienceURL)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	return composeExperienceOn(ctx, conn, from, work, resp)
+}
+
+// composeExperienceOn 与 composeExperience 相同，但用调用方给的一条已建立的连接
+// （严格模式下这条连接必须由 h.DialAs 以 from 身份签名建立；off 模式的裸连接照旧）。
+func composeExperienceOn(ctx context.Context, conn *spv2.Client, from, work string, resp *protocol.ContextResponse) error {
+	if resp.Completed {
+		return nil
+	}
+	cid := strings.TrimSpace(resp.Task.ConversationID)
+	if cid == "" {
+		cid = "default"
+	}
 	frame, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("experience"), "inject", map[string]any{
 		"viewer": from, "origin": cid, "query": recallQueryText(resp.Messages),
 	})

@@ -26,7 +26,10 @@ import (
 // startFrontendProc 用 startProc 启动 frontend 服务（node dist/server/index.js）：
 // 脚本路径与 -web 都用仓库内绝对路径——frontend 靠 import.meta.url 定位静态目录与依赖，
 // 与进程 cwd 无关，工作目录不会留下任何文件。
-func startFrontendProc(t *testing.T, centerURL string, port int) {
+//
+// 严格模式（第四步 B）：Node 门户同样支持 -key / -enroll / -auth-mode，由 h.Args("frontend")
+// 提供（与其它服务同一份引导材料目录）；h 必须已经 Enroll 过 "frontend" 并 Bootstrap 过。
+func startFrontendProc(t *testing.T, h *authHarness, centerURL string, port int) {
 	t.Helper()
 	root := repoRoot(t)
 	script := filepath.Join(root, "src", "frontend", "dist", "server", "index.js")
@@ -38,12 +41,16 @@ func startFrontendProc(t *testing.T, centerURL string, port int) {
 	if err != nil {
 		t.Skipf("门户全链路 e2e 需要 Node（PATH 里找不到 node）: %v", err)
 	}
-	startProc(t, node, script,
+	// 门户的启动参数 = 严格模式的登记材料（-enroll / -key / -auth-mode）+ 自己的参数；
+	// 脚本路径必须在最前面（node 把第一个非选项参数当脚本，否则 -enroll 会被 node 自己吃掉）。
+	args := append([]string{script}, h.Args("frontend")...)
+	args = append(args,
 		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
 		"-center", centerURL,
 		"-reasoner", "reasoner",
 		"-web", filepath.Join(root, "src", "frontend", "dist", "web"),
 	)
+	startProc(t, node, args...)
 }
 
 // sseEvent 是一条 SSE 事件（门户的 data 都是 JSON.stringify 的单行 JSON，event 名区分类型）。
@@ -122,8 +129,15 @@ func waitSSE(t *testing.T, ch <-chan sseEvent, timeout time.Duration, what strin
 }
 
 // TestPortalChainE2E：门户全链路回程——POST 受理回执 + SSE 收到与假 LLM 固定答复一致的 deliver。
+//
+// 严格模式（第四步 B）：中心 / session / experience / reasoner / 门户全部用登记身份启动
+// （门户用 h.Args("frontend") 传 -key / -enroll / -auth-mode strict），测试不再裸拨号。
 func TestPortalChainE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "frontend")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	fakeLLM := startFakeDeepSeek(t, false) // 每轮直接回文本，不开工具轮
 
@@ -134,14 +148,17 @@ func TestPortalChainE2E(t *testing.T) {
 	reasonerURL := spv2URL(alPort)
 	feURL := spv2URL(fePort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
-		"-settings", filepath.Join(t.TempDir(), "settings.json"))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", filepath.Join(t.TempDir(), "settings.json"),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// session / experience 先起：reasoner 的记忆往返要能从名册解析到它们。
-	_, _ = startSessionStack(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
@@ -149,18 +166,17 @@ func TestPortalChainE2E(t *testing.T) {
 		"-llm-model", "fake-model",
 		"-secret-file", filepath.Join(t.TempDir(), "reasoner-secret.json"),
 		"-reflect=false", // 复盘会多花一次模型调用；门户用例只验界面链路
-	)
+	)...)
 	waitWSReady(t, reasonerURL, 60*time.Second)
 
-	// 门户（Node 进程）。
-	startFrontendProc(t, centerURL, fePort)
+	// 门户（Node 进程，同样以 strict 口径注册并签名出站）。
+	startFrontendProc(t, h, centerURL, fePort)
 	waitWSReady(t, feURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
-	waitRosterHas(t, obs, "reasoner", 60*time.Second)
-	waitRosterHas(t, obs, "session", 10*time.Second)
-	waitRosterHas(t, obs, "experience", 10*time.Second)
-	waitRosterHas(t, obs, "frontend", 60*time.Second)
+	h.WaitRosterHas(t, "reasoner", 60*time.Second)
+	h.WaitRosterHas(t, "session", 10*time.Second)
+	h.WaitRosterHas(t, "experience", 10*time.Second)
+	h.WaitRosterHas(t, "frontend", 60*time.Second)
 
 	// 先订阅 SSE 再发消息（deliver 只推给当时的订阅者，不补发）。
 	sse := openSSE(t, fmt.Sprintf("http://127.0.0.1:%d/api/events", fePort))

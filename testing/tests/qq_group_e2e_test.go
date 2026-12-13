@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/spv2"
 )
 
 // groupFakeLLM（M2 S2-2 无状态单步）：一步内判 done + 最终答复合一即交付
@@ -80,17 +81,11 @@ func qqGroupEvent(groupID, uid int64, text string, mentionSelf bool) map[string]
 	}
 }
 
-// jumpToService 以「测试客户端」身份调一个服务的动作（走真 WS，不绕过协议）。
-func jumpToService(t *testing.T, addr, to, action string, input any) map[string]any {
+// jumpToServiceAs 用一条已经以 from 身份签名连接的客户端调一个服务的动作（走真 WS，
+// 不绕过协议）：session 读接口按会话 entry 归属隔离，读 qq 的会话要用会话所属入口（qq）
+// 的身份——严格模式下连接身份与帧的 from.id 必须一致，所以连接由调用方用 h.DialAs 建好。
+func jumpToServiceAs(t *testing.T, c *spv2.Client, from, to, action string, input any) map[string]any {
 	t.Helper()
-	return jumpToServiceAs(t, addr, "e2e", to, action, input)
-}
-
-// jumpToServiceAs 指定 from 身份：session 读接口按会话 entry 归属隔离，
-// 读 qq 的会话要用会话所属入口（qq）的身份。
-func jumpToServiceAs(t *testing.T, addr, from, to, action string, input any) map[string]any {
-	t.Helper()
-	c := dialSPV2(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rp := callJumpFrom(t, c, from, to, action, input, ctx)
@@ -105,8 +100,15 @@ func jumpToServiceAs(t *testing.T, addr, from, to, action string, input any) map
 }
 
 // TestQQGroupE2E 群消息进上下文、来源标注带全、答复回到群里，且记忆里存的是同一句话。
+//
+// 严格模式（第四步 B）：中心 / session / experience / reasoner / qq 全部用登记身份启动；
+// 读会话的测试客户端以 qq 的登记身份签名连接（会话 entry 就是 qq）。
 func TestQQGroupE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "reasoner", "qq")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	qqBin := buildService(t, "github.com/NouSart/sump/qq")
 	nc := startNapCatStub(t)
@@ -119,30 +121,35 @@ func TestQQGroupE2E(t *testing.T) {
 	alURL := spv2URL(alPort)
 	qqURL := spv2URL(qqPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	sessURL, _ := startSessionStack(t, centerURL)
-	startProc(t, alBin,
+	h.AttachCenter(t, centerURL)
+	sessURL, _ := startStrictSessionStack(t, h, centerURL)
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false",
-	)
+	)...)
 	waitWSReady(t, alURL, 60*time.Second)
-	startProc(t, qqBin,
+	startProc(t, qqBin, append(h.Args("qq"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", qqPort),
 		"-center", centerURL,
 		"-napcat", nc.URL(),
 		"-owner", "2271917353",
-	)
+	)...)
 	waitWSReady(t, qqURL, 60*time.Second)
 
-	obs := dialSPV2(t, centerURL)
 	for _, name := range []string{"session", "experience", "reasoner", "qq"} {
-		waitRosterHas(t, obs, name, 60*time.Second)
+		h.WaitRosterHas(t, name, 60*time.Second)
 	}
+
+	// 读接口用 qq 的登记身份连接 session（严格模式下 from.id 必须等于连接身份）。
+	sessClient := h.DialAs(t, "qq", sessURL)
 
 	// 群里非主人发言并 @ 了它。
 	nc.waitConn(t, 60*time.Second)
@@ -162,7 +169,7 @@ func TestQQGroupE2E(t *testing.T) {
 	}
 
 	// 2) 记忆里存的是同一句话：正文带来源标注（群名 / 人数 / 谁 / 非主人 / 已@我）。
-	hist := jumpToServiceAs(t, sessURL, "qq", "session", "history", map[string]any{
+	hist := jumpToServiceAs(t, sessClient, "qq", "session", "history", map[string]any{
 		"conversation_id": "qq:group:67890",
 		"all_tasks":       true,
 		"limit":           50,
@@ -210,7 +217,7 @@ func TestQQGroupE2E(t *testing.T) {
 	var name string
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		tasks := jumpToServiceAs(t, sessURL, "qq", "session", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
+		tasks := jumpToServiceAs(t, sessClient, "qq", "session", "task_list", map[string]any{"conversation_id": "qq:group:67890"})
 		rawTasks, _ := tasks["tasks"].([]any)
 		if len(rawTasks) == 0 {
 			t.Fatal("群会话没有任务")

@@ -140,8 +140,15 @@ func qqPrivateFileEvent(uid int64, text, fileURL, fileName string) map[string]an
 
 // TestQQFileE2E 是 M7 的验收：主人私聊发文件 → files 真入库 → 假 LLM 凭占位 id
 // 调 files__read 自取文本（结果注入下一轮）→ 最终答复回发 QQ。
+//
+// 严格模式（第四步 B）：中心 / session / experience / files / reasoner / qq 全部用登记身份
+// 启动；NapCat 桩与假 LLM 不是 SUMP 服务，不登记。
 func TestQQFileE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "files", "reasoner", "qq")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	filBin := buildServiceNamed(t, "github.com/NouSart/sump/files", "sump-files")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	qqBin := buildService(t, "github.com/NouSart/sump/qq")
@@ -165,11 +172,14 @@ func TestQQFileE2E(t *testing.T) {
 	alURL := spv2URL(alPort)
 	qqURL := spv2URL(qqPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	_, _ = startSessionStack(t, centerURL)
+	h.AttachCenter(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
 
-	startProc(t, filBin,
+	startProc(t, filBin, append(h.Args("files"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", filPort),
 		"-center", centerURL,
 		"-db", filepath.Join(t.TempDir(), "files.db"),
@@ -178,31 +188,30 @@ func TestQQFileE2E(t *testing.T) {
 		// 下载守卫会按生产口径拒掉环回地址（默认必须是拒）。
 		// 只放开首个地址，重定向仍严格检查——所以它不构成守卫的绕行。
 		"-fetch-allow-loopback",
-	)
+	)...)
 	waitWSReady(t, filURL, 60*time.Second)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false", // 复盘会多花一次模型调用；这条用例只验取图链
-	)
+	)...)
 	waitWSReady(t, alURL, 60*time.Second)
 
-	startProc(t, qqBin,
+	startProc(t, qqBin, append(h.Args("qq"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", qqPort),
 		"-center", centerURL,
 		"-napcat", nc.URL(),
 		"-owner", "2271917353",
-	)
+	)...)
 	waitWSReady(t, qqURL, 60*time.Second)
 
-	// 等名册齐全。
-	obs := dialSPV2(t, centerURL)
+	// 等名册齐全（严格观察者口径）。
 	for _, name := range []string{"session", "experience", "files", "reasoner", "qq"} {
-		waitRosterHas(t, obs, name, 60*time.Second)
+		h.WaitRosterHas(t, name, 60*time.Second)
 	}
 
 	// 主人私聊发文件 + 文本。

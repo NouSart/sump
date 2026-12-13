@@ -65,41 +65,75 @@ func startEmbeddingProc(t *testing.T, centerURL string, port int) {
 	})
 }
 
+// startStrictEmbeddingProc 与 startEmbeddingProc 相同，但按严格模式启动：Python 服务同样
+// 支持 -key / -enroll / -auth-mode，由 h.Args("embedding") 提供（h 必须已 Enroll 过
+// "embedding" 并 Bootstrap 过），出站 hello 用同一份密钥签名。
+func startStrictEmbeddingProc(t *testing.T, h *authHarness, centerURL string, port int) {
+	t.Helper()
+	args := append(h.Args("embedding"),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", port),
+		"-center", centerURL,
+		"-backend", "fake",
+		"-heartbeat-ms", "1000",
+	)
+	cmd := exec.Command(pythonExe(t), append([]string{"-m", "sump_embedding"}, args...)...)
+	cmd.Dir = filepath.Join(repoRoot(t), "src", "embedding")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动 embedding 服务失败（%s）: %v（需要 Python ≥3.12 且已装 embedding 依赖，见 CONTRIBUTING.md）", cmd.Path, err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+}
+
 // ---------- 用例 ----------
 
 // TestSemanticRecallCrossLanguageE2E：Go ↔ Python 跨语言语义召回全链（含热注册与懒补齐）。
+//
+// 严格模式（第四步 B）：中心 / session / experience / embedding 全部用登记身份启动；
+// 测试探针以已登记的 probe 身份签名连接 session 与 experience（帧的 from.id 同样是 probe）。
 func TestSemanticRecallCrossLanguageE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "embedding", "probe")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 
 	dir := t.TempDir()
 	scPort := freePort(t)
 	embPort := freePort(t)
 	centerURL := spv2URL(scPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort), "-settings", filepath.Join(dir, "settings.json"))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+		"-settings", filepath.Join(dir, "settings.json"),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
 	// embedding 地址先给 experience：进程后上线，但地址固定；可验懒补齐。
-	sessURL, expURL := startSessionStack(t, centerURL)
+	sessURL, expURL := startStrictSessionStack(t, h, centerURL)
 
-	obs, _ := registerObserver(t, centerURL)
-	waitRosterHas(t, obs, "session", 60*time.Second)
-	waitRosterHas(t, obs, "experience", 60*time.Second)
+	h.WaitRosterHas(t, "session", 60*time.Second)
+	h.WaitRosterHas(t, "experience", 60*time.Second)
 
 	// 写入三条（embedding 尚未上线 → 向量留空）。
 	for _, content := range []string{"apple pie", "apples are red", "天气好"} {
-		rp := experienceCall(t, expURL, "remember", map[string]any{"kind": "偏好", "content": content})
+		rp := experienceCallStrict(t, h, expURL, "remember", map[string]any{"kind": "偏好", "content": content})
 		if !rp.OK {
 			t.Fatalf("remember %q 失败: %s", content, rp.Error)
 		}
 	}
 
 	// Python embedding 后上线：热注册 → 中心广播名册。
-	startEmbeddingProc(t, centerURL, embPort)
+	startStrictEmbeddingProc(t, h, centerURL, embPort)
 	waitWSReady(t, spv2URL(embPort), 60*time.Second)
-	waitRosterHas(t, obs, "embedding", 60*time.Second)
+	h.WaitRosterHas(t, "embedding", 60*time.Second)
 
-	block := recallStable(t, sessURL, expURL, "apple", "e2e-semantic-1")
+	block := recallStableStrict(t, h, sessURL, expURL, "apple", "e2e-semantic-1")
 	if !strings.Contains(block, "apple pie") {
 		t.Fatalf("语义召回应命中「apple pie」: %q", block)
 	}
@@ -165,6 +199,16 @@ func recallOnce(t *testing.T, sessURL, expURL, query, conv string) (string, erro
 func contextOnce(t *testing.T, sessURL, expURL, query, conv string) (protocol.ContextResponse, error) {
 	t.Helper()
 	c := dialSPV2(t, sessURL)
+	return contextOn(t, c, func(ctx context.Context, work string, resp *protocol.ContextResponse) error {
+		return composeExperience(ctx, expURL, "probe", work, resp)
+	}, query, conv)
+}
+
+// contextOn 是 context/2 的共享执行体：用调用方给的会话连接依次跑 work_open → store →
+// session.context，再把基座回执交给 compose 拼装记忆块。from 固定为 probe（它同时是
+// work_open 的 agent 与 store 的 Boss）；严格模式下这条连接必须由 h.DialAs 以 probe 身份建立。
+func contextOn(t *testing.T, c *spv2.Client, compose func(ctx context.Context, work string, resp *protocol.ContextResponse) error, query, conv string) (protocol.ContextResponse, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	work := "w-embed-" + conv
@@ -200,8 +244,61 @@ func contextOnce(t *testing.T, sessURL, expURL, query, conv string) (protocol.Co
 	if err := protocol.DecodeRaw(rp.Data, &out); err != nil {
 		return protocol.ContextResponse{}, fmt.Errorf("context 回执无法解码: %w", err)
 	}
-	if err := composeExperience(ctx, expURL, "probe", work, &out); err != nil {
+	if err := compose(ctx, work, &out); err != nil {
 		return protocol.ContextResponse{}, fmt.Errorf("experience 注入失败: %w", err)
 	}
 	return out, nil
+}
+
+// ---------- 严格模式的同构变体（探针用 probe 的登记身份签名连接） ----------
+
+// experienceCallStrict 以 probe 的登记身份直连 experience 发一次原生调用并等回执。
+func experienceCallStrict(t *testing.T, h *authHarness, expURL, action string, input any) callResult {
+	t.Helper()
+	c := h.DialAs(t, "probe", expURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return callJumpFrom(t, c, "probe", "experience", action, input, ctx)
+}
+
+// recallStableStrict 与 recallStable 同口径，只是探针的两条连接都用 probe 的登记身份
+// 建立（每条连接只建一次，重试只重发业务调用，不重建身份）。
+func recallStableStrict(t *testing.T, h *authHarness, sessURL, expURL, query, conv string) string {
+	t.Helper()
+	sessClient := h.DialAs(t, "probe", sessURL)
+	expClient := h.DialAs(t, "probe", expURL)
+	deadline := time.Now().Add(30 * time.Second)
+	var lastBlock, lastErr string
+	for time.Now().Before(deadline) {
+		block, err := recallOnceOn(t, sessClient, expClient, query, conv)
+		if err != nil {
+			lastErr = err.Error()
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		lastBlock = block
+		if block != "" && !strings.Contains(block, "apples are red") {
+			return block
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("等待语义召回稳定失败；最后记忆块: %q；最后错误: %s", lastBlock, lastErr)
+	return ""
+}
+
+// recallOnceOn 用已建立的会话 / 经验连接发起一次 context，并提取拼装后的记忆块。
+func recallOnceOn(t *testing.T, sessClient, expClient *spv2.Client, query, conv string) (string, error) {
+	t.Helper()
+	out, err := contextOn(t, sessClient, func(ctx context.Context, work string, resp *protocol.ContextResponse) error {
+		return composeExperienceOn(ctx, expClient, "probe", work, resp)
+	}, query, conv)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range out.Messages {
+		if m.Role == "system" && strings.HasPrefix(m.Content, "【记忆】") {
+			return m.Content, nil
+		}
+	}
+	return "", nil
 }

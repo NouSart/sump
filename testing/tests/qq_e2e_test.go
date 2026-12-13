@@ -163,8 +163,15 @@ func qqPrivateEvent(uid int64, text, imageURL string) map[string]any {
 // ---------- 用例 ----------
 
 // TestQQFullChainE2E 主人私聊（图+文）→ 记忆/取图/推理 → deliver → send_msg 回发。
+//
+// 严格模式（第四步 B）：中心 / session / experience / images / reasoner / qq 全部用登记身份
+// 启动（注册令牌 + 独立密钥 + strict 入站）；NapCat 桩与假 LLM 不是 SUMP 服务，不登记。
 func TestQQFullChainE2E(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "session", "experience", "images", "reasoner", "qq")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	imgBin := buildServiceNamed(t, "github.com/NouSart/sump/images", "sump-images")
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 	qqBin := buildService(t, "github.com/NouSart/sump/qq")
@@ -194,11 +201,14 @@ func TestQQFullChainE2E(t *testing.T) {
 	alURL := spv2URL(alPort)
 	qqURL := spv2URL(qqPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
-	_, _ = startSessionStack(t, centerURL)
+	h.AttachCenter(t, centerURL)
+	_, _ = startStrictSessionStack(t, h, centerURL)
 
-	startProc(t, imgBin,
+	startProc(t, imgBin, append(h.Args("images"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", imgPort),
 		"-center", centerURL,
 		"-db", filepath.Join(t.TempDir(), "images.db"),
@@ -206,31 +216,30 @@ func TestQQFullChainE2E(t *testing.T) {
 		// 被下载的图来自本机 httptest：不加这个开关，下载守卫会按生产口径拒掉环回地址。
 		// 只放开首个地址，重定向仍严格检查，所以它不构成守卫的绕行。
 		"-fetch-allow-loopback",
-	)
+	)...)
 	waitWSReady(t, imgURL, 60*time.Second)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-llm-base", fakeLLM.URL(),
 		"-llm-key", "test-key",
 		"-llm-model", "fake-model",
 		"-reflect=false", // 复盘会多花一次模型调用；QQ 用例只验入口链路
-	)
+	)...)
 	waitWSReady(t, alURL, 60*time.Second)
 
-	startProc(t, qqBin,
+	startProc(t, qqBin, append(h.Args("qq"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", qqPort),
 		"-center", centerURL,
 		"-napcat", nc.URL(),
 		"-owner", "2271917353",
-	)
+	)...)
 	waitWSReady(t, qqURL, 60*time.Second)
 
-	// 等名册齐全。
-	obs := dialSPV2(t, centerURL)
+	// 等名册齐全（严格观察者口径）。
 	for _, name := range []string{"session", "experience", "images", "reasoner", "qq"} {
-		waitRosterHas(t, obs, name, 60*time.Second)
+		h.WaitRosterHas(t, name, 60*time.Second)
 	}
 
 	// 主人私聊发图 + 文本。

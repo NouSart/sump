@@ -20,8 +20,15 @@ import (
 
 // TestHelloWeb 是 M1 的验收：两个真实进程（settings-center + reasoner）
 // 跑通最小闭环——注册 / 名册 / 跨服务调用 / 自我调用。
+//
+// 严格模式（第四步 B）：中心与 reasoner 都用登记身份（注册令牌 + 独立密钥 + strict 入站）
+// 启动；观察者客户端也以已登记的 e2e-observer 身份签名连接，帧的 from.id 同样是它。
 func TestHelloWeb(t *testing.T) {
-	scBin := buildService(t, "github.com/NouSart/sump/settings-center")
+	h := newAuthHarness(t)
+	h.Enroll("settings-center", "reasoner", "e2e-observer")
+	h.Bootstrap(t)
+
+	scBin := h.CenterBinary(t)
 	alBin := buildService(t, "github.com/NouSart/sump/reasoner")
 
 	scPort := freePort(t)
@@ -29,24 +36,27 @@ func TestHelloWeb(t *testing.T) {
 	centerURL := spv2URL(scPort)
 	reasonerURL := spv2URL(alPort)
 
-	startProc(t, scBin, "-addr", fmt.Sprintf("127.0.0.1:%d", scPort))
+	startProc(t, scBin, append(h.CenterArgs(t),
+		"-addr", fmt.Sprintf("127.0.0.1:%d", scPort),
+	)...)
 	waitWSReady(t, centerURL, 60*time.Second)
+	h.AttachCenter(t, centerURL)
 
-	startProc(t, alBin,
+	startProc(t, alBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", alPort),
 		"-center", centerURL,
 		"-reflect=false", // 复盘会多花一次模型调用；这条用例只验启动链
-	)
+	)...)
 
-	// 观察者客户端：作为第三方接入设置中心（不依赖任何服务内部状态）。
-	obs := dialSPV2(t, centerURL)
+	// 观察者客户端：作为第三方以登记身份接入设置中心（不依赖任何服务内部状态）。
+	obs := h.DialAs(t, "e2e-observer", centerURL)
 
 	// 断言 a：reasoner 注册成功，名册可见（含设置中心自身）。
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
 	waitRosterHas(t, obs, "settings-center", 10*time.Second)
 
-	// 观察者连 reasoner，做调用断言。
-	ac := dialSPV2(t, reasonerURL)
+	// 观察者连 reasoner，做调用断言（同一条登记身份，from.id 与连接身份一致）。
+	ac := h.DialAs(t, "e2e-observer", reasonerURL)
 
 	// 断言 b：reasoner → settings-center 调用（ping → pong）。
 	ctxB, cancelB := context.WithTimeout(context.Background(), 60*time.Second)
