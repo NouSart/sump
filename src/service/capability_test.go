@@ -9,14 +9,17 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"io"
 	"log"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,10 +53,11 @@ func capTestIdentity(t *testing.T) (seed []byte, pubB64 string) {
 }
 
 // trustCapIssuer 把某个名字的公钥写进服务名册（模拟设置中心广播的名册）。
-func trustCapIssuer(s *Service, name, pubB64 string) {
+// caps 是该名片上的能力标签（第四步 D：门户 / qq 声明 portal；不传 = 不声明）。
+func trustCapIssuer(s *Service, name, pubB64 string, caps ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.roster[name] = protocol.ServiceCard{Name: name, Pubkey: pubB64}
+	s.roster[name] = protocol.ServiceCard{Name: name, Pubkey: pubB64, Capabilities: caps}
 }
 
 // signCapTestToken 签一条测试令牌。
@@ -282,8 +286,8 @@ func TestRequireCap(t *testing.T) {
 		Name: "svc-require-cap", AuthMode: AuthModeOff, KeyFile: "-", SecretFile: "-",
 		Logger: log.New(&logBuf, "", 0),
 	})
-	trustCapIssuer(s, "frontend", callerPub) // 调用方自己的连接身份
-	trustCapIssuer(s, "files", otherPub)     // 无关签发者（名册里有公钥，但不是本次调用方）
+	trustCapIssuer(s, "frontend", callerPub, protocol.CapPortal) // 调用方自己的连接身份（门户：名片声明 portal）
+	trustCapIssuer(s, "files", otherPub)                         // 无关签发者（名册里有公钥，但不是本次调用方，也不是门户）
 	s.capClock = func() time.Time { return capTestNow }
 
 	claims := func(iss string) protocol.CapabilityClaims {
@@ -344,11 +348,163 @@ func TestRequireCap(t *testing.T) {
 	deny("签发者是无关服务", callFrom("frontend", unrelatedToken), "没有可用的能力令牌")
 	deny("令牌想给别的调用方用", callFrom("files", selfToken), "没有可用的能力令牌")
 
+	// 收紧（第四步 D）：普通服务自签的令牌不构成能力——签名只证明「谁签的」，
+	// 名片上的 portal 标签才说明「它有权替主体签」。
+	selfFilesToken := signCapTestToken(t, otherSeed, claims("files"))
+	if err := s.RequireCap(callFrom("files", selfFilesToken), protocol.CapShell); err == nil {
+		t.Fatal("非门户服务自签的 shell 令牌必须被拒（自签不再等于有能力）")
+	} else {
+		if !spv2.IsCode(err, spv2.CodePermissionDenied) {
+			t.Fatalf("非门户自签的拒绝码应是 %s，实际 %v", spv2.CodePermissionDenied, err)
+		}
+		if !strings.Contains(err.Error(), protocol.CapShell) {
+			t.Fatalf("非门户自签的拒绝信息应点名能力 %q，实际: %v", protocol.CapShell, err)
+		}
+	}
+
 	// 日志同样不得泄露令牌内容（种子/令牌都是凭据）。
 	for _, tok := range []string{selfToken, guestToken, noShellToken, unrelatedToken} {
 		if strings.Contains(logBuf.String(), tok) {
 			t.Fatalf("日志里不得出现令牌内容")
 		}
+	}
+}
+
+// capLedgerStub 是账本（会话服务）的替身：只实现 cap_verify，按注入的回执答复，
+// 并记下收到的帧头（work / cap），供用例断言「工具原样交回了这一帧」。
+type capLedgerStub struct {
+	mu      sync.Mutex
+	ok      bool
+	caps    []string
+	work    string
+	cap     string
+	calls   int
+	disable bool
+}
+
+func (l *capLedgerStub) snapshot() (work, token string, calls int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.work, l.cap, l.calls
+}
+
+// startCapLedger 起替身并把它的地址交给 s 的名册（名字由用例给，工具不硬编码）。
+func startCapLedger(t *testing.T, s *Service, name string) *capLedgerStub {
+	t.Helper()
+	l := &capLedgerStub{}
+	srv, err := spv2.NewServer(spv2.Card{
+		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
+		Version: "stub/1",
+		Methods: []spv2.Method{{Name: capVerifyMethod, Shape: spv2.ShapeCall}},
+		Limits:  spv2.Limits{MaxBody: 1 << 20},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Handle(capVerifyMethod, func(_ context.Context, call *spv2.Call) error {
+		l.mu.Lock()
+		l.calls++
+		l.work, l.cap = call.Frame.Work, call.Frame.Cap
+		ok, caps, disabled := l.ok, append([]string(nil), l.caps...), l.disable
+		l.mu.Unlock()
+		if disabled {
+			return call.ReplyError(spv2.CodeInternal, "账本不可用（测试注入）", false, nil)
+		}
+		return call.Reply(protocol.CapVerifyResult{OK: ok, Caps: caps})
+	})
+	http := httptest.NewServer(srv.Handler())
+	t.Cleanup(http.Close)
+	addr := "ws" + strings.TrimPrefix(http.URL, "http") + "/spv2"
+	s.mu.Lock()
+	card := s.roster[name]
+	card.Name, card.Addr = name, addr
+	s.roster[name] = card
+	s.mu.Unlock()
+	return l
+}
+
+// TestRequireCapViaLedger 带 work + report_to 的调用（reasoner → 工具）由**账本**裁定：
+// 工具把帧头的 work 与 cap 原样交回 report_to 指向的服务（不硬编码账本服务名），
+// 账本 ok=true 且能力齐 → 放行；ok=true 但缺能力 / ok=false / 账本不可达 → 一律拒绝。
+func TestRequireCapViaLedger(t *testing.T) {
+	issuerSeed, issuerPub := capTestIdentity(t)
+	var logBuf bytes.Buffer
+	s := New(Config{
+		Name: "svc-require-ledger", AuthMode: AuthModeOff, KeyFile: "-", SecretFile: "-",
+		Logger: log.New(&logBuf, "", 0),
+	})
+	trustCapIssuer(s, "frontend", issuerPub, protocol.CapPortal)
+	ledger := startCapLedger(t, s, "ledger-svc")
+	s.capClock = func() time.Time { return capTestNow }
+
+	token := signCapTestToken(t, issuerSeed, protocol.CapabilityClaims{
+		V: 1, Iss: "frontend", Sub: "owner:local", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapShell}, Exp: capTestNow.Add(time.Minute).Unix(), Jti: "jti-ledger",
+	})
+
+	// 带 work + report_to 的调用：from 是中间方（reasoner），帧头 report_to 指向账本。
+	ledgerCall := func(tok string) *spv2.Call {
+		f, err := spv2.NewCall("w-ledger", spv2.AgentRef("reasoner"), spv2.ServiceRef("svc-require-ledger"), "run", []byte("body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := spv2.ServiceRef("ledger-svc")
+		f.ReportTo = &rt
+		f.Cap = tok
+		return &spv2.Call{Frame: f}
+	}
+
+	// 账本认了这枚令牌且带 shell：放行，且账本看到的正是这一帧的 work 与令牌原文。
+	ledger.mu.Lock()
+	ledger.ok, ledger.caps = true, []string{protocol.CapShell}
+	ledger.mu.Unlock()
+	if err := s.RequireCap(ledgerCall(token), protocol.CapShell); err != nil {
+		t.Fatalf("账本确认的令牌应放行: %v", err)
+	}
+	work, got, calls := ledger.snapshot()
+	if calls != 1 || work != "w-ledger" || got != token {
+		t.Fatalf("账本应收到原样的 work 与令牌：calls=%d work=%q token 相同=%v", calls, work, got == token)
+	}
+
+	// 账本认了令牌但没有 shell：拒绝（能力核对在工具这一侧）。
+	ledger.mu.Lock()
+	ledger.caps = []string{protocol.CapFilesWrite}
+	ledger.mu.Unlock()
+	err := s.RequireCap(ledgerCall(token), protocol.CapShell)
+	if err == nil || !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("账本给的 caps 不含 shell 时应拒绝，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), protocol.CapShell) {
+		t.Fatalf("拒绝信息应点名能力 %q，实际: %v", protocol.CapShell, err)
+	}
+
+	// 账本明确没确认（ok=false）：拒绝。
+	ledger.mu.Lock()
+	ledger.ok = false
+	ledger.mu.Unlock()
+	if err := s.RequireCap(ledgerCall(token), protocol.CapShell); err == nil {
+		t.Fatal("账本 ok=false 时必须拒绝（不把「没确认」当成「有能力」）")
+	}
+
+	// 账本不可达（回错误）：同样拒绝（fail closed）。
+	ledger.mu.Lock()
+	ledger.disable = true
+	ledger.mu.Unlock()
+	err = s.RequireCap(ledgerCall(token), protocol.CapShell)
+	if err == nil || !spv2.IsCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("账本不可达时必须拒绝，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "账本未确认") {
+		t.Fatalf("账本不可达的拒绝信息应指明「账本未确认」，实际: %v", err)
+	}
+
+	// 不带令牌：账本分支也不放行。
+	if err := s.RequireCap(ledgerCall(""), protocol.CapShell); err == nil {
+		t.Fatal("没有令牌的账本分支必须拒绝")
+	}
+	// 令牌内容不进日志。
+	if strings.Contains(logBuf.String(), token) {
+		t.Fatal("日志里不得出现令牌内容")
 	}
 }
 

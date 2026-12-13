@@ -61,6 +61,9 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		// 公钥随注册上报：设置中心写进名册（ServiceCard.Pubkey），
 		// 其它服务据此验本服务的 hello 签名。
 		Pubkey: s.PublicKey(),
+		// 能力标签随注册公开（第四步 D）：名册卡片是唯一来源，
+		// 例如门户 / qq 声明 "portal"（可以替自己的主体签发能力令牌）。
+		Capabilities: append([]string(nil), s.cfg.Capabilities...),
 	}
 	frame, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "register", reg)
 	if err != nil {

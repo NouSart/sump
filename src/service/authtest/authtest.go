@@ -391,6 +391,40 @@ func (h *Harness) KeyFor(name string) ([]byte, error) {
 	return append([]byte(nil), seed...), nil
 }
 
+// Token 用已登记名字 issuer 的签名密钥签一条带指定能力的能力令牌（10 分钟）。
+//
+// 第四步 D 收口后执行类服务（shell / batch / mcp / files 写 / approval）在协议入口要求
+// 相应能力；以测试客户端身份**直调**这些方法的用例必须带一枚这样的令牌（放进帧头 cap）。
+//
+// issuer 必须已经 Enroll（公钥得先在名册里，接收方据此验签），并且在名册上的名片声明
+// portal 能力标签——「只有门户可以替自己的主体签发令牌」是第四步 D 收紧的口径；
+// 本助手的纯调用方身份登记时已带 portal（测试客户端演的就是门户 / 网页终端）。
+// role 取 protocol.RoleOwner / RoleGuest；guest 令牌不得带高危能力（见 GuestLegal）。
+func Token(h *Harness, issuer, role string, caps ...string) (string, error) {
+	issuer = strings.TrimSpace(issuer)
+	if role == "" {
+		role = protocol.RoleOwner
+	}
+	seed, err := h.KeyFor(issuer)
+	if err != nil {
+		return "", err
+	}
+	sub := "owner:authtest"
+	if role == protocol.RoleGuest {
+		sub = "guest:authtest"
+	}
+	claims := protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: sub, Role: role,
+		Caps: caps, Exp: time.Now().Add(10 * time.Minute).Unix(),
+		Jti: "jti-cap-" + spv2.NewID(),
+	}
+	token, err := protocol.SignCapability(seed, claims)
+	if err != nil {
+		return "", fmt.Errorf("authtest: 用 %q 的密钥签发能力令牌失败: %w", issuer, err)
+	}
+	return token, nil
+}
+
 // AdminToken 用已登记名字 issuer 的签名密钥签一条**含 admin 能力的 owner 令牌**。
 //
 // 为什么需要它：第四步 C 起 set_setting / reset_setting 与各服务的 configure 只接受
@@ -594,6 +628,9 @@ func (h *Harness) registerCaller(ctx context.Context, name string, seed []byte) 
 		protocol.RegisterPayload{
 			Name: name, Addr: CallerPlaceholderAddr, Description: "测试纯调用方身份（占位地址，不可投递）",
 			EnrollToken: token, Pubkey: pubkey(seed),
+			// 测试客户端扮演入口（门户 / 网页终端）：名片声明 portal，它自签的能力令牌
+			// 才构成能力（第四步 D 收紧，见 service.RequireCap）。
+			Capabilities: []string{protocol.CapPortal},
 		})
 	if err != nil {
 		_ = c.Close()

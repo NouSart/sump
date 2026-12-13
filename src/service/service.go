@@ -67,6 +67,9 @@ type Config struct {
 	AuthMode string
 	// MetricsExtra 在 /metrics 与 metrics method 的本地快照后追加外部指标。
 	MetricsExtra func(context.Context) []spv2.Metric
+	// Capabilities 是随注册名片公开的能力标签（字符串数组；例如门户 / qq 声明 "portal"）。
+	// 空 = 不声明（线上不出现该键）。名册卡片是唯一来源，见 protocol.ServiceCard.Capabilities。
+	Capabilities []string
 }
 
 // Service 是服务实例：一条到设置中心的连接（注册 / 心跳 / 名册）+ 一个 SPv2 服务端。
