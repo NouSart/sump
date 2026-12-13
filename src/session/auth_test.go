@@ -1,0 +1,159 @@
+package session
+
+// 连接认证测试助手（第四步 B5c-3b）：为测试身份生成签名密钥、把公钥登记进假设置中心，
+// 并以该身份签名 hello 连接被测服务。
+//
+// 为什么需要：strict 下骨架用名册里该名字的公钥验 hello，连接身份生效后帧的 from.id
+// 必须等于它。测试不能再「裸拨号 + 在帧里自称 from」；一条连接的身份在握手时确定，
+// 所以每个 from 都要有自己的签名连接（见 call）。
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/NouSart/sump/spv2"
+)
+
+const (
+	// testHelloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
+	testHelloNonceBytes = 16
+	// testHandshakeWait 是等「身份进入被测服务的名册」的上限（名册广播是异步的）。
+	testHandshakeWait = 5 * time.Second
+)
+
+// testAuthSeeds 是包内测试身份的 Ed25519 种子（进程内缓存，不落盘）。
+var testAuthSeeds = struct {
+	mu sync.Mutex
+	m  map[string][]byte
+}{m: map[string][]byte{}}
+
+// testAuthCenters 是当前用例里活跃的假设置中心：登记测试身份时逐个补进名册。
+// 用例结束由 startStubCenter 的 cleanup 摘掉，避免污染后续用例。
+var testAuthCenters = struct {
+	mu sync.Mutex
+	m  map[*stubCenter]bool
+}{m: map[*stubCenter]bool{}}
+
+// registerAuthCenter 登记一个活跃的假设置中心，返回摘除函数（供 t.Cleanup）。
+func registerAuthCenter(sc *stubCenter) func() {
+	testAuthCenters.mu.Lock()
+	testAuthCenters.m[sc] = true
+	testAuthCenters.mu.Unlock()
+	return func() {
+		testAuthCenters.mu.Lock()
+		delete(testAuthCenters.m, sc)
+		testAuthCenters.mu.Unlock()
+	}
+}
+
+// testSeed 返回 name 的签名密钥种子：首次使用时生成，之后同一进程内复用。
+func testSeed(name string) []byte {
+	testAuthSeeds.mu.Lock()
+	defer testAuthSeeds.mu.Unlock()
+	if seed, ok := testAuthSeeds.m[name]; ok {
+		return seed
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		panic(fmt.Sprintf("生成测试身份 %q 的签名密钥失败: %v", name, err))
+	}
+	testAuthSeeds.m[name] = seed
+	return seed
+}
+
+// testPubkey 返回 name 对应的验签公钥（32 字节、无填充 base64url）。
+func testPubkey(name string) string {
+	pub := ed25519.NewKeyFromSeed(testSeed(name)).Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub)
+}
+
+// testSigner 返回以 name 身份签 hello 的签名器。
+// actor 与 name 不一致时直接失败：绝不降级成「不带认证的 hello」。
+func testSigner(name string) spv2.HelloAuthSigner {
+	return func(req spv2.HelloRequest) (*spv2.HelloAuth, error) {
+		if req.Actor.ID != name {
+			return nil, fmt.Errorf("身份 %q 的连接声明 actor=%q：strict 下 from.id 必须等于连接身份", name, req.Actor.ID)
+		}
+		nonceRaw := make([]byte, testHelloNonceBytes)
+		if _, err := rand.Read(nonceRaw); err != nil {
+			return nil, fmt.Errorf("生成 hello nonce 失败: %w", err)
+		}
+		nonce := base64.RawURLEncoding.EncodeToString(nonceRaw)
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		sig := spv2.SignHello(testSeed(name), name, nonce, ts)
+		if sig == "" {
+			return nil, fmt.Errorf("hello 签名失败：%q 的签名密钥种子不是 %d 字节", name, ed25519.SeedSize)
+		}
+		return &spv2.HelloAuth{Name: name, TS: ts, Nonce: nonce, Sig: sig}, nil
+	}
+}
+
+// enrollIdentity 把 name 的公钥补进所有活跃假设置中心的名册（已有名片保留地址与 method）。
+func enrollIdentity(name string) {
+	pub := testPubkey(name)
+	testAuthCenters.mu.Lock()
+	centers := make([]*stubCenter, 0, len(testAuthCenters.m))
+	for sc := range testAuthCenters.m {
+		centers = append(centers, sc)
+	}
+	testAuthCenters.mu.Unlock()
+	for _, sc := range centers {
+		sc.enrollIdentity(name, pub)
+	}
+}
+
+// dialAs 以 name 身份连接 addr（目标服务名 target），返回完成握手的客户端。
+//
+// 先登记公钥再拨号：strict 对端要在自己的名册里查到 name 的公钥才验得过 hello。
+// 名册广播是异步的，握手错误在客户端是粘住的，所以重试时每次换一条新连接。
+// 业务调用的错误一律交给用例断言，助手只重试握手。
+func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.Client {
+	t.Helper()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	enrollIdentity(name)
+	deadline := time.Now().Add(testHandshakeWait)
+	for {
+		c, err := spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(testSigner(name)))
+		if err != nil {
+			t.Fatalf("以 %q 身份连接 %s 失败: %v", name, addr, err)
+		}
+		hctx, cancel := context.WithTimeout(ctx, testHandshakeWait)
+		_, herr := c.Hello(hctx, spv2.ServiceRef(name), spv2.ServiceRef(target))
+		cancel()
+		if herr == nil {
+			t.Cleanup(func() { _ = c.Close() })
+			return c
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("以 %q 身份连接 %s（目标 %q）握手失败: %v", name, addr, target, herr)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("以 %q 身份连接 %s 被取消: %v", name, addr, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// testEnrollFile 写一个测试用注册令牌文件：假设置中心不校验令牌，但被测服务要按
+// 严格模式的启动口径读到非空令牌（配置了 EnrollFile 却读不到会启动失败）。
+func testEnrollFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "enroll.token")
+	if err := os.WriteFile(path, []byte("s4b-strict-test-token"), 0o600); err != nil {
+		t.Fatalf("写注册令牌文件失败: %v", err)
+	}
+	return path
+}

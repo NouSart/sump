@@ -80,14 +80,10 @@ func TestA2AQueueAndLifecycleViaNative(t *testing.T) {
 	} else if !strings.Contains(rp.Error, "permission_denied") {
 		t.Fatalf("cancel 越权错误应 permission_denied: %s", rp.Error)
 	}
-	// 红队：自称 runtime 也不构成权限，同样被拒且不改状态。
+	// 红队：合法登记身份 "runtime" 自称 authority=runtime 也不构成权限，同样被拒且不改状态。
 	ctxC, cancelC := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelC()
-	rc, err := spv2.Dial(ctxC, srv.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
+	rc := dialAs(t, ctxC, srv.WsURL(), "session", "runtime")
 	runtimeCall, err := spv2.NewCall("trace-test",
 		spv2.AgentRef("runtime").WithAuthority(spv2.AuthorityRuntime),
 		spv2.ServiceRef("session"), "work_cancel", map[string]any{"work": "trace-test", "reason": "用户停手"})

@@ -54,6 +54,8 @@ func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress b
 	srv := New(Config{
 		Listen: "127.0.0.1:0", Center: sc.URL(), Store: st, DBPath: "test-report.db",
 		HeartbeatInterval: 200 * time.Millisecond,
+		// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+		AuthMode: "strict", KeyFile: "-", EnrollFile: testEnrollFile(t),
 	}, log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -66,7 +68,8 @@ func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress b
 		env.resumes = make(chan protocol.ResumePayload, 16)
 		peer := service.New(service.Config{
 			Name: agentName, Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
-			Logger: log.New(io.Discard, "", 0),
+			KeyFile: "-", // 只放内存：测试不落 data/keys
+			Logger:  log.New(io.Discard, "", 0),
 		})
 		peer.HandleNative(spv2.Method{
 			Name:  "resume",
@@ -90,7 +93,8 @@ func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress b
 	env.entryProgress = make(chan progressPayload, 32)
 	env.entry = service.New(service.Config{
 		Name: "frontend", Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	if entryDeclaresProgress {
 		env.entry.HandleNative(spv2.Method{

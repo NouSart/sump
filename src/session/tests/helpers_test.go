@@ -68,10 +68,30 @@ func startStubCenter(t *testing.T) *stubCenter {
 	})
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
+	t.Cleanup(registerAuthCenter(sc))
 	sc.cards["stub-center"] = protocol.ServiceCard{
 		Name: "stub-center", Addr: sc.URL(), Description: "设置中心测试替身",
 	}
 	return sc
+}
+
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
+// （strict 下被测服务要用它验该身份的 hello）。登记后广播一次名册。
+func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.mu.Lock()
+	card, ok := sc.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	if card.Pubkey == pubkey {
+		sc.mu.Unlock()
+		return
+	}
+	card.Pubkey = pubkey
+	sc.cards[name] = card
+	roster := sc.snapshotLocked()
+	sc.mu.Unlock()
+	sc.broadcast(roster)
 }
 
 func (sc *stubCenter) URL() string {
@@ -127,7 +147,8 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 	}
 }
 
-// registerService 用一个原生 call 把替身注册进名册。
+// registerService 用一个原生 call 把替身注册进名册；Pubkey 填测试身份的公钥，
+// strict 下被测服务据此验该身份以替身名字发起的 hello。
 func registerService(t *testing.T, centerURL, name, addr string) {
 	t.Helper()
 	c, err := spv2.Dial(context.Background(), centerURL)
@@ -136,7 +157,7 @@ func registerService(t *testing.T, centerURL, name, addr string) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall("w-reg-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身"})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身", Pubkey: testPubkey(name)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +174,26 @@ func registerService(t *testing.T, centerURL, name, addr string) {
 type stubCaller struct {
 	srv  *spv2.Server
 	http *httptest.Server
+	// auth 为真时每条调用都按 from 的登记身份签名连接（strict）；为假时保持旧的
+	// 「裸拨号 + 自称 from」口径，只给 off 模式下才成立的用例用。
+	auth bool
 }
 
 func startStubCaller(t *testing.T, centerURL string) *stubCaller {
 	t.Helper()
-	c := &stubCaller{}
+	return startStubCallerMode(t, centerURL, true)
+}
+
+// startStubCallerOff 起一个不签名的调用方替身：只给「内部面名册闸门」这类只能在
+// off 模式验证的用例用——strict 下陌生身份在 hello 阶段就被拒，进不到业务闸门。
+func startStubCallerOff(t *testing.T, centerURL string) *stubCaller {
+	t.Helper()
+	return startStubCallerMode(t, centerURL, false)
+}
+
+func startStubCallerMode(t *testing.T, centerURL string, auth bool) *stubCaller {
+	t.Helper()
+	c := &stubCaller{auth: auth}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: "reasoner", Actor: spv2.ServiceRef("reasoner"),
 		Version: "stub/1", Methods: []spv2.Method{},
@@ -184,38 +220,39 @@ func (c *stubCaller) call(t *testing.T, targetURL, action string, input any) cal
 
 func (c *stubCaller) callAsWork(t *testing.T, targetURL, work, action string, input any) callResult {
 	t.Helper()
-	conn, err := spv2.Dial(context.Background(), targetURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	call, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef("session"), action, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	resp, err := conn.Call(ctx, call)
-	if err != nil {
-		return callResult{OK: false, Error: err.Error()}
-	}
-	return callResult{OK: true, Data: resp.Body}
+	return c.callAs(t, targetURL, work, spv2.ServiceRef("reasoner"), action, input)
 }
 
 // callAsRef 同 callAsWork，但调用方身份由用例指定（入口隔离 / owner 视角用）。
 func (c *stubCaller) callAsRef(t *testing.T, targetURL, work string, from spv2.Ref, action string, input any) callResult {
 	t.Helper()
-	conn, err := spv2.Dial(context.Background(), targetURL)
-	if err != nil {
-		t.Fatal(err)
+	return c.callAs(t, targetURL, work, from, action, input)
+}
+
+// callAs 以 from 的身份发一跳。strict 下连接身份在握手时确定，所以每个 from 都
+// 用一条自己的签名连接（身份必须已在名册里登记，见 dialAs）。
+func (c *stubCaller) callAs(t *testing.T, targetURL, work string, from spv2.Ref, action string, input any) callResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var conn *spv2.Client
+	if c.auth {
+		if from.ID == "" {
+			t.Fatal("strict 模式下网络调用必须给出调用方身份")
+		}
+		conn = dialAs(t, ctx, targetURL, "session", from.ID)
+	} else {
+		var err error
+		conn, err = spv2.Dial(ctx, targetURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
 	}
-	defer conn.Close()
 	call, err := spv2.NewCall(work, from, spv2.ServiceRef("session"), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	resp, err := conn.Call(ctx, call)
 	if err != nil {
 		return callResult{OK: false, Error: err.Error()}
@@ -271,6 +308,13 @@ func (c *stubCaller) contextFor(t *testing.T, targetURL, work string, trigger pr
 
 type stackConfig struct {
 	Store *store.Store
+	// AuthMode 是被测会话服务的入站认证口径：默认 strict（显式写死，不依赖骨架默认值）。
+	AuthMode string
+}
+
+// withAuthMode 覆盖被测服务的入站认证口径；只有确实只能在 off 下验证的用例才传 "off"。
+func withAuthMode(mode string) func(*stackConfig) {
+	return func(c *stackConfig) { c.AuthMode = mode }
 }
 
 // testStack 是测试里的会话服务栈。
@@ -292,11 +336,7 @@ func metricsOf(t *testing.T, srv *testStack) []spv2.Metric {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, err := spv2.Dial(ctx, srv.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := dialAs(t, ctx, srv.WsURL(), "session", "test")
 	frame, err := spv2.NewCall("metrics-read", spv2.ServiceRef("test"), spv2.ServiceRef("session"), "metrics", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +360,7 @@ func startSession(t *testing.T, centerURL string, historyLimit int, opts ...func
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	cfg := stackConfig{Store: st}
+	cfg := stackConfig{Store: st, AuthMode: "strict"}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -328,6 +368,7 @@ func startSession(t *testing.T, centerURL string, historyLimit int, opts ...func
 	sess := session.New(session.Config{
 		Name: "session", Listen: "127.0.0.1:0", Center: centerURL,
 		Store: st, HistoryLimit: historyLimit, DBPath: "test-session.db",
+		AuthMode: cfg.AuthMode, KeyFile: "-", EnrollFile: testEnrollFile(t),
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

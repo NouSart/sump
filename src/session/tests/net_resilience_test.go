@@ -20,11 +20,7 @@ import (
 // callWithin 是 call 的可调超时版。
 func callWithin(t *testing.T, srv *testStack, action string, input any, timeout time.Duration) callResult {
 	t.Helper()
-	conn, err := spv2.Dial(context.Background(), srv.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := dialAs(t, context.Background(), srv.WsURL(), "session", "reasoner")
 	call, err := spv2.NewCall("trace-test", spv2.ServiceRef("reasoner"), spv2.ServiceRef("session"), action, input)
 	if err != nil {
 		t.Fatal(err)

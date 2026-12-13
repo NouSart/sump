@@ -52,6 +52,8 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 	srv := New(Config{
 		Listen: "127.0.0.1:0", Center: sc.URL(), Store: st, DBPath: "test-reconcile.db",
 		HeartbeatInterval: 200 * time.Millisecond,
+		// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+		AuthMode: "strict", KeyFile: "-", EnrollFile: testEnrollFile(t),
 	}, log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -63,7 +65,8 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 
 	env.agent = service.New(service.Config{
 		Name: "agent-r", Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	env.agent.HandleNative(spv2.Method{
 		Name: "resume", Input: map[string]any{"type": "object"},
@@ -84,7 +87,8 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 	for _, name := range []string{"shell", "files", "mcp", "timer", "batch"} {
 		tool := service.New(service.Config{
 			Name: name, Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
-			Logger: log.New(io.Discard, "", 0),
+			KeyFile: "-", // 只放内存：测试不落 data/keys
+			Logger:  log.New(io.Discard, "", 0),
 		})
 		for _, action := range []string{"run", "read", "write", "list", "call", "sleep", "deliver", "progress"} {
 			tool.HandleNative(spv2.Method{
@@ -108,7 +112,8 @@ func startReconcileEnv(t *testing.T) *reconcileEnv {
 	env.entryProgress = make(chan progressPayload, 32)
 	env.entry = service.New(service.Config{
 		Name: "frontend", Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	env.entry.HandleNative(spv2.Method{
 		Name: "progress", Input: map[string]any{"type": "object"},

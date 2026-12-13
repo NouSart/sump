@@ -91,7 +91,8 @@ func startWireOwner(t *testing.T, centerURL, name string, h service.OwnerControl
 	t.Helper()
 	peer := service.New(service.Config{
 		Name: name, Listen: "127.0.0.1:0", Center: centerURL, SecretFile: "-",
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	if h != nil {
 		peer.SetOwnerControl(h)
@@ -116,6 +117,8 @@ func newWireOwnerSession(t *testing.T, centerURL, ownerName string) (*Server, *s
 	t.Cleanup(func() { _ = st.Close() })
 	s := New(Config{
 		Listen: "127.0.0.1:0", Center: centerURL, Store: st, DBPath: "test-session.db",
+		// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+		AuthMode: "strict", KeyFile: "-", EnrollFile: testEnrollFile(t),
 		Logger: log.New(io.Discard, "", 0),
 	}, log.New(io.Discard, "", 0))
 	s.SetOwnerClient(NewSPv2OwnerClient(s.Service))

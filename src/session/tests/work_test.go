@@ -94,14 +94,10 @@ func TestWorkLedgerViaRecall(t *testing.T) {
 		t.Fatal("done→running 应被拒绝")
 	}
 
-	// 越权：不是 owner/runtime/agent/entry，必须 permission_denied。
+	// 越权：合法登记身份 intruder 不是 owner/runtime/agent/entry，必须 permission_denied。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, srv.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := dialAs(t, ctx, srv.WsURL(), "session", "intruder")
 	f, err := spv2.NewCall("trace-test", spv2.ServiceRef("intruder"), spv2.ServiceRef("session"), "lease_charge", map[string]any{
 		"work": "trace-test", "delta": map[string]any{"tool_calls": 1},
 	})

@@ -282,11 +282,7 @@ func doubleRunCall(t *testing.T, memoryURL, work, from, action string, input any
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := spv2.Dial(ctx, memoryURL)
-	if err != nil {
-		return nil, fmt.Errorf("连接 session 失败: %w", err)
-	}
-	defer conn.Close()
+	conn := dialAs(t, ctx, memoryURL, "session", from)
 	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("session"), action, input)
 	if err != nil {
 		return nil, fmt.Errorf("构造 %s call 失败: %w", action, err)

@@ -39,6 +39,10 @@ func startService(t *testing.T, peers ...string) (*Server, *store.Store) {
 		Store:             st,
 		DBPath:            db,
 		HeartbeatInterval: 200 * time.Millisecond,
+		// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+		AuthMode:   "strict",
+		KeyFile:    "-", // 只放内存：测试不落 data/keys
+		EnrollFile: testEnrollFile(t),
 	}, log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -49,26 +53,28 @@ func startService(t *testing.T, peers ...string) (*Server, *store.Store) {
 	return srv, st
 }
 
-// dial 建立一条到 /spv2 的连接（调用方身份由各用例自己给）。
+// dial 以默认测试身份 "test" 建立一条到 /spv2 的签名连接（strict 下的合法客户端）。
 func dial(t *testing.T, url string) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), url, "session", "test")
 }
 
-// call 发一跳并交回回执 body；失败回执以 *spv2.Error 返回，交给用例自己判断。
-func call(t *testing.T, c *spv2.Client, from spv2.Ref, work, method string, body any) ([]byte, error) {
+// call 以 from 的身份发一跳并交回回执 body；失败回执以 *spv2.Error 返回，交给用例自己判断。
+//
+// strict 下一条连接只有一个身份（hello 验签得到），所以每个 from 都用一条自己的签名连接；
+// 调用方身份由用例的 from 决定。
+func call(t *testing.T, url string, from spv2.Ref, work, method string, body any) ([]byte, error) {
 	t.Helper()
+	if from.ID == "" {
+		t.Fatal("strict 模式下网络调用必须给出调用方身份")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := dialAs(t, ctx, url, "session", from.ID)
 	f, err := spv2.NewCall(work, from, spv2.ServiceRef("session"), method, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	resp, err := c.Call(ctx, f)
 	if err != nil {
 		return nil, err
@@ -79,9 +85,8 @@ func call(t *testing.T, c *spv2.Client, from spv2.Ref, work, method string, body
 // TestStoreThenHistory 钉住会话库的读写回路：store 落库 → history 原样带回。
 func TestStoreThenHistory(t *testing.T) {
 	srv, _ := startService(t)
-	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("reasoner"), "w-store", "work_open", protocol.WorkOpenPayload{
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "w-store", "work_open", protocol.WorkOpenPayload{
 		Work: "w-store", ConversationID: "c-1", TaskName: "记录回路",
 	})
 	if err != nil {
@@ -96,13 +101,13 @@ func TestStoreThenHistory(t *testing.T) {
 	}
 	// 故意不传 task_id：work_open 已把 work 挂到任务，store 应从 works.task 派生。
 	// Boss 显式给 portal：会话 entry 归属 portal，下面 history 以 portal 身份读（入口隔离）。
-	if _, err := call(t, c, spv2.ServiceRef("reasoner"), "w-store", "store", protocol.StorePayload{
+	if _, err := call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "w-store", "store", protocol.StorePayload{
 		ConversationID: "c-1", Work: "w-store", ClientItemID: "reasoner:t1", Boss: "portal",
 		Role: "user", Content: "把这一步记下来",
 	}); err != nil {
 		t.Fatalf("store 失败: %v", err)
 	}
-	body, err = call(t, c, spv2.ServiceRef("portal"), "trace-history", "history", payloads.HistoryPayload{ConversationID: "c-1"})
+	body, err = call(t, srv.WsURL(), spv2.ServiceRef("portal"), "trace-history", "history", payloads.HistoryPayload{ConversationID: "c-1"})
 	if err != nil {
 		t.Fatalf("history 失败: %v", err)
 	}
@@ -122,10 +127,9 @@ func TestStoreThenHistory(t *testing.T) {
 // 与越权（别人的 work 不能拿来要上下文）。
 func TestContextBase(t *testing.T) {
 	srv, _ := startService(t)
-	c := dial(t, srv.WsURL())
 
 	var opened protocol.WorkOpenResult
-	body, err := call(t, c, spv2.AgentRef("agent-a"), "w-ctx", "work_open", protocol.WorkOpenPayload{
+	body, err := call(t, srv.WsURL(), spv2.AgentRef("agent-a"), "w-ctx", "work_open", protocol.WorkOpenPayload{
 		Work: "w-ctx", ConversationID: "c-ctx", TaskName: "把这件事做完",
 	})
 	if err != nil {
@@ -135,7 +139,7 @@ func TestContextBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stored protocol.StoreResult
-	body, err = call(t, c, spv2.AgentRef("agent-a"), "w-ctx", "store", protocol.StorePayload{
+	body, err = call(t, srv.WsURL(), spv2.AgentRef("agent-a"), "w-ctx", "store", protocol.StorePayload{
 		ConversationID: "c-ctx", Work: "w-ctx", ClientItemID: "agent-a:t1",
 		Role: "user", Content: "把这件事做完",
 	})
@@ -149,7 +153,7 @@ func TestContextBase(t *testing.T) {
 	req := protocol.ContextRequest{
 		Work: "w-ctx", Trigger: protocol.Trigger{Kind: "user", Item: stored.ItemID},
 	}
-	body, err = call(t, c, spv2.AgentRef("agent-a"), "w-ctx", "context", req)
+	body, err = call(t, srv.WsURL(), spv2.AgentRef("agent-a"), "w-ctx", "context", req)
 	if err != nil {
 		t.Fatalf("context 正常路径失败: %v", err)
 	}
@@ -168,7 +172,7 @@ func TestContextBase(t *testing.T) {
 	}
 
 	// 换一个调用方用同一条 work：不是它的 agent/owner/entry，必须拒绝。
-	if _, err := call(t, c, spv2.AgentRef("agent-b"), "w-ctx", "context", req); !spv2.IsCode(err, spv2.CodePermissionDenied) {
+	if _, err := call(t, srv.WsURL(), spv2.AgentRef("agent-b"), "w-ctx", "context", req); !spv2.IsCode(err, spv2.CodePermissionDenied) {
 		t.Fatalf("越权应回 permission_denied，实际: %v", err)
 	}
 }
@@ -178,9 +182,8 @@ func TestContextBase(t *testing.T) {
 // context 的 TaskIDOfWork 靠这一列找任务；不接线时 works.task 永远是空的。
 func TestWorkOpenLinksWorkTask(t *testing.T) {
 	srv, st := startService(t)
-	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("reasoner"), "w-link", "work_open", protocol.WorkOpenPayload{
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "w-link", "work_open", protocol.WorkOpenPayload{
 		Work: "w-link", ConversationID: "c-link", TaskName: "把归属接上",
 	})
 	if err != nil {
@@ -199,7 +202,7 @@ func TestWorkOpenLinksWorkTask(t *testing.T) {
 	}
 
 	// 没有任务时跳过关联：work 照样登记，works.task 保持空（不拿空 id 去报错）。
-	if _, err := call(t, c, spv2.ServiceRef("reasoner"), "w-no-task", "work_open", protocol.WorkOpenPayload{
+	if _, err := call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "w-no-task", "work_open", protocol.WorkOpenPayload{
 		Work: "w-no-task",
 	}); err != nil {
 		t.Fatalf("无任务登记 work 失败: %v", err)
@@ -213,12 +216,11 @@ func TestWorkOpenLinksWorkTask(t *testing.T) {
 // mark / retry 直接落到会话私有库。
 func TestStagedReceipt(t *testing.T) {
 	srv, st := startService(t, "experience")
-	c := dial(t, srv.WsURL())
 	if _, err := st.Stage("c-stage", "user", "值得过一遍的观察"); err != nil {
 		t.Fatal(err)
 	}
 
-	body, err := call(t, c, spv2.ServiceRef("experience"), "trace-stage", "staged_pending", map[string]any{"limit": 10})
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("experience"), "trace-stage", "staged_pending", map[string]any{"limit": 10})
 	if err != nil {
 		t.Fatalf("staged_pending 失败: %v", err)
 	}
@@ -231,13 +233,13 @@ func TestStagedReceipt(t *testing.T) {
 	}
 	id := res.Items[0].ID
 
-	if _, err := call(t, c, spv2.ServiceRef("experience"), "trace-stage", "staged_mark", map[string]any{
+	if _, err := call(t, srv.WsURL(), spv2.ServiceRef("experience"), "trace-stage", "staged_mark", map[string]any{
 		"id": id, "status": "done",
 	}); err != nil {
 		t.Fatalf("staged_mark 失败: %v", err)
 	}
 	// retry 记一次失败：未到上限应留在 pending（done 被拉回待处理）。
-	if _, err := call(t, c, spv2.ServiceRef("experience"), "trace-stage", "staged_retry", map[string]any{
+	if _, err := call(t, srv.WsURL(), spv2.ServiceRef("experience"), "trace-stage", "staged_retry", map[string]any{
 		"id": id, "last_error": "模型超时",
 	}); err != nil {
 		t.Fatalf("staged_retry 失败: %v", err)
@@ -257,19 +259,12 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	srv, _ := startService(t)
 	c := dial(t, srv.WsURL())
 
-	f, err := spv2.NewCall("trace-card", spv2.ServiceRef("test"), spv2.ServiceRef("session"), "hello", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// strict 下 hello 是握手帧：用 c.Hello（带签名）拿服务卡，不再手搓 method=hello 的 call。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := c.Call(ctx, f)
+	card, err := c.Hello(ctx, spv2.ServiceRef("test"), spv2.ServiceRef("session"))
 	if err != nil {
 		t.Fatalf("hello 失败: %v", err)
-	}
-	var hello spv2.HelloResponse
-	if err := protocol.DecodeRaw(resp.Body, &hello); err != nil {
-		t.Fatal(err)
 	}
 
 	want := []string{
@@ -297,8 +292,8 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	for _, name := range want {
 		allowed[name] = true
 	}
-	got := make(map[string]bool, len(hello.Card.Methods))
-	for _, m := range hello.Card.Methods {
+	got := make(map[string]bool, len(card.Methods))
+	for _, m := range card.Methods {
 		got[m.Name] = true
 		// 迁移前的 session 手写清单里没有一条是工具 / 长任务 / 批量动作。
 		if m.Tool || m.LongRunning || m.Batchable {
@@ -318,7 +313,7 @@ func TestCardOnlySessionDomain(t *testing.T) {
 	}
 
 	// 设置项只声明本域：历史条数可调 + 库路径只读。
-	body, err := call(t, c, spv2.ServiceRef("memory"), "trace-settings", "settings_schema", map[string]any{})
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-settings", "settings_schema", map[string]any{})
 	if err != nil {
 		t.Fatalf("settings_schema 失败: %v", err)
 	}
@@ -360,7 +355,7 @@ func TestStartDefaults(t *testing.T) {
 		t.Fatalf("默认历史条数应为 12，实际 %q", v)
 	}
 	// 真实一跳能回，才说明 /spv2 起来了。
-	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-defaults",
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("test"), "trace-defaults",
 		"conversation_list", payloads.ConversationListPayload{})
 	if err != nil {
 		t.Fatalf("应答失败: %v", err)

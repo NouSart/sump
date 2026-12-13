@@ -39,10 +39,15 @@ func expectDeniedRP(t *testing.T, rp callResult, label string) {
 }
 
 // TestInternalSurfaceRosterGate 名册闸门：已知服务放行，陌生服务拒绝且整理池零副作用。
+//
+// 本用例**只能在 off 模式验证**：strict 下陌生身份在 hello 阶段就被拒（名册里没有它的
+// 公钥），根本到不了 authorizeInternal 的名册闸门；要证明闸门本身有效，就必须让一条
+// 自称 service 的未登记连接进到业务层。strict 下「合法身份但无归属 → 被拒」由
+// authorizeTargetWork / authorizeCallOp 等归属判定覆盖（见 a2a / work 用例）。
 func TestInternalSurfaceRosterGate(t *testing.T) {
 	sc := startStubCenter(t)
-	srv := startSession(t, sc.URL(), 12)
-	caller := startStubCaller(t, sc.URL())
+	srv := startSession(t, sc.URL(), 12, withAuthMode("off"))
+	caller := startStubCallerOff(t, sc.URL())
 	waitRosterNonEmpty(t, srv)
 
 	if _, err := srv.st.Stage("c-stage", "user", "值得整理的观察"); err != nil {
