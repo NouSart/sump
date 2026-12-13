@@ -70,7 +70,7 @@ func TestBridgeTraceArrivesAsWork(t *testing.T) {
 	peerURL, frames := bridgePeer(t, "peer", nil)
 
 	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
-	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
+	caller.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "peer", Addr: peerURL + "/spv2"},
 	}})
 	registerSkeleton(t, caller) // strict：对端要能用公开的公钥验这一跳的 hello
@@ -118,7 +118,7 @@ func TestBridgeEmptyTraceGetsGeneratedWork(t *testing.T) {
 	peerURL, frames := bridgePeer(t, "peer", nil)
 
 	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
-	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
+	caller.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "peer", Addr: peerURL + "/spv2"},
 	}})
 	registerSkeleton(t, caller) // strict：对端要能用公开的公钥验这一跳的 hello
@@ -141,7 +141,7 @@ func TestBridgeWorkSurvivesMultiHop(t *testing.T) {
 	sinkURL, sinkFrames := bridgePeer(t, "sink", nil)
 
 	mid := New(Config{Name: "mid", SecretFile: "-", KeyFile: "-"})
-	mid.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
+	mid.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "sink", Addr: sinkURL + "/spv2"},
 	}})
 	registerSkeleton(t, mid) // strict：sink 要能用 mid 的公钥验第二跳的 hello
@@ -163,7 +163,7 @@ func TestBridgeWorkSurvivesMultiHop(t *testing.T) {
 	defer midTS.Close()
 
 	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
-	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
+	caller.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{
 		{Name: "mid", Addr: "ws" + strings.TrimPrefix(midTS.URL, "http") + "/spv2"},
 	}})
 	registerSkeleton(t, caller) // strict：mid 要能用 caller 的公钥验第一跳的 hello

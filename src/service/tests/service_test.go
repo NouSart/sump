@@ -40,10 +40,9 @@ type stubCenter struct {
 	cards map[string]protocol.ServiceCard
 	rev   int64
 	// broadcastMu 串行化「取名册快照 → 发送」这一整段：名册事件必须按 revision 递增的顺序
-	// 到达每个服务。注册回执与广播分属不同 goroutine 时，旧快照可能晚于新快照发出，
-	// 被测服务的 setRoster 是整份替换（不比较 revision），旧快照会把新登记的身份盖掉——
-	// 实测会让刚登记好的探针/签发者"从名册里消失"。真中心用 revision 表达先后，
-	// 替身中心至少不能自己制造倒序。
+	// 到达每个服务。注册回执与广播分属不同 goroutine 时，旧快照可能晚于新快照发出——
+	// 骨架现在按版本单调应用名册（旧快照会被丢弃），但替身中心不该靠生产代码兜底，
+	// 也不该自己制造倒序：实测倒序会让刚登记的身份"从名册里消失"。
 	broadcastMu sync.Mutex
 	// hellos 是配置了 hello verifier 时收到的 hello.auth（出站签名测试用）。
 	hellos []spv2.HelloAuth

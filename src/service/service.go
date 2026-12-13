@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -101,6 +102,8 @@ type Service struct {
 
 	mu           sync.Mutex
 	roster       map[string]protocol.ServiceCard
+	centerSeq    uint64 // 到设置中心连接的代号（每拨一次号 +1，见 beginCenterConnection）
+	rosterRev    int64  // 当前连接上已应用的名册版本（见 applyRoster）
 	selfURL      string
 	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
 	spv2Srv      *spv2.Server // /spv2 服务端
@@ -171,6 +174,7 @@ func New(cfg Config) *Service {
 		secrets:        map[string]string{},
 		appliedSecrets: map[string]bool{},
 		roster:         map[string]protocol.ServiceCard{},
+		rosterRev:      noRosterRevision,
 	}
 	s.pool = newConnPool(po, s.dialPeer, s.spv2Metrics)
 	return s
@@ -402,21 +406,111 @@ func (s *Service) Shutdown() {
 
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------
 
-func (s *Service) setRoster(r protocol.RosterPayload) {
+// noRosterRevision 是「这条连接上还没有应用过名册」的版本哨兵：任何真实版本都比它新
+// （设置中心的 revision 从 0 起算，名册每次变化 +1）。
+const noRosterRevision int64 = math.MinInt64
+
+// beginCenterConnection 开启一代新的设置中心连接：名册的 revision 只在同一个中心进程
+// （同一条连接）内可比——设置中心重启后会从 0 重新计数，跨连接比较会把新名册当成旧的。
+// 每拨一次号就换一代并清空版本基线：新连接上的第一份快照（register 回执或 roster 事件）
+// 照常应用，旧连接迟到的快照按代号丢弃。
+func (s *Service) beginCenterConnection() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.centerSeq++
+	s.rosterRev = noRosterRevision
+	return s.centerSeq
+}
+
+// applyRoster 按版本单调应用一份设置中心的名册快照——register 回执与 roster 事件共用
+// 这一个入口。已应用的名册版本只增不减：
+//   - revision 更旧的快照一律丢弃；
+//   - 同版本的快照只接受「不减少名册内容」的重播。设置中心每次名册变化都递增 revision，
+//     同版本重播本该是同一份快照（重复应用幂等）；但仓库里的测试替身中心普遍用固定
+//     revision 重播最新快照来收敛名册，一律丢弃会把它们打死——那不是真中心的形态；
+//   - 同版本却会让某个已登记的服务消失的快照丢弃——这才是「旧数据盖掉新数据」的实际伤害。
+//
+// 丢弃时记一条日志，说明丢弃的是哪个版本、当前是哪个版本。
+//
+// 为什么必须比较版本：同一条到设置中心的连接上，调用的回执与 roster 事件由不同的
+// goroutine 写出，到达顺序没有保证——回执携带的是它被处理那一刻的快照，可能比稍后
+// 已收到的广播更旧。整份替换会把刚登记的身份（连公钥）从名册里抹掉，之后的下一次
+// 名册事件之前都恢复不了（CI 里表现为 reasoner 握手被拒）。
+//
+// 这里只做「不拿旧数据覆盖新数据」：不等待、不重试，未知目标仍然立即报错。
+// 返回是否真的应用了（false = 丢弃，原因已记日志）。
+func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
 	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
-	s.roster = make(map[string]protocol.ServiceCard, len(r.Services))
+	if seq != s.centerSeq {
+		cur := s.centerSeq
+		s.mu.Unlock()
+		s.logger.Printf("%s 丢弃名册快照：rev %d 来自旧的中心连接（第 %d 代，当前第 %d 代）",
+			s.cfg.Name, r.Revision, seq, cur)
+		return false
+	}
+	if r.Revision < s.rosterRev {
+		cur := s.rosterRev
+		s.mu.Unlock()
+		s.logger.Printf("%s 丢弃名册快照：rev %d 比已应用 rev %d 旧", s.cfg.Name, r.Revision, cur)
+		return false
+	}
+	if r.Revision == s.rosterRev {
+		if missing := missingServiceLocked(s.roster, r); missing != "" {
+			cur := s.rosterRev
+			s.mu.Unlock()
+			s.logger.Printf("%s 丢弃名册快照：rev %d 与已应用版本相同却缺少 %q（名册不会因旧快照变少）",
+				s.cfg.Name, cur, missing)
+			return false
+		}
+	}
+	s.rosterRev = r.Revision
+	replaceRosterLocked(s.roster, r, addrs)
+	s.mu.Unlock()
+
+	// 按新名册清掉"消失/换地址"目标的旧连接。
+	s.pool.rosterChanged(addrs)
+	return true
+}
+
+// missingServiceLocked 返回当前名册里有、但快照里没有的第一个服务名（调用方持 s.mu）：
+// 同版本快照只允许增补/更新，不允许把服务删掉。
+func missingServiceLocked(current map[string]protocol.ServiceCard, r protocol.RosterPayload) string {
+	next := make(map[string]bool, len(r.Services))
 	for _, c := range r.Services {
-		s.roster[c.Name] = c
+		next[c.Name] = true
+	}
+	for name := range current {
+		if !next[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+// storeRoster 无条件整份替换名册（只给包内测试直接装名册用）。
+// 生产路径（register 回执、roster 事件）必须走 applyRoster 的版本闸门，不要调这个。
+func (s *Service) storeRoster(r protocol.RosterPayload) {
+	addrs := make(map[string]bool, len(r.Services))
+	s.mu.Lock()
+	s.rosterRev = r.Revision
+	replaceRosterLocked(s.roster, r, addrs)
+	s.mu.Unlock()
+	s.pool.rosterChanged(addrs)
+}
+
+// replaceRosterLocked 整份替换名册（调用方持 s.mu），顺手收集新名册里的地址。
+func replaceRosterLocked(dst map[string]protocol.ServiceCard, r protocol.RosterPayload, addrs map[string]bool) {
+	for k := range dst {
+		delete(dst, k)
+	}
+	for _, c := range r.Services {
+		dst[c.Name] = c
 		if c.Addr != "" {
 			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
 			addrs[spv2Addr(c.Addr)] = true
 		}
 	}
-	s.mu.Unlock()
-
-	// 按新名册清掉"消失/换地址"目标的旧连接。
-	s.pool.rosterChanged(addrs)
 }
 
 // ---------- 出站：跳转调用 ----------

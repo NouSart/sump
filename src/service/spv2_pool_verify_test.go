@@ -335,7 +335,7 @@ func TestVerifyRosterEvictionClosesMultipleIdleConnections(t *testing.T) {
 	}
 
 	// 从名册里去掉这个服务。
-	caller.setRoster(protocol.RosterPayload{})
+	caller.storeRoster(protocol.RosterPayload{})
 
 	// 所有该地址的池内连接应该被关闭。
 	after := len(caller.pool.poolSnapshot(addr))
