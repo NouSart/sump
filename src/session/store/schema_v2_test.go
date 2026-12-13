@@ -582,3 +582,47 @@ func TestSchemaV2OpenIsIdempotent(t *testing.T) {
 		t.Fatalf("重复 Open 后老数据不对: %+v", hist)
 	}
 }
+
+// TestSchemaV2MigratesWorkCapToken 老库（works 还没有 cap_token 列）走幂等补列：
+// Open 之后该列存在、已有 work 行可读可写。造「老库」的方式是先用当前 DDL 建库、
+// 再把该列拿掉——不另抄一份旧 DDL，避免第二份 schema 真相。
+func TestSchemaV2MigratesWorkCapToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := st.EnsureWork(ctx, testWork()); err != nil {
+		t.Fatalf("预备 work 行失败: %v", err)
+	}
+	// 拿掉列，模拟「加这一步之前建的库」：库还是同版本，只是少一列。
+	if _, err := st.db.Exec(`ALTER TABLE works DROP COLUMN cap_token`); err != nil {
+		t.Fatalf("造老库失败（SQLite 不支持 DROP COLUMN？）: %v", err)
+	}
+	if columnNames(t, st.db, "works")["cap_token"] {
+		t.Fatal("造老库后 works.cap_token 仍然存在")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("老库应走幂等补列，实际失败: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if !columnNames(t, reopened.db, "works")["cap_token"] {
+		t.Fatal("增量迁移后 works 缺少列 cap_token")
+	}
+	// 存量 work 行还在，且新列有默认值（空串），可以直接写入令牌。
+	if got, err := reopened.WorkCapToken(ctx, "w1"); err != nil || got != "" {
+		t.Fatalf("迁移后既有 work 的 cap_token = %q, err=%v，期望空串", got, err)
+	}
+	if err := reopened.SetWorkCapToken(ctx, "w1", "eyJ2IjoxfQ.c2ln"); err != nil {
+		t.Fatalf("迁移后写入令牌失败: %v", err)
+	}
+	if got, err := reopened.WorkCapToken(ctx, "w1"); err != nil || got != "eyJ2IjoxfQ.c2ln" {
+		t.Fatalf("迁移后读回的令牌 = %q, err=%v", got, err)
+	}
+}

@@ -30,6 +30,7 @@ type reportEnv struct {
 	srv           *Server
 	st            *store.Store
 	resumes       chan protocol.ResumePayload // 假 agent 收到的 resume 载荷（无 agent 时为 nil）
+	resumeCaps    chan string                 // 假 agent 收到的 resume 帧头 cap（第四步 D3-2 的负向断言）
 	entry         *service.Service            // 假入口（名册声明 progress 与否由 startReportEnvEntry 决定）
 	entryProgress chan progressPayload        // 假入口收到的实况载荷
 }
@@ -66,6 +67,7 @@ func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress b
 	env := &reportEnv{srv: srv, st: st}
 	if agentName != "" {
 		env.resumes = make(chan protocol.ResumePayload, 16)
+		env.resumeCaps = make(chan string, 16)
 		peer := service.New(service.Config{
 			Name: agentName, Listen: "127.0.0.1:0", Center: sc.URL(), SecretFile: "-",
 			KeyFile: "-", // 只放内存：测试不落 data/keys
@@ -80,6 +82,7 @@ func startReportEnvEntry(t *testing.T, agentName string, entryDeclaresProgress b
 				return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 			}
 			env.resumes <- p
+			env.resumeCaps <- call.Frame.Cap
 			return call.Reply(map[string]any{"ok": true})
 		})
 		if err := peer.Start(ctx); err != nil {

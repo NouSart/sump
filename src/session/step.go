@@ -72,7 +72,8 @@ func stepOpenMethod() spv2.Method {
 			"completed_ack": booleanSchema(),
 			"deliver":       map[string]any{"type": "object"},
 			"warnings":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings}（不暴露给模型）"),
+			"cap":           stringSchema(),
+		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings, cap}（不暴露给模型）"),
 		Tool: false,
 	}
 }
@@ -173,6 +174,12 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 
 	now := time.Now()
 	lease := time.Duration(s.currentStepLeaseMS()) * time.Millisecond
+	// 第四步 D3-2：回执带上该 work 当前保存的帧头令牌（触发后续步骤的唤醒里没有令牌，
+	// reasoner 只能从这里拿回）；读失败不改认领结论之前的状态——它在认领之前读，失败即整步失败。
+	capToken, err := s.cfg.Store.WorkCapToken(ctx, work)
+	if err != nil {
+		return nil, mapCallError(err)
+	}
 	claim, err := s.cfg.Store.ClaimTrigger(ctx, work, kind, item, lease, now)
 	if errors.Is(err, store.ErrTriggerConflict) {
 		return nil, v2Error(spv2.CodeConflict, "step_open: %v", err)
@@ -192,6 +199,7 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		ClaimID:    claim.ClaimID,
 		LeaseUntil: claim.LeaseUntil.UTC().Format(time.RFC3339Nano),
 		Phase:      "reason",
+		Cap:        capToken,
 	}
 	if claim.State == store.TriggerStateCompleting {
 		// 交付已落账、等待入口确认：本步只做重发（同一 deliver_id），不重新组装，

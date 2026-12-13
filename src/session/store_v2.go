@@ -47,6 +47,16 @@ func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResu
 	if err != nil {
 		return protocol.StoreResult{}, err
 	}
+	// 用户消息刷新 work 的帧头令牌（第四步 D3-2）：入口每次投递用户消息都带着当时
+	// 有效的那枚令牌，账本随之更新，后续步骤（step_open 的回执）转发的是最新授权。
+	// 口径与 work_open 一致：原样保存，没有令牌的调用不覆盖已有值；只在新入账时刷新
+	// （重放是同一条消息，不产生新事实）。
+	if !res.Deduped && storeKindIsUser(p) {
+		if err := s.cfg.Store.SetWorkCapToken(context.Background(), work, c.token); err != nil {
+			// 消息已提交，回执不能因此报失败（调用方会重试同一条消息）；写不进去只留日志。
+			s.logger.Printf("store: 刷新 work %s 的能力令牌失败（消息已入账，后续步骤不带 cap）: %v", work, err)
+		}
+	}
 	// 用户消息触发（M2 S1b）：kind=user 且载荷带 wake:true 时，在入账事务提交后
 	// 创建 user 触发并尽力唤醒 work.agent（入口投递用户消息用）。重放（deduped）
 	// 不再唤醒（首次入账已唤醒过）；其它 kind 带 true 不生效；wake 不参与 payload_hash。

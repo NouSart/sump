@@ -37,11 +37,15 @@ import (
 //   - id：连接身份（service.Caller 给的身份）：判定的唯一依据；
 //   - claims：入站帧验签通过的能力令牌（没带令牌时为 nil）。只用于**跨会话**访问
 //     （第四步 D3-1b）：自己入口的会话与自身 work 仍按身份与账本事实放行。
+//   - token：入站帧 cap 的**原文**（验签通过才有值）。不参与任何判定，只用于落账与
+//     逐跳透传（第四步 D3-2）：work_open / 用户消息入账时原样存进 works.cap_token，
+//     step_open / work_get 的回执再带回给需要转发的调用方。
 type caller struct {
 	work   string
 	from   spv2.Ref
 	id     string
 	claims *protocol.CapabilityClaims
+	token  string
 }
 
 // callerOf 把帧头元信息与连接身份收成授权输入（不做任何校验或补全）。
@@ -52,6 +56,7 @@ func (s *Server) callerOf(call *spv2.Call) caller {
 		sc := s.Caller(call)
 		c.id = sc.ID
 		c.claims = sc.Claims
+		c.token = sc.Token
 	}
 	return c
 }

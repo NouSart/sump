@@ -110,6 +110,11 @@ func (s *Server) workOpen(ctx context.Context, body []byte, c caller) (any, erro
 	}); err != nil {
 		return nil, err
 	}
+	// 第四步 D3-2：把入口帧头的令牌原样存进 work。reasoner 是无状态单步，触发后续
+	// 步骤的唤醒里没有令牌，只能从账本带回；没有令牌的调用不覆盖已有值（见 store）。
+	if err := s.cfg.Store.SetWorkCapToken(ctx, work, c.token); err != nil {
+		return nil, mapCallError(err)
+	}
 	if taskID != "" {
 		if err := s.cfg.Store.LinkWorkTask(ctx, work, taskID); err != nil {
 			return nil, mapCallError(err)

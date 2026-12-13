@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS works (
   max_approvals INTEGER NOT NULL,
   max_children INTEGER NOT NULL,
   max_depth INTEGER NOT NULL,
-  deadline_at TEXT NOT NULL DEFAULT ""
+  deadline_at TEXT NOT NULL DEFAULT "",
+  cap_token TEXT NOT NULL DEFAULT ""
 );
 CREATE TABLE IF NOT EXISTS work_participants (
   work_id TEXT NOT NULL,
@@ -107,6 +108,52 @@ func (s *Store) EnsureWork(ctx context.Context, w spv2.Work) (spv2.Work, error) 
 		return spv2.Work{}, fmt.Errorf("登记 work %s: %w", w.ID, err)
 	}
 	return s.GetWork(ctx, w.ID)
+}
+
+// ---------- 能力令牌随任务落账（第四步 D3-2） ----------
+//
+// reasoner 是无状态单步：触发后续步骤的是会话服务的唤醒，那时它拿不到最初那一帧的
+// 能力令牌。令牌因此必须由账本保存：work_open 与每条用户消息入账时把帧头的令牌原样
+// 写进 works.cap_token，step_open / work_get 的回执再把它带回给需要转发的调用方。
+//
+// 两处口径：
+//   - 原样保存：令牌是凭据原文，不做任何规范化（验签对象是原样的 payload 字节）；
+//   - 空令牌不覆盖：没有令牌的调用（reasoner 以 agent 身份写消息、内部维护调用）
+//     说明「这次没人授权」，不是「把已有授权撤掉」——撤权的路径是令牌过期。
+
+// SetWorkCapToken 把调用方帧头的能力令牌写进该 work；token 为空时什么都不做。
+//
+// work 不存在时回 not_found（不静默 no-op：写不进去的事实必须可见）。调用方都已先
+// 确认过 work 存在（EnsureWork / authorizeTargetWork），这条错误只会在竞态或代码缺陷时出现。
+func (s *Store) SetWorkCapToken(ctx context.Context, id, token string) error {
+	if token == "" {
+		return nil
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE works SET cap_token = ? WHERE id = ?`, token, id)
+	if err != nil {
+		return fmt.Errorf("写入 work %s 的能力令牌: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("写入 work %s 的能力令牌: %w", id, err)
+	}
+	if n == 0 {
+		return spv2.ErrCode(spv2.CodeNotFound, "work "+id+" 不存在", false, nil)
+	}
+	return nil
+}
+
+// WorkCapToken 读该 work 当前的帧头能力令牌（空串 = 没有保存过，或保存的是空令牌）。
+func (s *Store) WorkCapToken(ctx context.Context, id string) (string, error) {
+	var token string
+	err := s.db.QueryRowContext(ctx, `SELECT cap_token FROM works WHERE id = ?`, id).Scan(&token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", spv2.ErrCode(spv2.CodeNotFound, "work "+id+" 不存在", false, nil)
+	}
+	if err != nil {
+		return "", fmt.Errorf("读取 work %s 的能力令牌: %w", id, err)
+	}
+	return token, nil
 }
 
 // GetWork 读取 work（含 lease 余额与参与者）。

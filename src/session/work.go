@@ -73,7 +73,17 @@ func (s *Server) nativeWorkGet(_ context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	return call.Reply(map[string]any{"work": w, "remaining": rem})
+	// 第四步 D3-2：回执带上该 work 当前保存的帧头令牌（"cap"），供需要转发的调用方使用。
+	// 空串 = 该 work 没有保存过令牌，回执里就不出现这个键（msgpack map 原样照发）。
+	capToken, err := s.cfg.Store.WorkCapToken(context.Background(), id)
+	if err != nil {
+		return replyWorkError(call, err)
+	}
+	reply := map[string]any{"work": w, "remaining": rem}
+	if capToken != "" {
+		reply["cap"] = capToken
+	}
+	return call.Reply(reply)
 }
 
 // workLatestRequest 是 work_latest 的入参（M2 S2-2）：按会话解析最近 work 与一个触发条目。

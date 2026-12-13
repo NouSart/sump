@@ -221,6 +221,7 @@ var migrations = []struct{ name, ddl string }{
 
 // v2ColumnMigrations 是给既有表补的列（S-001 §4.1 / §4.2），幂等：已有就跳过。
 //   - works.task：call 账本解析 work → task 联表用（calls 表本身没有 task 列）；
+//   - works.cap_token：第四步 D3-2 随任务落账的帧头能力令牌（见 work.go 的 SetWorkCapToken）；
 //   - messages.work_id / visibility：v2 落库的归属与可见性标签。
 //
 // report_receipts 的 phase / final / data 在 v2Schema 的建表语句里，不走补列。
@@ -237,6 +238,8 @@ var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	{"calls", "wake", `ALTER TABLE calls ADD COLUMN wake TEXT NOT NULL DEFAULT 'each'`},
 	{"calls", "sync", `ALTER TABLE calls ADD COLUMN sync INTEGER NOT NULL DEFAULT 0`},
 	{"calls", "input", `ALTER TABLE calls ADD COLUMN input BLOB`},
+	// 第四步 D3-2：work 保存调用方帧头的能力令牌（无令牌 = 空串，后续步骤不带 cap）。
+	{"works", "cap_token", `ALTER TABLE works ADD COLUMN cap_token TEXT NOT NULL DEFAULT ''`},
 }
 
 // tableColumns 返回一张表已有的列名集合（PRAGMA table_info）。

@@ -117,6 +117,50 @@ func TestLeaseDeadline(t *testing.T) {
 	}
 }
 
+// TestWorkCapTokenSetAndRefresh 能力令牌随任务落账（第四步 D3-2）：
+// work 行保存帧头令牌原文；空令牌不覆盖已有值；work 不存在时写失败可见（not_found）。
+func TestWorkCapTokenSetAndRefresh(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if _, err := s.EnsureWork(ctx, testWork()); err != nil {
+		t.Fatal(err)
+	}
+	// 新建 work 的默认值：没有令牌就是空串（不是 NULL，也不必回填）。
+	if got, err := s.WorkCapToken(ctx, "w1"); err != nil || got != "" {
+		t.Fatalf("新 work 的 cap_token = %q, err=%v，期望空串", got, err)
+	}
+	// 原样保存（令牌里可能含有 '.' 与 '-'，不做任何规范化 / 裁剪）。
+	const first = "eyJ2IjoxfQ.c2ln"
+	if err := s.SetWorkCapToken(ctx, "w1", first); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WorkCapToken(ctx, "w1"); err != nil || got != first {
+		t.Fatalf("cap_token = %q, err=%v，期望 %q", got, err, first)
+	}
+	// 空令牌 = 这次调用没有令牌，不覆盖账本里已有的值（reasoner 以 agent 身份写消息）。
+	if err := s.SetWorkCapToken(ctx, "w1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WorkCapToken(ctx, "w1"); err != nil || got != first {
+		t.Fatalf("空令牌不得覆盖已有值: %q, err=%v", got, err)
+	}
+	// 新令牌覆盖旧值（入口重新登录 / 重签后投递的用户消息）。
+	const second = "eyJ2IjoyfQ.bmV3"
+	if err := s.SetWorkCapToken(ctx, "w1", second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WorkCapToken(ctx, "w1"); err != nil || got != second {
+		t.Fatalf("新令牌应覆盖旧值: %q, err=%v", got, err)
+	}
+	// 不存在的 work：写入与读取都回 not_found（写不进去的事实必须可见，不静默 no-op）。
+	if err := s.SetWorkCapToken(ctx, "w-missing", second); !spv2.IsCode(err, spv2.CodeNotFound) {
+		t.Fatalf("给不存在的 work 写令牌应 not_found，实际: %v", err)
+	}
+	if _, err := s.WorkCapToken(ctx, "w-missing"); !spv2.IsCode(err, spv2.CodeNotFound) {
+		t.Fatalf("读不存在的 work 的令牌应 not_found，实际: %v", err)
+	}
+}
+
 func TestSweepExpiredMarksStalledOnlyNonTerminal(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
