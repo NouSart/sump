@@ -20,6 +20,7 @@
 //	h.AttachCenter(centerURL)                         // 5. 记下中心地址（登记与读名册都要用它）
 //	startProc(h.Args("timer") + "-addr" / "-center")  // 6. 起各服务（服务自己用同一份密钥注册）
 //	c, err := h.DialAs(ctx, "probe", timerURL)        // 7. 以登记身份连接
+//	token, err := h.AdminToken("probe")               // 8. 改设置前签一条管理令牌（填进帧头 cap）
 //
 // **所有 Enroll 必须在 Bootstrap 之前完成**：引导清单（<dir>/bootstrap/enrollment.json）
 // 只在 Bootstrap 时生成一次，设置中心启动后不会再读；Bootstrap 之后再 Enroll 返回错误。
@@ -388,6 +389,36 @@ func (h *Harness) KeyFor(name string) ([]byte, error) {
 		return nil, fmt.Errorf("authtest: 身份 %q 没有登记：先 Enroll（且必须在 Bootstrap 之前）", name)
 	}
 	return append([]byte(nil), seed...), nil
+}
+
+// AdminToken 用已登记名字 issuer 的签名密钥签一条**含 admin 能力的 owner 令牌**。
+//
+// 为什么需要它：第四步 C 起 set_setting / reset_setting 与各服务的 configure 只接受
+// 「持 admin 能力的调用方」或「设置中心自己的连接身份」；测试以普通身份发这些调用时
+// 必须带上这样一条令牌（发帧前放进帧头 cap）。
+//
+// issuer 必须已经 Enroll（Bootstrap 之前）——它的公钥得先在名册里，接收方据此验签；
+// 同时它还得真的进过对方的名册（DialAs 登记过，或本身就是已注册的服务）。
+// 令牌有效期 10 分钟，够一次用例用。
+func (h *Harness) AdminToken(issuer string) (string, error) {
+	issuer = strings.TrimSpace(issuer)
+	h.mu.Lock()
+	seed, ok := h.seeds[issuer]
+	h.mu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("authtest: 身份 %q 没有登记：先 Enroll（且必须在 Bootstrap 之前）", issuer)
+	}
+	claims := protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: "owner:authtest", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  "jti-admin-" + spv2.NewID(),
+	}
+	token, err := protocol.SignCapability(seed, claims)
+	if err != nil {
+		return "", fmt.Errorf("authtest: 用 %q 的密钥签发管理令牌失败: %w", issuer, err)
+	}
+	return token, nil
 }
 
 // WaitRoster 轮询名册直到出现 name（strict 观察者口径）；超时返回错误。
