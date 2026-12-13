@@ -23,6 +23,13 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+// sendServiceName 是 `approval send` 注册到设置中心的服务名。
+//
+// 必须是固定名字：注册令牌按服务名登记（引导清单 data/bootstrap/enrollment.json），
+// 随机名字无法在 -bootstrap -services 里预登记，默认 strict 的设置中心会拒绝注册。
+// 该名字与 scripts/run-local.ps1 的引导名单一致（approval-cli）。
+const sendServiceName = "approval-cli"
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("用法: sump-approval serve | inspect -command 'Get-Location' | send -command 'Get-Location'")
@@ -140,14 +147,20 @@ func send(parent context.Context, args []string) error {
 	command := fs.String("command", "", "提交给 shell 的命令（通过后真实执行）")
 	dir := fs.String("work-dir", "", "执行目录，默认 shell 根目录")
 	center := fs.String("center", "ws://127.0.0.1:9000/spv2", "设置中心")
+	enrollFile := fs.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/"+sendServiceName+".token；留空 = 不带令牌，strict 中心会拒绝注册）")
+	keyFile := fs.String("key", "", "签名密钥文件（留空 = data/keys/"+sendServiceName+".key；- = 只放内存）")
+	authMode := fs.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 默认 strict；off 仅供本地调试）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(parent, 6*time.Minute)
 	defer cancel()
 	results := make(chan protocol.AsyncResultPayload, 16)
-	name := "approval-console-" + fmt.Sprint(time.Now().UnixNano())
-	c := service.New(service.Config{Name: name, Listen: "127.0.0.1:0", Center: *center, Description: "命令提交与反馈观察客户端；不是真实 LLM"})
+	c := service.New(service.Config{
+		Name: sendServiceName, Listen: "127.0.0.1:0", Center: *center,
+		Description: "命令提交与反馈观察客户端；不是真实 LLM",
+		EnrollFile:  *enrollFile, KeyFile: *keyFile, AuthMode: *authMode,
+	})
 	c.HandleNative(spv2.Method{Name: "report_result", Shape: spv2.ShapeCall}, func(_ context.Context, call *spv2.Call) error {
 		var r protocol.AsyncResultPayload
 		if err := protocol.DecodeRaw(call.Frame.Body, &r); err != nil {
