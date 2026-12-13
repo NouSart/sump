@@ -20,11 +20,7 @@ func TestMemoryToolContractAndNegativeInputs(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, srv.WsURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	c := dialAs(t, ctx, srv.WsURL(), "experience", "tester")
 	card, err := c.Hello(ctx, spv2.ServiceRef("tester"), spv2.ServiceRef("experience"))
 	if err != nil {
 		t.Fatal(err)

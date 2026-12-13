@@ -72,10 +72,30 @@ func startStubCenter(t *testing.T) *stubCenter {
 	})
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
+	t.Cleanup(registerAuthCenter(sc))
 	sc.cards["stub-center"] = protocol.ServiceCard{
 		Name: "stub-center", Addr: sc.URL(), Description: "设置中心测试替身",
 	}
 	return sc
+}
+
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
+// （strict 下被测服务要用它验该身份的 hello）。登记后广播一次名册。
+func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.mu.Lock()
+	card, ok := sc.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	if card.Pubkey == pubkey {
+		sc.mu.Unlock()
+		return
+	}
+	card.Pubkey = pubkey
+	sc.cards[name] = card
+	roster := sc.snapshotLocked()
+	sc.mu.Unlock()
+	sc.broadcast(roster)
 }
 
 func (sc *stubCenter) URL() string {
@@ -139,7 +159,7 @@ func registerService(t *testing.T, centerURL, name, addr string) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall("w-reg-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身"})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身", Pubkey: testPubkey(name)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,17 +207,13 @@ func (c *stubCaller) call(t *testing.T, targetURL, action string, input any) cal
 
 func (c *stubCaller) callAsWork(t *testing.T, targetURL, work, action string, input any) callResult {
 	t.Helper()
-	conn, err := spv2.Dial(context.Background(), targetURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn := dialAs(t, ctx, targetURL, "experience", "reasoner")
 	call, err := spv2.NewCall(work, spv2.ServiceRef("reasoner"), spv2.ServiceRef("experience"), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	resp, err := conn.Call(ctx, call)
 	if err != nil {
 		return callResult{OK: false, Error: err.Error()}
@@ -288,6 +304,8 @@ func startExperience(t *testing.T, centerURL string, _ int, opts ...func(*stackC
 		Name: "experience", Listen: "127.0.0.1:0",
 		Center: centerURL,
 		Shared: cfg.Shared, SharedPath: "test-experience.db",
+		// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+		AuthMode: "strict", KeyFile: "-", EnrollFile: testEnrollFile(t),
 	}, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -329,11 +347,7 @@ func callMemory(t *testing.T, targetURL, method string, in, out any) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := spv2.Dial(ctx, targetURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := dialAs(t, ctx, targetURL, "experience", "tester")
 	call, err := spv2.NewCall("w-test", spv2.ServiceRef("tester"), spv2.ServiceRef("experience"), method, in)
 	if err != nil {
 		t.Fatal(err)
@@ -378,17 +392,13 @@ func sectionText(out experiencepayloads.InjectResult) string {
 // pushConfigure 以设置中心身份向服务地址推送一条 configure（单键）并取回执。
 func pushConfigure(t *testing.T, addr string, p protocol.ConfigurePayload) callResult {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := dialAs(t, ctx, addr, "experience", "settings-center")
 	call, err := spv2.NewCall("trace-cfg", spv2.ServiceRef("settings-center"), spv2.ServiceRef("experience"), "configure", p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return callResult{OK: false, Error: err.Error()}

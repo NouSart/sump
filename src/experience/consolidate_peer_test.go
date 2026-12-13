@@ -44,7 +44,8 @@ func startFakeSession(t *testing.T, centerURL string, items []mempayloads.Staged
 	fs := &fakeSession{items: items, marks: map[int64]string{}, retries: map[int64]string{}}
 	fs.svc = service.New(service.Config{
 		Name: "session", Listen: "127.0.0.1:0", Center: centerURL,
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	fs.svc.HandleNative(spv2.Method{Name: "staged_pending"}, func(_ context.Context, call *spv2.Call) error {
 		fs.mu.Lock()
@@ -108,7 +109,8 @@ func startFakeReasoner(t *testing.T, centerURL, reply string, fail bool) *fakeRe
 	fr := &fakeReasoner{reply: reply, fail: fail}
 	fr.svc = service.New(service.Config{
 		Name: "reasoner", Listen: "127.0.0.1:0", Center: centerURL,
-		Logger: log.New(io.Discard, "", 0),
+		KeyFile: "-", // 只放内存：测试不落 data/keys
+		Logger:  log.New(io.Discard, "", 0),
 	})
 	fr.svc.HandleNative(spv2.Method{Name: "think"}, func(_ context.Context, call *spv2.Call) error {
 		var p protocol.ThinkPayload
@@ -148,7 +150,7 @@ func TestConsolidateViaFakeSessionPeer(t *testing.T) {
 	waitRosterName(t, srv, "session")
 	waitRosterName(t, srv, "reasoner")
 
-	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{})
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{})
 	if err != nil {
 		t.Fatalf("consolidate 失败: %v", err)
 	}
@@ -189,7 +191,7 @@ func TestConsolidateFailureKeepsPoolAndWritesNothing(t *testing.T) {
 	waitRosterName(t, srv, "session")
 	waitRosterName(t, srv, "reasoner")
 
-	if _, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{}); err == nil {
+	if _, err := call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-consolidate", "consolidate", map[string]any{}); err == nil {
 		t.Fatal("reasoner 失败时 consolidate 应报错")
 	}
 	if got := fs.retryOf(9); got == "" {

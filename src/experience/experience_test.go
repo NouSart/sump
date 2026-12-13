@@ -40,6 +40,10 @@ func startExperience(t *testing.T, cfg Config) (*Server, *shared.Store) {
 	if cfg.HeartbeatInterval == 0 {
 		cfg.HeartbeatInterval = 200 * time.Millisecond
 	}
+	// 显式严格模式：入站 hello 必须验签，帧的 from.id 必须等于连接身份。
+	cfg.AuthMode = "strict"
+	cfg.KeyFile = "-" // 只放内存：测试不落 data/keys
+	cfg.EnrollFile = testEnrollFile(t)
 	srv := New(cfg, log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -50,26 +54,27 @@ func startExperience(t *testing.T, cfg Config) (*Server, *shared.Store) {
 	return srv, sh
 }
 
-// dial 建立一条到 /spv2 的连接（调用方身份由各用例自己给）。
+// dial 以默认测试身份 "test" 建立一条到 /spv2 的签名连接（strict 下的合法客户端）。
 func dial(t *testing.T, url string) *spv2.Client {
 	t.Helper()
-	c, err := spv2.Dial(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return dialAs(t, context.Background(), url, "experience", "test")
 }
 
-// call 发一跳并交回回执 body；失败回执以 *spv2.Error 返回，交给用例自己判断。
-func call(t *testing.T, c *spv2.Client, from spv2.Ref, work, method string, body any) ([]byte, error) {
+// call 以 from 的身份发一跳并交回回执 body；失败回执以 *spv2.Error 返回，交给用例自己判断。
+//
+// strict 下一条连接只有一个身份（hello 验签得到），所以每个 from 都用一条自己的签名连接。
+func call(t *testing.T, url string, from spv2.Ref, work, method string, body any) ([]byte, error) {
 	t.Helper()
+	if from.ID == "" {
+		t.Fatal("strict 模式下网络调用必须给出调用方身份")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := dialAs(t, ctx, url, "experience", from.ID)
 	f, err := spv2.NewCall(work, from, spv2.ServiceRef("experience"), method, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	resp, err := c.Call(ctx, f)
 	if err != nil {
 		return nil, err
@@ -81,9 +86,8 @@ func call(t *testing.T, c *spv2.Client, from spv2.Ref, work, method string, body
 // 核心（priority>0）不看相关性、相关（bigram 兜底）按查询命中；没有会话原文。
 func TestRememberThenInject(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
-	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
 		Kind: "身份", Content: "用户喜欢简洁的中文回答", Priority: 1,
 	})
 	if err != nil {
@@ -97,7 +101,7 @@ func TestRememberThenInject(t *testing.T) {
 		t.Fatalf("核心记忆应新建: %+v", core)
 	}
 
-	body, err = call(t, c, spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
+	body, err = call(t, srv.WsURL(), spv2.ServiceRef("reasoner"), "trace-remember", "remember", payloads.RememberPayload{
 		Kind: "知识", Content: "项目使用 Go 语言开发", Salience: 0.6,
 	})
 	if err != nil {
@@ -111,7 +115,7 @@ func TestRememberThenInject(t *testing.T) {
 		t.Fatalf("相关记忆应新建: %+v", rel)
 	}
 
-	body, err = call(t, c, spv2.ServiceRef("memory"), "trace-inject", "inject", mempayloads.InjectPayload{
+	body, err = call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-inject", "inject", mempayloads.InjectPayload{
 		Viewer: "memory", Origin: "c-self", Query: "Go 语言",
 	})
 	if err != nil {
@@ -135,9 +139,8 @@ func TestRememberThenInject(t *testing.T) {
 // TestSharedSessionsEmpty 钉住空目录：没有发布过摘要时返回空列表，不是错误。
 func TestSharedSessionsEmpty(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
-	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("memory"), "trace-shared", "shared_sessions", payloads.SharedSessionsPayload{})
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-shared", "shared_sessions", payloads.SharedSessionsPayload{})
 	if err != nil {
 		t.Fatalf("shared_sessions 失败: %v", err)
 	}
@@ -154,9 +157,8 @@ func TestSharedSessionsEmpty(t *testing.T) {
 // 不含 name / addr / center / db / context.history_limit。
 func TestSettingsSchemaOnlyOwnDomain(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
-	c := dial(t, srv.WsURL())
 
-	body, err := call(t, c, spv2.ServiceRef("memory"), "trace-settings", "settings_schema", map[string]any{})
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("memory"), "trace-settings", "settings_schema", map[string]any{})
 	if err != nil {
 		t.Fatalf("settings_schema 失败: %v", err)
 	}
@@ -193,22 +195,15 @@ func TestCardOnlyExperienceDomain(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
 	c := dial(t, srv.WsURL())
 
-	f, err := spv2.NewCall("trace-card", spv2.ServiceRef("test"), spv2.ServiceRef("experience"), "hello", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// strict 下 hello 是握手帧：用 c.Hello（带签名）拿服务卡，不再手搓 method=hello 的 call。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := c.Call(ctx, f)
+	hello, err := c.Hello(ctx, spv2.ServiceRef("test"), spv2.ServiceRef("experience"))
 	if err != nil {
 		t.Fatalf("hello 失败: %v", err)
 	}
-	var hello spv2.HelloResponse
-	if err := protocol.DecodeRaw(resp.Body, &hello); err != nil {
-		t.Fatal(err)
-	}
-	if hello.Card.Name != "experience" {
-		t.Fatalf("服务名应为 experience，实际 %q", hello.Card.Name)
+	if hello.Name != "experience" {
+		t.Fatalf("服务名应为 experience，实际 %q", hello.Name)
 	}
 
 	want := []string{
@@ -225,8 +220,8 @@ func TestCardOnlyExperienceDomain(t *testing.T) {
 		allowed[name] = true
 	}
 	tools := map[string]bool{"remember": true, "dig": true, "shared_sessions": true}
-	got := make(map[string]bool, len(hello.Card.Methods))
-	for _, m := range hello.Card.Methods {
+	got := make(map[string]bool, len(hello.Methods))
+	for _, m := range hello.Methods {
 		got[m.Name] = true
 		if m.Tool != tools[m.Name] {
 			t.Fatalf("%s 的 Tool 标记应保持旧实现（期望 %v）", m.Name, tools[m.Name])
@@ -260,7 +255,7 @@ func TestStartDefaults(t *testing.T) {
 		t.Fatalf("默认摘要字数应为 120，实际 %q", v)
 	}
 	// 真实一跳能回，才说明 /spv2 起来了。
-	body, err := call(t, dial(t, srv.WsURL()), spv2.ServiceRef("test"), "trace-defaults",
+	body, err := call(t, srv.WsURL(), spv2.ServiceRef("test"), "trace-defaults",
 		"shared_sessions", payloads.SharedSessionsPayload{})
 	if err != nil {
 		t.Fatalf("应答失败: %v", err)

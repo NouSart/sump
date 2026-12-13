@@ -28,23 +28,16 @@ func TestExperienceProdSchemasMatchPayloads(t *testing.T) {
 	srv, _ := startExperience(t, Config{})
 	c := dial(t, srv.WsURL())
 
-	f, err := spv2.NewCall("trace", spv2.ServiceRef("test"), spv2.ServiceRef("experience"), "hello", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// strict 下 hello 是握手帧：用 c.Hello（带签名）拿服务卡，不再手搓 method=hello 的 call。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := c.Call(ctx, f)
+	card, err := c.Hello(ctx, spv2.ServiceRef("test"), spv2.ServiceRef("experience"))
 	if err != nil {
 		t.Fatalf("hello 失败: %v", err)
 	}
-	var hello spv2.HelloResponse
-	if err := protocol.DecodeRaw(resp.Body, &hello); err != nil {
-		t.Fatal(err)
-	}
 
-	methods := make(map[string]spv2.Method, len(hello.Card.Methods))
-	for _, m := range hello.Card.Methods {
+	methods := make(map[string]spv2.Method, len(card.Methods))
+	for _, m := range card.Methods {
 		methods[m.Name] = m
 	}
 

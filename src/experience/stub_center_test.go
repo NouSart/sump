@@ -48,11 +48,31 @@ func startStubCenter(t *testing.T) *stubCenter {
 	srv.Handle("heartbeat", func(context.Context, *spv2.Call) error { return nil })
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
+	t.Cleanup(registerAuthCenter(sc))
 	// 中心自己也在名册里：服务的 refreshSettings 会按名册调 settings-center。
 	sc.cards["settings-center"] = protocol.ServiceCard{
 		Name: "settings-center", Addr: sc.URL(), Description: "设置中心测试替身",
 	}
 	return sc
+}
+
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
+// （strict 下被测服务要用它验该身份的 hello）。登记后广播一次名册。
+func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.mu.Lock()
+	card, ok := sc.cards[name]
+	if !ok {
+		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
+	}
+	if card.Pubkey == pubkey {
+		sc.mu.Unlock()
+		return
+	}
+	card.Pubkey = pubkey
+	sc.cards[name] = card
+	roster := sc.snapshotLocked()
+	sc.mu.Unlock()
+	sc.broadcast(roster)
 }
 
 func (sc *stubCenter) URL() string {
