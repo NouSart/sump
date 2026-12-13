@@ -38,6 +38,9 @@ func TestRecallInjectsOtherSessions(t *testing.T) {
 	sc := startStubCenter(t)
 	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
+	// 入口的展示名由门户自己在名片上声明：qq 的名片带 title「QQ」，经验服务只按名册渲染。
+	declareEntry(t, sc.URL(), "qq", "QQ")
+	waitRosterName(t, srv, "qq")
 
 	// A 会话发布摘要（experience 拿不到会话原文：会话库不在本服务）。
 	const secret = "机密原文：数据库口令是 hunter2"
@@ -177,6 +180,9 @@ func TestSharedSessionsTool(t *testing.T) {
 	sc := startStubCenter(t)
 	srv := startExperience(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL())
+	// 入口展示名来自名册名片：qq 声明 title「QQ」，目录里的入口列就是它。
+	declareEntry(t, sc.URL(), "qq", "QQ")
+	waitRosterName(t, srv, "qq")
 
 	publish(t, caller, srv.WsURL(), protocol.PublishSessionPayload{
 		ConversationID: "qq:private:21", TaskID: "task-1", Goal: "做了一件别的事",

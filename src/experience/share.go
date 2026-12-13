@@ -34,11 +34,13 @@ func (s *Server) otherSessionLines(cid string) []string {
 		s.logger.Printf("会话目录读取失败（本节忽略）: %v", err)
 		return nil
 	}
-	return sessionLines(sessions, chars)
+	return sessionLines(sessions, chars, s.entryTitles())
 }
 
 // sessionLines 是纯渲染（测试直接调它，不必起服务）。
-func sessionLines(sessions []shared.Session, digestChars int) []string {
+// entryTitles 是「入口服务名（小写）→ 名册名片声明的展示名」，由调用方从名册投影；
+// 查不到入口时原样显示服务名（见 entryLabel）。
+func sessionLines(sessions []shared.Session, digestChars int, entryTitles map[string]string) []string {
 	out := make([]string, 0, len(sessions))
 	for _, sess := range sessions {
 		if len(sess.Tasks) == 0 {
@@ -53,7 +55,7 @@ func sessionLines(sessions []shared.Session, digestChars int) []string {
 			name = "未命名会话"
 		}
 		body := joinDigest(latest.Goal, latest.Outcome)
-		line := fmt.Sprintf("- %s「%s」：%s", entryLabel(sess.Entry), name, shared.Truncate(body, digestChars))
+		line := fmt.Sprintf("- %s「%s」：%s", entryLabel(sess.Entry, entryTitles), name, shared.Truncate(body, digestChars))
 
 		var extras []string
 		if len(sess.Tasks) > 1 {
@@ -89,20 +91,53 @@ func joinDigest(goal, outcome string) string {
 	}
 }
 
-// entryLabel 把入口服务名翻成人话（未知入口原样显示）。
-func entryLabel(entry string) string {
-	switch strings.ToLower(strings.TrimSpace(entry)) {
-	case "web", "frontend":
-		return "门户"
-	case "qq":
-		return "QQ"
-	case "shell":
-		return "终端"
-	case "":
+// entryLabel 决定入口怎么显示，与 session/assemble/render.go 同口径：
+//   - 先查名册名片声明的展示名（entryTitles 由调用方从名册投影，本服务不缓存名单）；
+//   - 名册里没有这个入口、或名片没声明 title 时，原样显示服务名（不编名字、不猜）；
+//   - 空入口没有名片可查，仍显示「会话」。
+//
+// shell 是通用的入口类别（终端），不是某个门户的名字，保留兜底；它注册后名片上的
+// title 优先于这条兜底。
+func entryLabel(entry string, titles map[string]string) string {
+	name := strings.ToLower(strings.TrimSpace(entry))
+	if name == "" {
 		return "会话"
-	default:
-		return entry
 	}
+	if title := strings.TrimSpace(titles[name]); title != "" {
+		return title
+	}
+	if name == "shell" {
+		return "终端"
+	}
+	return entry
+}
+
+// entryTitles 把当前名册投影成「入口服务名（小写）→ 名片声明的展示名」。
+// 名册是唯一来源（本服务不维护第二份名单）；每次现算、不留缓存。
+// 键按 ToLower 归一：入口名来自共享库里的历史行，大小写不保证。
+// 没有可用条目时返回 nil（查表结果一样，且不假装有一份名单）。
+// 裸 Server（单测直接构造、没接骨架）没有名册可查：返回 nil，渲染回退为原样显示服务名。
+func (s *Server) entryTitles() map[string]string {
+	if s.Service == nil {
+		return nil
+	}
+	roster := s.Roster()
+	if len(roster) == 0 {
+		return nil
+	}
+	titles := make(map[string]string, len(roster))
+	for _, card := range roster {
+		cardName := strings.ToLower(strings.TrimSpace(card.Name))
+		title := strings.TrimSpace(card.Title)
+		if cardName == "" || title == "" {
+			continue
+		}
+		titles[cardName] = title
+	}
+	if len(titles) == 0 {
+		return nil
+	}
+	return titles
 }
 
 // agoText 是给人看的时间距离（一天内给相对时间，更早给日期）。
@@ -126,12 +161,12 @@ func agoText(t, now time.Time) string {
 }
 
 // toSharedViews 把共享库的行转成协议视图（工具输出 / 门户调试用）。
-func toSharedViews(sessions []shared.Session, digestChars int) []payloads.SharedSessionView {
+func toSharedViews(sessions []shared.Session, digestChars int, entryTitles map[string]string) []payloads.SharedSessionView {
 	out := make([]payloads.SharedSessionView, 0, len(sessions))
 	for _, sess := range sessions {
 		view := payloads.SharedSessionView{
 			SessionID: sess.ID,
-			Entry:     entryLabel(sess.Entry),
+			Entry:     entryLabel(sess.Entry, entryTitles),
 			Title:     sess.Title,
 			UpdatedAt: sess.UpdatedAt.Format(time.RFC3339),
 		}
@@ -194,7 +229,7 @@ func (s *Server) sharedSessions(body []byte) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("shared_sessions: %w", err)
 	}
-	return payloads.SharedSessionsResult{Sessions: toSharedViews(sessions, chars)}, nil
+	return payloads.SharedSessionsResult{Sessions: toSharedViews(sessions, chars, s.entryTitles())}, nil
 }
 
 // sharedForget 删共享物（维护 / 门户删改用；不暴露给模型）。

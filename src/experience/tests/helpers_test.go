@@ -172,6 +172,32 @@ func registerService(t *testing.T, centerURL, name, addr string) {
 	}
 }
 
+// declareEntry 以真实注册路径把一个入口服务登记进名册，并在名片上声明它的展示名（title）。
+// 「入口怎么显示给人看」现在只有这一个来源：门户自己给自己起名，经验服务按名册渲染，
+// 不在核心代码里写死门户名。
+func declareEntry(t *testing.T, centerURL, name, title string) {
+	t.Helper()
+	c, err := spv2.Dial(context.Background(), centerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	call, err := spv2.NewCall("w-entry-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
+		protocol.RegisterPayload{
+			Name: name, Addr: "ws://127.0.0.1:1/spv2", Title: title,
+			Description: name + " 测试入口", Pubkey: testPubkey(name),
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var roster protocol.RosterPayload
+	if err := c.CallDecode(ctx, call, &roster); err != nil {
+		t.Fatalf("%s 注册失败: %v", name, err)
+	}
+}
+
 // ---------- 调用方替身 ----------
 
 type stubCaller struct {
