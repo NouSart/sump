@@ -49,12 +49,14 @@ func TestServiceRegistersOverNativeCenter(t *testing.T) {
 	}
 
 	// 中心通过原生 /spv2 下发 configure，服务原生 handler 应用设置。
+	// 改设置要 admin 能力（第四步 C）：调用帧带上中心自己签发的管理令牌。
 	cc := dialCenter(t, centerURL(h))
 	set, err := spv2.NewCall("w-set", spv2.ServiceRef("admin"), spv2.ServiceRef("settings-center"), "set_setting",
 		protocol.SetSettingPayload{Service: "native-peer", Key: "msg", Value: "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	set.Cap = h.adminToken(t)
 	if _, err := cc.Call(ctx, set); err != nil {
 		t.Fatal(err)
 	}

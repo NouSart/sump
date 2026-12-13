@@ -45,23 +45,11 @@ func dialCenter(t *testing.T, url string, opts ...spv2.ClientOption) *spv2.Clien
 	return c
 }
 
-// callCenter 在一条已建立的连接上调用中心的一个原生方法。
+// callCenter 在一条已建立的连接上调用中心的一个原生方法（不带能力令牌）。
 // strict 下 from.id 必须等于连接身份：夹具连接用它的身份名（还没握手时按 "test"）。
 func callCenter(t *testing.T, c *spv2.Client, method string, input any, out any) error {
 	t.Helper()
-	from := "test"
-	if v, ok := connIDs.Load(c); ok {
-		if name := v.(*connID).nameOf(); name != "" {
-			from = name
-		}
-	}
-	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(from), spv2.ServiceRef("settings-center"), method, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return c.CallDecode(ctx, f, out)
+	return callCenterCap(t, c, "", method, input, out)
 }
 
 // registerNative 通过原生 register 注册一个服务，返回中心回执里的名册。
@@ -91,11 +79,14 @@ func registerWithSettings(t *testing.T, url, name string, items []protocol.Setti
 }
 
 // callSettings 发起一次设置动作（短连接），返回结果或错误文本。
+//
+// 改动设置（set_setting / reset_setting）需要 admin 能力（第四步 C）：夹具连接自动
+// 带上由中心密钥签发的管理令牌；要测「不带令牌被拒」请直接用 callCenter / callCenterCap。
 func callSettings(t *testing.T, url, action string, input any) (protocol.SettingsResult, string) {
 	t.Helper()
 	c := dialCenter(t, url)
 	var out protocol.SettingsResult
-	if err := callCenter(t, c, action, input, &out); err != nil {
+	if err := callCenterAsAdmin(t, c, action, input, &out); err != nil {
 		return protocol.SettingsResult{}, err.Error()
 	}
 	return out, ""

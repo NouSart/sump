@@ -43,8 +43,9 @@ const helloNonceBytes = 16
 type centerHarness struct {
 	*server.Server
 
-	res bootstrap.Result
-	dir string
+	res     bootstrap.Result
+	dir     string
+	keyPath string // 中心自己的 Ed25519 私钥种子文件（管理令牌由它签发）
 
 	mu  sync.Mutex
 	ids map[string]*centerTestID
@@ -111,7 +112,7 @@ func startCenterOpts(t *testing.T, logger *log.Logger, tune func(*server.Config)
 		t.Fatalf("启动 strict 设置中心失败: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Shutdown() })
-	h := &centerHarness{Server: s, res: res, dir: dir, ids: map[string]*centerTestID{}}
+	h := &centerHarness{Server: s, res: res, dir: dir, keyPath: cfg.KeyFile, ids: map[string]*centerTestID{}}
 	harnessByURL.Store("ws://"+s.Addr()+"/spv2", h)
 	return h
 }

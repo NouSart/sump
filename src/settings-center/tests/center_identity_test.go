@@ -133,7 +133,8 @@ func TestCenterSelfCardCarriesPubkey(t *testing.T) {
 // 的公钥验得过」的 hello。中心下发 configure 是一条出站连接，签名不对就推不进去；
 // 设置被应用即证明出站 hello 带的是可验签的 auth。
 func TestCenterOutboundHelloSignedToStrictService(t *testing.T) {
-	s, res := startStrictCenter(t, "svc-strict")
+	h := startCenter(t, "svc-strict")
+	s, res := h.Server, h.res
 	url := centerURL(s)
 
 	applied := make(chan string, 4)
@@ -163,9 +164,10 @@ func TestCenterOutboundHelloSignedToStrictService(t *testing.T) {
 	waitInRoster(t, url, "svc-strict", true, 5*time.Second)
 
 	// 从一条「待验证」身份的连接下发设置：中心据此拨号到 svc-strict 并推送 configure。
+	// 改设置要 admin 能力（第四步 C），令牌由中心自己的密钥签发。
 	seed, _ := newCenterIdentity(t)
 	c := dialSigned(t, url, "tester", seed)
-	if err := callAsFrom(t, c, "tester", "set_setting",
+	if err := callAsFromCap(t, c, "tester", h.adminToken(t), "set_setting",
 		protocol.SetSettingPayload{Service: "svc-strict", Key: "msg", Value: "hello"}, nil); err != nil {
 		t.Fatalf("set_setting 失败: %v", err)
 	}

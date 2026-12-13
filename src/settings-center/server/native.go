@@ -458,6 +458,11 @@ func (s *Server) nativeListSettings(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeSetSetting(_ context.Context, call *spv2.Call) error {
+	// 控制面收口（第四步 C）：改动设置必须持 admin 能力。
+	// 在解码 / 落盘 / 下发之前判：拒绝时设置不变、不发事件、不推送（零副作用）。
+	if err := s.requireCapability(call, "set_setting", protocol.CapAdmin); err != nil {
+		return err
+	}
 	var p protocol.SetSettingPayload
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
@@ -471,6 +476,10 @@ func (s *Server) nativeSetSetting(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeResetSetting(_ context.Context, call *spv2.Call) error {
+	// 与 set_setting 同一口径：清除覆盖值同样是改设置，必须持 admin 能力。
+	if err := s.requireCapability(call, "reset_setting", protocol.CapAdmin); err != nil {
+		return err
+	}
 	var p protocol.ResetSettingPayload
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
