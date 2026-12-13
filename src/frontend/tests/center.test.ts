@@ -22,6 +22,32 @@ function makeLink(url: string, heartbeatMS = 30): CenterLink {
   });
 }
 
+test('注册名片：门户声明 portal 能力标签（只增不改，缺省不带该键）', async (t) => {
+  const stub = new StubNativeCenter();
+  const url = await stub.start();
+  const link = new CenterLink({
+    name: 'frontend',
+    title: '门户',
+    centerURL: url,
+    selfURL: 'ws://127.0.0.1:1/spv2',
+    description: '测试面板',
+    settings: [],
+    heartbeatMS: 30,
+    log: silent,
+    // 第四步 D：门户是入口，替已登录的主人签发能力令牌，名片因此声明 portal——
+    // 执行类服务据此认「这枚自签令牌是不是入口签的」（见 service.RequireCap）。
+    capabilities: ['portal'],
+  });
+  t.after(async () => {
+    link.stop();
+    await stub.stop();
+  });
+  link.start();
+  await waitFor(() => stub.registrations.length === 1, 3000, '首次原生注册');
+  const reg = stub.registrations[0] ?? {};
+  assert.deepEqual(reg.capabilities, ['portal'], `注册载荷应声明 portal: ${JSON.stringify(reg)}`);
+});
+
 test('原生：注册 → roster/settings 事件 → 心跳 → 调用', async (t) => {
   const stub = new StubNativeCenter();
   const url = await stub.start();

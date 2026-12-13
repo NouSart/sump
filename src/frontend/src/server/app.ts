@@ -217,6 +217,9 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     enrollToken: identity.enrollToken,
     pubkey: identity.key.publicKey,
     helloAuth: identity.signHelloAuth,
+    // 能力标签（第四步 D）：门户是入口，替已登录的主人签发能力令牌，
+    // 名片因此声明 portal——不带 work 的直调只认这种服务自签的令牌。
+    capabilities: ['portal'],
     // 出站帧的 cap：当前请求所属会话的能力令牌；后台调用没有上下文，取到 undefined。
     cap: currentOutboundCap,
   });

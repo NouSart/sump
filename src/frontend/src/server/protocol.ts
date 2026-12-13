@@ -50,6 +50,11 @@ export interface RegisterPayload {
   enroll_token?: string;
   /** 本服务的 Ed25519 验签公钥：32 字节、无填充 base64url（RFC 8032）。空 = 未提供。 */
   pubkey?: string;
+  /**
+   * 名册卡片上的能力标签（第四步 D）：门户声明 `portal`——表示「可以替自己的主体签发
+   * 能力令牌」。缺省时不发该键（只增不改）。
+   */
+  capabilities?: string[];
 }
 
 export interface ServiceCard {
@@ -62,6 +67,8 @@ export interface ServiceCard {
   heartbeat_ms?: number;
   /** 该服务的 Ed25519 验签公钥（32 字节、无填充 base64url）；空 = 未登记。 */
   pubkey?: string;
+  /** 该服务的能力标签（例如门户 / qq 的 `portal`）：名册公开，供执行类服务核对签发资格。 */
+  capabilities?: string[];
 }
 
 /**

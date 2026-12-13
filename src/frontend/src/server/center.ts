@@ -22,6 +22,11 @@ export interface CenterOptions {
   enrollToken?: string;
   /** 本服务 Ed25519 验签公钥（无填充 base64url）；随注册载荷上报、由中心写进名册。 */
   pubkey?: string;
+  /**
+   * 名册卡片上的能力标签（第四步 D）：门户声明 "portal"——表示「可以替自己的主体签发
+   * 能力令牌」。缺省时注册载荷不带 capabilities 键（老中心/老测试看到的形状不变）。
+   */
+  capabilities?: string[];
   /** 出站连接的 hello.auth 签名器（每条连接每次握手现签）；缺省时 hello 不带 auth。 */
   helloAuth?: HelloSigner;
   /**
@@ -191,6 +196,11 @@ export class CenterLink {
     }
     // 公钥随注册上报：设置中心写进名册（ServiceCard.pubkey），别的服务用它验我们的 hello。
     if (this.opts.pubkey !== undefined && this.opts.pubkey !== '') payload.pubkey = this.opts.pubkey;
+    // 能力标签随注册公开（第四步 D）：门户是入口，替自己的主体签发能力令牌，
+    // 所以名片声明 portal——不带 work 的直调（网页终端直调 shell）只认这种服务自签的令牌。
+    if (this.opts.capabilities !== undefined && this.opts.capabilities.length > 0) {
+      payload.capabilities = this.opts.capabilities;
+    }
     return payload;
   }
 
