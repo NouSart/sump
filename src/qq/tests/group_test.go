@@ -25,11 +25,13 @@ type sessionStore struct {
 	Payload   protocol.StorePayload
 	Meta      map[string]any // 解析后的 meta（qq 只在"只记录"模式下带）
 	FrameWork string         // 帧头 work（store 的归属，必须与载荷 work 相同）
+	Cap       string         // 帧头能力令牌（第四步 D）
 }
 
 type sessionWorkOpen struct {
 	Payload   protocol.WorkOpenPayload
 	FrameWork string // 帧头 work（必须与载荷 work 相同，否则真 session 会拒）
+	Cap       string // 帧头能力令牌（第四步 D）
 }
 
 type stubSession struct {
@@ -39,6 +41,7 @@ type stubSession struct {
 	stores       []sessionStore
 	workOpens    []sessionWorkOpen
 	opens        []protocol.ConversationOpenPayload
+	openCaps     []string      // conversation_open 的帧头 cap（qq 自己发起的起名调用应为空）
 	failWorkOpen bool          // 让 work_open 回错（验证"登记失败就不发 store"）
 	failOpen     bool          // 让 conversation_open 回错（验证起名失败的处理）
 	openDelay    time.Duration // 让 conversation_open 慢一点（验证起名不挡消息的路）
@@ -67,7 +70,7 @@ func startStubSession(t *testing.T, center *stubCenter) *stubSession {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
 		sm.mu.Lock()
-		sm.workOpens = append(sm.workOpens, sessionWorkOpen{Payload: p, FrameWork: call.Frame.Work})
+		sm.workOpens = append(sm.workOpens, sessionWorkOpen{Payload: p, FrameWork: call.Frame.Work, Cap: call.Frame.Cap})
 		fail := sm.failWorkOpen
 		sm.mu.Unlock()
 		if fail {
@@ -80,7 +83,7 @@ func startStubSession(t *testing.T, center *stubCenter) *stubSession {
 		if err := call.Frame.DecodeBody(&p); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
-		rec := sessionStore{Payload: p, FrameWork: call.Frame.Work}
+		rec := sessionStore{Payload: p, FrameWork: call.Frame.Work, Cap: call.Frame.Cap}
 		if p.Meta != "" {
 			_ = json.Unmarshal([]byte(p.Meta), &rec.Meta)
 		}
@@ -103,6 +106,7 @@ func startStubSession(t *testing.T, center *stubCenter) *stubSession {
 		}
 		sm.mu.Lock()
 		sm.opens = append(sm.opens, p)
+		sm.openCaps = append(sm.openCaps, call.Frame.Cap)
 		fail := sm.failOpen
 		delay := sm.openDelay
 		sm.mu.Unlock()
@@ -158,6 +162,24 @@ func (sm *stubSession) opensLen() int {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	return len(sm.opens)
+}
+
+// firstOpenCap 返回第一次 conversation_open 的帧头 cap（qq 自己的起名调用应为空）。
+func (sm *stubSession) firstOpenCap(t *testing.T, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		sm.mu.Lock()
+		if len(sm.openCaps) > 0 {
+			cap := sm.openCaps[0]
+			sm.mu.Unlock()
+			return cap
+		}
+		sm.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("等待 session.conversation_open 超时")
+	return ""
 }
 
 // waitOpen 等 session.conversation_open（qq 起会话标题时发）。

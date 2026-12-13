@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,6 +71,10 @@ type Server struct {
 	files       string     // 当前文件服务名
 	session     string     // 当前会话服务名（群消息只记录时直连它）
 	groupMode   string     // 当前群聊策略
+
+	// cap 按发言者签发能力令牌（第四步 D）：主人 owner、群友 guest；
+	// qq 自己发起、不代表发言者的调用不带令牌。见 capability.go。
+	cap *tokenSigner
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex // 会话级串行锁（防同一会话消息乱序）
@@ -132,6 +137,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 都取自下面的 deliver 声明。
 		Logger: logger,
 	})
+	// 能力令牌的签发者就是本服务：种子从骨架用的同一个密钥文件读，
+	// 并用骨架登记的公钥自证（见 capability.go）。
+	s.cap = newTokenSigner(cfg.Name, s.keyFilePath, s.Service.PublicKey, logger, nil)
 	// 可设置项：预设 = 本服务的启动引导值（来源由服务自己决定）。
 	s.HandleSetting("owner", cfg.Owner, func(v string) error {
 		v = strings.TrimSpace(v)
@@ -250,6 +258,25 @@ func New(cfg Config, logger *log.Logger) *Server {
 	s.HandleReadOnly("addr", cfg.Listen)
 	s.HandleReadOnly("center", cfg.Center)
 	return s
+}
+
+// keyFilePath 返回本服务签名密钥文件的路径，口径与骨架一致（service.Config.KeyFile）：
+// 启动参数 `-key` 优先，留空 = data/keys/<服务名>.key，"-" = 只放内存。
+//
+// 为什么 qq 要自己算一遍：骨架没有导出「取私钥种子」的入口，签发能力令牌只能读同一个
+// 文件；路径口径必须与骨架完全一致，读到的种子才和名册里的公钥对得上（读错了会在
+// tokenSigner 里被公钥自证拦下，不会签出无效令牌）。
+func (s *Server) keyFilePath() string {
+	if s.cfg.KeyFile != "" {
+		return s.cfg.KeyFile
+	}
+	return filepath.Join("data", "keys", s.cfg.Name+".key")
+}
+
+// capabilityFor 返回这条发言该带的能力令牌：主人 owner（12h）、群友 guest（1h）。
+// 返回空串表示签发不可用（此时帧不带 cap，高危动作由对端协议入口拒绝）。
+func (s *Server) capabilityFor(uid string, owner bool) string {
+	return s.cap.tokenFor(uid, owner)
 }
 
 // ownerNow 返回当前主人 QQ（空 = 拒绝所有私聊）。
@@ -390,6 +417,8 @@ func (s *Server) authorizeDeliver(ctx context.Context, call *spv2.Call) error {
 	s.setMu.Lock()
 	sess := s.session
 	s.setMu.Unlock()
+	// 这是 qq 自己发起的管理类读取（不代表任何发言者）：不带能力令牌，按连接身份访问；
+	// session 对「自己入口的 work」按身份与账本事实放行（不按 guest 令牌降权）。
 	data, err := s.Call(ctx, sess, "work_get", map[string]any{"work": workID}, workID)
 	if err != nil {
 		return &authzError{msg: fmt.Sprintf("deliver 归属校验失败（session %s 不可用）: %v", sess, err)}
@@ -479,7 +508,9 @@ func (s *Server) onPrivate(ev napcat.Event) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	text, ids, fileIDs := s.collect(ev)
+	// 私聊里进得来的只有主人：这条发言的能力令牌是 owner（sub = 主人 QQ 号）。
+	capToken := s.capabilityFor(uid, true)
+	text, ids, fileIDs := s.collect(ev, capToken)
 	if text == "" && len(ids) == 0 && len(fileIDs) == 0 {
 		return
 	}
@@ -498,7 +529,7 @@ func (s *Server) onPrivate(ev napcat.Event) {
 	// 私聊里只有主人能进来，扩散面恒为"只有他"——不需要额外的策略附加信息。
 	if err := s.callReasoner("message", protocol.MessagePayload{
 		Text: text, Conversation: cid, Images: ids, Files: fileIDs, Sender: sender,
-	}); err != nil {
+	}, capToken); err != nil {
 		s.logger.Printf("message 未受理: %v", err)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -522,18 +553,23 @@ func (s *Server) onGroup(ev napcat.Event) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	text, ids, fileIDs := s.collect(ev)
+	// 群里谁说话就签谁的能力：主人 owner，其余群友一律 guest（caps 为空）。
+	// 这条令牌随该条消息的每一帧出站（附件保存、会话记录、reasoner 的 message）——
+	// qq 不替群友增权，也不看模型说了什么。
+	owner := s.ownerNow()
+	isOwner := owner != "" && uid == owner
+	capToken := s.capabilityFor(uid, isOwner)
+	text, ids, fileIDs := s.collect(ev, capToken)
 	if text == "" && len(ids) == 0 && len(fileIDs) == 0 {
 		return
 	}
 
 	info := s.groupInfo(ev.GroupID)
-	owner := s.ownerNow()
 	cid := "qq:group:" + gid
 	sender := &protocol.Sender{
 		Channel: "group", ID: uid, Name: ev.DisplayName(),
 		GroupID: gid, GroupName: info.Name, GroupSize: info.Members,
-		Owner:     owner != "" && uid == owner,
+		Owner:     isOwner,
 		Mentioned: ev.Mentions(ev.SelfID),
 	}
 
@@ -545,12 +581,12 @@ func (s *Server) onGroup(ev napcat.Event) {
 
 	if !s.shouldReason(sender) {
 		s.logger.Printf("群 %s：消息按策略（%s）只记录不推理（from=%s 提及=%v）", gid, s.groupModeNow(), uid, sender.Mentioned)
-		s.storeQuietly(cid, sender, text, ids, fileIDs)
+		s.storeQuietly(cid, sender, text, ids, fileIDs, capToken)
 		return
 	}
 	if err := s.callReasoner("message", protocol.MessagePayload{
 		Text: text, Conversation: cid, Images: ids, Files: fileIDs, Sender: sender,
-	}); err != nil {
+	}, capToken); err != nil {
 		s.logger.Printf("群 %s：message 未受理: %v", gid, err)
 		if sender.Mentioned {
 			// 被点名了却没接住：在群里说一声，别让人干等。
@@ -576,11 +612,13 @@ func (s *Server) shouldReason(sender *protocol.Sender) bool {
 }
 
 // collect 把一条消息里的文字、图片、文件整理成任务链需要的样子。
-func (s *Server) collect(ev napcat.Event) (string, []string, []string) {
+// capToken 是这条发言的能力令牌：附件保存是替发言者做的，随帧带上（群友的 guest
+// 令牌没有 files.write，files 的写入口会按自己的能力口径拒绝——qq 不替他升权）。
+func (s *Server) collect(ev napcat.Event, capToken string) (string, []string, []string) {
 	text := ev.Text()
 	var ids []string
 	for _, u := range ev.ImageURLs() {
-		id, err := s.saveImage(u)
+		id, err := s.saveImage(u, capToken)
 		if err != nil {
 			s.logger.Printf("保存图片失败: %v", err)
 			if strings.TrimSpace(text) == "" {
@@ -594,7 +632,7 @@ func (s *Server) collect(ev napcat.Event) (string, []string, []string) {
 	}
 	var fileIDs []string
 	for _, fr := range ev.FileRefs() {
-		id, err := s.saveFile(fr)
+		id, err := s.saveFile(fr, capToken)
 		if err != nil {
 			s.logger.Printf("保存文件失败: %v", err)
 			text = appendLine(text, "[文件]")
@@ -608,10 +646,11 @@ func (s *Server) collect(ev napcat.Event) (string, []string, []string) {
 }
 
 // saveImage 把图片 URL 交给 images 服务保存，返回图片 id。
-func (s *Server) saveImage(url string) (string, error) {
+func (s *Server) saveImage(url, capToken string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	data, err := s.Call(ctx, s.imagesName(), "save", protocol.ImageSavePayload{URL: url}, protocol.NewID())
+	data, err := s.CallWithHeader(ctx, s.imagesName(), "save", protocol.ImageSavePayload{URL: url},
+		protocol.NewID(), service.CallHeader{Cap: capToken})
 	if err != nil {
 		return "", err
 	}
@@ -623,14 +662,15 @@ func (s *Server) saveImage(url string) (string, error) {
 }
 
 // saveFile 把文件 URL 交给 files 服务保存，返回文件 id。
-func (s *Server) saveFile(fr napcat.FileRef) (string, error) {
+func (s *Server) saveFile(fr napcat.FileRef, capToken string) (string, error) {
 	name := strings.TrimSpace(fr.Name)
 	if name == "" {
 		name = "未命名文件"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	data, err := s.Call(ctx, s.filesName(), "save", protocol.FileSavePayload{URL: fr.URL, Filename: name}, protocol.NewID())
+	data, err := s.CallWithHeader(ctx, s.filesName(), "save", protocol.FileSavePayload{URL: fr.URL, Filename: name},
+		protocol.NewID(), service.CallHeader{Cap: capToken})
 	if err != nil {
 		return "", err
 	}
@@ -650,10 +690,12 @@ func appendLine(text, line string) string {
 }
 
 // callReasoner 向 reasoner 发 message（等受理回执；结果归属=本服务）。
-func (s *Server) callReasoner(action string, payload any) error {
+// capToken 是这条发言的能力令牌：reasoner 与 session 逐跳原样转发它，
+// 后续步骤（工具派发、跨会话读写）能不能做由它决定，不由模型说了算。
+func (s *Server) callReasoner(action string, payload any, capToken string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	_, err := s.Call(ctx, s.reasonerName(), action, payload, protocol.NewID())
+	_, err := s.CallWithHeader(ctx, s.reasonerName(), action, payload, protocol.NewID(), service.CallHeader{Cap: capToken})
 	return err
 }
 
@@ -674,6 +716,7 @@ func (s *Server) titleLater(cid, title string) {
 }
 
 // titleConversation 调 session 的 conversation_open 把标题交上去（只在标题为空时生效）。
+// qq 自己发起的起名调用不代表任何发言者：不带能力令牌，按连接身份访问。
 func (s *Server) titleConversation(cid, title string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -749,6 +792,8 @@ func quietWork(cid string) string { return "qq-quiet:" + cid }
 
 // storeQuietly 把一条"只记录不推理"的消息写进会话记录：上下文里留痕，但不烧推理轮次。
 //
+// capToken 是这条发言的能力令牌（群友 = guest）：会话记录是替发言者写的，随帧带上。
+//
 // 正文带上与推理侧同样的来源标注（Sender.Label 是协议里的唯一实现），
 // 这样以后模型召回这段历史时知道这句话是谁在群里说的；
 // 任务名显式给出（否则会从标注那一行推出一个像标签的任务名）。
@@ -756,7 +801,7 @@ func quietWork(cid string) string { return "qq-quiet:" + cid }
 // store v2 要求消息归属一个已登记的 work（P2 后 store 统一走 v2，work 必填）：
 // 所以先 work_open（同一帧头 work）再 store；work_open 失败就不发 store——
 // 工作没登记，store 必然再失败一次，只会把同一个错误记两遍。
-func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, ids, fileIDs []string) {
+func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, ids, fileIDs []string, capToken string) {
 	label := sender.Label()
 	content := text
 	if label != "" {
@@ -771,16 +816,16 @@ func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, 
 	work := quietWork(cid)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := s.Call(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
+	if _, err := s.CallWithHeader(ctx, s.sessionName(), "work_open", protocol.WorkOpenPayload{
 		Work:           work,
 		ConversationID: cid,
 		TaskName:       taskName,
 		Boss:           s.cfg.Name,
-	}, work); err != nil {
+	}, work, service.CallHeader{Cap: capToken}); err != nil {
 		s.quietStoreFailed(cid, "work_open", err)
 		return
 	}
-	_, err := s.Call(ctx, s.sessionName(), "store", protocol.StorePayload{
+	_, err := s.CallWithHeader(ctx, s.sessionName(), "store", protocol.StorePayload{
 		ConversationID: cid,
 		Work:           work,
 		ClientItemID:   s.cfg.Name + ":" + protocol.NewID(),
@@ -789,7 +834,7 @@ func (s *Server) storeQuietly(cid string, sender *protocol.Sender, text string, 
 		Kind:           "user",
 		Content:        content,
 		Meta:           string(meta),
-	}, work)
+	}, work, service.CallHeader{Cap: capToken})
 	if err != nil {
 		s.quietStoreFailed(cid, "store", err)
 		return

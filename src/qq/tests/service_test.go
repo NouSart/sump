@@ -439,6 +439,7 @@ func privateFileEvent(uid int64, text, url, name string) map[string]any {
 type reasonerRequest struct {
 	From    string
 	Boss    string // 原生帧没有单独的 boss：来源即结果归属（入口服务把 from 设成自己）
+	Cap     string // 帧头能力令牌（第四步 D：qq 按发言者签发并随帧携带）
 	Payload map[string]any
 }
 
@@ -467,7 +468,7 @@ func startStubReasoner(t *testing.T, center *stubCenter) *stubReasoner {
 		_ = call.Frame.DecodeBody(&payload)
 		from := call.Frame.From.ID
 		a.mu.Lock()
-		a.reqs = append(a.reqs, reasonerRequest{From: from, Boss: from, Payload: payload})
+		a.reqs = append(a.reqs, reasonerRequest{From: from, Boss: from, Cap: call.Frame.Cap, Payload: payload})
 		a.mu.Unlock()
 		return call.Reply(map[string]any{"ok": true})
 	})
@@ -513,6 +514,20 @@ func (a *stubReasoner) snapshot() []reasonerRequest {
 	return out
 }
 
+// waitCount 等到至少收到 n 条 message 后返回全部快照（多用于「同一发言者复用同一枚令牌」）。
+func (a *stubReasoner) waitCount(t *testing.T, n int, timeout time.Duration) []reasonerRequest {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if a.count() >= n {
+			return a.snapshot()
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("等待第 %d 条 message 超时（已收到 %d 条）", n, a.count())
+	return nil
+}
+
 // sendDeliver 模拟链终点向 qq 交付结果（原生 deliver；原生帧里来源即结果归属）。
 // strict 下这条连接必须以 reasoner 的登记身份签名，from.id 才是它。
 func (a *stubReasoner) sendDeliver(t *testing.T, qqURL, text, cid string) {
@@ -537,6 +552,7 @@ type stubImages struct {
 	http  *httptest.Server
 	mu    sync.Mutex
 	saves []string
+	caps  []string // 每次 save 的帧头 cap（第四步 D）
 }
 
 func startStubImages(t *testing.T, center *stubCenter) *stubImages {
@@ -558,6 +574,7 @@ func startStubImages(t *testing.T, center *stubCenter) *stubImages {
 		}
 		im.mu.Lock()
 		im.saves = append(im.saves, p.URL)
+		im.caps = append(im.caps, call.Frame.Cap)
 		im.mu.Unlock()
 		return call.Reply(protocol.ImageSaveResult{ID: "img-1", Mime: "image/png", Size: 3})
 	})
@@ -588,6 +605,17 @@ func (im *stubImages) waitSave(t *testing.T, timeout time.Duration) string {
 	return ""
 }
 
+// capAt 返回第 i 次 save 的帧头 cap（越界时 Fatal）。
+func (im *stubImages) capAt(t *testing.T, i int) string {
+	t.Helper()
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	if i >= len(im.caps) {
+		t.Fatalf("第 %d 次 images.save 不存在（共 %d 次）", i, len(im.caps))
+	}
+	return im.caps[i]
+}
+
 // ---------- stub files ----------
 
 type fileSave struct {
@@ -600,6 +628,7 @@ type stubFiles struct {
 	http  *httptest.Server
 	mu    sync.Mutex
 	saves []fileSave
+	caps  []string // 每次 save 的帧头 cap（第四步 D）
 }
 
 func startStubFiles(t *testing.T, center *stubCenter) *stubFiles {
@@ -626,6 +655,7 @@ func startStubFilesNamed(t *testing.T, center *stubCenter, name string) *stubFil
 		}
 		sf.mu.Lock()
 		sf.saves = append(sf.saves, fileSave{URL: p.URL, Filename: p.Filename})
+		sf.caps = append(sf.caps, call.Frame.Cap)
 		sf.mu.Unlock()
 		return call.Reply(protocol.FileSaveResult{ID: "file-1", Filename: p.Filename, Mime: "text/markdown", Size: 3})
 	})
@@ -661,6 +691,17 @@ func (sf *stubFiles) waitSave(t *testing.T, timeout time.Duration) fileSave {
 	}
 	t.Fatal("等待 files.save 超时")
 	return fileSave{}
+}
+
+// capAt 返回第 i 次 save 的帧头 cap（越界时 Fatal）。
+func (sf *stubFiles) capAt(t *testing.T, i int) string {
+	t.Helper()
+	sf.mu.Lock()
+	defer sf.mu.Unlock()
+	if i >= len(sf.caps) {
+		t.Fatalf("第 %d 次 files.save 不存在（共 %d 次）", i, len(sf.caps))
+	}
+	return sf.caps[i]
 }
 
 // ---------- 启动 qq 服务 ----------
