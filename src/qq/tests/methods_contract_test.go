@@ -63,6 +63,18 @@ func TestQQMethodsMatchLegacyContract(t *testing.T) {
 		t.Fatal("注册名片没有携带 methods（method 是唯一声明）")
 	}
 
+	// 第四步 D：qq 是入口（替主人 / 群友签发能力令牌），名片必须声明 portal 能力标签——
+	// 执行类服务据此认「这枚自签令牌是不是入口签的」（见 service.RequireCap 的直调口径）。
+	hasPortal := false
+	for _, capability := range card.Capabilities {
+		if capability == protocol.CapPortal {
+			hasPortal = true
+		}
+	}
+	if !hasPortal {
+		t.Fatalf("qq 名片应声明 %q 能力标签，实际 %+v", protocol.CapPortal, card.Capabilities)
+	}
+
 	byName := map[string]spv2.Method{}
 	for _, m := range card.Methods {
 		if _, dup := byName[m.Name]; dup {

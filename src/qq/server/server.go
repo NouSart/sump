@@ -134,7 +134,10 @@ func New(cfg Config, logger *log.Logger) *Server {
 		// 名片不在这里手写：注册时由骨架把已注册的 native method 原样带进名册。
 		// method 是唯一声明：动作名、tool / long_running / batchable 与 input/output
 		// 都取自下面的 deliver 声明。
-		Logger: logger,
+		// 能力标签（第四步 D）：qq 是入口，替主人 / 群友签发能力令牌，
+		// 所以名片声明 portal——不带 work 的直调只认这种服务自签的令牌。
+		Capabilities: []string{protocol.CapPortal},
+		Logger:       logger,
 	})
 	// 能力令牌的签发者就是本服务：种子取骨架的 PrivateKeySeed()（与 hello 同一把私钥，
 	// `-key -` 只放内存时也能签），并用骨架的公钥自证（见 capability.go）。
