@@ -45,9 +45,10 @@ $binDir = Join-Path $env:TEMP 'sump-v2-bin'
 $dataDir = Join-Path $root 'data'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
-# 引导时需要的服务名：本脚本启动、会向设置中心注册的全部服务（含 frontend / qq / embedding）。
+# 引导时需要的服务名：本脚本启动、会向设置中心注册的全部服务（含 frontend / qq / embedding），
+# 以及手动运行的 approval CLI（approval-cli：固定名字，供 `approval send` 用注册令牌登记）。
 # 主人令牌与各服务注册令牌都由 settings-center -bootstrap 幂等生成。
-$serviceNames = @('session', 'experience', 'embedding', 'images', 'files', 'qq', 'shell', 'approval', 'batch', 'timer', 'mcp', 'reasoner', 'frontend')
+$serviceNames = @('session', 'experience', 'embedding', 'images', 'files', 'qq', 'shell', 'approval', 'approval-cli', 'batch', 'timer', 'mcp', 'reasoner', 'frontend')
 
 # Get-EnrollArgs：给一个 Go 服务补 -enroll 参数（仅当该二进制已经认识这个开关）。
 # 为什么探测而不是固定塞：run-local 先构建全部二进制，各服务主程序接入 Config.EnrollFile
