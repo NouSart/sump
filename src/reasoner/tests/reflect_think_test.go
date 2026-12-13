@@ -303,7 +303,7 @@ func TestReflectSettingLive(t *testing.T) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if rp := jump(t, c, "configure", protocol.ConfigurePayload{Key: "reflect.on", Value: "maybe"}, ctx); rp.OK {
+	if rp := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "reflect.on", Value: "maybe"}, ctx); rp.OK {
 		t.Fatal("reflect.on 只接受 true / false，\"maybe\" 应被拒绝")
 	}
 

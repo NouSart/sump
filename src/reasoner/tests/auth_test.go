@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/reasoner/server"
 	"github.com/NouSart/sump/spv2"
 )
@@ -148,6 +149,25 @@ func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// testAdminToken 用测试身份 issuer 的私钥签一条含 admin 能力的 owner 令牌（10 分钟）。
+//
+// 第四步 C 起各服务的 configure 只接受「持 admin 能力的调用方」或「设置中心自己的连接身份」；
+// 测试以 from=test 下发设置时必须带上这样一条令牌。issuer 的公钥由 dialAs 登记进名册
+// （dialAs 每次重试都重新广播一次），被测 reasoner 据此验签。
+func testAdminToken(t *testing.T, issuer string) string {
+	t.Helper()
+	token, err := protocol.SignCapability(testSeed(issuer), protocol.CapabilityClaims{
+		V: 1, Iss: issuer, Sub: "owner:reasoner-test", Role: protocol.RoleOwner,
+		Caps: []string{protocol.CapAdmin},
+		Exp:  time.Now().Add(10 * time.Minute).Unix(),
+		Jti:  spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("用 %q 的密钥签发管理令牌失败: %v", issuer, err)
+	}
+	return token
 }
 
 // testEnrollFile 写一个测试用注册令牌文件：假设置中心不校验令牌，但被测服务要按

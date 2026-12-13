@@ -52,7 +52,7 @@ func configure(t *testing.T, s *server.Server, p protocol.ConfigurePayload) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rp := jump(t, c, "configure", p, ctx)
+	rp := jumpConfigure(t, c, p, ctx)
 	if !rp.OK {
 		t.Fatalf("configure 未被受理: %s", rp.Error)
 	}

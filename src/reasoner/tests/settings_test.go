@@ -60,7 +60,7 @@ func pushConfigure(t *testing.T, s *server.Server, p protocol.ConfigurePayload) 
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return jump(t, c, "configure", p, ctx)
+	return jumpConfigure(t, c, p, ctx)
 }
 
 // sendMessage 以 from=stub-boss 发一条 message（payload 自定）并断言被受理。

@@ -288,13 +288,27 @@ func jump(t *testing.T, c *spv2.Client, action string, input any, ctx context.Co
 	return callFrom(t, c, "test", "w-test", action, input, ctx)
 }
 
+// jumpConfigure 以 from=test 下发一条 configure：第四步 C 起改设置必须持 admin 能力，
+// 所以帧头带上一条由 test 身份签发的管理令牌（其它 method 仍然走不带令牌的 jump）。
+func jumpConfigure(t *testing.T, c *spv2.Client, p protocol.ConfigurePayload, ctx context.Context) outcome {
+	t.Helper()
+	return callCapFrom(t, c, "test", "w-test", "configure", p, testAdminToken(t, "test"), ctx)
+}
+
 // callFrom 以 from 的身份向 reasoner 发起一次原生 call。
 func callFrom(t *testing.T, c *spv2.Client, from, work, action string, input any, ctx context.Context) outcome {
+	t.Helper()
+	return callCapFrom(t, c, from, work, action, input, "", ctx)
+}
+
+// callCapFrom 与 callFrom 相同，但把能力令牌填进帧头 cap（空串 = 不带令牌）。
+func callCapFrom(t *testing.T, c *spv2.Client, from, work, action string, input any, cap string, ctx context.Context) outcome {
 	t.Helper()
 	call, err := spv2.NewCall(work, spv2.ServiceRef(from), spv2.ServiceRef("reasoner"), action, input)
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = cap
 	resp, err := c.Call(ctx, call)
 	if err != nil {
 		return outcome{Error: err.Error()}

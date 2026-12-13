@@ -169,12 +169,12 @@ func TestConfigureLive(t *testing.T) {
 	c := dialReasoner(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rp := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, ctx)
+	rp := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, ctx)
 	if !rp.OK {
 		t.Fatalf("configure 未被受理: %s", rp.Error)
 	}
 	// 未声明的设置键：明确拒绝（回执不“假装已应用”）。
-	bad := jump(t, c, "configure", protocol.ConfigurePayload{Key: "no.such.key", Value: "x"}, ctx)
+	bad := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "no.such.key", Value: "x"}, ctx)
 	if bad.OK {
 		t.Fatal("未声明的设置键应被拒绝")
 	}
@@ -183,21 +183,21 @@ func TestConfigureLive(t *testing.T) {
 	}
 
 	// 并发与超时：下发即生效（读回生效值），非法值被拒且保持旧值。
-	okConc := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.concurrency", Value: "2"}, ctx)
+	okConc := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.concurrency", Value: "2"}, ctx)
 	if !okConc.OK {
 		t.Fatalf("tool.concurrency 下发应成功: %s", okConc.Error)
 	}
 	if v := s.SettingValue("tool.concurrency"); v != "2" {
 		t.Fatalf("tool.concurrency 生效值应为 2，实际 %q", v)
 	}
-	badConc := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.concurrency", Value: "0"}, ctx)
+	badConc := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.concurrency", Value: "0"}, ctx)
 	if badConc.OK {
 		t.Fatal("tool.concurrency=0 应被拒绝")
 	}
 	if v := s.SettingValue("tool.concurrency"); v != "2" {
 		t.Fatalf("拒绝后应保持 2，实际 %q", v)
 	}
-	badTimeout := jump(t, c, "configure", protocol.ConfigurePayload{Key: "tool.timeout_ms", Value: "99"}, ctx)
+	badTimeout := jumpConfigure(t, c, protocol.ConfigurePayload{Key: "tool.timeout_ms", Value: "99"}, ctx)
 	if badTimeout.OK {
 		t.Fatal("tool.timeout_ms=99 应被拒绝（最小 1000ms）")
 	}
