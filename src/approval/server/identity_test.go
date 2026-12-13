@@ -95,3 +95,24 @@ func dialIdentity(t *testing.T, addr, name string) *spv2.Client {
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
+
+// testCapabilityToken 用 name 自己的签名密钥签一枚能力令牌（10 分钟）。
+// role / caps 由用例给：owner + approve 是放行路径，guest（caps 为空）与
+// 别的签发者是拒绝路径。签发者必须已在名册里（骨架用它的公钥验签）。
+func testCapabilityToken(t *testing.T, name, role string, caps []string) string {
+	t.Helper()
+	token, err := protocol.SignCapability(testIdentitySeed(name), protocol.CapabilityClaims{
+		V: 1, Iss: name, Sub: "owner:" + name, Role: role,
+		Caps: caps, Exp: time.Now().Add(10 * time.Minute).Unix(), Jti: spv2.NewID(),
+	})
+	if err != nil {
+		t.Fatalf("签发 %q 的能力令牌失败: %v", name, err)
+	}
+	return token
+}
+
+// approveToken 是 name 自签的 approve 令牌（第四步 D3-1b 的裁决凭据）。
+func approveToken(t *testing.T, name string) string {
+	t.Helper()
+	return testCapabilityToken(t, name, protocol.RoleOwner, []string{protocol.CapApprove})
+}

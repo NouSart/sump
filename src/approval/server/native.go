@@ -73,7 +73,7 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeApprove)
 	s.HandleNative(spv2.Method{
 		Name:        protocol.ApprovalDecideAction,
-		Description: "门户裁决一条待审命令（仅门户可调）",
+		Description: "门户裁决一条待审命令（仅门户可调；需 approve 能力）",
 		Input: map[string]any{
 			"type":        "object",
 			"description": "{item_id,decision(allow|deny),note?}",
@@ -166,7 +166,15 @@ func (s *Server) nativeApprove(ctx context.Context, call *spv2.Call) error {
 }
 
 // nativeDecide 是 /spv2 的原生入口。
+//
+// 第四步 D3-1b：裁决类操作（批准 / 驳回）要求 `approve` 能力——门户替本机主人裁决，
+// 令牌由门户用自己的签名密钥签发（iss = 门户的连接身份）。拒绝发生在解析载荷、
+// 查待审队列与投递裁决之前：被拒的裁决不产生任何裁决记录，待审项保持原状。
+// 只读查询（approval_list）与 approval_pending 通知不要求能力。
 func (s *Server) nativeDecide(_ context.Context, call *spv2.Call) error {
+	if err := s.RequireCap(call, protocol.CapApprove); err != nil {
+		return err
+	}
 	out, err := s.decide(call.Frame.From.ID, call.Frame.Body)
 	if err != nil {
 		return call.ReplyError(nativeErrorCode(err), err.Error(), false, nil)

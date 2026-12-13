@@ -173,6 +173,8 @@ func TestNativeSPv2Methods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 第四步 D3-1b：裁决要求 approve 能力——门户替主人裁决时带自己签发的令牌。
+	decideCall.Cap = approveToken(t, "tester")
 	var decided struct {
 		Status   string `msgpack:"status"`
 		ItemID   string `msgpack:"item_id"`
@@ -235,8 +237,21 @@ func TestNativeSPv2Methods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := intruderConn.CallDecode(ctx, badDecide, &map[string]any{}); !isNativeCode(err, spv2.CodeInvalidArgument) {
-		t.Fatalf("非门户裁决应回 invalid_argument，实际: %v", err)
+	// 第四步 D3-1b：裁决先过能力闸门——没带令牌的非门户调用方现在回 permission_denied
+	// （以前是 decide 里的「只有门户可以裁决」invalid_argument）。「只有门户能裁决」这条
+	// 业务契约仍由 review_test.go 直调 decide 的用例钉住；这里补一条：即便带了 approve
+	// 令牌，非门户也进不了 decide。
+	if err := intruderConn.CallDecode(ctx, badDecide, &map[string]any{}); !isNativeCode(err, spv2.CodePermissionDenied) {
+		t.Fatalf("没有 approve 能力的非门户裁决应回 permission_denied，实际: %v", err)
+	}
+	cappedDecide, err := spv2.NewCall("w-native", intruder, spv2.ServiceRef("approval"), protocol.ApprovalDecideAction,
+		protocol.ApprovalDecision{ItemID: "x", Decision: protocol.DecisionAllow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cappedDecide.Cap = approveToken(t, "intruder")
+	if err := intruderConn.CallDecode(ctx, cappedDecide, &map[string]any{}); !isNativeCode(err, spv2.CodeInvalidArgument) {
+		t.Fatalf("非门户即使持 approve 令牌也只能拿到「只有门户」的拒绝，实际: %v", err)
 	}
 
 	// 原生入口对坏 body 要回错误，不能 panic 或静默成功。
