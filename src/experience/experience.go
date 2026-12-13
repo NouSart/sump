@@ -33,7 +33,7 @@ type Config struct {
 	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
 	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
 	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
-	// 入站认证口径 strict / off（空 = 骨架的过渡期默认）。
+	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
 	EnrollFile, KeyFile, AuthMode string
 }
 

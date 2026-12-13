@@ -302,13 +302,13 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}()
 	s.logger.Printf("%s 监听 %s", s.cfg.Name, s.selfURL)
-	// 内部 WS 不做身份认证：信封里的 from 是发送方自称的字段，只在敏感动作上比对
-	// （见 docs/concepts/protocol.md 的「信任边界」）。这条日志是部署前提的显式回声——
-	// 把端口暴露到不可信网络之前，看到它的那个人应该先停一下。
+	// 连接认证默认 strict（入站 hello 验签，帧的 from.id 必须等于连接身份，见 auth.go）；
+	// 但主机与内核仍是信任边界：绑定非回环地址时下面这条日志会显式回声一次——
+	// 把端口暴露到不可信网络之前，看到它的那个人应该先停一下（威胁模型见 docs/concepts/protocol.md §10.4）。
 	if addr := ln.Addr().String(); addr != "" {
 		host, _, _ := net.SplitHostPort(addr)
 		if host != "127.0.0.1" && host != "::1" && host != "localhost" {
-			s.logger.Printf("%s 监听在非回环地址 %s：内部协议无身份认证，请确认仅可信内网可达", s.cfg.Name, host)
+			s.logger.Printf("%s 监听在非回环地址 %s：连接认证默认 strict，但主机与内核仍是信任边界，请确认仅可信内网可达", s.cfg.Name, host)
 		}
 	}
 

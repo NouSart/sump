@@ -19,7 +19,7 @@ func main() {
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")
 	enrollFile := flag.String("enroll", "", "注册令牌文件（引导生成的 data/bootstrap/<服务名>.token；留空 = 不带令牌；指定了但读不到 → 启动失败）")
 	keyFile := flag.String("key", "", "签名密钥文件（留空 = data/keys/<服务名>.key；- = 只放内存）")
-	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 骨架的过渡期默认）")
+	authMode := flag.String("auth-mode", "", "入站连接认证口径：strict / off（留空 = 骨架默认 strict；off 仅供本地调试）")
 	db := flag.String("db", "data/memory.db", "会话库（私有）路径")
 	_ = flag.String("shared-db", "", "共享经验库路径（session 不打开它；保留参数兼容旧脚本）")
 	history := flag.Int("history", 12, "context 返回的最近消息条数")
