@@ -123,7 +123,9 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 
 // registerService 用一个原生 register call 把替身登进名册（注册后连接即可关闭）。
 // strict 下名册条目要带该身份的公钥：被测服务据此验它入站连接的 hello 签名。
-func registerService(t *testing.T, sc *stubCenter, name, addr string) {
+// caps 是名片上的能力标签（第四步 D：扮演门户 / 网页终端的测试调用方声明 portal，
+// 它自签的能力令牌才构成能力——见 service.RequireCap 的直调口径）。
+func registerService(t *testing.T, sc *stubCenter, name, addr string, caps ...string) {
 	t.Helper()
 	c, err := spv2.Dial(context.Background(), sc.URL())
 	if err != nil {
@@ -131,7 +133,8 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall("w-reg-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身", Pubkey: sc.pubkey(name)})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身",
+			Pubkey: sc.pubkey(name), Capabilities: caps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +297,23 @@ func (sc *stubCenter) ensureCaller(t *testing.T, name string) {
 	if ok {
 		return
 	}
-	registerService(t, sc, name, callerPlaceholderAddr)
+	registerService(t, sc, name, callerPlaceholderAddr, protocol.CapPortal)
+}
+
+// waitRoster 轮询被测服务的名册直到出现 name：名册广播是异步的，刚补登记的身份
+// （例如一枚令牌的签发者）要等对端收到 roster 事件之后才验得过签。
+func waitRoster(t *testing.T, s *service.Service, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, card := range s.Roster() {
+			if card.Name == name {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待名册出现 %q 超时（被测服务还没收到 roster 事件）", name)
 }
 
 // batchConfig 是测试用的 batch 配置：显式严格口径 + 临时目录里的签名密钥（别写进工作目录）。
@@ -394,13 +413,26 @@ func startCaller(t *testing.T, sc *stubCenter, name, batchURL string, reports ch
 	c := &caller{name: name}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
-		Version: "stub/1", Methods: []spv2.Method{{Name: "report_result", Shape: spv2.ShapeCall}},
+		Version: "stub/1", Methods: []spv2.Method{
+			{Name: "report_result", Shape: spv2.ShapeCall},
+			// 这个替身同时扮演账本：带 work + report_to 的派发会让 batch 来问 cap_verify
+			// （第四步 D 收口：能力由账本裁定，工具有 work 时不再自己猜签发者）。
+			{Name: "cap_verify", Shape: spv2.ShapeCall},
+		},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.srv = srv
+	srv.Handle("cap_verify", func(_ context.Context, call *spv2.Call) error {
+		// 本替身不读会话库：带了令牌就回「账本确认、具备 shell」
+		// （这个替身验的是补报路由，不是能力口径）。
+		if call.Frame.Cap == "" {
+			return call.Reply(protocol.CapVerifyResult{OK: false})
+		}
+		return call.Reply(protocol.CapVerifyResult{OK: true, Caps: []string{protocol.CapShell}})
+	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err == nil && reports != nil {
@@ -413,7 +445,7 @@ func startCaller(t *testing.T, sc *stubCenter, name, batchURL string, reports ch
 	})
 	c.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(c.http.Close)
-	registerService(t, sc, name, c.URL())
+	registerService(t, sc, name, c.URL(), protocol.CapPortal)
 	c.client = sc.dialAs(t, name, batchURL)
 	return c
 }

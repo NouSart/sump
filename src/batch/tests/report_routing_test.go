@@ -45,13 +45,26 @@ func startReportSink(t *testing.T, sc *stubCenter, name string) *reportSink {
 	rs := &reportSink{name: name, got: make(chan observedReport, 64)}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
-		Version: "stub/1", Methods: []spv2.Method{{Name: "report_result", Shape: spv2.ShapeCall}},
+		Version: "stub/1", Methods: []spv2.Method{
+			{Name: "report_result", Shape: spv2.ShapeCall},
+			// 这个替身同时扮演账本：带 work + report_to 的派发会让 batch 来问 cap_verify
+			// （第四步 D 收口：能力由账本裁定，工具有 work 时不再自己猜签发者）。
+			{Name: "cap_verify", Shape: spv2.ShapeCall},
+		},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rs.srv = srv
+	srv.Handle("cap_verify", func(_ context.Context, call *spv2.Call) error {
+		// 本替身不读会话库：带了令牌就回「账本确认、具备 shell」
+		// （这些用例验的是补报路由 / 幂等，不是能力口径）。
+		if call.Frame.Cap == "" {
+			return call.Reply(protocol.CapVerifyResult{OK: false})
+		}
+		return call.Reply(protocol.CapVerifyResult{OK: true, Caps: []string{protocol.CapShell}})
+	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err == nil {
@@ -64,7 +77,7 @@ func startReportSink(t *testing.T, sc *stubCenter, name string) *reportSink {
 	})
 	rs.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(rs.http.Close)
-	registerService(t, sc, name, rs.URL())
+	registerService(t, sc, name, rs.URL(), protocol.CapPortal)
 	return rs
 }
 

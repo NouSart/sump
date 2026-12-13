@@ -151,6 +151,7 @@ func TestRunTokenFromUnrelatedIssuerDenied(t *testing.T) {
 	raw := f.center.dialRaw(t, "caller", f.batch.WsURL())
 
 	f.center.ensureCaller(t, "files") // 无关服务：名册里有公钥、令牌能验签，但它不是本次调用方
+	waitRoster(t, f.batch.Service, "files")
 	token := f.center.shellToken(t, "files")
 	_, err := sendRunAs(t, raw, "caller", token, capBatchPayload())
 	assertRunDenied(t, f, raw, "caller", reports, err)
