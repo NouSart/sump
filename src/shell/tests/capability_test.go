@@ -138,6 +138,9 @@ func TestRunTokenFromUnrelatedIssuerDenied(t *testing.T) {
 	c := sc.dialRaw(t, "caller", s.WsURL())
 
 	sc.ensureCaller(t, "files") // 无关服务：名册里有公钥、令牌能验签，但它不是本次调用方
+	// 名册广播是异步的：等 shell 真的收到 files 再发调用。否则 shell 看到的是
+	// 「签发者不在名册里」——同样是拒绝，但不是本用例要验的那条理由（签发者不是调用方）。
+	waitRoster(t, s.Service, "files")
 	token := sc.shellToken(t, "files")
 	err := sendRun(t, c, "caller", token, protocol.ShellRunPayload{Command: command})
 	if !spv2.IsCode(err, spv2.CodePermissionDenied) {

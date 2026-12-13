@@ -308,6 +308,25 @@ func (sc *stubCenter) dialRaw(t *testing.T, name, addr string) *spv2.Client {
 	}
 }
 
+// waitRoster 轮询被测服务的名册直到出现 name：名册广播是异步的，刚补登记的身份
+// （例如一枚令牌的签发者）要等对端收到 roster 事件之后才验得过签。
+//
+// 骨架的 Resolve / 验签从不等待名册（fail closed，见 service.verifyHelloAuth 与
+// service.RequireCap）：名册没到就立刻拒绝。所以用例必须自己等，不能靠"注册完就发调用"。
+func waitRoster(t *testing.T, s *service.Service, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, card := range s.Roster() {
+			if card.Name == name {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待名册出现 %q 超时（被测服务还没收到 roster 事件）", name)
+}
+
 // ensureCaller 给 name 在名册里补一条「纯调用方身份」（占位地址 + 公钥）；已有条目不动
 // （真替身注册的真实地址优先，稍后注册也会覆盖占位地址）。
 func (sc *stubCenter) ensureCaller(t *testing.T, name string) {

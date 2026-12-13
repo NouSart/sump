@@ -231,10 +231,11 @@ func TestSettingsEventIgnored(t *testing.T) {
 		Revision: 2,
 	})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(s.Roster()) < 2 {
-		time.Sleep(20 * time.Millisecond)
-	}
+	// 等**这条 roster 事件**真的到了再断言：len(Roster())==2 在启动回执之后就已经成立
+	// （回执里是 settings-center + svc-e），它证明不了下面三条事件已被处理。事件在
+	// 同一条连接的读循环里按序处理，svc-x 到了就说明前面的 settings / mystery_event
+	// 都已处理完。
+	waitRosterHas(t, s, "svc-x")
 	if len(s.Roster()) != 2 {
 		t.Fatalf("settings 事件后名册应照常更新: %+v", s.Roster())
 	}

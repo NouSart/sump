@@ -39,6 +39,12 @@ type stubCenter struct {
 	// strict 模式下各服务要靠这份名册验对端 hello，所以这里照做。
 	cards map[string]protocol.ServiceCard
 	rev   int64
+	// broadcastMu 串行化「取名册快照 → 发送」这一整段：名册事件必须按 revision 递增的顺序
+	// 到达每个服务。注册回执与广播分属不同 goroutine 时，旧快照可能晚于新快照发出，
+	// 被测服务的 setRoster 是整份替换（不比较 revision），旧快照会把新登记的身份盖掉——
+	// 实测会让刚登记好的探针/签发者"从名册里消失"。真中心用 revision 表达先后，
+	// 替身中心至少不能自己制造倒序。
+	broadcastMu sync.Mutex
 	// hellos 是配置了 hello verifier 时收到的 hello.auth（出站签名测试用）。
 	hellos []spv2.HelloAuth
 	// selfSeed / selfPub 是替身中心自己的签名身份：strict 下各服务用这张名片里的公钥
@@ -144,6 +150,9 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	if err := call.Frame.DecodeBody(&reg); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
+	// 整段（取快照 → 回执 → 广播）持有 broadcastMu：见该字段的注释。
+	sc.broadcastMu.Lock()
+	defer sc.broadcastMu.Unlock()
 	sc.mu.Lock()
 	sc.regs = append(sc.regs, reg)
 	sc.conns[call] = struct{}{}
@@ -158,7 +167,7 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 		return err
 	}
 	// 真相在中心：注册/重连后把最新名册广播给所有已连接服务（与真中心一致）。
-	sc.Broadcast("roster", roster)
+	sc.broadcastEvent("roster", roster)
 	return nil
 }
 
@@ -178,12 +187,15 @@ func (sc *stubCenter) rosterLocked() protocol.RosterPayload {
 
 // PutCard 模拟中心广播一张名片（strict 测试需要名册里有对端公钥）。
 func (sc *stubCenter) PutCard(card protocol.ServiceCard) {
+	// 与 handleRegister 共用 broadcastMu：快照必须按 revision 顺序发出（见字段注释）。
+	sc.broadcastMu.Lock()
+	defer sc.broadcastMu.Unlock()
 	sc.mu.Lock()
 	sc.cards[card.Name] = card
 	sc.rev++
 	roster := sc.rosterLocked()
 	sc.mu.Unlock()
-	sc.Broadcast("roster", roster)
+	sc.broadcastEvent("roster", roster)
 }
 
 // Hellos 返回替身中心收到的 hello.auth 快照（只有 startStubCenterAuth 会记录）。
@@ -277,7 +289,15 @@ func (sc *stubCenter) SetSettings(res protocol.SettingsResult) {
 }
 
 // Broadcast 向所有已连接服务广播一条事件（测试骨架对已知 / 未知事件的处理）。
+// 与注册 / PutCard 共用 broadcastMu，保证事件按产生顺序到达（见该字段的注释）。
 func (sc *stubCenter) Broadcast(typ string, payload any) {
+	sc.broadcastMu.Lock()
+	defer sc.broadcastMu.Unlock()
+	sc.broadcastEvent(typ, payload)
+}
+
+// broadcastEvent 是 Broadcast 的发送半段：调用方必须持有 broadcastMu。
+func (sc *stubCenter) broadcastEvent(typ string, payload any) {
 	sc.mu.Lock()
 	targets := make([]*spv2.Call, 0, len(sc.conns))
 	for c := range sc.conns {
