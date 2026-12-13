@@ -73,8 +73,12 @@ func startStubCenter(t *testing.T) *stubCenter {
 	sc.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(sc.http.Close)
 	t.Cleanup(registerAuthCenter(sc))
-	sc.cards["stub-center"] = protocol.ServiceCard{
-		Name: "stub-center", Addr: sc.URL(), Description: "设置中心测试替身",
+	// 中心自己的名片：名字与连接身份都是 settings-center，地址就是它监听的 /spv2。
+	// 被测服务按 -center 地址在名册里反查「哪个名字是设置中心」（见 service/configure_auth.go），
+	// 因此这里的名字必须是 settings-center——写成别的名字会让「以设置中心身份下发 configure」
+	// 对不上身份而被拒。
+	sc.cards["settings-center"] = protocol.ServiceCard{
+		Name: "settings-center", Addr: sc.URL(), Description: "设置中心测试替身",
 	}
 	return sc
 }
