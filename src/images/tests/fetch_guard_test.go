@@ -38,14 +38,14 @@ func startImagesGuard(t *testing.T, centerURL string, allowLoopback bool) *serve
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name:               "images",
 		Listen:             "127.0.0.1:0",
 		Center:             centerURL,
 		HeartbeatInterval:  200 * time.Millisecond,
 		Store:              st,
 		FetchAllowLoopback: allowLoopback,
-	}, log.New(os.Stdout, "[images-guard] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[images-guard] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {

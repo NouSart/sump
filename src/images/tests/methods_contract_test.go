@@ -46,8 +46,8 @@ func registeredImagesCard(t *testing.T) protocol.RegisterPayload {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	srv := server.New(server.Config{Name: "images", Listen: "127.0.0.1:0", Center: sc.URL(),
-		HeartbeatInterval: 200 * time.Millisecond, Store: st}, log.New(os.Stdout, "[images-test] ", log.LstdFlags))
+	srv := server.New(testAuthConfig(server.Config{Name: "images", Listen: "127.0.0.1:0", Center: sc.URL(),
+		HeartbeatInterval: 200 * time.Millisecond, Store: st}), log.New(os.Stdout, "[images-test] ", log.LstdFlags))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {
