@@ -75,6 +75,12 @@ func TestQQMethodsMatchLegacyContract(t *testing.T) {
 		t.Fatalf("qq 名片应声明 %q 能力标签，实际 %+v", protocol.CapPortal, card.Capabilities)
 	}
 
+	// 入口展示名由 qq 自己在名片上声明：核心服务（session / experience）按名册渲染
+	// 「入口怎么显示给人看」，不再写死「qq → QQ」这张翻译表。
+	if card.Title != "QQ" {
+		t.Fatalf("qq 名片应声明展示名 %q，实际 %q", "QQ", card.Title)
+	}
+
 	byName := map[string]spv2.Method{}
 	for _, m := range card.Methods {
 		if _, dup := byName[m.Name]; dup {
