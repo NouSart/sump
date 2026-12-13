@@ -56,7 +56,8 @@ type RegisterPayload struct {
 	// 它只出现在注册帧里，**不进名册**（Card 不带它）。
 	EnrollToken string `msgpack:"enroll_token,omitempty"`
 	// Pubkey 是本服务的 Ed25519 验签公钥：32 字节、无填充 base64url（RFC 8032）。
-	// 空 = 未提供（过渡期）；鉴权严格时设置中心把它写进名册条目。
+	// 鉴权严格（默认）时注册必须提供：设置中心用它验这条连接的 hello 签名并写进名册条目；
+	// 空 = 未提供，只有 off 调试模式的注册会被接受。
 	Pubkey string `msgpack:"pubkey,omitempty"`
 }
 
