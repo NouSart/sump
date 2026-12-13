@@ -129,6 +129,19 @@ Git Bash 绝对路径 → `bash` → `pwsh` → `powershell` → `cmd`（Linux/m
 见 [protocol.md §6](../../docs/concepts/protocol.md)）——shell 不再维护自己的缓存。
 没带幂等键的帧（旧调用方）不走这层缓存。
 
+## 入口能力要求
+
+`run` 会在宿主上真的执行命令，因此要**持 `shell` 能力**（帧头 `cap` 带一枚验签通过、
+未过期且 `caps` 含 `shell` 的能力令牌）。缺失或不足 → `permission_denied`，且发生在受理之前：
+命令不执行、不占执行名额、不进控制面账本、不发任何补报（零副作用）。测试见
+[`tests/capability_test.go`](./tests/capability_test.go)。
+
+令牌的签发者必须是**调用方自己的连接身份**（入口服务替自己的主体调用时，`iss` 就是它的
+连接身份）——shell 没有 work 账本，解析不出别的 work 入口服务，也不假装知道。
+补报 (`report_result`) 与控制面（`owner_status` / `owner_control`，含取消）不要求能力：
+它们是受理方与调用方账本之间的回执，仍按既有身份规则。`configure` 由服务骨架按 `admin`
+能力保护，见骨架文档。
+
 ## 设置项一览
 
 | 键 | 预设 | 说明 |

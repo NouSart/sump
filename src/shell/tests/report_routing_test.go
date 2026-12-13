@@ -43,7 +43,7 @@ func ledgerFrame(t *testing.T, work, from, callID, idemKey string, reportTo *spv
 }
 
 // dispatch 发一帧 run 并解出受理回执（未受理即失败）。
-func dispatch(t *testing.T, c *spv2.Client, f spv2.Frame) protocol.ShellRunResult {
+func dispatch(t *testing.T, c *testClient, f spv2.Frame) protocol.ShellRunResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

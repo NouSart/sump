@@ -36,7 +36,7 @@ func slowPowerShell(t *testing.T, seconds int) (shell, command string) {
 }
 
 // ownerRequest 以 "memory" 的名义发一次原生 call（owner 控制面的调用方站位）。
-func ownerRequest(t *testing.T, c *spv2.Client, method string, in any) (msgpack.RawMessage, error) {
+func ownerRequest(t *testing.T, c *testClient, method string, in any) (msgpack.RawMessage, error) {
 	t.Helper()
 	f, err := spv2.NewCall("w-owner", spv2.ServiceRef("memory"), spv2.ServiceRef("shell"), method, in)
 	if err != nil {
@@ -52,7 +52,7 @@ func ownerRequest(t *testing.T, c *spv2.Client, method string, in any) (msgpack.
 }
 
 // ownerStatus 发一次 owner_status 并解出结果。
-func ownerStatus(t *testing.T, c *spv2.Client, ids ...string) protocol.OwnerStatusResult {
+func ownerStatus(t *testing.T, c *testClient, ids ...string) protocol.OwnerStatusResult {
 	t.Helper()
 	raw, err := ownerRequest(t, c, "owner_status", protocol.OwnerStatusPayload{IDs: ids})
 	if err != nil {
@@ -66,7 +66,7 @@ func ownerStatus(t *testing.T, c *spv2.Client, ids ...string) protocol.OwnerStat
 }
 
 // ownerControl 发一次 owner_control 并解出确认后的执行维。
-func ownerControl(t *testing.T, c *spv2.Client, id, op string) protocol.OwnerControlResult {
+func ownerControl(t *testing.T, c *testClient, id, op string) protocol.OwnerControlResult {
 	t.Helper()
 	raw, err := ownerRequest(t, c, "owner_control", protocol.OwnerControlPayload{ID: id, Op: op})
 	if err != nil {
@@ -80,7 +80,7 @@ func ownerControl(t *testing.T, c *spv2.Client, id, op string) protocol.OwnerCon
 }
 
 // waitOwnerExec 轮询到指定执行维（受理后先 created、审批通过再 running，存在短暂窗口）。
-func waitOwnerExec(t *testing.T, c *spv2.Client, id, want string, within time.Duration) {
+func waitOwnerExec(t *testing.T, c *testClient, id, want string, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	last := ""

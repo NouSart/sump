@@ -356,7 +356,15 @@ type acceptRequest struct {
 // 帧没有 boss 字段：结果归属按 from 记（与 timer 的约定一致）。
 // 帧头幂等键的去重由服务骨架的 SPv2 幂等缓存完成（run 声明 idempotent:true）：
 // 同键的重复帧到不了这里，直接拿回原受理回执。
+//
+// 协议入口的能力检查（第四步 D）：run 会在宿主上真的执行命令，调用方必须持有
+// `shell` 能力。拒绝发生在受理之前——不占执行名额、不进控制面账本、不触发审批、
+// 不发任何补报（零副作用）。补报与控制面（owner_status / owner_control、report_result
+// 的受理方）仍按既有的身份规则，不要求能力：它们是受理方与调用方账本之间的回执。
 func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
+	if err := s.RequireCap(call, protocol.CapShell); err != nil {
+		return err
+	}
 	res, err := s.run(acceptRequest{
 		reportTo: service.ReportTarget(call),
 		callID:   call.Frame.CallID,

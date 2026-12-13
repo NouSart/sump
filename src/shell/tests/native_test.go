@@ -14,7 +14,7 @@ import (
 )
 
 // dialSPv2 以已登记身份 name 打开一条到 shell /spv2 的 SPv2.1 连接（strict 下要签名）。
-func dialSPv2(t *testing.T, sc *stubCenter, name, url string) *spv2.Client {
+func dialSPv2(t *testing.T, sc *stubCenter, name, url string) *testClient {
 	t.Helper()
 	return sc.dialAs(t, name, url)
 }
