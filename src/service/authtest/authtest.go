@@ -30,7 +30,9 @@
 // 更难查）；Enroll / Bootstrap / AttachCenter / DialAs / KeyFor 返回错误。
 //
 // 助手只做「登记身份 + 以身份连接」这两件事，不重试任何业务调用：业务调用的
-// permission_denied 一律原样交给用例断言。
+// permission_denied 一律原样交给用例断言。唯一的例外是**握手**：名册广播是异步的，
+// 对端在它的名册里还没有这个身份的公钥时合法地 fail-closed 拒握手；用 DialUntilKnown
+// 把它包一层，就能在不放宽断言的前提下等这个可观察前置条件（见该函数的说明）。
 package authtest
 
 import (
@@ -79,6 +81,16 @@ const (
 	// heartbeatInterval 是纯调用方身份的心跳间隔：它们没有服务骨架，不心跳会在
 	// 约 2 × 15 秒后被中心判离线（名册里的公钥随之消失，后续握手会被拒）。
 	heartbeatInterval = 5 * time.Second
+
+	// dialUntilKnownWait 是 DialUntilKnown 等「对端名册包含该身份」的有界期限。
+	dialUntilKnownWait = 10 * time.Second
+
+	// dialUntilKnownBackoff 是 DialUntilKnown 每次重试之间的退避。
+	dialUntilKnownBackoff = 25 * time.Millisecond
+
+	// helloRejectedText 是 spv2 对「hello 被对端拒绝」给出的线上文本片段（客户端可见的那一面）。
+	// 名册细节（「名册里没有 … 的公钥」）只写在服务端日志里，见 service.ErrPeerKeyNotInRosterText。
+	helloRejectedText = "hello.auth 验签失败"
 )
 
 // Harness 是一次严格模式起栈的全部引导材料、密钥与登记连接。
@@ -379,6 +391,89 @@ func (h *Harness) DialAs(ctx context.Context, name, addr string) (*spv2.Client, 
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// DialUntilKnown 反复拨号，直到对端的**可观察前置条件**成立：它的名册里已经有这个
+// 连接身份的公钥（于是 hello 验得过）。
+//
+// 这是**测试助手**对前置条件的有界等待，不是生产骨架里的名册等待：生产骨架的入站认证是
+// fail-closed 的——名册里没有公钥就拒绝握手，绝不「先放进来再补」（见 service.verifyHelloAuth）。
+// 所以每处「登记身份后立刻拨号」的测试助手都存在一个时序窗口：名册广播还没送到对端，
+// 握手就被合法地拒了；等（而不是重试业务调用、也不是放宽断言）才是不误判的做法。
+//
+// 语义：
+//   - dial 成功：直接返回那条连接，由调用方负责关闭；
+//   - dial 返回「握手被拒」（permission_denied + hello.auth 验签失败）：关掉这次连接、
+//     退避 dialUntilKnownBackoff 后重试，直到 dialUntilKnownWait（10 秒）用完，返回
+//     **最后一次**的错误（用 %w 包着，errors.As 可取出 *spv2.Error）；
+//   - 其它任何错误（地址不通、hello.auth 缺失 / 不完整、时钟偏差、nonce 重放、超时…）
+//     立即返回，不重试：这些等下去也不会自己好。
+//
+// 需要更短期限的调用方用 DialUntilKnownCtx（ctx 的取消 / 期限同时封顶）。
+func DialUntilKnown(dial func() (*spv2.Client, error)) (*spv2.Client, error) {
+	return DialUntilKnownCtx(context.Background(), dial)
+}
+
+// DialUntilKnownCtx 是带 ctx 的 DialUntilKnown：ctx 取消或到期时立刻返回 ctx.Err()
+// （包一层，仍可 errors.Is）。
+func DialUntilKnownCtx(ctx context.Context, dial func() (*spv2.Client, error)) (*spv2.Client, error) {
+	if dial == nil {
+		return nil, errors.New("authtest: DialUntilKnown 需要 dial 函数")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(dialUntilKnownWait)
+	attempts := 0
+	for {
+		attempts++
+		c, err := dial()
+		if err == nil && c != nil {
+			return c, nil
+		}
+		if err == nil {
+			err = errors.New("authtest: DialUntilKnown 的 dial 返回了空连接且没有错误")
+		}
+		if c != nil {
+			_ = c.Close()
+		}
+		if !handshakeRejected(err) {
+			return nil, err
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return nil, fmt.Errorf("authtest: 对端名册在 %s 内仍没有该身份的公钥（试了 %d 次），最后一次: %w",
+				dialUntilKnownWait, attempts, err)
+		}
+		wait := dialUntilKnownBackoff
+		if remain < wait {
+			wait = remain
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("authtest: 等对端名册就绪被取消（试了 %d 次，最后一次: %w）: %w",
+				attempts, err, ctx.Err())
+		case <-time.After(wait):
+		}
+	}
+}
+
+// handshakeRejected 判断一次失败是不是「对端在握手时按名册 fail-closed 拒了这条连接」。
+//
+// 客户端能看到的只有 spv2 的统一回执：permission_denied +「hello.auth 验签失败」；服务端
+// 日志里那句「名册里没有 … 的公钥」（service.ErrPeerKeyNotInRosterText）不会上线——spv2 不把
+// 「这个名字有没有登记」漏给对端（见 spv2.authenticateHello 的注释）。所以这里按「错误码 +
+// 线上文本片段」判断，而不是去匹配只存在于日志里的那段文本。
+//
+// 代价写明：**真正的验签失败（密钥不对）在这条线上和「名册还没到」长得一样**，所以它也会被
+// 重试到期限用完，再把最后一次错误交回去（失败依旧可见，只是慢一个有界期限）。反过来说，
+// hello.auth 缺失 / 不完整 / ts 偏差 / nonce 重放用的是另一条文本，立即返回、不重试。
+func handshakeRejected(err error) bool {
+	var e *spv2.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Code == spv2.CodePermissionDenied && strings.Contains(e.Message, helloRejectedText)
 }
 
 // KeyFor 返回某个已登记名字的 Ed25519 种子（32 字节，副本）：给需要自己签名、

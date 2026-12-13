@@ -50,6 +50,18 @@ const (
 // helloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
 const helloNonceBytes = 16
 
+// ErrPeerKeyNotInRosterText 是「名册里还没有这个连接身份的公钥」时骨架打印的拒绝文本片段，
+// 也就是 fail-closed 的那个可观察信号：名册（及其异步广播）还没到位时，握手一定被拒。
+//
+// 它只出现在**服务端日志**里，不会经线上回执漏给对端——spv2 对被拒的 hello 一律回
+// permission_denied +「hello.auth 验签失败」，不写「这个名字有没有登记」（见
+// spv2.authenticateHello 的注释：名册信息不该从错误消息里被探测出来）。所以需要判断
+// 「对端是不是只是名册还没到」的测试助手（见 service/authtest.DialUntilKnown）匹配的是
+// 那条线上文本，而不是这里这段日志文本。
+//
+// 单独导出这一段，是为了让这句日志只有一个来源：改口径时改这里，别处引用它。
+const ErrPeerKeyNotInRosterText = "名册里没有"
+
 // keyFileName 返回本服务的签名密钥文件路径：Config.KeyFile 优先，
 // 空 = data/keys/<服务名>.key；"-" 表示只放内存（ensureSigningKey 里单独处理）。
 func (s *Service) keyFileName() string {
@@ -215,7 +227,7 @@ func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, bool) {
 	card, ok := s.roster[auth.Name]
 	s.mu.Unlock()
 	if !ok || card.Pubkey == "" {
-		s.logger.Printf("%s: 拒绝连接认证：名册里没有 %q 的公钥", s.cfg.Name, auth.Name)
+		s.logger.Printf("%s: 拒绝连接认证：%s %q 的公钥", s.cfg.Name, ErrPeerKeyNotInRosterText, auth.Name)
 		return "", false
 	}
 	pub, err := base64.RawURLEncoding.DecodeString(card.Pubkey)
