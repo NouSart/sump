@@ -70,6 +70,9 @@ func testIdentitySigner(name string) spv2.HelloAuthSigner {
 
 // enrollIdentity 把测试身份连同公钥登记进替身中心的名册（strict 入站验签要用）。
 // 只登记名字与公钥：真实服务名不会被它覆盖（同名时以服务自己的注册为准）。
+//
+// 测试调用方扮演的是**门户**（替自己的主体签发令牌直调 decide），所以名片声明 portal：
+// 第四步 D 收口起，普通服务自签的令牌不再构成能力（见 service.RequireCap 的直调口径）。
 func (c *nativeTestCenter) enrollIdentity(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -78,7 +81,8 @@ func (c *nativeTestCenter) enrollIdentity(name string) {
 	}
 	c.cards[name] = protocol.ServiceCard{
 		Name: name, Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey(name),
-		Description: "测试调用方身份（占位地址，不可投递）",
+		Description:  "测试调用方身份（占位地址，不可投递）",
+		Capabilities: []string{protocol.CapPortal},
 	}
 }
 
