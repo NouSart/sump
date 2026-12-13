@@ -39,7 +39,8 @@ func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResu
 		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: work 必填", false, nil)
 	}
 	// 先授权再算 hash / 落库：越权请求不产生任何写入或幂等回执。
-	if _, err := s.authorizeTargetWork(context.Background(), work, c, "store"); err != nil {
+	// 跨会话写入要求 session.write（第四步 D3-1b）；自身 work 的写入仍按归属放行。
+	if _, err := s.authorizeTargetWork(context.Background(), work, c, "store", protocol.CapSessionWrite); err != nil {
 		return protocol.StoreResult{}, err
 	}
 	res, err := s.recordStoreV2(p)

@@ -34,11 +34,14 @@ import (
 // caller 是一次原生调用的授权输入。
 //   - work：帧头 work（用于归属核对与记录，不构成权限）；
 //   - from：帧头归属（只作记录：from.kind 说明代谁发言）；
-//   - id：连接身份（service.Caller 给的身份）：判定的唯一依据。
+//   - id：连接身份（service.Caller 给的身份）：判定的唯一依据；
+//   - claims：入站帧验签通过的能力令牌（没带令牌时为 nil）。只用于**跨会话**访问
+//     （第四步 D3-1b）：自己入口的会话与自身 work 仍按身份与账本事实放行。
 type caller struct {
-	work string
-	from spv2.Ref
-	id   string
+	work   string
+	from   spv2.Ref
+	id     string
+	claims *protocol.CapabilityClaims
 }
 
 // callerOf 把帧头元信息与连接身份收成授权输入（不做任何校验或补全）。
@@ -46,7 +49,9 @@ type caller struct {
 func (s *Server) callerOf(call *spv2.Call) caller {
 	c := caller{work: call.WorkID(), from: call.Frame.From}
 	if s != nil && s.Service != nil {
-		c.id = s.Caller(call).ID
+		sc := s.Caller(call)
+		c.id = sc.ID
+		c.claims = sc.Claims
 	}
 	return c
 }
@@ -56,6 +61,18 @@ func (c caller) identity() string { return strings.TrimSpace(c.id) }
 
 // anonymous 表示身份为空：所有入口都必须拒绝。
 func (c caller) anonymous() bool { return c.identity() == "" }
+
+// crossSession 判断这次调用能否凭能力令牌**跨会话**访问（第四步 D3-1b）。
+//
+// 口径：跨会话时没有「该 work 的入口」可对照，service.CapsFor 的签发者口径在这里不适用；
+// 直接看 Caller().Claims 是否携带所需能力。签发者仍必须是在名册里的服务——骨架验签时
+// 已经按名册核对过，坏令牌的调用到不了处理器。
+//
+// guest 令牌永远不具备跨会话能力：它的 caps 为空，而且 protocol.GuestLegal 把
+// session.read / session.write 列为 guest 禁止能力（含这两项的 guest 令牌整条被判非法）。
+func (c caller) crossSession(cap string) bool {
+	return c.claims != nil && c.claims.Has(cap)
+}
 
 // authDenied 构造统一的 permission_denied；reason 不得包含目标 work 的归属字段。
 func authDenied(op, reason string) error {
@@ -88,11 +105,15 @@ func authorizeWork(w spv2.Work, id string) error {
 //  1. 载荷 work 为空 → invalid_argument（没有归属的读写不能靠猜）；
 //  2. 匿名 → permission_denied（先于查库：匿名不能探测 work 是否存在）；
 //  3. 目标 work 不存在 → not_found（不含归属信息）；
-//  4. 身份不属于该 work（agent / owner / entry）→ permission_denied；
+//  4. 身份不属于该 work（agent / owner / entry）：**跨会话**访问——带够 cap
+//     （session.read / session.write）的能力令牌放行，否则 permission_denied；
 //  5. 帧头 work 非空且与目标 work 不一致 → permission_denied（防声东击西：同一 agent
 //     服务多个 work 时，不能拿甲 work 的帧头去写乙 work）。work 的 owner 例外：
 //     它按账本事实拥有该 work，可以从自己的入口跨 work 处置。
-func (s *Server) authorizeTargetWork(ctx context.Context, targetWork string, c caller, op string) (spv2.Work, error) {
+//
+// 第 4 条的能力路径不核对帧头 work：门户 / owner 令牌发的是未登记的 trace id，
+// 拿它去对照目标 work 只会把「有能力的跨会话访问」误判成越权。
+func (s *Server) authorizeTargetWork(ctx context.Context, targetWork string, c caller, op, cap string) (spv2.Work, error) {
 	targetWork = strings.TrimSpace(targetWork)
 	if targetWork == "" {
 		return spv2.Work{}, spv2.ErrCode(spv2.CodeInvalidArgument, op+": work 必填", false, nil)
@@ -106,6 +127,9 @@ func (s *Server) authorizeTargetWork(ctx context.Context, targetWork string, c c
 		return spv2.Work{}, mapCallError(err)
 	}
 	if !workMember(w, c.identity()) {
+		if c.crossSession(cap) {
+			return w, nil
+		}
 		return spv2.Work{}, authDenied(op, "无权操作目标 work")
 	}
 	if cw := strings.TrimSpace(c.work); cw != "" && cw != strings.TrimSpace(w.ID) && c.identity() != strings.TrimSpace(w.Owner.ID) {
@@ -146,61 +170,92 @@ func (s *Server) callerWorkRow(ctx context.Context, c caller) (spv2.Work, bool, 
 // 的 agent / owner / entry。匿名一律拒绝。
 // 会话行不存在时按会话号入口前缀核对（migrate 保证存量消息 / 任务必有会话行，缺行即无数据：
 // 读回空、写以调用方为 entry 建行）；无前缀的冷启动 id 放行（R4：创建者可以是非匿名身份）。
-func (s *Server) authorizeConversationEntry(ctx context.Context, conversationID, op string, c caller) error {
+//
+// 返回 cross=true 表示这次放行来自跨会话能力令牌（cap），而不是归属事实。
+func (s *Server) authorizeConversationEntry(ctx context.Context, conversationID, op string, c caller, cap string) (bool, error) {
 	id := c.identity()
 	if id == "" {
-		return authDenied(op, "调用方身份为空，拒绝操作")
+		return false, authDenied(op, "调用方身份为空，拒绝操作")
 	}
 	conv, err := s.cfg.Store.ConversationByID(conversationID)
 	if errors.Is(err, store.ErrConversationNotFound) {
 		if prefix := entryOf(conversationID); prefix != "" && prefix != id {
-			return authDenied(op, "无权操作该会话（入口不匹配）")
+			if c.crossSession(cap) {
+				return true, nil
+			}
+			return false, authDenied(op, "无权操作该会话（入口不匹配）")
 		}
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if entry := strings.TrimSpace(conv.Entry); entry != "" && entry == id {
-		return nil
+		return false, nil
 	}
 	member, err := s.cfg.Store.WorkMemberOfConversation(ctx, conversationID, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if member {
-		return nil
+		return false, nil
 	}
-	return authDenied(op, "无权操作该会话（入口不匹配）")
+	if c.crossSession(cap) {
+		return true, nil
+	}
+	return false, authDenied(op, "无权操作该会话（入口不匹配）")
 }
 
 // authorizeConversationAccess 是会话读 / 管理接口的统一归属判定（口径见本节注释）。
 // 授权发生在任何读写之前：越权请求不产生行、不改状态。
-func (s *Server) authorizeConversationAccess(ctx context.Context, conversationID, op string, c caller) error {
+//
+// cap 只对**跨会话**访问生效（第四步 D3-1b）：自己作为入口的会话、自己参与的 work
+// 仍按身份与账本事实放行；既不是入口也不是该会话里任何 work 成员的调用方，要读要求
+// session.read、要写 / 管理要求 session.write（见 caller.crossSession）。
+func (s *Server) authorizeConversationAccess(ctx context.Context, conversationID, op string, c caller, cap string) error {
+	_, err := s.authorizeConversationAccessCross(ctx, conversationID, op, c, cap)
+	return err
+}
+
+// authorizeConversationAccessCross 同 authorizeConversationAccess，并回告这次放行是否
+// 来自跨会话能力令牌：调用方据此跳过「任务与 work 绑定」这类只在归属路径才有意义的收紧。
+func (s *Server) authorizeConversationAccessCross(ctx context.Context, conversationID, op string, c caller, cap string) (bool, error) {
 	if c.anonymous() {
-		return authDenied(op, "调用方身份为空，拒绝操作")
+		return false, authDenied(op, "调用方身份为空，拒绝操作")
 	}
 	w, ok, err := s.callerWorkRow(ctx, c)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ok {
-		if !workMember(w, c.identity()) {
-			return authDenied(op, "无权操作该会话（调用方不属于该 work）")
+		if workMember(w, c.identity()) {
+			if err := s.checkConversationMatchesWork(ctx, conversationID, w, op); err == nil {
+				return false, nil
+			} else if c.crossSession(cap) {
+				// 自己的 work 与该会话没有绑定：按跨会话处理，能力说了算。
+				return true, nil
+			} else {
+				return false, err
+			}
 		}
-		return s.checkConversationMatchesWork(ctx, conversationID, w, op)
+		if c.crossSession(cap) {
+			return true, nil
+		}
+		return false, authDenied(op, "无权操作该会话（调用方不属于该 work）")
 	}
-	return s.authorizeConversationEntry(ctx, conversationID, op, c)
+	return s.authorizeConversationEntry(ctx, conversationID, op, c, cap)
 }
 
 // authorizeHistory 判定调用方可否读取指定会话的历史：先过会话归属，再核对任务过滤条件——
 // 带已登记 work 的调用方只能读该 work 绑定的任务（payload.task_id 不一致时拒绝）。
 // 门户路径的 task_id 不构成越权：History 查询同时按 conversation_id 过滤，跨会话 id 带不出记录。
-func (s *Server) authorizeHistory(ctx context.Context, conversationID, taskID string, c caller, op string) error {
-	if err := s.authorizeConversationAccess(ctx, conversationID, op, c); err != nil {
+// 跨会话能力路径没有 work 绑定可核对，不再套用任务过滤的收紧。
+func (s *Server) authorizeHistory(ctx context.Context, conversationID, taskID string, c caller, op, cap string) error {
+	cross, err := s.authorizeConversationAccessCross(ctx, conversationID, op, c, cap)
+	if err != nil {
 		return err
 	}
-	if taskID == "" {
+	if taskID == "" || cross {
 		return nil
 	}
 	w, ok, err := s.callerWorkRow(ctx, c)
@@ -241,8 +296,11 @@ func (s *Server) checkConversationMatchesWork(ctx context.Context, conversationI
 //   - 帧头 work 已登记：身份属于该 work，且 task_id 就是该 work 绑定的任务；
 //   - 门户 trace：按任务所属会话的归属判定（会话 entry 或该会话某 work 的成员）。
 //
+// 跨会话能力路径（第四步 D3-1b）：身份既不是任务所属会话的入口、也不是其中任何 work
+// 的成员时，带够 cap 的令牌放行；没有 work 绑定可核对，不再套用任务绑定收紧。
+//
 // 任务不存在回 not_found（与 authorizeTargetWork 对 ghost work 的口径一致）。
-func (s *Server) authorizeTaskAccess(ctx context.Context, taskID, op string, c caller) (protocol.Task, error) {
+func (s *Server) authorizeTaskAccess(ctx context.Context, taskID, op string, c caller, cap string) (protocol.Task, error) {
 	if c.anonymous() {
 		return protocol.Task{}, authDenied(op, "调用方身份为空，拒绝操作")
 	}
@@ -258,16 +316,22 @@ func (s *Server) authorizeTaskAccess(ctx context.Context, taskID, op string, c c
 		return protocol.Task{}, err
 	}
 	if ok {
-		if !workMember(w, c.identity()) {
-			return protocol.Task{}, authDenied(op, "无权操作该任务（调用方不属于该 work）")
-		}
-		bound, err := s.cfg.Store.TaskIDOfWork(ctx, w.ID)
-		if err != nil || bound == "" || bound != taskID {
+		if workMember(w, c.identity()) {
+			bound, err := s.cfg.Store.TaskIDOfWork(ctx, w.ID)
+			if err == nil && bound != "" && bound == taskID {
+				return t, nil
+			}
+			if c.crossSession(cap) {
+				return t, nil
+			}
 			return protocol.Task{}, authDenied(op, "任务与 work 绑定不匹配")
 		}
-		return t, nil
+		if c.crossSession(cap) {
+			return t, nil
+		}
+		return protocol.Task{}, authDenied(op, "无权操作该任务（调用方不属于该 work）")
 	}
-	if err := s.authorizeConversationAccess(ctx, t.ConversationID, op, c); err != nil {
+	if _, err := s.authorizeConversationAccessCross(ctx, t.ConversationID, op, c, cap); err != nil {
 		return protocol.Task{}, err
 	}
 	return t, nil
@@ -345,7 +409,10 @@ func (s *Server) authorizeSettingsSchema(op, kind, id string) error {
 //   - 帧头带 work 时必须与该 work 一致（work 的 owner 例外：按账本事实拥有该 work，
 //     可以从自己的入口跨 work 处置自己的调用）；
 //   - 匿名 / work 行缺失 / 其它一律 permission_denied（错误文案不泄漏目标参数与归属）。
-func (s *Server) authorizeCallOp(ctx context.Context, row store.CallRow, c caller, op string) error {
+//
+// 跨会话能力路径（第四步 D3-1b）：身份不属于该 work 时，带够 cap 的令牌放行
+// （调用账本也是会话域的读 / 写；签发者在骨架验签时已按名册核对）。
+func (s *Server) authorizeCallOp(ctx context.Context, row store.CallRow, c caller, op, cap string) error {
 	if c.anonymous() {
 		return authDenied(op, "调用方身份为空，拒绝操作")
 	}
@@ -358,6 +425,9 @@ func (s *Server) authorizeCallOp(ctx context.Context, row store.CallRow, c calle
 		return mapCallError(err)
 	}
 	if !workMember(w, c.identity()) {
+		if c.crossSession(cap) {
+			return nil
+		}
 		return authDenied(op, "无权操作该 work 的调用（调用方不是该 work 的 agent / owner / 入口）")
 	}
 	if cw := strings.TrimSpace(c.work); cw != "" && cw != strings.TrimSpace(w.ID) && c.identity() != strings.TrimSpace(w.Owner.ID) {

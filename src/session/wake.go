@@ -85,7 +85,7 @@ func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
 		return nil, v2Error(spv2.CodeInvalidArgument, "wake: work / trigger.kind / trigger.item 必填")
 	}
 	// 授权先于触发存在性 / 持久化：越权请求不改任何状态。
-	w, err := s.authorizeTargetWork(ctx, work, c, "wake")
+	w, err := s.authorizeTargetWork(ctx, work, c, "wake", protocol.CapSessionWrite)
 	if err != nil {
 		return nil, err
 	}

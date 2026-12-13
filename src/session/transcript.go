@@ -91,7 +91,7 @@ func (s *Server) transcript(ctx context.Context, body []byte, c caller) (any, er
 			"transcript: budget.max_chars 不能为负（收到 %d）", req.Budget.MaxChars)
 	}
 	// 授权在读快照之前：越权请求不能借「快照在不在」的差异探测别人的 work。
-	if _, err := s.authorizeTargetWork(ctx, work, c, "transcript"); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "transcript", protocol.CapSessionRead); err != nil {
 		return nil, err
 	}
 	_, payload, _, err := s.cfg.Store.LoadSnapshotByID(ctx, work, snapshotID)

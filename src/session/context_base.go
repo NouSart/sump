@@ -168,7 +168,7 @@ func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, e
 			"context: 不支持的 schema %q（只支持 %s）", req.Schema, contextBaseSchema)
 	}
 	// 授权在触发存在性 / 快照读取之前：越权请求不能借状态差异探测别人的 work。
-	w, err := s.authorizeTargetWork(ctx, work, c, "context")
+	w, err := s.authorizeTargetWork(ctx, work, c, "context", protocol.CapSessionRead)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +375,7 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if work == "" || kind == "" || item == "" {
 		return nil, v2Error(spv2.CodeInvalidArgument, "trigger_complete: work / trigger.kind / trigger.item 必填")
 	}
-	if _, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete"); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete", protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)

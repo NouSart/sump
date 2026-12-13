@@ -124,10 +124,16 @@ func (s *Server) nativeStepCommit(ctx context.Context, call *spv2.Call) error {
 // （载荷 work 必填、身份属于该 work、匿名拒绝），再收紧到 agent——
 // 入口服务（entry）与 owner 都不属于单步推理的调用方；帧里的 authority 不参与判定。
 // 认领围栏（claim_id）在 step_commit 内另行校验，这里不放宽。
+//
+// 第四步 D3-1b：跨会话访问（身份不属于该 work）持 session.write 能力可放行，
+// 此时「必须是 agent」这道收紧不适用——能力令牌取代的是身份归属判断，不是认领围栏。
 func (s *Server) authorizeStepAgent(ctx context.Context, targetWork string, c caller, op string) (spv2.Work, error) {
-	w, err := s.authorizeTargetWork(ctx, targetWork, c, op)
+	w, err := s.authorizeTargetWork(ctx, targetWork, c, op, protocol.CapSessionWrite)
 	if err != nil {
 		return spv2.Work{}, err
+	}
+	if c.crossSession(protocol.CapSessionWrite) && !workMember(w, c.identity()) {
+		return w, nil
 	}
 	if c.identity() != strings.TrimSpace(w.Agent.ID) {
 		return spv2.Work{}, authDenied(op, "调用方不是该 work 的 agent")

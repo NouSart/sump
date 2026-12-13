@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
@@ -87,7 +88,7 @@ func TestAuthorizeTargetWork(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			w, err := s.authorizeTargetWork(ctx, tc.targetWork, tc.c, "context")
+			w, err := s.authorizeTargetWork(ctx, tc.targetWork, tc.c, "context", protocol.CapSessionRead)
 			if tc.code != "" {
 				if !spv2.IsCode(err, tc.code) {
 					t.Fatalf("期望 %s，实际 %v", tc.code, err)
@@ -104,7 +105,7 @@ func TestAuthorizeTargetWork(t *testing.T) {
 	}
 
 	// 越权拒绝不得把目标 work 的归属当探测接口回显。
-	_, err := s.authorizeTargetWork(ctx, "w-bob", testCaller("w-alice", reasonerA), "store")
+	_, err := s.authorizeTargetWork(ctx, "w-bob", testCaller("w-alice", reasonerA), "store", protocol.CapSessionWrite)
 	if err == nil {
 		t.Fatal("跨 work 必须拒绝")
 	}
@@ -145,7 +146,7 @@ func TestAuthorizeCallOp(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := s.authorizeCallOp(ctx, tc.row, tc.c, "call_control")
+			err := s.authorizeCallOp(ctx, tc.row, tc.c, "call_control", protocol.CapSessionWrite)
 			if tc.code != "" {
 				if !spv2.IsCode(err, tc.code) {
 					t.Fatalf("期望 %s，实际 %v", tc.code, err)
@@ -159,7 +160,7 @@ func TestAuthorizeCallOp(t *testing.T) {
 	}
 
 	// 错误文案不回显目标 call 的 work / owner / agent。
-	err := s.authorizeCallOp(ctx, rowBob, testCaller("w-alice", spv2.AgentRef("reasoner-a")), "call_status")
+	err := s.authorizeCallOp(ctx, rowBob, testCaller("w-alice", spv2.AgentRef("reasoner-a")), "call_status", protocol.CapSessionRead)
 	if err == nil {
 		t.Fatal("跨 work 必须拒绝")
 	}

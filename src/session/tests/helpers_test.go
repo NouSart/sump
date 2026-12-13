@@ -5,6 +5,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http/httptest"
@@ -230,6 +231,21 @@ func (c *stubCaller) callAsRef(t *testing.T, targetURL, work string, from spv2.R
 // 用一条自己的签名连接（身份必须已在名册里登记，见 dialAs）。
 func (c *stubCaller) callAs(t *testing.T, targetURL, work string, from spv2.Ref, action string, input any) callResult {
 	t.Helper()
+	rp, _ := c.send(t, targetURL, work, from, "", action, input)
+	return rp
+}
+
+// callAsWithCap 同 callAs，但帧头带一枚能力令牌（"" = 不带；第四步 D3-1b 的跨会话用例用）。
+func (c *stubCaller) callAsWithCap(t *testing.T, targetURL, work string, from spv2.Ref, token, action string, input any) callResult {
+	t.Helper()
+	rp, _ := c.send(t, targetURL, work, from, token, action, input)
+	return rp
+}
+
+// send 发一跳，同时把回执与原始错误都交给用例：错误码断言（permission_denied 等）要原样
+// 拿到 *spv2.Error，不能只靠错误文案。
+func (c *stubCaller) send(t *testing.T, targetURL, work string, from spv2.Ref, token, action string, input any) (callResult, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var conn *spv2.Client
@@ -250,11 +266,16 @@ func (c *stubCaller) callAs(t *testing.T, targetURL, work string, from spv2.Ref,
 	if err != nil {
 		t.Fatal(err)
 	}
+	call.Cap = token
 	resp, err := conn.Call(ctx, call)
 	if err != nil {
-		return callResult{OK: false, Error: err.Error()}
+		var se *spv2.Error
+		if errors.As(err, &se) {
+			return callResult{OK: false, Error: se.Error()}, err
+		}
+		return callResult{OK: false, Error: err.Error()}, err
 	}
-	return callResult{OK: true, Data: resp.Body}
+	return callResult{OK: true, Data: resp.Body}, nil
 }
 
 func (c *stubCaller) openWork(t *testing.T, targetURL, work, cid, taskName string) protocol.WorkOpenResult {

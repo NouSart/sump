@@ -15,9 +15,11 @@ package session
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -80,6 +82,11 @@ func (s *Server) workOpen(ctx context.Context, body []byte, c caller) (any, erro
 		if taskName == "" {
 			taskName = "未命名任务"
 		}
+		// 第四步 D3-1b：把新 work 登记进别人的会话属于跨会话写入（要求 session.write）。
+		// 判定在 EnsureTask / EnsureWork 之前：被拒的登记不留任务、不留 work。
+		if err := s.authorizeWorkOpenConversation(ctx, conversation, c, strings.TrimSpace(req.Boss)); err != nil {
+			return nil, err
+		}
 		task, err := s.cfg.Store.EnsureTask(conversation, taskName)
 		if err != nil {
 			return nil, v2Error(spv2.CodeInternal, "work_open: 任务解析失败: %v", err)
@@ -116,4 +123,41 @@ func (s *Server) workOpen(ctx context.Context, body []byte, c caller) (any, erro
 		taskID = existing
 	}
 	return protocol.WorkOpenResult{TaskID: taskID}, nil
+}
+
+// authorizeWorkOpenConversation 判定调用方能否把新 work 登记到该会话（第四步 D3-1b）。
+//
+// work 还不存在，走不了 authorizeTargetWork；判据换成「该会话算不算调用方自己的」：
+//  1. 会话行还不存在 → 冷启动，调用方新建它（与 conversation_open 的 R4 同口径）；
+//  2. 会话还没有 entry（只有任务、没人认领）→ 谁来登记都不算跨会话；
+//  3. 会话的 entry 就是调用方 → 自己的会话；
+//  4. 本次要登记的 entry（boss）与会话的 entry 一致 → 替该入口登记 work
+//     （reasoner 替门户登记的正常链路：boss = 会话入口）；
+//  5. 调用方已是该会话里某个 work 的 agent / owner / entry → 它本来就参与这个会话。
+//
+// 其余（往别人的会话里塞 work）要求 session.write 能力；没有就 permission_denied，零副作用。
+func (s *Server) authorizeWorkOpenConversation(ctx context.Context, conversation string, c caller, boss string) error {
+	conv, err := s.cfg.Store.ConversationByID(conversation)
+	if errors.Is(err, store.ErrConversationNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entry := strings.TrimSpace(conv.Entry)
+	id := c.identity()
+	if entry == "" || entry == id || (boss != "" && boss == entry) {
+		return nil
+	}
+	member, err := s.cfg.Store.WorkMemberOfConversation(ctx, conversation, id)
+	if err != nil {
+		return err
+	}
+	if member {
+		return nil
+	}
+	if c.crossSession(protocol.CapSessionWrite) {
+		return nil
+	}
+	return authDenied("work_open", "无权把 work 登记到该会话（入口不匹配）")
 }

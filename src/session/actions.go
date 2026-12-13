@@ -47,7 +47,7 @@ func (s *Server) history(body []byte, c caller) (any, error) {
 	if p.AllTasks {
 		taskFilter = ""
 	}
-	if err := s.authorizeHistory(context.TODO(), cid, taskFilter, c, "history"); err != nil {
+	if err := s.authorizeHistory(context.TODO(), cid, taskFilter, c, "history", protocol.CapSessionRead); err != nil {
 		return nil, err
 	}
 	taskID := p.TaskID
@@ -76,6 +76,9 @@ func (s *Server) history(body []byte, c caller) (any, error) {
 // 不暴露给模型：这是界面导航，不是模型该自己调的决策。
 // 可见性只来自账本事实（第四步 B4）：身份是该会话的 entry，或该会话里某个 work 的
 // agent / owner / entry。不再有「owner / runtime 可看全部」的旁路。
+//
+// 第四步 D3-1b：带 session.read 能力的主人令牌可以列出**全部**会话（门户主人的视图）；
+// 没有该能力时仍只回自己作为入口或参与方的会话，guest 令牌（caps 为空）永远走后者。
 func (s *Server) conversationList(body []byte, c caller) (any, error) {
 	var p payloads.ConversationListPayload
 	if err := protocol.DecodeRaw(body, &p); err != nil {
@@ -84,7 +87,15 @@ func (s *Server) conversationList(body []byte, c caller) (any, error) {
 	if c.anonymous() {
 		return nil, authDenied("conversation_list", "调用方身份为空，拒绝操作")
 	}
-	list, err := s.cfg.Store.ListConversationsForActor(p.Limit, p.IncludeArchived, c.identity())
+	var (
+		list []payloads.Conversation
+		err  error
+	)
+	if c.crossSession(protocol.CapSessionRead) {
+		list, err = s.cfg.Store.ListConversations(p.Limit, p.IncludeArchived, true, "")
+	} else {
+		list, err = s.cfg.Store.ListConversationsForActor(p.Limit, p.IncludeArchived, c.identity())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("查询会话列表失败: %w", err)
 	}
@@ -98,7 +109,7 @@ func (s *Server) conversationRename(body []byte, c caller) (any, error) {
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), p.ID, "conversation_rename", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), p.ID, "conversation_rename", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	conv, err := s.cfg.Store.RenameConversation(p.ID, strings.TrimSpace(p.Title))
@@ -121,7 +132,7 @@ func (s *Server) conversationOpen(body []byte, c caller) (any, error) {
 	if id == "" {
 		return nil, errors.New("conversation_open: id 必填")
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), id, "conversation_open", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), id, "conversation_open", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	// 新建会话的入口只能是自己：带已登记 work 的调用方按账本事实代其 work.entry 发言。
@@ -151,7 +162,7 @@ func (s *Server) conversationArchive(body []byte, c caller) (any, error) {
 	if err := protocol.DecodeRaw(body, &p); err != nil {
 		return nil, err
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), p.ID, "conversation_archive", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), p.ID, "conversation_archive", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	conv, err := s.cfg.Store.SetConversationStatus(p.ID, p.Archived)
@@ -182,7 +193,7 @@ func (s *Server) taskCurrent(body []byte, c caller) (any, error) {
 	if cid == "" {
 		cid = "default"
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_current", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_current", c, protocol.CapSessionRead); err != nil {
 		return nil, err
 	}
 	t, ok, err := s.cfg.Store.CurrentTask(cid)
@@ -207,7 +218,7 @@ func (s *Server) taskOpen(body []byte, c caller) (any, error) {
 	if cid == "" {
 		cid = "default"
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_open", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_open", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	// 会话行缺失时按调用方建行：带已登记 work 的调用方用账本里的 work.entry，
@@ -239,7 +250,7 @@ func (s *Server) taskFinish(body []byte, c caller) (any, error) {
 	if p.TaskID == "" {
 		return nil, errors.New("task_finish: task_id 必填")
 	}
-	if _, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_finish", c); err != nil {
+	if _, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_finish", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	t, err := s.cfg.Store.FinishTask(p.TaskID, p.Name)
@@ -260,7 +271,7 @@ func (s *Server) taskResume(body []byte, c caller) (any, error) {
 	if p.TaskID == "" {
 		return nil, errors.New("task_resume: task_id 必填")
 	}
-	t, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_resume", c)
+	t, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_resume", c, protocol.CapSessionWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +300,7 @@ func (s *Server) taskRename(body []byte, c caller) (any, error) {
 	if p.TaskID == "" {
 		return nil, errors.New("task_rename: task_id 必填")
 	}
-	if _, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_rename", c); err != nil {
+	if _, err := s.authorizeTaskAccess(context.TODO(), p.TaskID, "task_rename", c, protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
 	t, err := s.cfg.Store.RenameTask(p.TaskID, p.Name)
@@ -311,7 +322,7 @@ func (s *Server) taskList(body []byte, c caller) (any, error) {
 	if cid == "" {
 		cid = "default"
 	}
-	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_list", c); err != nil {
+	if err := s.authorizeConversationAccess(context.TODO(), cid, "task_list", c, protocol.CapSessionRead); err != nil {
 		return nil, err
 	}
 	tasks, err := s.cfg.Store.ListTasks(cid, p.Limit)

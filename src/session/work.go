@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -93,7 +94,7 @@ func (s *Server) nativeWorkLatest(ctx context.Context, call *spv2.Call) error {
 		return call.ReplyError(spv2.CodeInvalidArgument, "work_latest: conversation_id 必填", false, nil)
 	}
 	c := s.callerOf(call)
-	if err := s.authorizeConversationAccess(ctx, cid, "work_latest", c); err != nil {
+	if err := s.authorizeConversationAccess(ctx, cid, "work_latest", c, protocol.CapSessionRead); err != nil {
 		return replyWorkError(call, err)
 	}
 	work, item, ok, err := s.cfg.Store.LatestWorkByConversation(ctx, cid)

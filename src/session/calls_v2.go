@@ -214,7 +214,7 @@ func (s *Server) openCall(ctx context.Context, body []byte, c caller) (protocol.
 	}
 
 	// 授权先于落库：跨 work / 匿名请求不产生 call 行。
-	if _, err := s.authorizeTargetWork(ctx, work, c, "call_open"); err != nil {
+	if _, err := s.authorizeTargetWork(ctx, work, c, "call_open", protocol.CapSessionWrite); err != nil {
 		return protocol.CallOpenResult{}, err
 	}
 
@@ -263,7 +263,7 @@ func (s *Server) controlCall(ctx context.Context, body []byte, c caller) (protoc
 		return protocol.CallControlResult{}, mapCallError(err)
 	}
 	// 跨 work 的 id（含 control_id 重放路径）一律拒绝，且拒绝发生在读控制记录之前。
-	if err := s.authorizeCallOp(ctx, callRow, c, "call_control"); err != nil {
+	if err := s.authorizeCallOp(ctx, callRow, c, "call_control", protocol.CapSessionWrite); err != nil {
 		return protocol.CallControlResult{}, err
 	}
 
@@ -547,7 +547,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 			return out, mapCallError(err)
 		}
 		// 归属校验：跨 work 的已知 id 直接拒绝（S-001 §9；R-023 P4）。
-		if err := s.authorizeCallOp(ctx, row, c, "call_status"); err != nil {
+		if err := s.authorizeCallOp(ctx, row, c, "call_status", protocol.CapSessionRead); err != nil {
 			return out, err
 		}
 		entries = append(entries, statusEntry{id: id, row: row, ok: true})
