@@ -22,7 +22,8 @@ func TestNativeSPV2Methods(t *testing.T) {
 	target := srv.WsURL()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := spv2.Dial(ctx, target)
+	// strict：以登记身份 test 签名连接，后续帧的 from.id 必须也是它。
+	c, err := spv2.Dial(ctx, target, spv2.WithHelloAuthSigner(testIdentitySigner("test")))
 	if err != nil {
 		t.Fatalf("连接 /spv2 失败: %v", err)
 	}

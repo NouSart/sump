@@ -77,8 +77,14 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	sc.mu.Lock()
 	sc.regs = append(sc.regs, reg)
 	sc.mu.Unlock()
+	// strict：入站 hello 要用名册里的公钥验签——中心自己的身份与测试调用方身份
+	// 都必须在这里带上公钥（真实名册也公开各服务的 pubkey）。
 	roster := protocol.RosterPayload{
-		Services: []protocol.ServiceCard{{Name: "settings-center", Addr: sc.URL()}},
+		Services: []protocol.ServiceCard{
+			{Name: "settings-center", Addr: sc.URL(), Pubkey: testIdentityPubkey("settings-center")},
+			{Name: "test", Addr: testIdentityPlaceholderAddr, Pubkey: testIdentityPubkey("test"),
+				Description: "测试调用方身份（占位地址，不可投递）"},
+		},
 		Revision: 1,
 	}
 	return call.Reply(roster)
@@ -98,8 +104,11 @@ type outcome struct {
 const testMaxMessageBytes = 256 << 20
 
 // callService 向 files 发一次原生 call（短连接）；错误回执映射成 outcome，传输错误单独返回。
+// strict：连接以 from 的身份签名，帧的 from.id 因此必须等于连接身份。
 func callService(addr, work, from, action string, input any) (outcome, error) {
-	c, err := spv2.Dial(context.Background(), addr, spv2.WithClientMaxMessageBytes(testMaxMessageBytes))
+	c, err := spv2.Dial(context.Background(), addr,
+		spv2.WithClientMaxMessageBytes(testMaxMessageBytes),
+		spv2.WithHelloAuthSigner(testIdentitySigner(from)))
 	if err != nil {
 		return outcome{}, err
 	}
@@ -139,13 +148,13 @@ func startFiles(t *testing.T, centerURL string, readMaxChars int) *server.Server
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	logger := log.New(os.Stdout, "[files-test] ", log.LstdFlags)
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name: "files", Listen: "127.0.0.1:0", Center: centerURL,
 		HeartbeatInterval: 200 * time.Millisecond, Store: st,
 		ReadMaxChars: readMaxChars,
 		// httptest 对端在 127.0.0.1：走下载逃生闸（默认（生产）口径的拒绝由 fetch_guard_test.go 覆盖）。
 		FetchAllowLoopback: true,
-	}, logger)
+	}), logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Start(ctx); err != nil {

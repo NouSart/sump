@@ -26,11 +26,11 @@ func startFilesPersistent(t *testing.T, centerURL, dbPath, dir string) (*server.
 	if err != nil {
 		t.Fatalf("打开持久库失败: %v", err)
 	}
-	srv := server.New(server.Config{
+	srv := server.New(testAuthConfig(server.Config{
 		Name: "files", Listen: "127.0.0.1:0", Center: centerURL,
 		HeartbeatInterval: 200 * time.Millisecond, Store: st,
 		ReadMaxChars: 4000, DBPath: dbPath, Dir: dir,
-	}, log.New(os.Stdout, "[files-restart] ", log.LstdFlags))
+	}), log.New(os.Stdout, "[files-restart] ", log.LstdFlags))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
