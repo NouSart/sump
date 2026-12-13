@@ -165,6 +165,7 @@ func testRedTeamConceptDrift(t *testing.T) {
 		"method": true, "reply_to": true, "call_id": true, "report_to": true,
 		"content_type": true, "schema": true,
 		"idempotency_key": true, "stream": true, "status": true, "error": true, "body": true,
+		"cap": true,
 	}
 	typ := reflect.TypeOf(spv2.Frame{})
 	for i := 0; i < typ.NumField(); i += 1 {

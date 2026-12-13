@@ -79,6 +79,9 @@ func (f Frame) Validate() error {
 			return ErrCode(CodeInvalidArgument, "report_to 非法：kind 必须是 human/agent/service/system 且 id 必填", false, nil)
 		}
 	}
+	// cap（能力令牌）只在 spv2 的帧头里"过路"：格式、签发者与是否过期都由服务骨架
+	// 拿名册验签时判断，spv2 不解析它，也不按 type 设限（未知字段必须忽略；
+	// 旧实现不认识 cap 时照旧读帧）。因此这里没有校验分支——空串即不上线。
 	switch f.Type {
 	case TypeCall:
 		if f.Method == "" {
