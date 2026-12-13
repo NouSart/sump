@@ -154,8 +154,9 @@ func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.
 // testAdminToken 用测试身份 issuer 的私钥签一条含 admin 能力的 owner 令牌（10 分钟）。
 //
 // 第四步 C 起各服务的 configure 只接受「持 admin 能力的调用方」或「设置中心自己的连接身份」；
-// 测试以 from=test 下发设置时必须带上这样一条令牌。issuer 的公钥由 dialAs 登记进名册
-// （dialAs 每次重试都重新广播一次），被测 reasoner 据此验签。
+// 第四步 E3 起 admin 令牌还要求签发者是门户（名册名片声明 portal）。测试以 from=test 下发
+// 设置时必须带上这样一条令牌。issuer 的公钥与 portal 标签由 dialAs 登记进名册
+// （dialAs 每次重试都重新广播一次），被测 reasoner 据此验签与核对签发者。
 func testAdminToken(t *testing.T, issuer string) string {
 	t.Helper()
 	token, err := protocol.SignCapability(testSeed(issuer), protocol.CapabilityClaims{

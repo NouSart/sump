@@ -145,8 +145,9 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 	}
 }
 
-// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
-// （strict 下被测 reasoner 要用它验该身份的 hello）。登记后广播一次名册。
+// enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥与
+// portal 标签（strict 下被测 reasoner 要用它验该身份的 hello；测试身份演的是入口 /
+// 门户，自签的 admin 令牌要按门户口径被 configure 认，见第四步 E3）。登记后广播一次名册。
 func (sc *stubCenter) enrollIdentity(name, pubkey string) {
 	sc.mu.Lock()
 	card, ok := sc.cards[name]
@@ -155,6 +156,7 @@ func (sc *stubCenter) enrollIdentity(name, pubkey string) {
 	}
 	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
 	card.Pubkey = pubkey
+	card.Capabilities = []string{protocol.CapPortal}
 	sc.cards[name] = card
 	roster := sc.snapshotLocked()
 	sc.mu.Unlock()
