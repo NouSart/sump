@@ -623,12 +623,17 @@ func splitSettingKey(k string) (service, key string, err error) {
 //
 // strict 下调用方身份来自 hello 验签：这条连接以已登记的 `eval` 身份连中心，
 // 帧里的 from 必须等于它（中心对每帧比对连接身份，不一致回 permission_denied）。
+// 第四步 C 起 set_setting 还要求持 admin 能力，所以每帧带上由同一登记身份签发的管理令牌。
 func (s *Stack) applySettings(kv map[string]string) error {
 	cli, err := s.h.DialAs(context.Background(), evalClientName, s.CenterURL)
 	if err != nil {
 		return err
 	}
 	defer cli.Close()
+	token, err := s.h.AdminToken(evalClientName)
+	if err != nil {
+		return err
+	}
 	for k, v := range kv {
 		svc, key, err := splitSettingKey(k)
 		if err != nil {
@@ -639,6 +644,7 @@ func (s *Stack) applySettings(kv map[string]string) error {
 		if err != nil {
 			return err
 		}
+		call.Cap = token
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		var res protocol.SettingsResult
 		err = cli.CallDecode(ctx, call, &res)
