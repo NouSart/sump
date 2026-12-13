@@ -13,6 +13,8 @@ import {
   type HelloVerifyResult,
 } from './auth.ts';
 import { CenterLink } from './center.ts';
+import { currentOutboundCap } from './caps.ts';
+import { PortalSessions } from './sessions.ts';
 import {
   DEFAULT_CONVERSATION_ID,
   createApprovalStore,
@@ -62,6 +64,11 @@ export interface FrontendConfig {
   keyFile?: string;
   /** 注册令牌文件（data/bootstrap/<服务名>.token）；配了却读不到 → 启动失败。 */
   enrollFile?: string;
+  /**
+   * 主人令牌文件（data/bootstrap/owner.token，设置中心引导时生成）：门户的登录门禁读它。
+   * 缺省（undefined）= 不启用登录门禁，仅供本地调试 / 单测；正式入口 index.ts 总会给出默认路径。
+   */
+  ownerTokenFile?: string;
   /** 入站连接认证模式（缺省 strict；off 仅供本地调试，启动日志会打警告）。 */
   authMode?: AuthMode;
 }
@@ -110,6 +117,10 @@ function urlHost(host: string): string {
 // 终端与 agent 共享同一个工作现场：用户自己跑过什么，模型下一轮必须看得见，
 // 否则"共享终端"就只是个并排的窗口。写进记忆用 kind=tool_result——会话服务对空 kind
 // 或 "user" 会 EnsureTask（凭空造一个任务），tool_result 只挂到最近那个任务上。
+//
+// 能力令牌（第四步 D）：这条调用由 shell 的补报帧触发，**没有请求上下文**，因此帧头不带 cap
+// （后台任务不得伪造令牌）。它能做的只有「往门户自己的会话里记一条 tool_result」——
+// 会话服务按「自己的入口会话」放行；它不能读 / 写别人的会话，也不能替主人裁决或改设置。
 function recordTerminal(
   link: CenterLink,
   sessionName: string,
@@ -206,6 +217,8 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     enrollToken: identity.enrollToken,
     pubkey: identity.key.publicKey,
     helloAuth: identity.signHelloAuth,
+    // 出站帧的 cap：当前请求所属会话的能力令牌；后台调用没有上下文，取到 undefined。
+    cap: currentOutboundCap,
   });
   // 启动日志说清本次的入站验签口径：strict 是默认与部署形态，off 仅供本地调试（打警告）。
   if (authMode === 'strict') {
@@ -214,6 +227,19 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     log('警告: 连接认证 off（仅供本地调试）——入站不验签，from 是发送方自称，不可对外暴露');
   }
 
+  // 登录门禁（第四步 D）：配了主人令牌文件才启用；正式入口 index.ts 总会给出默认路径。
+  // 主人令牌文件**不在启动时读取**：登录时每次都重读（轮换令牌不必重启），读不到由登录接口
+  // 如实回 503 并指向文件——门禁本身始终要求登录，绝不因为文件缺失而放行。
+  const ownerTokenFile = cfg.ownerTokenFile ?? '';
+  const sessions =
+    ownerTokenFile === ''
+      ? undefined
+      : new PortalSessions({ issuer: cfg.name, seed: identity.key.seed, ownerTokenFile, log });
+  if (sessions === undefined) {
+    log('警告: 登录门禁关闭（未配置主人令牌文件）——未登录也能用门户，仅供本地调试，不可对外暴露');
+  } else {
+    log(`登录门禁: 开启（主人令牌文件 ${sessions.ownerTokenPath}；会话与能力令牌 12 小时）`);
+  }
   server.on(
     'request',
     createRequestHandler(
@@ -239,6 +265,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
         shell: cfg.shell ?? 'shell',
         terminal: { recent: terminal.recent, on: terminal.on, rememberOwner: rememberTerminalOwner },
         trust,
+        ...(sessions === undefined ? {} : { login: { sessions, ownerTokenFile: sessions.ownerTokenPath } }),
       },
       log,
     ),
@@ -258,6 +285,9 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
   };
   // spec §6.5：deliver 归属校验——问 session 要 work 行，只放行 work.agent+runtime 或 work.owner+owner。
   // 校验失败一律拒绝（fail-closed）；门户是 entry，允许读自己那条 work。
+  //
+  // 能力令牌：这条 work_get 由入站 deliver 帧触发（不在 HTTP 请求上下文里），所以不带 cap。
+  // 它只能读一条 work 行做归属判定，不能借此读写别人的会话——会话服务按「自己的入口服务」放行。
   const authorizeDeliver = async (frame: Frame): Promise<string | null> => {
     if (!frame.work) return 'deliver 必须带 work（无法定位归属）';
     if (!link.connected) return '设置中心未连接，无法校验 deliver 归属';
@@ -295,6 +325,8 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
 
   // 冷启动兜一次：门户重启后 timer 不会主动重推在计时器，这里拉一次 list 补上。
   // 失败不影响任何功能（下一次变动 timer 会推快照过来），所以只记日志、不重试。
+  //
+  // 能力令牌：启动兜底不是请求触发的（没有会话上下文），帧头不带 cap；timer 的 list 不要求能力。
   let seeded = false;
   const seedTimers = (): void => {
     if (seeded || !(link.roster?.services ?? []).some((s) => s.name === 'timer')) return;
@@ -317,6 +349,8 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
 
   // 待审命令同理：门户重启会丢掉内存里的待审列表，而 approval 那边还在挂起——
   // 不拉回来，用户就永远看不到这条审批（直到 TTL 到期按未通过处理）。
+  // 能力令牌：同样是启动兜底（无请求上下文），不带 cap；approval 只有**裁决**要求 approve，
+  // 列待审项不要求能力。
   let approvalSeeded = false;
   const seedApprovals = (): void => {
     if (approvalSeeded || !(link.roster?.services ?? []).some((s) => s.name === cfg.approval)) return;

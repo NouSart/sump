@@ -22,6 +22,9 @@ import {
 } from './portal.ts';
 import { counter, gauge, observe, renderOpenMetrics } from './metrics.ts';
 import type { RosterPayload, ServiceSettings, SettingsResult } from './protocol.ts';
+import { loginDisabledPageHTML, loginPageHTML, loginScript, loginScriptPath } from './loginpage.ts';
+import { runWithOutboundCap } from './caps.ts';
+import type { PortalSession, PortalSessions } from './sessions.ts';
 
 export interface ApiConfig {
   name: string;
@@ -68,6 +71,37 @@ export interface ApiConfig {
   };
   /** 浏览器信任栅栏的放行范围。 */
   trust: TrustConfig;
+  /**
+   * 本机单主人登录（第四步 D）。**未配置时门禁关闭**：那是本地调试 / 单测的口径，
+   * 正式入口（index.ts）总会给出默认的主人令牌文件路径，启动日志会说明本次的口径。
+   */
+  login?: LoginConfig;
+}
+
+/** LoginConfig 是登录门禁的配置：会话登记簿 + 主人令牌文件路径（只用于提示语）。 */
+export interface LoginConfig {
+  sessions: PortalSessions;
+  /** 主人令牌文件路径：登录页与错误提示照着它说，绝不回显内容。 */
+  ownerTokenFile: string;
+}
+
+/**
+ * isLoginExempt 判断路径是否不受登录门禁约束：登录、登出、当前主体、健康检查与静态资源。
+ *
+ * 静态资源也放行：登录页不依赖它们，但把它们挡住只会让「未登录」表现为一堆坏图，
+ * 而不是一个能用的登录入口。`/api/*` 下的其它接口一律要求登录。
+ */
+function isLoginExempt(pathname: string): boolean {
+  return (
+    pathname === '/api/login' ||
+    pathname === '/api/logout' ||
+    pathname === '/api/me' ||
+    pathname === '/healthz' ||
+    pathname === '/readyz' ||
+    pathname === '/metrics' ||
+    pathname === '/login' ||
+    pathname === loginScriptPath
+  );
 }
 
 class HttpError extends Error {
@@ -821,13 +855,87 @@ export function createRequestHandler(
     }
   };
 
-  const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  // ---- 本机单主人登录（第四步 D）----
+  //
+  // 门禁口径：配置了主人令牌文件时，除登录 / 登出 / /api/me / 健康检查 / 静态资源外，
+  // 一切都要有效的会话 Cookie；未登录的文档请求跳到 /login，未登录的 /api/* 回 401。
+  // 主人令牌只在登录时做一次常量时间比较，**不进日志、不回显**；会话 Cookie 由
+  // PortalSessions 签名（HttpOnly + SameSite=Strict），能力令牌留在服务端。
+  const loginCfg = cfg.login;
+
+  const loginView = (session: PortalSession | null): Record<string, unknown> => ({
+    authenticated: session !== null,
+    subject: session?.subject ?? null,
+    role: session?.role ?? null,
+    expiresAt: session === null ? null : new Date(session.expiresAtMS).toISOString(),
+    loginRequired: loginCfg !== undefined,
+  });
+
+  const login = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const sessions = loginCfg?.sessions;
+    if (sessions === undefined || loginCfg === undefined) {
+      throw new HttpError(503, '门户未启用登录门禁（未配置主人令牌文件）');
+    }
+    const body = asObject(await readJSON(req)) ?? {};
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (token === '') throw new HttpError(400, 'token 必填（主人令牌的内容）');
+    const verdict = sessions.verifyOwnerToken(token);
+    if (verdict === 'unreadable') {
+      // 配置问题与「令牌不对」分开说：前者要指向文件，后者不该让用户反复试错。
+      throw new HttpError(
+        503,
+        `读不到主人令牌文件 ${loginCfg.ownerTokenFile}（先跑引导生成它，或用 -owner-token 指定）`,
+      );
+    }
+    if (verdict !== 'ok') {
+      log('主人登录被拒：主人令牌不正确');
+      throw new HttpError(401, '主人令牌不正确');
+    }
+    const issued = sessions.issue();
+    setSecurityHeaders(res);
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'set-cookie': sessions.setCookie(issued.cookie),
+    });
+    res.end(JSON.stringify(loginView(issued.session)));
+    log(`主人登录成功（${issued.session.subject}），会话到 ${new Date(issued.session.expiresAtMS).toISOString()} 到期`);
+  };
+
+  const logout = (res: ServerResponse, session: PortalSession | null): void => {
+    const sessions = loginCfg?.sessions;
+    if (sessions !== undefined && session !== null) sessions.revoke(session.id);
+    setSecurityHeaders(res);
+    const headers: Record<string, string> = {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    };
+    if (sessions !== undefined) headers['set-cookie'] = sessions.clearCookie();
+    res.writeHead(200, headers);
+    res.end(JSON.stringify({ ok: true }));
+  };
+
+  const route = async (req: IncomingMessage, res: ServerResponse, session: PortalSession | null): Promise<void> => {
     // 信任栅栏先于一切路由：Host 是 DNS 重绑伪造不了的那个头，Origin 挡跨站请求。
     // 门户能驱动智能体（而智能体手里有 shell），所以这道栅栏不是可选项。
     const denied = checkRequestTrust(req.headers.host, req.headers.origin, cfg.trust);
     if (denied !== null) throw new HttpError(403, denied);
     const url = new URL(req.url ?? '/', 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
+
+    // 登录门禁先于一切业务路由：未登录的 /api/* 回 401，未登录的文档请求跳登录页。
+    // 静态资源放行（登录页本身不依赖它们，但挡住它们只会让未登录表现为一堆坏图）。
+    if (loginCfg !== undefined && session === null && !isLoginExempt(pathname)) {
+      if (pathname.startsWith('/api/')) {
+        throw new HttpError(401, '未登录：请先在本机门户登录（主人令牌见登录页）');
+      }
+      if (pathname === '/' || extname(pathname) === '') {
+        setSecurityHeaders(res);
+        res.writeHead(302, { location: '/login', 'cache-control': 'no-store' });
+        res.end();
+        return;
+      }
+    }
 
     // spec §12：门户也必须有自己的存活/就绪/指标端点；就绪看中心连接，不恒 ok。
     if (pathname === '/healthz') {
@@ -847,6 +955,31 @@ export function createRequestHandler(
       return;
     }
 
+    if (pathname === '/login' && req.method === 'GET') {
+      // 登录页由服务端直接给：dist/web 还没构建时也要能登录（否则入口一挡就无路可走）。
+      setSecurityHeaders(res);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(loginCfg === undefined ? loginDisabledPageHTML() : loginPageHTML(loginCfg.ownerTokenFile));
+      return;
+    }
+    if (pathname === loginScriptPath && req.method === 'GET') {
+      setSecurityHeaders(res);
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(loginScript);
+      return;
+    }
+    if (pathname === '/api/login' && req.method === 'POST') {
+      await login(req, res);
+      return;
+    }
+    if (pathname === '/api/logout' && req.method === 'POST') {
+      logout(res, session);
+      return;
+    }
+    if (pathname === '/api/me' && req.method === 'GET') {
+      sendJSON(res, 200, loginView(session));
+      return;
+    }
     if (pathname === '/api/overview' && req.method === 'GET') {
       sendJSON(res, 200, await overview());
       return;
@@ -957,7 +1090,12 @@ export function createRequestHandler(
       pathname === '/api/conversations/rename' ||
       pathname === '/api/conversations/archive' ||
       pathname === '/api/i18n' ||
-      pathname === '/api/i18n/locales'
+      pathname === '/api/i18n/locales' ||
+      pathname === '/api/login' ||
+      pathname === '/api/logout' ||
+      pathname === '/api/me' ||
+      pathname === '/login' ||
+      pathname === loginScriptPath
     ) {
       throw new HttpError(405, `方法不允许: ${req.method ?? ''}`);
     }
@@ -983,7 +1121,12 @@ export function createRequestHandler(
         counter('sump_errors_total', 'HTTP 5xx errors', { method, code: status });
       }
     });
-    route(req, res).catch((err: unknown) => {
+    // 会话在进入路由前解析一次：门禁与出站令牌都用这一份（不在各 handler 里各读一次 Cookie）。
+    const session = loginCfg === undefined ? null : loginCfg.sessions.read(req.headers.cookie);
+    // 出站帧头的能力令牌来自**这次请求**的会话：整条 route 跑在这个异步上下文里，
+    // 于是 reasoner / session / 设置中心的调用都带上它；请求之外的后台回调不在此列，
+    // 它们的出站帧如实不带 cap（后台任务不得伪造令牌，见 app.ts 的调用注释）。
+    void runWithOutboundCap(session?.cap, () => route(req, res, session)).catch((err: unknown) => {
       if (res.headersSent) {
         res.end();
         return;

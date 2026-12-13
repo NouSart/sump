@@ -36,7 +36,7 @@ npm run test:web     # 面板组件测试（vitest + jsdom + Testing Library，�
 npm start            # 启动（需先 build）：node dist/server/index.js -addr 127.0.0.1:9501 -center ws://127.0.0.1:9000/spv2
 ```
 
-常用参数：`-addr`（HTTP/WS 监听，支持 `[::1]:9501`；**不接受 `0.0.0.0` / `::` 通配**——注册进名册的 ws 地址必须能回连，局域网请绑定具体地址）、`-center`（设置中心地址）、`-name`（服务名，默认 frontend）、`-web`（静态目录，默认 `dist/web`）、`-heartbeat-ms`、`-reasoner`（用户消息的跳转目标，默认 reasoner）、`-trusted-hosts`（额外放行的 Host，逗号分隔；留给反向代理 / 局域网域名）、连接认证的 `-key` / `-enroll` / `-auth-mode`（见下节）。
+常用参数：`-addr`（HTTP/WS 监听，支持 `[::1]:9501`；**不接受 `0.0.0.0` / `::` 通配**——注册进名册的 ws 地址必须能回连，局域网请绑定具体地址）、`-center`（设置中心地址）、`-name`（服务名，默认 frontend）、`-web`（静态目录，默认 `dist/web`）、`-heartbeat-ms`、`-reasoner`（用户消息的跳转目标，默认 reasoner）、`-trusted-hosts`（额外放行的 Host，逗号分隔；留给反向代理 / 局域网域名）、连接认证的 `-key` / `-enroll` / `-auth-mode`（见下节）、主人登录的 `-owner-token`（见「主人登录与能力令牌」）。
 
 ## 连接认证（第四步 B）
 
@@ -51,6 +51,32 @@ npm start            # 启动（需先 build）：node dist/server/index.js -add
 | `-auth-mode strict\|off` | `strict` | 入站验签口径。`strict` 要求 hello 带可验签的 `auth`（ts ±300 秒、nonce 10 分钟内不重复、名册里该名字的公钥验签、`auth.name` 必须等于声明的 actor）；失败回 `permission_denied` 并断开。**`off` 只能显式指定，仅供本地调试**：入站不验签、`from` 是发送方自称，启动日志会打警告，不可对外暴露 |
 
 `run-local.ps1` 起门户时会显式传这三个参数（密钥在 `data/keys/`，令牌在 `data/bootstrap/`）。
+主人令牌文件（`-owner-token`）的启动行还没加进 `run-local.ps1`——见「主人登录与能力令牌」末尾的「未做」。
+
+## 主人登录与能力令牌（第四步 D）
+
+门户是**本机单主人**入口：谁拿到主人令牌文件（`data/bootstrap/owner.token`，由 `settings-center -bootstrap` 幂等生成），谁就是这台机器的主人。
+
+- 浏览器访问门户时若未登录，文档请求被 302 到 `/login`（服务端渲染的极简页面：一个粘贴主人令牌的输入框 + 提交按钮，页面写明
+  令牌文件位置）。登录页不依赖 `dist/web`，所以前端产物没构建时也能登录。
+- `POST /api/login {token}`：与主人令牌文件内容做**常量时间**比较；通过后种一枚 `sump_owner` Cookie
+  （`HttpOnly`、`SameSite=Strict`、`Path=/`、`Max-Age=12 小时`；**不设 `Secure`**——门户在本机跑 http，
+  带 `Secure` 浏览器不会回传，登录永远不生效）。Cookie 的值是 `base64url(载荷) + "." + base64url(HMAC-SHA256)`，
+  签名密钥由门户自己的 Ed25519 种子派生；载荷含 `iat` / `exp` / `jti`，**不含**能力令牌。
+- `GET /api/me` 回当前主体（`local-owner`）与到期时间；`POST /api/logout` 清 Cookie 并作废服务端会话。
+- **门禁**：除 `/api/login`、`/api/logout`、`/api/me`、`/healthz`、`/readyz`、`/metrics`、`/login`、`/login.js`
+  与静态资源外，一切 `/api/*` 未登录一律 401。主人令牌与 Cookie 签名密钥都不进日志、不回显。
+- **能力令牌**：登录成功时用门户签名密钥签一枚 `owner` 令牌（`iss` = 门户服务名，`sub = local-owner`，
+  `role = owner`，`caps` = `shell` / `files.write` / `admin` / `approve` / `session.read` / `session.write`，
+  `exp` = 12 小时后，`jti` 随机）；**同一会话复用同一枚**，令牌留在服务端登记簿里，浏览器拿不到。
+  门户发出的每一帧（发给 reasoner 的 `message`、session 的读写、设置中心的 `set_setting` 等）都从当前请求的
+  会话取令牌放进帧头 `cap`；**没有请求上下文的后台调用**（启动兜底拉 timer 列表 / 待审项、终端结果入账、
+  deliver 归属校验）如实不带 `cap`——它们只能做各自那件「自己的入口」范围内的事，不能借令牌增权。
+- `-owner-token`：主人令牌文件，缺省 `data/bootstrap/owner.token`；传空串（`-owner-token ''`）显式关闭门禁，
+  仅供本地调试（启动日志打警告）。文件在**登录时**重读，轮换令牌不必重启；读不到 → 登录接口回 503 并指出文件。
+
+**未做**：`run-local.ps1` 的门户启动行尚未传 `-owner-token`，一键启动下门户会落到缺省路径
+（`src/frontend/data/bootstrap/owner.token`，通常不存在）而无法登录；临时用法是手工给门户加该参数。
 
 
 ## 结构
@@ -58,8 +84,11 @@ npm start            # 启动（需先 build）：node dist/server/index.js -add
 - `src/server/protocol.ts`：共享类型（名册 / 设置视图）与 `newID` / `frameBytes` 工具；v1 信封已删除，线上只走 SPv2.1 原生帧（见 `spv2.ts`）；
 - `src/server/center.ts`：中心连接（原生 register call / heartbeat event / roster·settings 事件 / 断线自愈 / `RemoteError` 区分）；
 - `src/server/portal.ts`：门户的会话身份、投递分发（WS → SSE）与浏览器信任栅栏；
+- `src/server/caps.ts`：能力令牌的签发 / 验签（`base64url(payload).base64url(sig)`，签原样字节）与「当前请求的令牌」异步上下文（出站帧头 `cap`）；
+- `src/server/sessions.ts`：主人令牌的常量时间比较、会话 Cookie 的 HMAC 签名 / 校验、会话登记簿（同一会话复用同一枚能力令牌，登出即作废）；
+- `src/server/loginpage.ts`：服务端渲染的登录页与它的外置脚本（不依赖前端构建产物）；
 - `src/server/service.ts`：自己的原生 `/spv2` 端点（对外提供 `deliver` / `timer_state` / `approval_pending` / `progress` / `report_result`；未知方法一律 `unknown method` 回执——注册的地址必须真实可达）；
-- `src/server/api.ts`：HTTP 层（`/api/overview`、`/api/message`、`/api/tasks`、`/api/tasks/resume`、`/api/history`、`/api/settings/set|reset`、`/api/events` SSE——事件：`status` / `roster` / `settings` / `deliver` / `progress` / `approvals` / `timers`、静态托管；每个请求先过信任栅栏；POST 只收 `application/json`；事件流并发上限 32 条、慢消费者超缓冲即断开；WS 单帧上限 1 MiB）；
+- `src/server/api.ts`：HTTP 层（`/api/login`、`/api/logout`、`/api/me`、`/api/overview`、`/api/message`、`/api/tasks`、`/api/tasks/resume`、`/api/history`、`/api/settings/set|reset`、`/api/events` SSE——事件：`status` / `roster` / `settings` / `deliver` / `progress` / `approvals` / `timers`、静态托管；每个请求先过信任栅栏与登录门禁；POST 只收 `application/json`；事件流并发上限 32 条、慢消费者超缓冲即断开；WS 单帧上限 1 MiB）；
 - `src/web/`：React 界面（版式：悬浮胶囊边栏；**主体是门户对话**——整段会话按**任务分节**连续展示，侧栏是"会话 → 任务"的目录，点任务跳到那一段、不切换视图；任务记录不在当前窗口时点一下就取回来（进行中的先 `task_resume`，已完结的按 `task_id` 读历史）。对话只在用户本来就贴着底部时自动跟随新消息，往上翻时给「回到最新」按钮；消息没被受理就保留草稿、撤掉本地回显。**消息卡片**浮在对话右侧空白处（不占布局）：只收**终端消息（命令）**与**计时消息**，旧的在上、新的从下面长出来，多条同时到达按 200ms 逐张放出；悬停时未省略先略加宽、被省略加宽到完整，到左边界仍不够或原文含换行则上下伸开，终端消息悬停变成固定大小的消息模式终端窗口；计时与终端卡片悬停给「暂停 / 停止」，暂停转圈后变「继续」（本轮纯 UI 模拟）。卡片可收纳成与左栏同高的云母气泡，气泡显示分类计数，新消息只滑气泡 N 秒（门户设置项，默认 4 秒），手动收起后不被强行撑开。**终端 = 放大的输入框**（向上、向左右伸长），终端模式下底部消息框照常可用；本轮只有 UI，命令不执行。输入框未聚焦时不显示「说点什么…」。设置从侧栏底部一行进入、另起一页并自带服务导航 + 设置字段列表（纵排：键 + 状态标签 + 生效值 + 修改/重置，秘密项与只读项各有各的控件；秘密项可两步确认清空）；**视觉取自 DSH 设计系统**——见下；Fira Code 本地打包）。
 - `tests/`：`*.test.ts` = 服务端（node --test）；`tests/web/` = 面板组件测试（vitest + jsdom，
   `harness.ts` 提供假 EventSource 与 fetch 路由桩——SSE/fetch 在边界处替换，App 代码零改动；`tsconfig.test.json` 让测试进类型检查）。

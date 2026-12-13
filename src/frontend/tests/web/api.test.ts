@@ -1,8 +1,8 @@
 // web/api.ts 的 HTTP 封装测试：URL / 方法 / 请求体；成功与三类失败（业务错误、
-// 无 body 错误、非 JSON body）统一抛 Error。
+// 无 body 错误、非 JSON body）统一抛 Error；会话过期（401）触发回登录页。
 import assert from 'node:assert/strict';
 import { describe, it, expect } from 'vitest';
-import { fetchOverview, resetSetting, setSetting } from '../../src/web/api';
+import { fetchOverview, resetSetting, setSetting, setUnauthorizedHandler } from '../../src/web/api';
 import { jsonResponse, stubFetch } from './harness';
 
 describe('web/api', () => {
@@ -51,5 +51,33 @@ describe('web/api', () => {
     stubFetch(() => new Response('not json', { status: 200 }));
     const body = await fetchOverview();
     assert.equal(body, null);
+  });
+
+  it('会话过期（401）：通知回登录页，并把服务端原因抛给调用方', async () => {
+    let redirected = 0;
+    setUnauthorizedHandler(() => {
+      redirected += 1;
+    });
+    try {
+      stubFetch(() => jsonResponse({ error: '未登录：请先在本机门户登录' }, 401));
+      await expect(fetchOverview()).rejects.toThrow('未登录');
+      assert.equal(redirected, 1, '401 应触发回登录页');
+    } finally {
+      setUnauthorizedHandler(); // 恢复默认，不影响同一文件里的其它用例
+    }
+  });
+
+  it('其它失败（非 401）不触发回登录页', async () => {
+    let redirected = 0;
+    setUnauthorizedHandler(() => {
+      redirected += 1;
+    });
+    try {
+      stubFetch(() => jsonResponse({ error: '设置项未声明' }, 400));
+      await expect(fetchOverview()).rejects.toThrow('设置项未声明');
+      assert.equal(redirected, 0);
+    } finally {
+      setUnauthorizedHandler();
+    }
   });
 });

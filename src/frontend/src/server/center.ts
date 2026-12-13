@@ -24,6 +24,11 @@ export interface CenterOptions {
   pubkey?: string;
   /** 出站连接的 hello.auth 签名器（每条连接每次握手现签）；缺省时 hello 不带 auth。 */
   helloAuth?: HelloSigner;
+  /**
+   * 出站帧要带的能力令牌（第四步 D）：由门户按**当前请求的会话**提供，缺省时帧不带 cap。
+   * 取返回值而不是固定字符串：后台调用没有请求上下文，必须让它们如实「不带令牌」。
+   */
+  cap?: () => string | undefined;
 }
 
 export type CenterEvent =
@@ -96,13 +101,14 @@ export class CenterLink {
 
   // call 经中心执行一个控制面动作（等响应；未注册时立即失败）。
   // 中心明确回 status=error 时映射为 RemoteError，API 层据此回 400。
+  // 帧头带上当前请求会话的能力令牌（set_setting 之类要 admin）；后台调用没有上下文时不带。
   async call(action: string, input?: unknown, timeoutMS: number = callTimeoutDefault): Promise<unknown> {
     const native = this.native;
     if (native === null || !this.connectedFlag) {
       throw new Error('未连接到设置中心');
     }
     try {
-      return await native.call(action, input, timeoutMS);
+      return await native.call(action, input, timeoutMS, this.opts.cap?.());
     } catch (err) {
       if (err instanceof SPv2RemoteError) throw new RemoteError(err.message);
       throw err;
@@ -111,6 +117,7 @@ export class CenterLink {
 
   // callService 按名册解析地址，以本服务身份调用另一个服务并等响应。
   // 帧的 from 带发起方自己：结果归属就是发起的服务（对方最终经 deliver 直达 from）。
+  // 帧头 cap = 当前请求会话的能力令牌（request 里的这次调用在这里带上；后台调用不带）。
   async callService(to: string, action: string, input?: unknown, timeoutMS: number = callTimeoutDefault): Promise<unknown> {
     const card = this.rosterValue?.services?.find((c) => c.name === to);
     if (!card || !card.addr) throw new Error(`未知目标服务: ${to}（不在名册里）`);
@@ -123,6 +130,7 @@ export class CenterLink {
         input,
         timeoutMS,
         this.opts.helloAuth,
+        this.opts.cap?.(),
       );
     } catch (err) {
       if (err instanceof SPv2RemoteError) throw new RemoteError(err.message);

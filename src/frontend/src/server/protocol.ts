@@ -128,6 +128,64 @@ export interface SettingsEventView {
   results?: SettingResultView[];
 }
 
+// ---- 帧级能力令牌（第四步 D）：载荷类型与能力名 ----
+//
+// 线上形状是帧头 `cap`（字符串，见 spv2.ts 的 Frame）：base64url(payload) + "." + base64url(sig)，
+// 两边都是无填充 base64url，签名对象是**原样的 payload 字节**（与 src/protocol/capability.go 同口径）。
+// payload 是 UTF-8 的 JSON，字段与顺序就是下面 CapabilityClaims 的字段顺序：
+// 签发方按这个顺序只编码一次，验签方只验字节——**不得**解码后重新序列化再验签
+// （跨语言的键序 / 空白不一致，等于各算一个签名）。签发与验签见 caps.ts。
+//
+// 能力名是跨服务契约：签发方与校验方必须用同一套字符串，改名等于改协议（只增不改）。
+
+/** 允许执行命令（shell 的 run / batch 的 run / mcp 的导入方法）。 */
+export const CapShell = 'shell';
+/** 允许写改文件（files 的写入类方法）。 */
+export const CapFilesWrite = 'files.write';
+/** 允许管理操作（设置中心的 set_setting / reset_setting 与各服务的 configure）。 */
+export const CapAdmin = 'admin';
+/** 允许裁决审批（approval 的决定入口）。 */
+export const CapApprove = 'approve';
+/** 允许跨会话读。 */
+export const CapSessionRead = 'session.read';
+/** 允许跨会话写。 */
+export const CapSessionWrite = 'session.write';
+
+/** 主人角色：可以持有任何能力（具体授予什么仍由 caps 决定）。 */
+export const RoleOwner = 'owner';
+/** 群友等受限主体：只能持有 GuestForbiddenCaps 之外的能力。 */
+export const RoleGuest = 'guest';
+
+/** CapabilityClaims 是能力令牌的载荷（帧头 cap 的 payload 解码后的形状）。 */
+export interface CapabilityClaims {
+  /** 载荷版本，目前恒为 1。 */
+  v: number;
+  /** 签发者服务名：必须是该 work 的入口服务，或等于调用方自己的连接身份。 */
+  iss: string;
+  /** 主体标识（门户的本机主人是 local-owner）。 */
+  sub: string;
+  /** 角色：owner 或 guest。 */
+  role: string;
+  /** 能力名列表（见 CapShell 等常量）。 */
+  caps: string[];
+  /** 过期时刻（Unix 秒）：now >= exp 即过期。 */
+  exp: number;
+  /** 这条令牌的随机标识（审计与去重）。 */
+  jti: string;
+}
+
+/**
+ * SessionClaims 是门户会话 Cookie 的载荷（Cookie 的口径见 sessions.ts）。
+ * iat / exp 都是 Unix 秒；jti 同时是服务端会话登记簿的键（登出即作废）。
+ */
+export interface SessionClaims {
+  v: number;
+  sub: string;
+  iat: number;
+  exp: number;
+  jti: string;
+}
+
 const ID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 // newID 生成 ULID 形态的消息 / 链路 id（26 字符：48 位毫秒时间 + 80 位随机）。

@@ -39,6 +39,11 @@ export interface Frame {
   method?: string;
   reply_to?: string;
   idempotency_key?: string;
+  /**
+   * cap 是帧头的能力令牌（base64url(payload).base64url(sig)，见 caps.ts）。
+   * 入口服务签发、中间服务逐跳原样透传，不能改写或增权；协议层只搬字节，不解析不验签。
+   */
+  cap?: string;
   content_type?: string;
   status?: string;
   error?: { code?: string; message?: string; retryable?: boolean; details?: unknown };
@@ -108,6 +113,8 @@ export function encodeFrame(f: Frame): Uint8Array {
   if (f.method) out.method = f.method;
   if (f.reply_to) out.reply_to = f.reply_to;
   if (f.idempotency_key) out.idempotency_key = f.idempotency_key;
+  // 没有令牌时连键都不出现：旧对端看到的帧形状与接入能力令牌之前一致。
+  if (f.cap) out.cap = f.cap;
   if (f.content_type) out.content_type = f.content_type;
   if (f.status) out.status = f.status;
   if (f.error) out.error = f.error;
@@ -129,6 +136,8 @@ export function decodeFrame(bytes: Uint8Array): Frame {
   if (typeof raw.method === 'string') f.method = raw.method;
   if (typeof raw.reply_to === 'string') f.reply_to = raw.reply_to;
   if (typeof raw.idempotency_key === 'string') f.idempotency_key = raw.idempotency_key;
+  // 未知字段一律忽略（协议约定）；cap 是我们认识的那个可选字段。
+  if (typeof raw.cap === 'string' && raw.cap !== '') f.cap = raw.cap;
   if (typeof raw.content_type === 'string') f.content_type = raw.content_type;
   if (typeof raw.status === 'string') f.status = raw.status;
   if (raw.body instanceof Uint8Array) f.body = raw.body;
@@ -146,7 +155,8 @@ export function decodeFrame(bytes: Uint8Array): Frame {
 /**
  * 直连目标 /spv2 发一条 call，等 reply。
  * 只有“拨号/握手失败”抛 SPv2UnavailableError；目标明确回 error 抛 SPv2RemoteError。
- * 传了 signer 就用本服务私钥签 hello.auth（strict 服务端据此认定连接身份）。
+ * 传了 signer 就用本服务私钥签 hello.auth（strict 服务端据此认定连接身份）；
+ * 传了 cap 就把能力令牌放进 call 帧的帧头（hello 不带：那条帧表达的是连接身份，不是能力）。
  */
 export function dialSPv2Once(
   addr: string,
@@ -156,6 +166,7 @@ export function dialSPv2Once(
   input: unknown,
   timeoutMS: number,
   signer?: HelloSigner,
+  cap?: string,
 ): Promise<unknown> {
   return new Promise<unknown>((resolve, reject) => {
     const body = input === undefined ? new Uint8Array() : encode(input);
@@ -172,6 +183,7 @@ export function dialSPv2Once(
       content_type: 'application/msgpack',
       body,
     };
+    if (cap !== undefined && cap !== '') call.cap = cap;
     // spec §5.1：连接后第一帧必须是 hello；握手成功后才发真正的 call。
     // hello 在拨号前就组好：signer 出错直接让本次调用失败（不发不带认证的 hello）。
     let helloBytes: Uint8Array;
@@ -397,8 +409,8 @@ export class SPv2Session {
     return this.closedFlag;
   }
 
-  /** 发 call 并等 reply；目标明确回 error 抛 SPv2RemoteError。 */
-  call(method: string, input: unknown, timeoutMS = spv2CallTimeoutDefault): Promise<unknown> {
+  /** 发 call 并等 reply；目标明确回 error 抛 SPv2RemoteError。cap 非空时写进帧头。 */
+  call(method: string, input: unknown, timeoutMS = spv2CallTimeoutDefault, cap?: string): Promise<unknown> {
     if (this.closedFlag || !this.opened || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('SPv2 连接不可用'));
     }
@@ -414,6 +426,7 @@ export class SPv2Session {
       content_type: 'application/msgpack',
       body: input === undefined ? new Uint8Array() : encode(input),
     };
+    if (cap !== undefined && cap !== '') frame.cap = cap;
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -440,8 +453,8 @@ export class SPv2Session {
     });
   }
 
-  /** 发 event（不等 reply）；连接不可用时返回 false。 */
-  sendEvent(method: string, input: unknown): boolean {
+  /** 发 event（不等 reply）；连接不可用时返回 false。cap 非空时写进帧头。 */
+  sendEvent(method: string, input: unknown, cap?: string): boolean {
     if (this.closedFlag || !this.opened || this.ws.readyState !== WebSocket.OPEN) return false;
     const frame: Frame = {
       v: SPv2Version,
@@ -454,6 +467,7 @@ export class SPv2Session {
       content_type: 'application/msgpack',
       body: input === undefined ? undefined : encode(input),
     };
+    if (cap !== undefined && cap !== '') frame.cap = cap;
     try {
       this.ws.send(encodeFrame(frame));
       return true;
