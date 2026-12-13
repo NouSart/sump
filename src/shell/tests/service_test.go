@@ -125,7 +125,9 @@ func (sc *stubCenter) broadcast(roster protocol.RosterPayload) {
 
 // registerService 用一个原生 call 把替身登记进名册（地址就是替身自己的 /spv2）。
 // strict 下名册条目要带该身份的公钥：被测服务据此验它入站连接的 hello 签名。
-func registerService(t *testing.T, sc *stubCenter, name, addr string) {
+// caps 是名片上的能力标签（第四步 D：扮演门户 / 网页终端的测试调用方声明 portal，
+// 这样它自签的能力令牌才构成能力——见 service.RequireCap 的直调口径）。
+func registerService(t *testing.T, sc *stubCenter, name, addr string, caps ...string) {
 	t.Helper()
 	c, err := spv2.Dial(context.Background(), sc.URL())
 	if err != nil {
@@ -133,7 +135,8 @@ func registerService(t *testing.T, sc *stubCenter, name, addr string) {
 	}
 	defer c.Close()
 	call, err := spv2.NewCall("w-reg-"+name, spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register",
-		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身", Pubkey: sc.pubkey(name)})
+		protocol.RegisterPayload{Name: name, Addr: addr, Description: name + " 替身",
+			Pubkey: sc.pubkey(name), Capabilities: caps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +318,7 @@ func (sc *stubCenter) ensureCaller(t *testing.T, name string) {
 	if ok {
 		return
 	}
-	registerService(t, sc, name, callerPlaceholderAddr)
+	registerService(t, sc, name, callerPlaceholderAddr, protocol.CapPortal)
 }
 
 // ---------- 调用方替身：收补报 ----------
@@ -332,6 +335,15 @@ type caller struct {
 	http    *httptest.Server
 	reports chan observedReport
 	seen    []observedReport // 已到但当前断言还用不上的补报（不能丢，见 waitReportItem）
+
+	mu          sync.Mutex
+	capVerifies int // 替身作为账本被问过几次 cap_verify（第四步 D 收口的接线证据）
+}
+
+func (c *caller) capVerifyCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.capVerifies
 }
 
 func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
@@ -339,13 +351,29 @@ func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
 	c := &caller{reports: make(chan observedReport, 16)}
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
-		Version: "stub/1", Methods: []spv2.Method{{Name: "report_result", Shape: spv2.ShapeCall}},
+		Version: "stub/1", Methods: []spv2.Method{
+			{Name: "report_result", Shape: spv2.ShapeCall},
+			// 这个替身同时扮演账本：带 work + report_to 的派发会让 shell 来问 cap_verify
+			// （第四步 D 收口：能力由账本裁定，工具有 work 时不再自己猜签发者）。
+			{Name: "cap_verify", Shape: spv2.ShapeCall},
+		},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.srv = srv
+	srv.Handle("cap_verify", func(_ context.Context, call *spv2.Call) error {
+		// 本替身不读会话库：带了令牌就回「账本确认、具备 shell」——
+		// 这个替身验的是补报路由 / 握手，不是能力口径（能力口径在 capability_test.go）。
+		if call.Frame.Cap == "" {
+			return call.Reply(protocol.CapVerifyResult{OK: false})
+		}
+		c.mu.Lock()
+		c.capVerifies++
+		c.mu.Unlock()
+		return call.Reply(protocol.CapVerifyResult{OK: true, Caps: []string{protocol.CapShell}})
+	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var p protocol.AsyncResultPayload
 		if err := call.Frame.DecodeBody(&p); err == nil {
@@ -359,7 +387,7 @@ func startCaller(t *testing.T, sc *stubCenter, name string) *caller {
 	})
 	c.http = httptest.NewServer(srv.Handler())
 	t.Cleanup(c.http.Close)
-	registerService(t, sc, name, c.URL())
+	registerService(t, sc, name, c.URL(), protocol.CapPortal)
 	return c
 }
 
