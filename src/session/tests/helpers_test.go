@@ -78,14 +78,24 @@ func startStubCenter(t *testing.T) *stubCenter {
 
 // enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
 // （strict 下被测服务要用它验该身份的 hello）。登记后广播一次名册。
+//
+// 测试身份演的就是入口（门户 / 网页终端 / qq）：名片声明 portal 标签，它自签的能力令牌
+// 才构成跨会话能力（第四步 E1 加固）。要构造「普通服务自签」的负面用例用 enrollIdentityCaps
+// 且不传标签。
 func (sc *stubCenter) enrollIdentity(name, pubkey string) {
+	sc.enrollIdentityCaps(name, pubkey, protocol.CapPortal)
+}
+
+// enrollIdentityCaps 同 enrollIdentity，并给名片声明给定能力标签（空 = 普通服务）。
+func (sc *stubCenter) enrollIdentityCaps(name, pubkey string, caps ...string) {
 	sc.mu.Lock()
 	card, ok := sc.cards[name]
 	if !ok {
 		card = protocol.ServiceCard{Name: name, Addr: "ws://127.0.0.1:1/spv2", Description: name + " 测试身份"}
 	}
-	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
 	card.Pubkey = pubkey
+	card.Capabilities = append([]string(nil), caps...)
+	// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
 	sc.cards[name] = card
 	roster := sc.snapshotLocked()
 	sc.mu.Unlock()
@@ -347,6 +357,34 @@ func (s *testStack) Roster() []protocol.ServiceCard {
 }
 func (s *testStack) SettingValue(key string) string {
 	return s.Server.SettingValue(key)
+}
+
+// waitRosterCapability 等被测服务的名册里 name 的名片出现（或去掉）portal 标签：
+// 名册广播是异步的，能力路径的用例要等名册收敛后再断言，否则「被拒」可能只是坏令牌。
+func waitRosterCapability(t *testing.T, srv *testStack, name string, want bool) protocol.ServiceCard {
+	t.Helper()
+	deadline := time.Now().Add(testHandshakeWait)
+	for {
+		for _, card := range srv.Roster() {
+			if card.Name != name {
+				continue
+			}
+			has := false
+			for _, got := range card.Capabilities {
+				if got == protocol.CapPortal {
+					has = true
+					break
+				}
+			}
+			if has == want {
+				return card
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("名册里 %q 的 portal 标签一直没变成 %v（当前名册 %+v）", name, want, srv.Roster())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // metricsOf 读 session 的 SPv2 metrics。

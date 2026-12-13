@@ -8,8 +8,9 @@ package tests
 //   - 对自身入口会话与自身 work 的访问不受影响（不带令牌照旧可用）；
 //   - 只有 session.read 的令牌不能改会话（读 / 写分开）。
 //
-// 签发者口径：跨会话没有「该 work 的入口」可对照，直接看 Claims 是否具备所需能力；
-// 签发者必须已在名册里——这条由骨架验签保证（不在本文件重复构造坏令牌）。
+// 签发者口径（第四步 E1 加固）：跨会话没有「该 work 的入口」可对照，但令牌的签发者
+// 必须在名册上声明了 portal 标签——只有门户 / qq 这类入口可以替自己的主体签；
+// 普通服务自签的令牌（即便 caps 齐全）不构成跨会话能力。骨架验签仍照旧（名册公钥）。
 
 import (
 	"strings"
@@ -49,6 +50,18 @@ func TestCrossSessionCapabilityOverWS(t *testing.T) {
 	srv := startSession(t, sc.URL(), 12)
 	caller := startStubCaller(t, sc.URL()) // 身份 reasoner
 
+	// 非门户服务（files）：名册里有公钥、名片没有 portal 标签。它自签的令牌即便带了
+	// session.read / session.write，也不是入口签发的，跨会话一律拒（E1 加固）。
+	// 早点登记，给名册广播留出时间（后面的预备 work_open / store 就是等待窗口）。
+	sc.enrollIdentityCaps("files", testPubkey("files"))
+	plainRead := testCapToken(t, "files", protocol.RoleOwner, []string{protocol.CapSessionRead})
+	plainWrite := testCapToken(t, "files", protocol.RoleOwner, []string{protocol.CapSessionWrite})
+	// 名册里确实有 files 的公钥、且名片没有 portal 标签：下面的拒绝才是「签发者不是门户」，
+	// 而不是坏令牌 / 名册缺公钥（否则判别力被掏空）。
+	if card := waitRosterCapability(t, srv, "files", false); card.Pubkey != testPubkey("files") {
+		t.Fatalf("名册里 files 的公钥不对: %+v", card)
+	}
+
 	// 造一个 qq 入口的会话 + 一条记录（reasoner 替 qq 登记 work 并写一条用户消息）。
 	rp := caller.callAsWork(t, srv.WsURL(), "w-qq", "work_open", protocol.WorkOpenPayload{
 		Work: "w-qq", ConversationID: "qq:group:1", TaskName: "qq 群", Boss: "qq",
@@ -78,7 +91,7 @@ func TestCrossSessionCapabilityOverWS(t *testing.T) {
 	readBody := sessionpayloads.HistoryPayload{ConversationID: "qq:group:1", AllTasks: true}
 	renameBody := sessionpayloads.ConversationRenamePayload{ID: "qq:group:1", Title: "主人改的名"}
 
-	// 不带令牌 / guest 令牌：读、列任务、改名一律 permission_denied，且零副作用。
+	// 不带令牌 / guest 令牌 / 非门户自签：读、列任务、改名一律 permission_denied，且零副作用。
 	guest := testCapToken(t, "frontend", protocol.RoleGuest, nil)
 	for _, tk := range []struct {
 		name  string
@@ -86,6 +99,8 @@ func TestCrossSessionCapabilityOverWS(t *testing.T) {
 	}{
 		{"不带令牌", ""},
 		{"guest 令牌", guest},
+		{"非门户服务自签的 session.read", plainRead},
+		{"非门户服务自签的 session.write", plainWrite},
 	} {
 		for _, tc := range []struct {
 			action string
@@ -114,6 +129,14 @@ func TestCrossSessionCapabilityOverWS(t *testing.T) {
 		if got := countTable(t, srv, "conversations"); got != 1 {
 			t.Fatalf("%s：不该多出会话行，实际 %d", tk.name, got)
 		}
+	}
+
+	// 判别力对照：同一枚令牌、同一个调用方，只把 files 的名片补上 portal 标签 → 跨会话读放行。
+	// 证明前面的拒绝来自「签发者不是门户」，不是令牌无效 / 名册缺公钥。
+	sc.enrollIdentityCaps("files", testPubkey("files"), protocol.CapPortal)
+	waitRosterCapability(t, srv, "files", true)
+	if _, err := caller.send(t, srv.WsURL(), "trace-front", frontend, plainRead, "history", readBody); err != nil {
+		t.Fatalf("files 登记为门户后，它签发的 session.read 令牌应能跨会话读: %v", err)
 	}
 
 	// session.read：主人令牌读别人的会话（history / task_list / conversation_list）。

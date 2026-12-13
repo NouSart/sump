@@ -1,6 +1,6 @@
 package session
 
-// 跨会话读写的入口能力检查（第四步 D3-1b，包内、真 SQLite、直调共享实现）。
+// 跨会话读写的入口能力检查（第四步 D3-1b / E1 加固，包内、真 SQLite、直调共享实现）。
 //
 // 规则：调用方要访问的会话**既不是**自己作为入口的会话、自己也**不是**该会话里任何 work
 // 的 agent / owner / entry 时——
@@ -8,8 +8,10 @@ package session
 //     要求 session.read；
 //   - 写入 / 管理类（conversation_rename / archive / open、work_open、store、step_*、wake、
 //     call_* …）要求 session.write；
-//   - 签发者口径（service.CapsFor）在这里不适用：跨会话没有「该 work 的入口」可对照，
-//     直接看 Caller().Claims；签发者仍必须是名册里的服务（骨架验签时已保证）。
+//   - 签发者口径（service.CapsFor）在这里不适用：跨会话没有「该 work 的入口」可对照；
+//     但令牌的签发者必须在名册上声明了 portal 标签（E1 加固）——普通服务自签的令牌
+//     即便 caps 齐全也不构成跨会话能力。包内单测没有服务骨架，用例直接构造 caller 的
+//     issuerPortal 来表示「该签发者是门户」。
 //   - guest 令牌永远不具备跨会话能力（caps 为空，且 GuestLegal 把这两项列为禁止能力）。
 //
 // 每条拒绝都断言零副作用：messages / tasks / conversations 行数与目标行内容不变。
@@ -23,15 +25,27 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// capCaller 是带能力令牌声明的调用方（包内形式）：caps 即令牌里的能力名。
+// capCaller 是带**门户签发**能力令牌声明的调用方（包内形式）：caps 即令牌里的能力名。
 // from 决定身份（caller.id），work 是帧头 work（门户 trace 用未登记的 id）。
 func capCaller(work string, from spv2.Ref, caps ...string) caller {
+	c := capCallerFrom(work, from, from.ID, caps...)
+	c.issuerPortal = true
+	return c
+}
+
+// capCallerFrom 是令牌签发者可指定的形态（用来构造「非门户自签」）。
+func capCallerFrom(work string, from spv2.Ref, issuer string, caps ...string) caller {
 	c := testCaller(work, from)
 	c.claims = &protocol.CapabilityClaims{
-		V: 1, Iss: from.ID, Sub: "owner:" + from.ID, Role: protocol.RoleOwner,
+		V: 1, Iss: issuer, Sub: "owner:" + from.ID, Role: protocol.RoleOwner,
 		Caps: append([]string(nil), caps...),
 	}
 	return c
+}
+
+// nonPortalCapCaller 是「普通服务自签」的令牌形状：caps 齐全，但签发者没有 portal 标签。
+func nonPortalCapCaller(work string, from spv2.Ref, issuer string, caps ...string) caller {
+	return capCallerFrom(work, from, issuer, caps...)
 }
 
 // guestCaller 是 guest 令牌的形状：caps 为空（guest 拿不到 session.read / session.write）。
@@ -61,6 +75,9 @@ func TestCrossSessionReadRequiresSessionRead(t *testing.T) {
 		// 红队：陌生身份带 authority 也没用（判定只看身份 + 账本事实 + 令牌能力）。
 		{"自称 runtime 的陌生身份", testCaller("trace-atk",
 			spv2.AgentRef("mallory").WithAuthority(spv2.AuthorityRuntime))},
+		// E1 加固：普通服务自签的令牌（caps 齐全、签发者没有 portal 标签）不构成跨会话能力。
+		{"非门户服务自签的 session.read", nonPortalCapCaller("trace-owner", outsider, "files", protocol.CapSessionRead)},
+		{"非门户服务自签的 session.write", nonPortalCapCaller("trace-owner", outsider, "files", protocol.CapSessionWrite)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := s.history(body, tc.c); !spv2.IsCode(err, spv2.CodePermissionDenied) {
@@ -109,6 +126,8 @@ func TestCrossSessionWriteRequiresSessionWrite(t *testing.T) {
 		{"不带令牌", testCaller("trace-owner", outsider)},
 		{"guest 令牌", guestCaller("trace-owner", outsider)},
 		{"只有 session.read", capCaller("trace-owner", outsider, protocol.CapSessionRead)},
+		// E1 加固：非门户服务自签的 session.write 也不构成跨会话能力。
+		{"非门户服务自签的 session.write", nonPortalCapCaller("trace-owner", outsider, "files", protocol.CapSessionWrite)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := s.conversationRename(rename, tc.c); !spv2.IsCode(err, spv2.CodePermissionDenied) {

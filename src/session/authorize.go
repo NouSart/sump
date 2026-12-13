@@ -37,15 +37,19 @@ import (
 //   - id：连接身份（service.Caller 给的身份）：判定的唯一依据；
 //   - claims：入站帧验签通过的能力令牌（没带令牌时为 nil）。只用于**跨会话**访问
 //     （第四步 D3-1b）：自己入口的会话与自身 work 仍按身份与账本事实放行。
+//   - issuerPortal：令牌签发者在名册上的名片是否声明了 portal 标签（callerOf 构造时按名册
+//     判定一次）。跨会话能力只认门户签发的令牌——普通服务自签的令牌不构成能力
+//     （第四步 E1 加固，与执行类服务「直调」的口径一致）。
 //   - token：入站帧 cap 的**原文**（验签通过才有值）。不参与任何判定，只用于落账与
 //     逐跳透传（第四步 D3-2）：work_open / 用户消息入账时原样存进 works.cap_token，
 //     step_open / work_get 的回执再带回给需要转发的调用方。
 type caller struct {
-	work   string
-	from   spv2.Ref
-	id     string
-	claims *protocol.CapabilityClaims
-	token  string
+	work         string
+	from         spv2.Ref
+	id           string
+	claims       *protocol.CapabilityClaims
+	issuerPortal bool
+	token        string
 }
 
 // callerOf 把帧头元信息与连接身份收成授权输入（不做任何校验或补全）。
@@ -57,6 +61,11 @@ func (s *Server) callerOf(call *spv2.Call) caller {
 		c.id = sc.ID
 		c.claims = sc.Claims
 		c.token = sc.Token
+		if sc.Claims != nil {
+			// 签发者的标签按名册判定一次：授权路径（crossSession）直接消费这个结论，
+			// 不再各自翻名册，避免两处口径漂移。
+			c.issuerPortal = s.issuerIsPortal(sc.Claims.Iss)
+		}
 	}
 	return c
 }
@@ -67,16 +76,42 @@ func (c caller) identity() string { return strings.TrimSpace(c.id) }
 // anonymous 表示身份为空：所有入口都必须拒绝。
 func (c caller) anonymous() bool { return c.identity() == "" }
 
-// crossSession 判断这次调用能否凭能力令牌**跨会话**访问（第四步 D3-1b）。
+// crossSession 判断这次调用能否凭能力令牌**跨会话**访问（第四步 D3-1b，E1 加固）。
 //
 // 口径：跨会话时没有「该 work 的入口」可对照，service.CapsFor 的签发者口径在这里不适用；
-// 直接看 Caller().Claims 是否携带所需能力。签发者仍必须是在名册里的服务——骨架验签时
-// 已经按名册核对过，坏令牌的调用到不了处理器。
+// 但签发者仍然要核对——令牌的 iss 必须是名册里名片声明了 portal 标签的服务
+// （与执行类服务「直调」的口径一致，见 service.RequireCap）：只有门户 / qq 这类入口
+// 可以替自己的主体签发令牌，普通服务自签的令牌不构成跨会话能力。
+// 「签发者在名册里、验签通过」由骨架完成，这里读 callerOf 按名册算好的 issuerPortal。
 //
 // guest 令牌永远不具备跨会话能力：它的 caps 为空，而且 protocol.GuestLegal 把
 // session.read / session.write 列为 guest 禁止能力（含这两项的 guest 令牌整条被判非法）。
 func (c caller) crossSession(cap string) bool {
-	return c.claims != nil && c.claims.Has(cap)
+	return c.claims != nil && c.claims.Has(cap) && c.issuerPortal
+}
+
+// issuerIsPortal 判断签发者是否是名册里名片声明了 portal 标签的服务。
+//
+// 名册是唯一来源（本服务不维护第二份名单）；名册里没有这个服务、或名片没声明该标签，
+// 都返回 false（没有标签就没有那份授权）。裸构造的 Server（包内单测没有服务骨架）同样
+// 返回 false：要测能力路径的用例显式把 caller.issuerPortal 置真，而不是绕过判定。
+func (s *Server) issuerIsPortal(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || s == nil || s.Service == nil {
+		return false
+	}
+	for _, card := range s.Roster() {
+		if card.Name != name {
+			continue
+		}
+		for _, got := range card.Capabilities {
+			if got == protocol.CapPortal {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // authDenied 构造统一的 permission_denied；reason 不得包含目标 work 的归属字段。
