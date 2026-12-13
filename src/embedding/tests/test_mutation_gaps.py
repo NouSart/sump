@@ -1,4 +1,4 @@
-﻿"""Mutation-driven edge cases for the Python embedding service."""
+"""Mutation-driven edge cases for the Python embedding service."""
 
 from __future__ import annotations
 
@@ -74,8 +74,14 @@ def test_split_addr_rejects_bad_parts() -> None:
 
 
 def _endpoint(*, timeout: float = 1.0, methods: list[spv2.MethodSpec] | None = None) -> spv2.NativeEndpoint:
+    # 端点级单测不测鉴权：显式 off（默认口径是 strict）。
     return spv2.NativeEndpoint(
-        name="embedding", methods=methods or [], action_timeout=timeout, log=LOG, version="test"
+        name="embedding",
+        methods=methods or [],
+        action_timeout=timeout,
+        log=LOG,
+        version="test",
+        auth_mode=spv2.AUTH_MODE_OFF,
     )
 
 

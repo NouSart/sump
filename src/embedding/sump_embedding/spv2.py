@@ -12,9 +12,10 @@
 invalid_argument。metrics 未实现也不伪造：未知 method 一律 not_found。
 
 连接认证（第四步 B，只做加法）：hello 载荷可选带 auth={name,ts,nonce,sig}。
-auth_mode=strict 时原生端点在 hello 阶段验签（ts ±300 秒、nonce 10 分钟内不重复、
-注入的 verifier 用名册里该名字的公钥验签），通过后连接身份生效，后续帧的 from.id
-必须等于它；auth_mode=off（缺省）时整条守卫不存在，行为与接入认证之前完全一致。
+auth_mode=strict（默认口径，与 Go 骨架一致）时原生端点在 hello 阶段验签（ts ±300 秒、
+nonce 10 分钟内不重复、注入的 verifier 用名册里该名字的公钥验签），通过后连接身份生效，
+后续帧的 from.id 必须等于它；auth_mode=off（只能显式指定，仅供本地调试）时整条守卫不存在，
+行为与接入认证之前完全一致。
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ CODE_DEADLINE_EXCEEDED = "deadline_exceeded"
 CODE_INTERNAL = "internal"
 CODE_PERMISSION_DENIED = "permission_denied"
 
-# 入站连接认证的两种模式（Config.auth_mode；缺省 off，行为与接入认证之前完全一致）。
+# 入站连接认证的两种模式（Config.auth_mode；缺省 strict，off 只能显式指定）。
 AUTH_MODE_OFF = "off"
 AUTH_MODE_STRICT = "strict"
 
@@ -376,9 +377,9 @@ class MethodSpec:
 class NativeEndpoint:
     """原生 /spv2 端点：只处理 call，按 method 分派；断连只取消本连接在飞的调用。
 
-    连接认证（第四步 B）：auth_mode=strict 时，hello 必须带可验签的 auth，通过后
-    连接身份 = auth.name，此后帧的 from.id 必须等于它；auth_mode=off（缺省）时整条
-    守卫不存在，行为与接入认证之前完全一致。
+    连接认证（第四步 B）：auth_mode=strict（缺省）时，hello 必须带可验签的 auth，通过后
+    连接身份 = auth.name，此后帧的 from.id 必须等于它；auth_mode=off（只能显式指定，
+    仅供本地调试）时整条守卫不存在，行为与接入认证之前完全一致。
     """
 
     def __init__(
@@ -390,7 +391,7 @@ class NativeEndpoint:
         log: logging.Logger,
         version: str = "",
         description: str = "",
-        auth_mode: str = AUTH_MODE_OFF,
+        auth_mode: str = AUTH_MODE_STRICT,
         hello_auth_verifier: HelloAuthVerifier | None = None,
         now: Callable[[], float] | None = None,
     ) -> None:

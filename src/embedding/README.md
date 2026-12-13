@@ -30,14 +30,14 @@ embedding\.venv\Scripts\python.exe -m sump_embedding -addr 127.0.0.1:9601 -cente
 ## 连接认证（第四步 B）
 
 服务自持一把 Ed25519 签名密钥：出站 hello 带 `auth = {name, ts, nonce, sig}`，注册载荷带本服务公钥
-`pubkey`（配了令牌文件时再带 `enroll_token`）；入站 `/spv2` 在 `-auth-mode strict` 时用名册里对端的
-公钥验签，通过后连接身份 = `auth.name`，此后帧的 `from.id` 必须等于它。
+`pubkey`（配了令牌文件时再带 `enroll_token`）；入站 `/spv2` 在 `-auth-mode strict`（**默认口径**）下用
+名册里对端的公钥验签，通过后连接身份 = `auth.name`，此后帧的 `from.id` 必须等于它。
 
 | 参数 | 缺省 | 语义 |
 | --- | --- | --- |
 | `-key <文件>` | `data/keys/<服务名>.key` | Ed25519 私钥种子（32 字节、无填充 base64url）。不存在则生成（目录 0700 / 文件 0600）；存在但内容坏了 → 启动失败，**不静默重新生成**（重新生成等于悄悄换身份，名册里的公钥就对不上了）；`-` = 只放内存（重启换身份，仅本机调试） |
-| `-enroll <文件>` | 空（注册载荷不带 `enroll_token`） | 注册令牌文件，读出后去掉首尾空白填进注册载荷；配了却读不到 / 为空 → 启动失败，不静默降级成无令牌注册 |
-| `-auth-mode strict\|off` | `off` | 入站验签口径。`off` 与接入认证之前完全一致（from 仍是发送方自称）；`strict` 要求 hello 带可验签的 `auth`：`ts` 与本地时间相差 ≤ 300 秒、`nonce` 10 分钟内不重复（有界缓存）、用名册里该名字的公钥验签、`auth.name` 必须等于连接声明的 actor 名；失败回 `permission_denied` 并断开，通过后 `from.id` 必须等于连接身份 |
+| `-enroll <文件>` | 空（注册载荷不带 `enroll_token`） | 注册令牌文件（`data/bootstrap/<服务名>.token`，由 `settings-center -bootstrap` 幂等生成），读出后去掉首尾空白填进注册载荷；配了却读不到 / 为空 → 启动失败，不静默降级成无令牌注册 |
+| `-auth-mode strict\|off` | `strict` | 入站验签口径。`strict` 要求 hello 带可验签的 `auth`：`ts` 与本地时间相差 ≤ 300 秒、`nonce` 10 分钟内不重复（有界缓存）、用名册里该名字的公钥验签、`auth.name` 必须等于连接声明的 actor 名；失败回 `permission_denied` 并断开，通过后 `from.id` 必须等于连接身份。**`off` 只能显式指定，仅供本地调试**：入站不验签、`from` 是发送方自称，启动日志会打警告，不可对外暴露 |
 
 签名对象是 `utf8(name) || 0x00 || utf8(nonce) || 0x00 || utf8(ts)`——对**原始字节**签名，不对 Map 做任何
 重新序列化（与 Go 的 `spv2.HelloSignBytes`、门户的 `helloSignBytes` 逐字节一致）。

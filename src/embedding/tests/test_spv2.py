@@ -66,6 +66,8 @@ class StubCenter:
 async def running_service(**over: object) -> AsyncIterator[Service]:
     center = StubCenter()
     url = await center.start()
+    # 本文件测 /spv2 的帧语义，不测鉴权：显式 off（服务默认口径已是 strict）。
+    over.setdefault("auth_mode", spv2.AUTH_MODE_OFF)
     svc = Service(
         Config(addr="127.0.0.1:0", center=url, heartbeat_ms=200, **over),  # type: ignore[arg-type]
         FakeBackend(dim=32),
@@ -283,6 +285,8 @@ async def start_native_endpoint(h: Harness) -> tuple[websockets.Server, str]:
         action_timeout=10.0,
         log=log,
         version="test",
+        # 本文件测端点机制，不测鉴权：显式 off（默认口径是 strict）。
+        auth_mode=spv2.AUTH_MODE_OFF,
     )
     server = await websockets.serve(ep.handle_conn, "127.0.0.1", 0, max_size=None)
     port = server.sockets[0].getsockname()[1]

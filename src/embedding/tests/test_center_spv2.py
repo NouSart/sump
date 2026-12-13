@@ -157,8 +157,14 @@ async def wait_until(cond: Callable[[], bool], timeout: float, desc: str) -> Non
 
 
 def make_service(center_url: str, heartbeat_ms: int = 100) -> Service:
+    # 本文件测中心链路（注册 / 心跳 / 名册），不测鉴权：显式 off（服务默认口径已是 strict）。
     return Service(
-        Config(addr="127.0.0.1:0", center=center_url, heartbeat_ms=heartbeat_ms),
+        Config(
+            addr="127.0.0.1:0",
+            center=center_url,
+            heartbeat_ms=heartbeat_ms,
+            auth_mode=spv2.AUTH_MODE_OFF,
+        ),
         FakeBackend(dim=32),
         log,
     )

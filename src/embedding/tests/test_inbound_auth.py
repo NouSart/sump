@@ -16,7 +16,9 @@ import pytest
 import websockets
 
 from sump_embedding import ed25519, spv2
+from sump_embedding.backends import FakeBackend
 from sump_embedding.identity import SigningIdentity
+from sump_embedding.service import Config, Service
 from test_service import TIMEOUT, StubCenter, make_service, wait_until
 
 log = logging.getLogger("embedding-inbound-auth-test")
@@ -300,11 +302,14 @@ def test_strict_rejects_foreign_from_on_established_connection(tmp_path: Path) -
 # ---------- off：行为与接入认证之前完全一致 ----------
 
 
-def test_off_mode_accepts_hello_without_auth_and_self_declared_from(tmp_path: Path) -> None:
+def test_off_mode_accepts_hello_without_auth_and_self_declared_from(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     async def scenario() -> None:
         center = StubCenter()
         url = await center.start()
-        svc = make_service(url, key_file=str(tmp_path / "embedding.key"))  # auth_mode 缺省 off
+        # 显式 off（服务默认口径已是 strict）；off 仅供本地调试，启动日志会打警告。
+        svc = make_service(url, key_file=str(tmp_path / "embedding.key"), auth_mode="off")
         await svc.start()
         ws = await open_ws(svc.addr)
         try:
@@ -314,6 +319,45 @@ def test_off_mode_accepts_hello_without_auth_and_self_declared_from(tmp_path: Pa
             reply = await call_embed(ws, from_id="whoever")
             assert reply.status == spv2.STATUS_OK, reply.error
             assert svc.metrics["embed_requests_total"] == 1
+        finally:
+            await ws.close()
+            await svc.stop()
+            await center.stop()
+
+    asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
+    assert any(
+        "警告" in r.getMessage() and "off" in r.getMessage() and "仅供本地调试" in r.getMessage()
+        for r in caplog.records
+    ), "off 模式的启动日志必须打警告（仅供本地调试）"
+
+
+# ---------- 默认口径：strict ----------
+
+
+def test_default_auth_mode_is_strict(tmp_path: Path) -> None:
+    """不传 auth_mode 时服务就按 strict 跑：没有 auth 的 hello 被拒，处理器零执行。"""
+
+    async def scenario() -> None:
+        center = StubCenter()
+        url = await center.start()
+        # 刻意不传 auth_mode：默认口径必须就是 strict（off 只能显式指定）。
+        svc = Service(
+            Config(
+                name="embedding",
+                addr="127.0.0.1:0",
+                center=url,
+                key_file=str(tmp_path / "embedding.key"),
+            ),
+            FakeBackend(dim=32),
+            log,
+        )
+        assert svc.cfg.auth_mode == spv2.AUTH_MODE_STRICT
+        await svc.start()
+        ws = await open_ws(svc.addr)
+        try:
+            body = {"protocol": spv2.PROTOCOL_VERSION, "actor": {"kind": "service", "id": PROBE}}
+            expect_denied(await send_hello(ws, body), "默认（strict）下不带 auth 的 hello 必须被拒")
+            assert svc.metrics["embed_requests_total"] == 0, "没通过认证的连接不能执行处理器"
         finally:
             await ws.close()
             await svc.stop()

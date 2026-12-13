@@ -5,7 +5,8 @@ CPU 调用），慢动作不阻塞事件循环；并发推理安全（ONNX Runti
 
 连接认证（第四步 B）：启动时加载 / 生成本服务 Ed25519 签名密钥（出站 hello.auth 用它签，
 公钥随注册上报），并在 auth_mode=strict 时用名册里对端的公钥验入站 hello、把连接身份
-钉在帧的 from.id 上。缺省 auth_mode=off，行为与接入认证之前完全一致。
+钉在帧的 from.id 上。默认口径就是 strict（与 Go 骨架一致）；off 只能显式指定，
+仅供本地调试（启动日志会打警告），不是部署形态。
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from .backends import Backend
 from .center import CenterLink
 from .identity import SigningIdentity, read_enroll_token
 from .spv2 import (
-    AUTH_MODE_OFF,
     AUTH_MODE_STRICT,
     MethodSpec,
     NativeEndpoint,
@@ -49,10 +49,10 @@ class Config:
     # 连接认证（第四步 B）：
     # key_file 是 Ed25519 私钥种子文件（空 = data/keys/<服务名>.key；"-" = 只放内存）；
     # enroll_file 是注册令牌文件（空 = 注册载荷不带 enroll_token）；
-    # auth_mode 是入站验签口径（缺省 off：行为与接入认证之前完全一致）。
+    # auth_mode 是入站验签口径（缺省 strict；off 只能显式指定，仅供本地调试，启动日志会打警告）。
     key_file: str = ""
     enroll_file: str = ""
-    auth_mode: str = AUTH_MODE_OFF
+    auth_mode: str = AUTH_MODE_STRICT
 
 
 def split_addr(addr: str) -> tuple[str, int]:
@@ -137,8 +137,8 @@ class Service:
         if self.cfg.auth_mode == AUTH_MODE_STRICT:
             self.log.info("连接认证: strict（入站 hello 验签；帧的 from.id 必须等于连接身份）")
         else:
-            self.log.info(
-                "连接认证: off（过渡期默认）——入站不验签，from 是发送方自称，仅限本机调试"
+            self.log.warning(
+                "警告: 连接认证 off（仅供本地调试）——入站不验签，from 是发送方自称，不可对外暴露"
             )
         self.log.info(
             "后端: %s（%s, dim=%d）",

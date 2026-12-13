@@ -203,3 +203,15 @@ def test_config_and_flags_default_to_no_auth_material() -> None:
     # 启动参数与监听地址的默认值没被顺手改掉。
     assert parse_args([]).addr == "127.0.0.1:9601"
     assert parse_args([]).center == "ws://127.0.0.1:9000/spv2"
+
+
+def test_auth_mode_defaults_to_strict() -> None:
+    """鉴权口径默认即严格：Config 与 -auth-mode 的缺省都是 strict；off 只能显式指定。"""
+    from sump_embedding import spv2
+    from sump_embedding.__main__ import parse_args
+    from sump_embedding.service import Config
+
+    assert Config().auth_mode == spv2.AUTH_MODE_STRICT
+    assert Config().auth_mode != spv2.AUTH_MODE_OFF, "off 不能是缺省（仅供本地调试）"
+    assert parse_args([]).auth_mode == spv2.AUTH_MODE_STRICT
+    assert parse_args(["-auth-mode", "off"]).auth_mode == spv2.AUTH_MODE_OFF

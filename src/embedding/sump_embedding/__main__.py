@@ -8,7 +8,8 @@
 
 连接认证（第四步 B）：-key 是 Ed25519 私钥种子文件（缺省 data/keys/<name>.key，
 '-' = 只放内存），出站 hello.auth 用它签；-enroll 指定注册令牌文件（缺省不带令牌，
-配了却读不到则启动失败）；-auth-mode 是入站验签口径（缺省 off，与现状一致）。
+配了却读不到则启动失败）；-auth-mode 是入站验签口径（**缺省 strict**；off 只能显式指定，
+仅供本地调试，启动日志会打警告，不是部署形态）。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import sys
 
 from .backends import FakeBackend, OnnxBackend
 from .service import DEFAULT_MAX_BATCH, Config, Service
-from .spv2 import AUTH_MODE_OFF
+from .spv2 import AUTH_MODE_STRICT
 
 # query 侧指令前缀的默认值由实测裁决（scripts/measure_query_prefix.py；数字见 README）：
 # v1.5 模型上 12 条短查询的 A/B：no-prefix MRR 1.000 / prefix 0.958（prefix 失手 1 条）——默认不加。
@@ -62,8 +63,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "-auth-mode",
         "--auth-mode",
         choices=["strict", "off"],
-        default=AUTH_MODE_OFF,
-        help="入站连接认证口径（缺省 off，与接入认证之前一致；strict 要求 hello 带可验签的 auth）",
+        default=AUTH_MODE_STRICT,
+        help="入站连接认证口径（缺省 strict：要求 hello 带可验签的 auth；off 只能显式指定，仅供本地调试）",
     )
     return parser.parse_args(argv)
 
