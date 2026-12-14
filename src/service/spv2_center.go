@@ -37,9 +37,12 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		return err
 	}
 	target := spv2Addr(s.cfg.Center)
+	// 先开一代连接（清空名册版本基线）再拨号：roster 事件的回调里要带这一代的代号，
+	// 而事件可能在 Dial 返回后立刻到达，晚一步就可能被当成旧连接的快照丢掉。
+	seq := s.beginCenterConnection()
 	c, err := spv2.Dial(ctx, target,
 		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
-		spv2.WithOnEvent(s.onNativeCenterEvent),
+		spv2.WithOnEvent(func(f spv2.Frame) { s.onNativeCenterEvent(seq, f) }),
 		// 到设置中心也是骨架发起的连接：hello 带本服务签名（strict 中心据此绑定名字）。
 		spv2.WithHelloAuthSigner(s.signHello),
 	)
@@ -94,11 +97,18 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 	regs := s.regs
 	s.mu.Unlock()
 	s.recordCenterConnected(regs)
-	s.setRoster(roster)
-	if regs == 1 {
+	// 注册回执也是一份名册快照，和后来的 roster 事件走同一个版本闸门：
+	// 回执可能比同一连接上已经收到的广播更旧（写出顺序没有保证），旧的回执必须丢弃。
+	applied := s.applyRoster(seq, roster)
+	switch {
+	case regs == 1 && applied:
 		s.logger.Printf("%s 已接入设置中心（名册 %d 个服务, rev %d）", s.cfg.Name, len(roster.Services), roster.Revision)
-	} else {
+	case regs == 1:
+		s.logger.Printf("%s 已接入设置中心（注册回执 rev %d 比已收到的名册旧，沿用较新的快照）", s.cfg.Name, roster.Revision)
+	case applied:
 		s.logger.Printf("%s 已重新接入设置中心（第 %d 次注册）", s.cfg.Name, regs)
+	default:
+		s.logger.Printf("%s 已重新接入设置中心（第 %d 次注册；回执 rev %d 比已收到的名册旧，沿用较新的快照）", s.cfg.Name, regs, roster.Revision)
 	}
 
 	loopCtx := ctx
@@ -236,7 +246,7 @@ func (s *Service) recordCenterDisconnected() {
 	}
 }
 
-func (s *Service) onNativeCenterEvent(f spv2.Frame) {
+func (s *Service) onNativeCenterEvent(seq uint64, f spv2.Frame) {
 	if f.Type != spv2.TypeEvent {
 		return
 	}
@@ -247,8 +257,10 @@ func (s *Service) onNativeCenterEvent(f spv2.Frame) {
 			s.logger.Printf("roster 解析失败: %v", err)
 			return
 		}
-		s.setRoster(r)
-		s.logger.Printf("roster 更新: %d 个服务 (rev %d)", len(r.Services), r.Revision)
+		// 版本闸门：乱序到达的旧快照丢弃（日志在 applyRoster 里），不覆盖新名册。
+		if s.applyRoster(seq, r) {
+			s.logger.Printf("roster 更新: %d 个服务 (rev %d)", len(r.Services), r.Revision)
+		}
 	case "settings":
 		// 设置事件是给面板等观察者的信息流；服务侧的设置变更由 configure 直达——这里静默忽略。
 	default:

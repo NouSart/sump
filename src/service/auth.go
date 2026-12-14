@@ -50,6 +50,17 @@ const (
 // helloNonceBytes 是 hello.auth.nonce 的随机字节数（协议规定 16 字节随机数的 base64url）。
 const helloNonceBytes = 16
 
+// ErrPeerKeyNotInRosterText 是「名册里还没有这个连接身份的公钥」这段文本，也就是 fail-closed
+// 那个可观察信号：名册（及其异步广播）还没到位时，握手一定被拒。
+//
+// 它同时出现在**服务端日志**和**给客户端的拒绝回执**里，而且是同一段文本（见 verifyHelloAuth
+// 的「只说一种理由」口径）：骨架只对「名册里还没有公钥」这一种拒绝把理由带回线上，签名不匹配
+// 等其它拒绝仍用 spv2 的默认笼统文案。测试助手（service/authtest.DialUntilKnown）据此区分
+// 「名册还没到，等一等」与「真的被拒了」——所以这段文本只许用在这一个理由上。
+//
+// 单独导出，是为了让这句文本只有一个来源：改口径时改这里，日志、回执与测试助手跟着走。
+const ErrPeerKeyNotInRosterText = "名册里没有"
+
 // keyFileName 返回本服务的签名密钥文件路径：Config.KeyFile 优先，
 // 空 = data/keys/<服务名>.key；"-" 表示只放内存（ensureSigningKey 里单独处理）。
 func (s *Service) keyFileName() string {
@@ -194,40 +205,47 @@ func (s *Service) signHello(_ spv2.HelloRequest) (*spv2.HelloAuth, error) {
 	return &spv2.HelloAuth{Name: name, TS: ts, Nonce: nonce, Sig: sig}, nil
 }
 
-// verifyHelloAuth 是骨架入站连接的 HelloAuthVerifier：用名册里 auth.name 的公钥验签。
+// verifyHelloAuth 是骨架入站连接的 HelloAuthReasonVerifier：用名册里 auth.name 的公钥验签。
 //
 // 校验口径（其它检查由 spv2 先做）：
 //  1. auth.name 必须等于这条连接声明的 actor 名（hello.actor.id）；
 //  2. 名册里必须有这个名字且登记了公钥——本服务刚启动、名册尚未包含该名字时拒绝
 //     （fail closed：没有公钥就没有身份，不猜）；
 //  3. VerifyHello 通过才返回连接身份。
-func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, bool) {
+//
+// 拒绝时**只说一种理由**：名册里还没有这个身份的公钥（ErrPeerKeyNotInRosterText）。这是
+// 唯一一种「等一等就会好」的拒绝（名册广播是异步的），客户端据此能判断该重试而不是去查密钥；
+// 其它拒绝（hello.auth 缺失 / 身份不符 / 公钥格式坏 / 签名验不过）一律不给理由，由 spv2 回
+// 默认的笼统文案——签名不匹配与「还没登记」在线上必须长得不一样，但也不给攻击者更多区分信息。
+// 错误码始终是 permission_denied，连接照旧被关闭；这里不等待、不重试。
+func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, *spv2.Error) {
 	auth := req.Auth
 	if auth == nil || auth.Name == "" {
 		s.logger.Printf("%s: 拒绝连接认证：hello.auth 缺失", s.cfg.Name)
-		return "", false
+		return "", nil
 	}
 	if req.Actor.ID != auth.Name {
 		s.logger.Printf("%s: 拒绝连接认证：auth.name=%q 与声明的 actor=%q 不符", s.cfg.Name, auth.Name, req.Actor.ID)
-		return "", false
+		return "", nil
 	}
 	s.mu.Lock()
 	card, ok := s.roster[auth.Name]
 	s.mu.Unlock()
 	if !ok || card.Pubkey == "" {
-		s.logger.Printf("%s: 拒绝连接认证：名册里没有 %q 的公钥", s.cfg.Name, auth.Name)
-		return "", false
+		s.logger.Printf("%s: 拒绝连接认证：%s %q 的公钥", s.cfg.Name, ErrPeerKeyNotInRosterText, auth.Name)
+		return "", spv2.ErrCode(spv2.CodePermissionDenied,
+			fmt.Sprintf("%s %q 的公钥（名册广播是异步的，稍后重试即可）", ErrPeerKeyNotInRosterText, auth.Name), false, nil)
 	}
 	pub, err := base64.RawURLEncoding.DecodeString(card.Pubkey)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		s.logger.Printf("%s: 拒绝连接认证：名册里 %q 的公钥不是 %d 字节 base64url", s.cfg.Name, auth.Name, ed25519.PublicKeySize)
-		return "", false
+		return "", nil
 	}
 	if !spv2.VerifyHello(pub, auth.Name, auth.Nonce, auth.TS, auth.Sig) {
 		s.logger.Printf("%s: 拒绝连接认证：%q 的 hello 签名验不过", s.cfg.Name, auth.Name)
-		return "", false
+		return "", nil
 	}
-	return auth.Name, true
+	return auth.Name, nil
 }
 
 // Caller 是一次调用的调用方身份（骨架里取调用方身份的唯一点）。

@@ -149,7 +149,7 @@ func newPoolCaller(t *testing.T, cfg Config) *Service {
 }
 
 func callerRoster(s *Service, name, addr string) {
-	s.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{Name: name, Addr: addr}}})
+	s.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{Name: name, Addr: addr}}})
 }
 
 // poolMetric 读本服务注册表里的指标值（不存在按 0）。
@@ -403,7 +403,7 @@ func TestPoolRosterEvictionCountsStale(t *testing.T) {
 		}
 		staleBefore := poolMetric(t, caller, metricPoolStale)
 
-		caller.setRoster(protocol.RosterPayload{}) // 服务下线
+		caller.storeRoster(protocol.RosterPayload{}) // 服务下线
 
 		if got := len(caller.pool.poolSnapshot(spv2Addr(probe.url()))); got != 0 {
 			t.Fatalf("名册变化后池内仍有 %d 条旧连接", got)
@@ -456,7 +456,7 @@ func TestPoolDropsIdleConnectionWhenServiceLeavesRoster(t *testing.T) {
 		t.Fatalf("池内连接数 = %d, want 1", len(conns))
 	}
 
-	caller.setRoster(protocol.RosterPayload{}) // 服务下线，名册里没了
+	caller.storeRoster(protocol.RosterPayload{}) // 服务下线，名册里没了
 
 	if got := len(caller.pool.poolSnapshot(spv2Addr(probe.url()))); got != 0 {
 		t.Fatalf("名册变化后池内仍有 %d 条旧连接", got)

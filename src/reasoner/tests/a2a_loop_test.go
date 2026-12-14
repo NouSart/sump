@@ -91,7 +91,29 @@ func TestA2AMessageQueuedThenInjected(t *testing.T) {
 	if got := mem.A2AQueueLen("w-target"); got != 0 {
 		t.Fatalf("claim 后队列还有 %d 条", got)
 	}
+	// ack 由收口帧（trigger_complete）带来，它排在这一步的 deliver 之后：上面的等待只等到
+	// 「模型看到这条消息」，负载下这之后还有 step_commit → deliver → trigger_complete 三段网络
+	// 往返。断言「收口之后不该再有未确认」的前提必须先成立——等这一帧真到账（有界，超时说
+	// 明链路没走到收口），等到了仍然要求 0：不放宽断言，只是不去测调度速度。
+	waitTriggerComplete(t, mem, "w-target")
 	if got := mem.A2AClaimedCount(); got != 0 {
 		t.Fatalf("ack 后仍有 %d 条未确认", got)
 	}
+}
+
+// waitTriggerComplete 等到该 work 的收口帧（trigger_complete）被替身记下再返回。
+// 替身在同一个临界区里记载荷并确认（删除）该 work 领取的 A2A 消息，所以「记下了」
+// 就意味着 ack 已经发生：断言看得到的就是收口后的状态。
+func waitTriggerComplete(t *testing.T, mem *stubMemory, work string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, c := range mem.TriggerCompletes() {
+			if c.Work == work {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("等待 work %q 的 trigger_complete 超时（收口没发生，未确认数量无从断言）", work)
 }

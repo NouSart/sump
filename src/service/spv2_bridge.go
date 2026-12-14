@@ -105,7 +105,7 @@ func (s *Service) buildSPv2() error {
 	// 入站连接认证：strict（默认）时 hello 必须验签，通过后连接身份 = 名册里该名字。
 	// off（仅供本地调试，启动日志会打警告）不配置 verifier，行为与接入认证之前一致。
 	if s.cfg.AuthMode == AuthModeStrict {
-		opts = append(opts, spv2.WithHelloAuth(s.verifyHelloAuth))
+		opts = append(opts, spv2.WithHelloAuthReason(s.verifyHelloAuth))
 	}
 	srv, err := spv2.NewServer(card, opts...)
 	if err != nil {

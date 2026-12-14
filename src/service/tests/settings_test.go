@@ -222,19 +222,21 @@ func TestSettingsEventIgnored(t *testing.T) {
 	})
 	// 真正的未知事件仍应记日志（对照组），确保静默只针对 settings。
 	sc.Broadcast("mystery_event", map[string]any{"x": 1})
-	// 事件之后名册照常工作。
+	// 事件之后名册照常工作（版本要比已应用的高：骨架按版本单调应用名册，
+	// 同版本却少了 svc-e 的快照会被当成旧数据丢弃）。
 	sc.Broadcast("roster", protocol.RosterPayload{
 		Services: []protocol.ServiceCard{
 			{Name: "settings-center", Addr: sc.URL()},
 			{Name: "svc-x", Addr: "ws://127.0.0.1:1/spv2"},
 		},
-		Revision: 2,
+		Revision: 3,
 	})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && len(s.Roster()) < 2 {
-		time.Sleep(20 * time.Millisecond)
-	}
+	// 等**这条 roster 事件**真的到了再断言：len(Roster())==2 在启动回执之后就已经成立
+	// （回执里是 settings-center + svc-e），它证明不了下面三条事件已被处理。事件在
+	// 同一条连接的读循环里按序处理，svc-x 到了就说明前面的 settings / mystery_event
+	// 都已处理完。
+	waitRosterHas(t, s, "svc-x")
 	if len(s.Roster()) != 2 {
 		t.Fatalf("settings 事件后名册应照常更新: %+v", s.Roster())
 	}

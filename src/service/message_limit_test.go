@@ -121,7 +121,7 @@ func TestMaxMessageBytesOutboundCall(t *testing.T) {
 			})
 			server := startNativeService(t, peer)
 			s := New(Config{Name: "caller", MaxMessageBytes: tc.limit, SecretFile: "-", KeyFile: "-"})
-			s.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{Name: "peer", Addr: nativeURL(server)}}})
+			s.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{Name: "peer", Addr: nativeURL(server)}}})
 			trustSkeleton(t, peer, s) // strict：对端要能用 caller 的公钥验这一跳的 hello
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

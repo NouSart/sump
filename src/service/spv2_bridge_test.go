@@ -77,7 +77,7 @@ func TestCallOutbound(t *testing.T) {
 	defer ts.Close()
 
 	caller := New(Config{Name: "caller", SecretFile: "-", KeyFile: "-"})
-	caller.setRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{
+	caller.storeRoster(protocol.RosterPayload{Services: []protocol.ServiceCard{{
 		Name: "peer", Addr: "ws" + strings.TrimPrefix(ts.URL, "http") + "/spv2",
 	}}})
 	trustSkeleton(t, peer, caller) // strict：对端要能用 caller 的公钥验这一跳的 hello
