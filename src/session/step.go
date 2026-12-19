@@ -82,7 +82,7 @@ func stepOpenMethod() spv2.Method {
 func stepCommitMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "step_commit",
-		Description: "校验认领围栏后单事务落账本步结果并释放认领（outcome 三选一：calls/final/parked；围栏不匹配回 conflict 且零副作用）",
+		Description: "校验认领围栏后单事务落账本步结果并释放认领（outcome 三选一：calls/final/parked；围栏不匹配回 conflict 且零副作用；同一 work 已有待确认交付时非静默 final 回 conflict 且零副作用）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{

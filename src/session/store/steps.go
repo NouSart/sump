@@ -7,6 +7,9 @@ package store
 //   - CommitStepAtomic：先校验围栏（claim_id 必须等于当前存活租约的 claim_id），再在
 //     **同一个事务**里落消息 / 开账 / 交付意图 / 催办并释放认领（lease_until 清空，
 //     claim_id 保留作审计与重放围栏）。围栏不过一律 ErrTriggerConflict 且零副作用。
+//     交付围栏：一个 work 同时至多一份待确认交付——非静默 final 落账前在同一事务内查
+//     deliveries.state=pending，已有则 ErrTriggerConflict 且整事务回滚零副作用；前一份
+//     交付经 CompleteTrigger 收口（sent）后下一份 final 才可落账。
 //   - 重放：提交已落账（completed / completing 且 claim_id 匹配、租约已释放）时，
 //     同一 claim_id 的再次提交返回既有事实（calls → state=exists；final → 原 deliver_id），
 //     不重复写消息、不重复开账；outcome 种类与已落账事实不符仍回 conflict。
@@ -267,6 +270,20 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 		}
 		return StepCommitReceipt{}, fmt.Errorf("%w: 触发（%s/%s/%s）的认领围栏不匹配（state=%s，claim 过期或不属于本次提交）",
 			ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, state)
+	}
+
+	if in.OutcomeKind == "final" && !in.Silent {
+		var existing string
+		err := tx.QueryRowContext(ctx,
+			`SELECT deliver_id FROM deliveries WHERE work = ? AND state = ? LIMIT 1`,
+			in.Work, DeliveryStatePending).Scan(&existing)
+		switch {
+		case err == nil:
+			return StepCommitReceipt{}, fmt.Errorf("%w: work %s 已有待确认的交付（%s），不能再落第二份 final",
+				ErrTriggerConflict, in.Work, existing)
+		case !errors.Is(err, sql.ErrNoRows):
+			return StepCommitReceipt{}, fmt.Errorf("检查 work %s 的待确认交付: %w", in.Work, err)
+		}
 	}
 
 	now := in.Now.UTC().Format(time.RFC3339Nano)
@@ -552,6 +569,10 @@ func DeliveryIDFor(work, kind, item string) string {
 func (s *Store) GetDelivery(ctx context.Context, work, kind, item string) (DeliveryRow, error) {
 	return getDeliveryVia(ctx, s.db, work, kind, item)
 }
+
+// DeliveryStatePending 是交付意图的「待确认」状态（建表默认值）：交付已落账、还没
+// 经 trigger_complete 收口。同一 work 同时至多一份待确认交付（第二份 final 被围栏拒绝）。
+const DeliveryStatePending = "pending"
 
 // DeliveryStateSent 是交付意图的「已发送」状态（M2 S1c）：trigger_complete 收口
 // completing 触发时落；pending（建表默认值）表示交付已落账、还没送达入口。
