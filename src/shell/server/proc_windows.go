@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -30,7 +29,6 @@ type platformState struct {
 }
 
 var (
-	winSpawnMu           sync.Mutex
 	procIsProcessInJob   = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
 	windowsWaitFailedEvt = uint32(0xffffffff)
 )
@@ -218,12 +216,24 @@ func makeEnvBlock(env []string) ([]uint16, error) {
 	return out, nil
 }
 
-func setHandleInherit(f *os.File, inherit bool) error {
-	var flags uint32
-	if inherit {
-		flags = windows.HANDLE_FLAG_INHERIT
+func duplicateInheritable(source windows.Handle) (windows.Handle, error) {
+	self, err := windows.GetCurrentProcess()
+	if err != nil {
+		return 0, err
 	}
-	return windows.SetHandleInformation(windows.Handle(f.Fd()), windows.HANDLE_FLAG_INHERIT, flags)
+	var dup windows.Handle
+	if err := windows.DuplicateHandle(self, source, self, &dup, 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return 0, err
+	}
+	return dup, nil
+}
+
+func closeInheritedHandles(handles []windows.Handle) {
+	for _, h := range handles {
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
+	}
 }
 
 type suspendedProc struct {
@@ -332,38 +342,60 @@ func (s *Server) prepareSuspendedCommand(j *job, exe string, args []string) (*su
 		return nil, fmt.Errorf("打开空输入设备失败: %w", err)
 	}
 
-	si := windows.StartupInfo{}
-	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdInput = windows.Handle(nul.Fd())
-	si.StdOutput = windows.Handle(stdoutW.Fd())
-	si.StdErr = windows.Handle(stderrW.Fd())
-	var pi windows.ProcessInformation
-
-	winSpawnMu.Lock()
-	inheritErr := setHandleInherit(stdoutW, true)
-	if inheritErr == nil {
-		inheritErr = setHandleInherit(stderrW, true)
-	}
-	if inheritErr == nil {
-		inheritErr = setHandleInherit(nul, true)
-	}
-	if inheritErr == nil {
-		err = windows.CreateProcess(appPtr, cmdlinePtr, nil, nil, true,
-			windows.CREATE_SUSPENDED|windows.CREATE_UNICODE_ENVIRONMENT, &envBlock[0], dirPtr, &si, &pi)
-	} else {
-		err = inheritErr
-	}
-	_ = setHandleInherit(stdoutW, false)
-	_ = setHandleInherit(stderrW, false)
-	_ = setHandleInherit(nul, false)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	_ = nul.Close()
-	winSpawnMu.Unlock()
-	if err != nil {
+	closeReads := func() {
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
+	}
+	var dupHandles [3]windows.Handle
+	for i, f := range [3]*os.File{nul, stdoutW, stderrW} {
+		h, dupErr := duplicateInheritable(windows.Handle(f.Fd()))
+		if dupErr != nil {
+			closeInheritedHandles(dupHandles[:])
+			_ = stdoutW.Close()
+			_ = stderrW.Close()
+			_ = nul.Close()
+			closeReads()
+			return nil, fmt.Errorf("复制标准句柄失败: %w", dupErr)
+		}
+		dupHandles[i] = h
+	}
+	closeStd := func() {
+		closeInheritedHandles(dupHandles[:])
+		_ = stdoutW.Close()
+		_ = stderrW.Close()
+		_ = nul.Close()
+	}
+
+	attrList, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		closeStd()
+		closeReads()
+		return nil, fmt.Errorf("创建进程属性列表失败: %w", err)
+	}
+	defer attrList.Delete()
+	if err := attrList.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+		unsafe.Pointer(&dupHandles[0]), uintptr(len(dupHandles))*unsafe.Sizeof(dupHandles[0])); err != nil {
+		closeStd()
+		closeReads()
+		return nil, fmt.Errorf("设置标准句柄继承白名单失败: %w", err)
+	}
+	si := windows.StartupInfoEx{
+		StartupInfo: windows.StartupInfo{
+			Flags:     windows.STARTF_USESTDHANDLES,
+			StdInput:  dupHandles[0],
+			StdOutput: dupHandles[1],
+			StdErr:    dupHandles[2],
+		},
+		ProcThreadAttributeList: attrList.List(),
+	}
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	err = windows.CreateProcess(appPtr, cmdlinePtr, nil, nil, true,
+		windows.CREATE_SUSPENDED|windows.CREATE_UNICODE_ENVIRONMENT|windows.EXTENDED_STARTUPINFO_PRESENT,
+		&envBlock[0], dirPtr, &si.StartupInfo, &pi)
+	closeStd()
+	if err != nil {
+		closeReads()
 		return nil, fmt.Errorf("挂起创建进程失败: %w", err)
 	}
 
@@ -457,6 +489,21 @@ func (s *Server) runProcess(ctx context.Context, j *job, exe string, args []stri
 	return s.waitWindowsProcess(ctx, sp, stdoutDone, stderrDone)
 }
 
+func terminateWindowsProcess(process windows.Handle, pid uint32) error {
+	p, err := os.FindProcess(int(pid))
+	if err != nil || p == nil {
+		return fmt.Errorf("终止进程 %d 失败: %v", pid, err)
+	}
+	defer func() { _ = p.Release() }()
+	killErr := killProcessTree(p)
+	if killErr != nil {
+		if ev, waitErr := windows.WaitForSingleObject(process, 0); waitErr == nil && ev == windows.WAIT_OBJECT_0 {
+			return os.ErrProcessDone
+		}
+	}
+	return killErr
+}
+
 func (s *Server) waitWindowsProcess(ctx context.Context, sp *suspendedProc, stdoutDone, stderrDone <-chan error) processRun {
 	signaledCh := make(chan uint32, 1)
 	go func() {
@@ -473,18 +520,22 @@ func (s *Server) waitWindowsProcess(ctx context.Context, sp *suspendedProc, stdo
 	select {
 	case waitEvent = <-signaledCh:
 	case <-ctx.Done():
-		p, perr := os.FindProcess(int(sp.pid))
-		if perr != nil || p == nil {
-			killErr = fmt.Errorf("终止进程 %d 失败: %v", sp.pid, perr)
+		if ev, waitErr := windows.WaitForSingleObject(sp.process, 0); waitErr == nil && ev == windows.WAIT_OBJECT_0 {
+			waitEvent = windows.WAIT_OBJECT_0
+			killErr = os.ErrProcessDone
 		} else {
-			killErr = killProcessTree(p)
+			killErr = terminateWindowsProcess(sp.process, sp.pid)
 		}
 		timer := time.NewTimer(waitDelay)
 		select {
 		case waitEvent = <-signaledCh:
 			timer.Stop()
 		case <-timer.C:
-			_ = windows.TerminateProcess(sp.process, 1)
+			if sp.job != 0 {
+				_ = windows.TerminateJobObject(sp.job, 1)
+			} else {
+				_ = windows.TerminateProcess(sp.process, 1)
+			}
 			select {
 			case waitEvent = <-signaledCh:
 			case <-time.After(2 * time.Second):

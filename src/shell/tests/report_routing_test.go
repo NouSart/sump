@@ -160,7 +160,7 @@ func TestNoReportToFallsBackToCallerWithoutAccepted(t *testing.T) {
 func appendLineCommand(t *testing.T, path string) (shellExe, command string) {
 	t.Helper()
 	slash := filepath.ToSlash(path)
-	if exe, err := exec.LookPath("bash"); err == nil {
+	if exe, ok := preferredBash(); ok {
 		return exe, fmt.Sprintf("printf 'x\\n' >> '%s'", slash)
 	}
 	if exe, err := exec.LookPath("sh"); err == nil {

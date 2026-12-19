@@ -92,10 +92,11 @@ func TestOutputLimitSnapshotOncePerRun(t *testing.T) {
 // outputShell 找一条 POSIX shell（用例需要管道 / head / sleep）；找不到就跳过。
 func outputShell(t *testing.T) string {
 	t.Helper()
-	for _, name := range []string{"bash", "sh"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p
-		}
+	if p, ok := preferredBash(); ok {
+		return p
+	}
+	if p, err := exec.LookPath("sh"); err == nil {
+		return p
 	}
 	t.Skip("找不到 POSIX shell，跳过输出上限快照用例")
 	return ""

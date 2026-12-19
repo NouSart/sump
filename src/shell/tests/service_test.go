@@ -615,12 +615,24 @@ func eventData(t *testing.T, p protocol.AsyncResultPayload) payloads.ShellEventD
 	return d
 }
 
+func preferredBash() (string, bool) {
+	for _, p := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
+		if _, err := os.Stat(p); err == nil {
+			return p, true
+		}
+	}
+	if p, err := exec.LookPath("bash"); err == nil {
+		return p, true
+	}
+	return "", false
+}
+
 // slowCommand 给出“睡 n 秒”的可移植命令，并返回要用哪个解释器执行它
 // （测试显式钉住解释器，不靠自动探测的运气；找不到任何一个就跳过用例）。
 func slowCommand(t *testing.T, seconds int) (shell string, command string) {
 	t.Helper()
 	n := strconv.Itoa(seconds)
-	if p, err := exec.LookPath("bash"); err == nil {
+	if p, ok := preferredBash(); ok {
 		return p, "sleep " + n
 	}
 	if p, err := exec.LookPath("sh"); err == nil {

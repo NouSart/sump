@@ -45,11 +45,16 @@ import (
 // m1Bash 找 Git Bash（shell 用例的真子进程解释器）；找不到就跳过而不是红。
 func m1Bash(t *testing.T) string {
 	t.Helper()
-	exe, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skipf("需要 Git Bash（先把 C:\\Program Files\\Git\\bin 放到 PATH 最前）: %v", err)
+	for _, p := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
-	return exe
+	if exe, err := exec.LookPath("bash"); err == nil {
+		return exe
+	}
+	t.Skip("需要 Git Bash（先把 C:\\Program Files\\Git\\bin 放到 PATH 最前）")
+	return ""
 }
 
 // m1Enroll 登记严格模式起栈要用的名字（设置中心 / session / experience / shell / 假审批），
