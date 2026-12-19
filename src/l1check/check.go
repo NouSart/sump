@@ -92,11 +92,11 @@ func queryWith(k kernelAPI, baseline *Baseline, now time.Time) Result {
 		return r
 	}
 	r.ObservedCreationFiletimeRaw = FiletimeRaw(creationRaw)
-	r.ObservedExitTimeFiletimeRaw = FiletimeRaw(exitRaw)
 	if creationRaw != baseline.CreationFiletimeRaw {
 		r.Conclusion = ConclusionNotOriginalProcessNow
 		return r
 	}
+	r.ObservedExitTimeFiletimeRaw = FiletimeRaw(exitRaw)
 
 	wait, waitErr := k.WaitForSingleObject(handle, 0)
 	r.WaitRaw = wait

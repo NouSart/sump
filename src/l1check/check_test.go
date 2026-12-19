@@ -197,8 +197,8 @@ func TestQueryOpenSuccessCreationMismatchIsNotOriginal(t *testing.T) {
 				t.Fatalf("observed=%#x wait=%#x 结论=%s want=not_original_process_now", observed, waitRaw, res.Conclusion)
 			}
 			if res.ObservedCreationFiletimeRaw != FiletimeRaw(observed) ||
-				res.ObservedExitTimeFiletimeRaw != FiletimeRaw(0x01DC5B8C99999999) {
-				t.Fatalf("本次观测位型未原样记录: %+v", res)
+				res.ObservedExitTimeFiletimeRaw != 0 {
+				t.Fatalf("CreationTime 不等时只记录观测创建位型，不得挂无关进程退出时间: %+v", res)
 			}
 			if res.BaselineCreationFiletimeRaw != FiletimeRaw(base.CreationFiletimeRaw) {
 				t.Fatalf("基线位型被改动: %+v", res)
