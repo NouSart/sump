@@ -10,7 +10,7 @@
 
 ### 1.1 单步流程（resume → stepRun）
 
-1. **唤醒**：session 向该 work 的 agent 发一帧 `resume`（`{work, trigger:{kind,item}, phase?}`）。reasoner 只认会话服务来源（帧头 `from`），帧头 work 必须与载荷一致；`report` 摘要与 `phase` 提示都不消费——权威上下文与阶段由 `step_open` 回执给出。
+1. **唤醒**：session 向该 work 的 agent 发一帧 `resume`（`{work, trigger:{kind,item}, phase?}`）。reasoner 只认会话服务来源（帧头 `from`），帧头 work 必须与载荷一致；`report` 摘要与 `phase` 提示都不消费——权威上下文与阶段由 `step_open` 回执给出。校验通过即回受理回执 `{status:"accepted"}`，下面 2–6 的完整一步在后台用服务生命周期 ctx 执行（不随调用方 10s / 动作 30s 请求超时取消），结局只以账本为准（`step_commit` / stepFail），不随回执返回。
 2. **认领**：向 session 调 `step_open {work, trigger}`，原子认领一次触发：`claim_id` 围栏 + 租约（时长 = 设置项 `step.lease_ms`，默认 180s）。触发已 completed → 只回 ACK、无任何动作；他人持有未过期租约 → `conflict`，静默让位（零副作用）。
 3. **阶段分派**（回执 `phase`）：
    - `reason`：正常单步推理（下面第 4–6 步）；
@@ -38,7 +38,7 @@
 
 `reflect` 在触发词汇里（resume 一视同仁地走单步），但生产复盘在交付后**同步**执行（§5），不经唤醒。
 
-唤醒方法是 session 的 `wake {work, trigger}`：幂等登记待处理触发（已 completed 不重开）+ 尽力向 `work.agent` 发 `resume`。通知失败只记日志与低基数指标，触发保持待处理，由对账兜底。**防重复执行靠认领围栏 + 开账去重键，不靠抑制通知**——重复 wake 照常通知，重复 resume 至多拿到 `conflict` / `skipped`。
+唤醒方法是 session 的 `wake {work, trigger}`：幂等登记待处理触发（已 completed 不重开）+ 尽力向 `work.agent` 发 `resume`。通知失败只记日志与低基数指标，触发保持待处理，由对账兜底。**防重复执行靠认领围栏 + 开账去重键，不靠抑制通知**——重复 wake 照常通知，`resume` 一律只回受理回执；重复的那一步在后台 `step_open` 被认领围栏挡住（他人持有未过期租约 → `conflict` 让位；触发已 completed → 只补 ACK 直接退出），账本零改动、不重复调模型。
 
 ### 1.3 同步 / 异步工具的统一推进
 
@@ -53,6 +53,7 @@
 ### 1.4 交付精确一次
 
 - `step_commit(final)` 在 session 落一条交付意图（`deliver_id` 由 `(work, trigger)` 确定），触发置 completing；reasoner 向该 work 的入口发 `deliver`，**帧头 `idempotency_key = deliver_id`**，`from` = agent + runtime（spec §6.5 的交付授权）。
+- **一个 work 同时至多一份未确认交付**：非静默 `step_commit(final)` 在 `claim_id`/租约围栏通过后、同一事务内检查该 work 是否已有 `deliveries.state=pending`；有则回 `conflict` 且整事务回滚零副作用（不写消息、不建交付意图）。异步受理后多个触发可能各自在跑一步（§1.1），这道账本围栏保证它们不会各落一份答复；前一份经 `trigger_complete` 收口（交付行 `sent`、触发 `completed`）后，下一份 `final` 才可落账。同一 `claim_id` 重放仍只读返回原 `deliver_id`；`phase=deliver` 重发与静默收尾不经这道围栏、不受影响。
 - 入口侧按幂等键去重（名片声明 `idempotent:true`，骨架重放缓存统一门控）：同键重发只执行一次、回原回执。
 - 交付成功 → `trigger_complete` 收口（交付行 sent、触发 completed）→ 任务收尾（§1.5）→ 复盘（§5）。
 - **交付失败 / 收口前崩溃**：触发保持 completing，对账以 `phase=deliver` 唤醒重发同一 `deliver_id`（§1.7）；重发路径与正常交付共用同一套收尾（幂等：任务已结束不再写、work 已终态不再更新）。
