@@ -401,12 +401,9 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 		return nil, v2Error(spv2.CodeInternal,
 			"trigger_complete: 触发已完成但 A2A ack 失败（重试本方法补 ack）: %v", err)
 	}
-	// S4 缺口修复：交付收口（该触发有交付意图行）把 work 经合法迁移推到 done——
-	// 正常交付与重发共用这一收口点；幂等（work 已终态不再更新）。旧 context 路径的
-	// 触发没有交付意图行，work 状态不受影响。
-	if _, dErr := s.cfg.Store.GetDelivery(ctx, work, kind, item); dErr == nil {
-		s.workFinishDone(ctx, work)
-	}
+	// 交付收口（delivery=sent、触发 completed、work→done）已由 store 在同一事务完成，
+	// 这里不再另做可能失败的 workFinishDone（旧 context 路径的触发没有交付意图行，work
+	// 状态不受影响）。
 	return protocol.TriggerCompleteResult{Completed: true}, nil
 }
 

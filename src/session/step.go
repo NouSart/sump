@@ -456,18 +456,62 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 			s.safeNotifyAgentWake(w, work, "reminder", receipt.ReminderItem)
 		}
 	}
-	// S4 缺口修复：静默收尾在 session 直接收口（completed），work 随之经合法迁移到 done。
-	// 非静默 final 的 work 收口在交付收口（trigger_complete）时做——交付未被入口确认前
-	// work 保持 running，对账才能以 deliver 阶段唤醒重发（终态 work 不会被对账唤醒）。
-	// 重放（Replayed）也补一次：兜住「提交已落账、work 推进前崩溃」的窗口（幂等）。
-	if in.OutcomeKind == "final" && in.Silent {
-		s.workFinishDone(ctx, work)
+	// 静默收尾的 work→done 已与触发收口在同一事务（store.CommitStepAtomic）；非静默 final
+	// 的 work 收口在交付收口（trigger_complete 的同一事务）时做——交付未被入口确认前
+	// work 保持 running（且有 pending 交付），对账才能以 deliver 阶段唤醒重发。
+	// calls / parked / failed 提交成功即清租约：事务提交后交接该 work 最早的 eligible
+	// pending 触发（best-effort；通知失败或本进程崩溃由对账规则 c 周期重派兜底）。
+	switch in.OutcomeKind {
+	case "calls", "parked", "failed":
+		s.drainNextPendingTrigger(ctx, work)
 	}
 	if s.logger != nil {
 		s.logger.Printf("step_commit: %s/%s/%s outcome=%s replayed=%v calls=%d deliver=%s",
 			work, kind, item, in.OutcomeKind, receipt.Replayed, len(receipt.Calls), receipt.DeliverID)
 	}
 	return resp, nil
+}
+
+// drainNextPendingTrigger 是单步完成后的交接 drain（事务提交后调用，best-effort）：
+// 找出该 work 按 (created_at, kind, item) 最早的非 pending 触发并尽力唤醒它的 agent。
+// work 已终态或 stalled 不自动唤醒（stalled 等人工 retry / 新消息）；没有 pending 触发
+// 或通知失败只记日志——触发已持久化，由对账规则 c（与 kind 无关的周期重派）兜底，
+// 不会出现「锁住后无人唤醒」的丢唤醒。
+func (s *Server) drainNextPendingTrigger(ctx context.Context, work string) {
+	w, err := s.cfg.Store.GetWork(ctx, work)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("step_commit: 交接读 work %s 失败（触发已持久化，对账兜底）: %v", work, err)
+		}
+		return
+	}
+	if spv2.IsTerminal(w.Status) || w.Status == spv2.WorkStalled {
+		return
+	}
+	kind, item, ok, err := s.cfg.Store.NextPendingTrigger(ctx, work)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("step_commit: 交接读 work %s 的待处理触发失败（对账兜底）: %v", work, err)
+		}
+		return
+	}
+	if !ok {
+		return
+	}
+	s.safeNotifyAgentResume(w, work, kind, item)
+}
+
+// safeNotifyAgentResume 与 notifyAgentPhase 相同，但对「服务骨架未启动」的直调测试容错：
+// 通知是 best-effort（触发已持久化、对账兜底），不能反过来打断已提交的 step_commit。
+func (s *Server) safeNotifyAgentResume(w spv2.Work, work, kind, item string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if s.logger != nil {
+				s.logger.Printf("step_commit: 交接通知跳过（服务未就绪）: work=%s trigger=%s/%s: %v", work, kind, item, r)
+			}
+		}
+	}()
+	s.notifyAgentPhase(w, work, kind, item, "reason")
 }
 
 // fillStepOutcome 校验 outcome 四选一并填好 store 输入（形状错误一律 invalid_argument，

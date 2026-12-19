@@ -79,6 +79,9 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 		return TriggerClaim{}, fmt.Errorf("%w: 触发（%s/%s/%s）已被认领且租约未过期（至 %s）",
 			ErrTriggerConflict, work, kind, item, leaseUntil.UTC().Format(time.RFC3339Nano))
 	}
+	if err := workClaimBusyVia(ctx, tx, work, kind, item, now); err != nil {
+		return TriggerClaim{}, err
+	}
 
 	claimID := spv2.NewID()
 	until := now.Add(lease)
@@ -104,6 +107,94 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 		return TriggerClaim{}, fmt.Errorf("提交认领: %w", err)
 	}
 	return TriggerClaim{State: nextState, ClaimID: claimID, LeaseUntil: until}, nil
+}
+
+// workClaimBusyVia 是 work 级认领互斥（ClaimTrigger 事务内、任何写入之前）：同一 work 的
+// 其他触发只要持有未过期租约（running / completing 都算忙；lease_until 按时间解析比较，
+// 不比字符串），或该 work 还有不属于本触发的待确认交付（deliveries.state=pending），就拒绝
+// 本次认领——ErrTriggerConflict、零改写，原 pending 触发原样保留。自己触发的 completing
+// 重认领（deliver 阶段重发同一 deliver_id）不受阻；已 sent 的交付不阻止（只认 pending）；
+// 租约已过期不算忙（由对账重开）；work 已终态拒绝开新步。
+func workClaimBusyVia(ctx context.Context, tx *sql.Tx, work, kind, item string, now time.Time) error {
+	var workStatus string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM works WHERE id = ?`, work).Scan(&workStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读 work %s 状态: %w", work, err)
+	}
+	if err == nil && spv2.IsTerminal(workStatus) {
+		return fmt.Errorf("%w: work %s 已终态（%s），不能再认领触发", ErrTriggerConflict, work, workStatus)
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT trigger_kind, trigger_item, state, lease_until FROM trigger_states
+		 WHERE work = ? AND NOT (trigger_kind = ? AND trigger_item = ?)`, work, kind, item)
+	if err != nil {
+		return fmt.Errorf("检查 work %s 的其他触发租约: %w", work, err)
+	}
+	type otherTrigger struct{ kind, item, state, lease string }
+	var others []otherTrigger
+	for rows.Next() {
+		var r otherTrigger
+		if err := rows.Scan(&r.kind, &r.item, &r.state, &r.lease); err != nil {
+			rows.Close()
+			return fmt.Errorf("读 work %s 的其他触发租约: %w", work, err)
+		}
+		others = append(others, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("遍历 work %s 的其他触发租约: %w", work, err)
+	}
+	rows.Close()
+	for _, r := range others {
+		if r.state != TriggerStateRunning && r.state != TriggerStateCompleting {
+			continue
+		}
+		if strings.TrimSpace(r.lease) == "" {
+			continue
+		}
+		until, err := parseSnapshotTime(r.lease)
+		if err != nil {
+			return fmt.Errorf("解析触发（%s/%s/%s）的 lease_until %q: %w", work, r.kind, r.item, r.lease, err)
+		}
+		if until.After(now) {
+			return fmt.Errorf("%w: work %s 已被其他触发（%s/%s）认领且租约未过期（至 %s），暂不受理 %s/%s",
+				ErrTriggerConflict, work, r.kind, r.item, until.UTC().Format(time.RFC3339Nano), kind, item)
+		}
+	}
+
+	var pendingDeliverID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT deliver_id FROM deliveries
+		 WHERE work = ? AND state = ? AND NOT (trigger_kind = ? AND trigger_item = ?) LIMIT 1`,
+		work, DeliveryStatePending, kind, item).Scan(&pendingDeliverID)
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: work %s 有待确认交付（%s），暂不受理其他触发 %s/%s",
+			ErrTriggerConflict, work, pendingDeliverID, kind, item)
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("检查 work %s 的待确认交付: %w", work, err)
+	}
+	return nil
+}
+
+// NextPendingTrigger 返回该 work 最早的待处理触发（按 created_at, trigger_kind,
+// trigger_item 排序）；没有时 ok=false。只读：提交后的交接 drain 用这一排序口径。
+func (s *Store) NextPendingTrigger(ctx context.Context, work string) (kind, item string, ok bool, err error) {
+	if strings.TrimSpace(work) == "" {
+		return "", "", false, errors.New("NextPendingTrigger: work 必填")
+	}
+	err = s.db.QueryRowContext(ctx,
+		`SELECT trigger_kind, trigger_item FROM trigger_states
+		 WHERE work = ? AND state = ? ORDER BY created_at, trigger_kind, trigger_item LIMIT 1`,
+		work, TriggerStatePending).Scan(&kind, &item)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("读 work %s 的待处理触发: %w", work, err)
+	}
+	return kind, item, true, nil
 }
 
 // EnsureTriggerPending 把触发持久化为待处理（M2 S1b 的 wake 持久化半边）：
@@ -293,6 +384,19 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 			return StepCommitReceipt{}, fmt.Errorf("检查 work %s 的待确认交付: %w", in.Work, err)
 		}
 	}
+	if in.OutcomeKind == "final" && in.Silent {
+		var existing string
+		err := tx.QueryRowContext(ctx,
+			`SELECT deliver_id FROM deliveries WHERE work = ? AND state = ? LIMIT 1`,
+			in.Work, DeliveryStatePending).Scan(&existing)
+		switch {
+		case err == nil:
+			return StepCommitReceipt{}, fmt.Errorf("%w: work %s 仍有待确认的交付（%s），静默收口不能跨过它",
+				ErrTriggerConflict, in.Work, existing)
+		case !errors.Is(err, sql.ErrNoRows):
+			return StepCommitReceipt{}, fmt.Errorf("检查 work %s 的待确认交付: %w", in.Work, err)
+		}
+	}
 
 	now := in.Now.UTC().Format(time.RFC3339Nano)
 	var out StepCommitReceipt
@@ -449,6 +553,9 @@ func (s *Store) commitFinal(ctx context.Context, tx *sql.Tx, in StepCommitInput,
 		if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleted, now); err != nil {
 			return out, err
 		}
+		if err := finishWorkDoneVia(ctx, tx, in.Work, in.Now); err != nil {
+			return out, err
+		}
 		return out, nil
 	}
 	deliverID := DeliveryIDFor(in.Work, in.TriggerKind, in.TriggerItem)
@@ -560,6 +667,40 @@ func stallWorkVia(ctx context.Context, tx *sql.Tx, work string, now time.Time) e
 	return nil
 }
 
+// finishWorkDoneVia 在事务内把 work 经合法迁移收口到 done（与 workFinishDone 同一迁移表）：
+// running→done 直达；waiting / stalled / open 先回 running 再 done；orphaned 直达 done。
+// 已 done 幂等不动；其它终态回 ErrTriggerConflict（调用方整事务回滚）。时间格式同 UpdateStatus。
+func finishWorkDoneVia(ctx context.Context, tx *sql.Tx, work string, at time.Time) error {
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM works WHERE id = ?`, work).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: work %s 不存在，不能收口 done", ErrTriggerConflict, work)
+	}
+	if err != nil {
+		return fmt.Errorf("读 work %s 状态: %w", work, err)
+	}
+	if status == spv2.WorkDone {
+		return nil
+	}
+	if spv2.IsTerminal(status) {
+		return fmt.Errorf("%w: work %s 已终态（%s），不能收口 done", ErrTriggerConflict, work, status)
+	}
+	ts := at.UTC().Format(time.RFC3339)
+	if status != spv2.WorkRunning && !spv2.CanTransition(status, spv2.WorkDone) {
+		if !spv2.CanTransition(status, spv2.WorkRunning) {
+			return fmt.Errorf("%w: work %s 状态 %s 无法经合法迁移到 done", ErrTriggerConflict, work, status)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE works SET status = ?, updated_at = ? WHERE id = ?`, spv2.WorkRunning, ts, work); err != nil {
+			return fmt.Errorf("work %s 置 running: %w", work, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE works SET status = ?, updated_at = ?, closed_at = ? WHERE id = ?`,
+		spv2.WorkDone, ts, ts, work); err != nil {
+		return fmt.Errorf("work %s 置 done: %w", work, err)
+	}
+	return nil
+}
+
 // finishTriggerVia 收口本步：置目标状态并释放认领（lease_until 清空；claim_id 保留，
 // 供审计与同 claim 重放围栏）。completed_at 只在 completed 时落。
 func finishTriggerVia(ctx context.Context, tx *sql.Tx, in StepCommitInput, state, now string) error {
@@ -633,8 +774,9 @@ const DeliveryStatePending = "pending"
 // completing 触发时落；pending（建表默认值）表示交付已落账、还没送达入口。
 const DeliveryStateSent = "sent"
 
-// completeDeliveryVia 把 completing 的触发收口为 completed，并把交付意图行标为已发送
-// （M2 S1c：reasoner 交付成功后调 trigger_complete）。单事务：交付行与触发状态同进同退。
+// completeDeliveryVia 把 completing 的触发收口为 completed，把交付意图行标为已发送，并把
+// work 经合法迁移收口到 done（M2 S1c：reasoner 交付成功后调 trigger_complete）。三者在
+// 同一事务里同进同退——不存在「交付已 sent、trigger 已 completed、work 还 running」的窗口。
 // 已 completed 幂等成功（并发收口 / 重试）；completing 却没有交付意图行是显式冲突
 // （不静默收口一个不存在的交付）；其它状态一律 ErrTriggerConflict 且零副作用。
 func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string) error {
@@ -661,7 +803,8 @@ func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	nowTS := time.Now().UTC()
+	now := nowTS.Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE deliveries SET state = ?, updated_at = ? WHERE deliver_id = ?`,
 		DeliveryStateSent, now, row.DeliverID); err != nil {
@@ -673,6 +816,10 @@ func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string
 		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ? AND state = ?`,
 		TriggerStateCompleted, now, now, work, kind, item, TriggerStateCompleting); err != nil {
 		return fmt.Errorf("收口触发（%s/%s/%s → completed）: %w", work, kind, item, err)
+	}
+	// 交付 sent、触发 completed、work→done 同一事务：关掉「已 sent 但 work 仍 running」窗口。
+	if err := finishWorkDoneVia(ctx, tx, work, nowTS); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交交付收口: %w", err)

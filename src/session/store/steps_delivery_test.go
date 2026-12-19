@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/NouSart/sump/spv2"
 )
 
 // commitFinalForDelivery 建一个 completing 触发（final 非静默），返回 deliver_id。
@@ -108,9 +110,11 @@ func TestCompleteTriggerDeliveryConflictPaths(t *testing.T) {
 }
 
 // TestSecondFinalWhileDeliveryPendingConflicts：同一 work 同时至多一份待确认交付——
-// 第一份 final 落账（delivery=pending、触发 completing）后，另一触发的 final 提交被
-// 围栏拒绝（ErrTriggerConflict）且零副作用；同 claim 重放仍只读返回原 deliver_id；
-// 第一份交付收口（sent/completed）后第二份 final 才可落账。
+// 第一份 final 落账（delivery=pending、触发 completing）后：正常认领第二个触发被 work 级
+// 互斥拒；绕过认领强行持有的第二个 claim 提交 final 被 F1 提交期围栏拒（零副作用），
+// 提交静默 final 被「不得跨过待确认交付」拒（整库零副作用、work 不被收口）；同 claim
+// 重放仍只读返回原 deliver_id；第一份交付收口后 delivery=sent、触发 completed、work→done
+// 同事务成立，work 终态后新认领被 claim guard 拒。
 func TestSecondFinalWhileDeliveryPendingConflicts(t *testing.T) {
 	const work = "w-dlv-once"
 	st, task, conv, firstItem := newStepStore(t, work)
@@ -130,10 +134,16 @@ func TestSecondFinalWhileDeliveryPendingConflicts(t *testing.T) {
 	}
 
 	const secondItem = "9"
-	secondClaim, err := st.ClaimTrigger(ctx, work, "report", secondItem, 3*time.Minute, now)
-	if err != nil {
+	// work 级互斥：已有待确认交付时，正常认领第二个触发直接被拒（零改写、原 pending 保留）。
+	if _, err := st.EnsureTriggerPending(ctx, work, "report", secondItem, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.ClaimTrigger(ctx, work, "report", secondItem, 3*time.Minute, now); !errors.Is(err, ErrTriggerConflict) {
+		t.Fatalf("有待确认交付时新认领其他触发应 ErrTriggerConflict，实际: %v", err)
+	}
+	// 纵深测试 F1 提交期围栏：构造「并发认领已越权发生」的既成事实（绕过 ClaimTrigger）。
+	const secondClaimID = "claim-racing-second"
+	forceClaimTrigger(t, st, work, "report", secondItem, secondClaimID, now.Add(10*time.Minute), now)
 	snapshot := func() (counts map[string]int, secondTrigger string) {
 		counts = map[string]int{}
 		for _, q := range []struct{ name, query string }{
@@ -161,7 +171,7 @@ func TestSecondFinalWhileDeliveryPendingConflicts(t *testing.T) {
 	}
 	beforeCounts, beforeTrigger := snapshot()
 	secondIn := StepCommitInput{
-		Work: work, TriggerKind: "report", TriggerItem: secondItem, ClaimID: secondClaim.ClaimID,
+		Work: work, TriggerKind: "report", TriggerItem: secondItem, ClaimID: secondClaimID,
 		ConversationID: conv, TaskID: task, OutcomeKind: "final", Text: "第二份答复",
 		DeliverPayload: []byte("payload-second"), Reasoning: "不该落账的思考", Now: now.Add(time.Second),
 	}
@@ -196,33 +206,40 @@ func TestSecondFinalWhileDeliveryPendingConflicts(t *testing.T) {
 			t.Fatalf("同 claim 重放不得新增任何写入: %s %d→%d（%+v）", name, before, replayCounts[name], replayCounts)
 		}
 	}
-	// 静默 final 不建交付意图：不受这道围栏影响，提交成功且交付行仍只有 1 条。
+	// 静默 final 也不得跨过仍待确认的交付：即便绕过认领互斥强行持有第二个 claim，
+	// 提交期检查回 ErrTriggerConflict 且整库零副作用（不落静默文本、不收口 work）。
 	const silentItem = "10"
-	silentClaim, err := st.ClaimTrigger(ctx, work, "continue", silentItem, 3*time.Minute, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	const silentClaimID = "claim-racing-silent"
+	forceClaimTrigger(t, st, work, "continue", silentItem, silentClaimID, now.Add(10*time.Minute), now)
 	silentIn := StepCommitInput{
-		Work: work, TriggerKind: "continue", TriggerItem: silentItem, ClaimID: silentClaim.ClaimID,
+		Work: work, TriggerKind: "continue", TriggerItem: silentItem, ClaimID: silentClaimID,
 		ConversationID: conv, TaskID: task, OutcomeKind: "final", Text: "静默收尾", Silent: true, Now: now.Add(time.Second),
 	}
-	if out, err := st.CommitStepAtomic(ctx, silentIn); err != nil || out.DeliverID != "" {
-		t.Fatalf("静默 final 不应被交付围栏拦住: %+v err=%v", out, err)
+	beforeSilent := snapshotWholeStore(t, st)
+	if _, err := st.CommitStepAtomic(ctx, silentIn); !errors.Is(err, ErrTriggerConflict) {
+		t.Fatalf("仍有待确认交付时静默 final 应 ErrTriggerConflict，实际: %v", err)
 	}
-	if state, _, err := st.GetTriggerState(ctx, work, "continue", silentItem); err != nil || state != TriggerStateCompleted {
-		t.Fatalf("静默 final 应正常收口触发: %q err=%v", state, err)
+	if after := snapshotWholeStore(t, st); after != beforeSilent {
+		t.Fatalf("被拒的静默 final 必须整库零副作用:\n--- before ---\n%s\n--- after ---\n%s", beforeSilent, after)
 	}
-	// 第一份交付收口后（delivery=sent、触发 completed），第二份 final 才可落账。
+	if w, err := st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkRunning {
+		t.Fatalf("被拒的静默 final 不得把 work 收口: %q err=%v", w.Status, err)
+	}
+
+	// 第一份交付收口：delivery=sent、触发 completed、work→done 同事务（关掉 sent→done 窗口）。
 	if err := st.CompleteTrigger(ctx, work, "user", firstItem); err != nil {
 		t.Fatalf("第一份交付收口失败: %v", err)
 	}
-	secondOut, err := st.CommitStepAtomic(ctx, secondIn)
-	if err != nil || secondOut.DeliverID == "" || secondOut.DeliverID == firstOut.DeliverID {
-		t.Fatalf("前一份交付收口后第二份 final 应可落账: %+v err=%v", secondOut, err)
+	if w, err := st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("交付收口应与 work→done 同事务: %q err=%v", w.Status, err)
 	}
-	var deliveriesFinal int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM deliveries WHERE work = ?`, work).Scan(&deliveriesFinal); err != nil || deliveriesFinal != 2 {
-		t.Fatalf("应有 2 条交付行: %d err=%v", deliveriesFinal, err)
+	row, err := st.GetDelivery(ctx, work, "user", firstItem)
+	if err != nil || row.State != DeliveryStateSent {
+		t.Fatalf("交付行应已 sent: %+v err=%v", row, err)
+	}
+	// work 已终态：再认领第二个触发被 claim guard 拒（sent 后没有可乘的第二份 final 窗口）。
+	if _, err := st.ClaimTrigger(ctx, work, "continue", "11", 3*time.Minute, now.Add(2*time.Minute)); !errors.Is(err, ErrTriggerConflict) {
+		t.Fatalf("交付收口后 work 终态，不应再认领新触发，实际: %v", err)
 	}
 }
 

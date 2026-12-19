@@ -143,11 +143,12 @@ func TestCommitStepFailedOnTerminalWorkConflicts(t *testing.T) {
 	st, task, conv, item := newStepStore(t, work)
 	ctx := context.Background()
 	now := time.Now()
-	if err := st.UpdateStatus(ctx, work, spv2.WorkDone); err != nil {
-		t.Fatal(err)
-	}
 	claim, err := st.ClaimTrigger(ctx, work, "user", item, 3*time.Minute, now)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// 认领之后 work 才变为终态（例如被取消 / 别的路径收口）：提交期的 stalled 收口也不能越权。
+	if err := st.UpdateStatus(ctx, work, spv2.WorkDone); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotWholeStore(t, st)
@@ -260,9 +261,11 @@ func TestCommitStepFailedStaleClaimZeroSideEffects(t *testing.T) {
 	})
 }
 
-// TestCommitStepFailedWithPendingDelivery：failed 不受 F1 交付围栏影响（不建交付意图，
-// 已有待确认交付时仍可正常落 stalled、触发收口）；F1 围栏照旧拦住其后的 final，直到
-// 前一份交付收口（sent）后 final 才可落账。
+// TestCommitStepFailedWithPendingDelivery：Q2/F1/work 级互斥的交互——第一份 final 落账
+// （delivery=pending）后：正常认领第二个触发被 work 级互斥拒；绕过认领强行持有 claim 的
+// failed 不受 F1 交付围栏影响（不建交付，照常落 stalled）；其后的 final 仍被 F1 拦（零
+// 副作用）；第一份交付收口后 delivery=sent、触发 completed、work→done 同事务，终态 work
+// 不再受理新认领。
 func TestCommitStepFailedWithPendingDelivery(t *testing.T) {
 	const work = "w-failed-pending-delivery"
 	st, task, conv, item := newStepStore(t, work)
@@ -280,12 +283,14 @@ func TestCommitStepFailedWithPendingDelivery(t *testing.T) {
 		t.Fatalf("第一份 final 应落账: %v", err)
 	}
 
-	second, err := st.ClaimTrigger(ctx, work, "report", "77", 3*time.Minute, now)
-	if err != nil {
-		t.Fatal(err)
+	// work 级互斥：有待确认交付时不能正常认领第二个触发。
+	if _, err := st.ClaimTrigger(ctx, work, "report", "77", 3*time.Minute, now); !errors.Is(err, ErrTriggerConflict) {
+		t.Fatalf("有待确认交付时认领其他触发应 ErrTriggerConflict，实际: %v", err)
 	}
+	const secondClaimID = "claim-racing-failed"
+	forceClaimTrigger(t, st, work, "report", "77", secondClaimID, now.Add(10*time.Minute), now)
 	failedIn := StepCommitInput{
-		Work: work, TriggerKind: "report", TriggerItem: "77", ClaimID: second.ClaimID,
+		Work: work, TriggerKind: "report", TriggerItem: "77", ClaimID: secondClaimID,
 		ConversationID: conv, TaskID: task, OutcomeKind: "failed", Text: "（本轮推理失败）\n模型接口炸了", Now: now.Add(time.Second),
 	}
 	if out, err := st.CommitStepAtomic(ctx, failedIn); err != nil || out.Replayed || out.DeliverID != "" {
@@ -299,13 +304,11 @@ func TestCommitStepFailedWithPendingDelivery(t *testing.T) {
 		t.Fatalf("原待确认交付应保持一条: %d err=%v", n, err)
 	}
 
-	// F1 围栏照旧：待确认交付未收口前，第三个触发的 final 仍被拒、零副作用。
-	third, err := st.ClaimTrigger(ctx, work, "continue", "88", 3*time.Minute, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// F1 围栏照旧：待确认交付未收口前，第三个（强行持 claim 的）final 仍被拒、零副作用。
+	const thirdClaimID = "claim-racing-final"
+	forceClaimTrigger(t, st, work, "continue", "88", thirdClaimID, now.Add(10*time.Minute), now)
 	lateFinal := StepCommitInput{
-		Work: work, TriggerKind: "continue", TriggerItem: "88", ClaimID: third.ClaimID,
+		Work: work, TriggerKind: "continue", TriggerItem: "88", ClaimID: thirdClaimID,
 		ConversationID: conv, TaskID: task, OutcomeKind: "final", Text: "第二份答复",
 		DeliverPayload: []byte("payload-second"), Now: now.Add(time.Second),
 	}
@@ -316,11 +319,17 @@ func TestCommitStepFailedWithPendingDelivery(t *testing.T) {
 	if after := snapshotWholeStore(t, st); after != before {
 		t.Fatalf("被 F1 拒绝的 final 必须整库零副作用:\n--- before ---\n%s\n--- after ---\n%s", before, after)
 	}
-	// 第一份交付收口后 pending 清除，第二份 final 可正常落账。
+	// 第一份交付收口：sent + 触发 completed + work→done（从 stalled 经合法迁移）同事务。
 	if err := st.CompleteTrigger(ctx, work, "user", item); err != nil {
 		t.Fatalf("第一份交付收口失败: %v", err)
 	}
-	if out, err := st.CommitStepAtomic(ctx, lateFinal); err != nil || out.DeliverID == "" {
-		t.Fatalf("前一份交付收口后 final 应可落账: %+v err=%v", out, err)
+	if w, err := st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("交付收口应与 work→done 同事务: %q err=%v", w.Status, err)
+	}
+	if row, err := st.GetDelivery(ctx, work, "user", item); err != nil || row.State != DeliveryStateSent {
+		t.Fatalf("交付行应 sent: %+v err=%v", row, err)
+	}
+	if _, err := st.ClaimTrigger(ctx, work, "continue", "99", 3*time.Minute, now.Add(2*time.Minute)); !errors.Is(err, ErrTriggerConflict) {
+		t.Fatalf("work 已终态后不应再认领新触发，实际: %v", err)
 	}
 }
