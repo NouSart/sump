@@ -133,6 +133,27 @@ func (s *Store) ReportWatermark(jobItemID string) (Watermark, bool, error) {
 	return w, true, nil
 }
 
+// UnestablishedReportWatermarks 返回旧任务前探尚未首次明确成功的已建水线，供启动续探。
+func (s *Store) UnestablishedReportWatermarks() ([]Watermark, error) {
+	rows, err := s.db.Query(`SELECT job_item_id, call_id, max_seq, established FROM report_watermarks
+WHERE established = 0 ORDER BY job_item_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Watermark
+	for rows.Next() {
+		var w Watermark
+		var established int
+		if err := rows.Scan(&w.JobItemID, &w.CallID, &w.MaxSeq, &established); err != nil {
+			return nil, err
+		}
+		w.Established = established != 0
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
 // AllocateReport 在一个事务内校验并推进水线、保存固定字节与未确认状态（初始尝试计 1）；
 // 提供 finish 时任务终态也在同一事务提交。旧任务首次分配才创建水线，且 established=0。
 func (s *Store) AllocateReport(c ReportCandidate, finish *ReportFinish) (Report, error) {

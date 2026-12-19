@@ -115,12 +115,19 @@ func TestLegacyJobsAreNotBackfilled(t *testing.T) {
 	if err != nil || !ok || wm.MaxSeq != 1 || wm.Established {
 		t.Fatalf("旧任务首次候选应建未建立水线 max=1: wm=%+v ok=%v err=%v", wm, ok, err)
 	}
+	unestablished, err := s.UnestablishedReportWatermarks()
+	if err != nil || len(unestablished) != 1 || unestablished[0].JobItemID != "j-old" || unestablished[0].MaxSeq != 1 {
+		t.Fatalf("未建立水线扫描应只返回旧任务前探行: %+v err=%v", unestablished, err)
+	}
 	if ok, err := s.ConfirmReport("legacy-r1", now.Add(time.Second)); err != nil || !ok {
 		t.Fatalf("明确接受应确认旧候选: ok=%v err=%v", ok, err)
 	}
 	wm, ok, err = s.ReportWatermark("j-old")
 	if err != nil || !ok || wm.MaxSeq != 1 || !wm.Established {
 		t.Fatalf("首次明确接受后水线应建立: wm=%+v ok=%v err=%v", wm, ok, err)
+	}
+	if rest, err := s.UnestablishedReportWatermarks(); err != nil || len(rest) != 0 {
+		t.Fatalf("已建立水线不应再出现在前探续跑扫描: %+v err=%v", rest, err)
 	}
 }
 
