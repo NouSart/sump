@@ -32,6 +32,10 @@ var v2TableNames = []string{
 	"step_calls",
 	// M2 S1b：A2A 并入触发的领取记录（经确认的新增）
 	"step_a2a",
+	// 批 B：S-10 隔离审计与限额桶、S-11 本地判断空表
+	"report_admission_unknown",
+	"report_admission_unknown_buckets",
+	"local_judgments",
 }
 
 // openV2Store 在临时目录开一个新库（避免与其它测试文件里的 helper 重名）。
@@ -133,16 +137,19 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 	}
 	// 表名与列名逐张钉住（字段按 S-001 §4.3 / §4.5 / §4.7）。
 	wantColumns := map[string][]string{
-		"store_receipts":    {"work", "client_item_id", "payload_hash", "item_id", "created_at"},
-		"report_receipts":   {"work", "source_service", "report_id", "payload_hash", "item_id", "call_id", "report_seq", "phase", "final", "data", "created_at"},
-		"context_snapshots": {"snapshot_id", "work", "trigger_kind", "trigger_item", "payload", "schema", "created_at", "expires_at"},
-		"trigger_states":    {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "redispatch_count", "created_at", "updated_at"},
-		"deliveries":        {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
-		"step_calls":        {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
-		"step_a2a":          {"work", "trigger_kind", "trigger_item", "message_id", "created_at"},
-		"calls":             {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "wake", "sync", "input", "created_at", "updated_at"},
-		"call_controls":     {"control_id", "call_id", "work", "op", "ttl_ms", "observe", "exec", "reason", "created_at", "updated_at"},
-		"seq_counters":      {"conversation_id", "last_seq"},
+		"store_receipts":                   {"work", "client_item_id", "payload_hash", "item_id", "created_at"},
+		"report_receipts":                  {"work", "source_service", "report_id", "payload_hash", "item_id", "call_id", "report_seq", "phase", "final", "data", "created_at", "provenance", "source_kind", "raw_phase", "remote_item_id", "raw_text_sha256", "sig_alg", "sig", "signer_key_fp", "inbound_witness_json"},
+		"context_snapshots":                {"snapshot_id", "work", "trigger_kind", "trigger_item", "payload", "schema", "created_at", "expires_at"},
+		"trigger_states":                   {"work", "trigger_kind", "trigger_item", "state", "snapshot_id", "completed_at", "claim_id", "lease_until", "redispatch_count", "created_at", "updated_at"},
+		"deliveries":                       {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
+		"step_calls":                       {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
+		"step_a2a":                         {"work", "trigger_kind", "trigger_item", "message_id", "created_at"},
+		"calls":                            {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "wake", "sync", "input", "created_at", "updated_at"},
+		"call_controls":                    {"control_id", "call_id", "work", "op", "ttl_ms", "observe", "exec", "reason", "created_at", "updated_at"},
+		"seq_counters":                     {"conversation_id", "last_seq"},
+		"report_admission_unknown":         {"unknown_key", "attempt_id", "first_seen_at", "auth_mode", "authenticated", "peer_id", "claimed_id", "method", "frame_id", "stamp_work_id", "stamp_call_id", "work", "call_id", "source_kind", "source_service", "report_id", "report_seq", "remote_item_id", "raw_phase", "final", "raw_text_sha256", "data_wire_sha256", "data", "sig", "claimed_fp", "roster_fp", "reason", "class"},
+		"report_admission_unknown_buckets": {"work", "source_service", "window_start", "count", "updated_at"},
+		"local_judgments":                  {"judgment_id", "idempotency_key", "work", "call_id", "kind", "producer", "policy_key", "policy_value", "basis_json", "uncertainty", "recommended_action", "revises_id", "created_at"},
 	}
 	for _, name := range v2TableNames {
 		if !tableExists(t, st.db, name) {

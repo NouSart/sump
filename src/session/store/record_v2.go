@@ -8,10 +8,14 @@ package store
 // 消息，回执却指向旧消息，幂等承诺当场失效（冲突载荷同理：先写消息再判冲突，等于
 // 用一个错误 ACK 换一行脏数据）。
 //
-// 判定顺序（规则来自 S-001 §3.0 规则 3 / 规则 6）：
-//  1. (work, client_item_id) 命中且同 hash、且已带 item_id → 重放，回既有回执；
-//  2. (work, source_service, report_id) 命中且同 hash → 重放，回既有回执
-//     ——**换 client_item_id 也算重放**：补报的身份是 report_id，不是前端键；
+// 判定顺序（规则来自 S-001 §3.0 规则 3 / 规则 6；补报层按批 B §4.4 完整身份）：
+//  1. 普通 store（Report == nil）：(work, client_item_id) 命中且同 hash、且已带 item_id
+//     → 重放，回既有回执；
+//     补报（Report != nil）：第一层命中只作线索（hash 异 → conflict；item 非空 → 继续；
+//     item 空 → fillPlaceholder 继续），不得早退成功；
+//  2. (work, source_service, report_id) 命中且档位、原始字段、原始 Data 与签名逐项全同
+//     → 重放，回既有回执——**换 client_item_id 也算重放**：补报身份是 report_id，不是前端键；
+//     任一项不同、或补报层无同键而第一层已有非空 item、或两表 item 不一致 → conflict；
 //  3. 同 (work, source_service, call_id, report_seq) 被别的 report_id 占了 → conflict，
 //     且必须在写任何消息之前判出来；
 //  4. 载荷不同（同键不同 hash）→ conflict，不写任何东西；
@@ -59,6 +63,19 @@ type V2ReportInput struct {
 	// 补报。此时 Phase 原样落库（不翻译），calls 行（observe / exec / phase /
 	// remote_item_id / result_ref）一个字段都不动。零值 = 走账本，与既有路径一致。
 	SkipLedger bool
+
+	// 以下为批 B 加法字段（S-01～S-09）：补报的档位、原始值与签名/目击快照。
+	// Provenance 为空表示直调存储的旧调用，按低档 unsigned_self_report 落库并补齐
+	// 可由现有字段推导的原始值；显式 signed_verified 必须给全签名组合。
+	Provenance         string
+	SourceKind         string
+	RawPhase           string // 发送方原始相位，trim/小写/映射前的精确值
+	RawItemID          string // 报告原始 ItemID 精确值（不 trim），落 report_receipts.remote_item_id
+	RawTextSHA256      string // 完整原始正文哈希（截断前）
+	SigAlg             string
+	Sig                []byte // 原始 64 字节签名，原样落库
+	SignerKeyFP        string
+	InboundWitnessJSON string // 当次入站章的只读快照 JSON
 }
 
 // V2RecordInput 是一次 v2 store 请求的全部事实。
@@ -111,10 +128,16 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			return V2RecordResult{}, errors.New("RecordV2Atomic: 走幂等路径时 payload_hash 必填")
 		}
 	}
+	var reportNorm normalizedReportInput
 	if in.Report != nil {
 		if err := checkReportShape(in.Report); err != nil {
 			return V2RecordResult{}, err
 		}
+		norm, err := normalizeReportInput(work, in.Content, in.Report)
+		if err != nil {
+			return V2RecordResult{}, err
+		}
+		reportNorm = norm
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -123,9 +146,12 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 1) 前端幂等键命中：既有回执就是答案（同 hash），或者 conflict（不同 hash）。
-	//    item_id 为空是旧两阶段路径崩在中间留下的占位：本次写完后回填它，不再插第二行。
+	// 1) 第一层 (work, client_item_id)。
+	//    普通 store（Report == nil）保持原语义：同 hash 且已有 item 直接重放。
+	//    补报（Report != nil）第一层不得以同 hash 早退成功：已有 item 只是别名/一致性线索，
+	//    必须继续进入补报层按完整身份判定（§4.4 / H2）。
 	var fillPlaceholder bool
+	var storeAliasItem string
 	if in.ClientItemID != "" {
 		var storedHash, storedItem string
 		err := tx.QueryRowContext(ctx,
@@ -136,7 +162,7 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			if storedHash != in.PayloadHash {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
-			if storedItem != "" {
+			if in.Report == nil && storedItem != "" {
 				seq, err := seqOfItem(ctx, tx, storedItem)
 				if err != nil {
 					return V2RecordResult{}, err
@@ -146,35 +172,48 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 				}
 				return V2RecordResult{ItemID: storedItem, Seq: seq, Deduped: true}, nil
 			}
-			fillPlaceholder = true
+			if storedItem != "" {
+				storeAliasItem = storedItem
+			} else {
+				fillPlaceholder = true
+			}
 		case !errors.Is(err, sql.ErrNoRows):
 			return V2RecordResult{}, fmt.Errorf("查询 store 幂等记录: %w", err)
 		}
 	}
 
-	// 2) 补报键命中：换 client_item_id 也是同一次补报，直接回既有回执，绝不重复入账。
+	// 2) 补报层 (work, source_service, report_id)：完整身份比较通过才重放原回执。
 	//    report_seq 被别的 report_id 占用要在写消息之前判出来（规则 3）。
 	if in.Report != nil {
-		var storedHash, storedItem string
-		err := tx.QueryRowContext(ctx,
-			`SELECT payload_hash, item_id FROM report_receipts
-			 WHERE work = ? AND source_service = ? AND report_id = ?`,
-			work, in.Report.SourceService, in.Report.ReportID).Scan(&storedHash, &storedItem)
-		switch {
-		case err == nil:
-			if storedHash != in.PayloadHash {
+		stored, found, err := getReportReceiptTx(ctx, tx, work, in.Report.SourceService, in.Report.ReportID)
+		if err != nil {
+			return V2RecordResult{}, fmt.Errorf("查询补报幂等记录: %w", err)
+		}
+		if found {
+			if storeAliasItem != "" && storeAliasItem != stored.ItemID {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
-			seq, err := seqOfItem(ctx, tx, storedItem)
+			if !sameReportIdentity(stored, work, in.Report.SourceService, in.Report.ReportID, in.PayloadHash, in.Report, reportNorm) {
+				return V2RecordResult{}, ErrPayloadConflict
+			}
+			if fillPlaceholder {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE store_receipts SET item_id = ? WHERE work = ? AND client_item_id = ? AND item_id = ''`,
+					stored.ItemID, work, in.ClientItemID); err != nil {
+					return V2RecordResult{}, fmt.Errorf("回填 store 幂等记录的 item_id: %w", err)
+				}
+			}
+			seq, err := seqOfItem(ctx, tx, stored.ItemID)
 			if err != nil {
 				return V2RecordResult{}, err
 			}
 			if err := tx.Commit(); err != nil {
 				return V2RecordResult{}, fmt.Errorf("提交补报重放回执: %w", err)
 			}
-			return V2RecordResult{ItemID: storedItem, Seq: seq, Deduped: true}, nil
-		case !errors.Is(err, sql.ErrNoRows):
-			return V2RecordResult{}, fmt.Errorf("查询补报幂等记录: %w", err)
+			return V2RecordResult{ItemID: stored.ItemID, Seq: seq, Deduped: true}, nil
+		}
+		if storeAliasItem != "" {
+			return V2RecordResult{}, ErrPayloadConflict
 		}
 		var other string
 		err = tx.QueryRowContext(ctx,
@@ -223,11 +262,16 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 	if in.Report != nil {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO report_receipts(work, source_service, report_id, payload_hash, item_id,
-			   call_id, report_seq, phase, final, data, created_at)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			   call_id, report_seq, phase, final, data, created_at,
+			   provenance, source_kind, raw_phase, remote_item_id, raw_text_sha256,
+			   sig_alg, sig, signer_key_fp, inbound_witness_json)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			work, in.Report.SourceService, in.Report.ReportID, in.PayloadHash, itemID,
 			in.Report.CallID, in.Report.ReportSeq, in.Report.Phase, btoi(in.Report.Final),
-			reportDataArg(in.Report.Data), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			reportDataArg(in.Report.Data), time.Now().UTC().Format(time.RFC3339Nano),
+			reportNorm.Provenance, reportNorm.SourceKind, reportNorm.RawPhase, reportNorm.RawItemID,
+			reportNorm.RawTextSHA256, reportNorm.SigAlg, reportSigArg(reportNorm.Sig),
+			reportNorm.SignerKeyFP, reportNorm.InboundWitnessJSON); err != nil {
 			return V2RecordResult{}, fmt.Errorf("写入补报幂等记录: %w", mapReceiptConflict(err))
 		}
 		if !in.Report.SkipLedger {
@@ -237,6 +281,9 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 		}
 		// SkipLedger：消息与回执已落，calls 行保持原值。进展类补报（progress 等）
 		// 不是账本事实，不能借它把调用推进成 accepted / 终态，也不回填受理句柄。
+		if err := verifyStoredReportProvenance(ctx, tx, work, in.Report.SourceService, in.Report.ReportID, reportNorm.Provenance); err != nil {
+			return V2RecordResult{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
