@@ -24,6 +24,7 @@ import (
 
 	"github.com/NouSart/sump/protocol/jcs"
 	"github.com/NouSart/sump/protocol/reportsig"
+	"github.com/NouSart/sump/spv2"
 )
 
 const (
@@ -61,7 +62,6 @@ func UnknownAuditKey(work, sourceService, reportID, claimedFP string, sig []byte
 // UnknownAdmissionInput 是一次不可核验准入的首次原始快照。
 // 章字段与候选字段都保留原值；StampWorkID / StampCallID 为空时回退为 Work / CallID。
 type UnknownAdmissionInput struct {
-	AttemptID      string
 	Now            time.Time
 	AuthMode       string
 	Authenticated  bool
@@ -122,9 +122,6 @@ func reportSigArg(sig []byte) any {
 //   - duplicate：unknown_key 已存在，零写入、不占用桶额度，保留首次快照；
 //   - throttled：当前窗口桶计数已达 K，零写入，调用方仍返回原 unknown 判定结果。
 func (s *Store) RecordReportAdmissionUnknown(ctx context.Context, in UnknownAdmissionInput) (UnknownAdmissionResult, error) {
-	if strings.TrimSpace(in.AttemptID) == "" {
-		return UnknownAdmissionResult{}, errors.New("RecordReportAdmissionUnknown: attempt_id 必填")
-	}
 	if strings.TrimSpace(in.Work) == "" || strings.TrimSpace(in.SourceService) == "" || strings.TrimSpace(in.ReportID) == "" {
 		return UnknownAdmissionResult{}, errors.New("RecordReportAdmissionUnknown: work / source_service / report_id 必填")
 	}
@@ -201,6 +198,7 @@ func (s *Store) RecordReportAdmissionUnknown(ctx context.Context, in UnknownAdmi
 		}, nil
 	}
 
+	attemptID := spv2.NewID()
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO report_admission_unknown (
 		   unknown_key, attempt_id, first_seen_at, auth_mode, authenticated, peer_id, claimed_id,
@@ -208,7 +206,7 @@ func (s *Store) RecordReportAdmissionUnknown(ctx context.Context, in UnknownAdmi
 		   report_id, report_seq, remote_item_id, raw_phase, final, raw_text_sha256, data_wire_sha256,
 		   data, sig, claimed_fp, roster_fp, reason, class
 		 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		key, in.AttemptID, now.Format(time.RFC3339Nano), in.AuthMode, btoi(in.Authenticated), in.PeerID, in.ClaimedID,
+		key, attemptID, now.Format(time.RFC3339Nano), in.AuthMode, btoi(in.Authenticated), in.PeerID, in.ClaimedID,
 		in.Method, in.FrameID, stampWorkID, stampCallID, in.Work, in.CallID, in.SourceKind, in.SourceService,
 		in.ReportID, in.ReportSeq, in.RemoteItemID, in.RawPhase, btoi(in.Final), in.RawTextSHA256, dataWire,
 		reportDataArg(in.Data), reportSigArg(in.Sig), in.ClaimedFP, in.RosterFP, in.Reason, class); err != nil {

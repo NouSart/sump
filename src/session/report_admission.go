@@ -274,7 +274,6 @@ func (s *Server) rosterReportPublicKey(peer string) ([]byte, string, error) {
 func (s *Server) recordUnknownReport(ctx context.Context, stamp service.InboundStamp, cand reportCandidate, env reportsig.Envelope, role, reason, rosterFP string) (reportAdmissionResult, error) {
 	now := s.now()
 	audit, err := s.cfg.Store.RecordReportAdmissionUnknown(ctx, store.UnknownAdmissionInput{
-		AttemptID:      spv2.NewID(),
 		Now:            now,
 		AuthMode:       stamp.AuthMode(),
 		Authenticated:  stamp.Authenticated(),

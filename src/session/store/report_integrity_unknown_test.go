@@ -23,7 +23,7 @@ const (
 
 func b3UnknownInput(now time.Time, work, source, reportID, fp string, sig []byte) UnknownAdmissionInput {
 	return UnknownAdmissionInput{
-		AttemptID: "att-" + reportID, Now: now, AuthMode: InboundAuthModeStrict, Authenticated: true,
+		Now: now, AuthMode: InboundAuthModeStrict, Authenticated: true,
 		PeerID: source, ClaimedID: source, Method: InboundMethodReportResult, FrameID: "frame-" + reportID,
 		Work: work, CallID: "call-1", SourceKind: SourceKindOwnerTool, SourceService: source,
 		ReportID: reportID, ReportSeq: 1, RemoteItemID: "remote-" + reportID, RawPhase: " Done ",
@@ -79,7 +79,7 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 	); err != nil {
 		t.Fatalf("读取首次审计行: %v", err)
 	}
-	if attempt != "att-r1" || firstSeen != t0.Format(time.RFC3339Nano) || authMode != "strict" || authenticated != 1 ||
+	if attempt == "" || firstSeen != t0.Format(time.RFC3339Nano) || authMode != "strict" || authenticated != 1 ||
 		peer != "shell" || claimed != "shell" || method != "report_result" || frame != "frame-r1" ||
 		stampWork != "w1" || stampCall != "call-1" || work != "w1" || callID != "call-1" ||
 		sourceKind != "owner_tool" || source != "shell" || reportID != "r1" || reportSeq != 1 ||
@@ -95,10 +95,9 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 		t.Fatalf("首次原始 Data/sig BLOB 未原样保存: data=%x sig=%x", data, sig)
 	}
 
-	// 同一完整元组重试：改 attempt_id、时间与非键快照字段都不应新增/刷新审计行或再耗桶。
+	// 同一完整元组重试：改时间与非键快照字段都不应新增/刷新审计行或再耗桶。
 	before := snapshotWholeStore(t, st)
 	retry := tupleA
-	retry.AttemptID = "att-r1-retry"
 	retry.Now = t0.Add(10 * time.Second)
 	retry.ReportSeq = 9
 	retry.RemoteItemID = "remote-other"
@@ -125,7 +124,6 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 	// 跨窗重试同一元组仍是重复，不创建新桶也不占新窗额度。
 	nextWindow := t0.Add(window)
 	dupNext := tupleA
-	dupNext.AttemptID = "att-r1-next-window"
 	dupNext.Now = nextWindow
 	resDupNext, err := st.RecordReportAdmissionUnknown(ctx, dupNext)
 	if err != nil {
@@ -145,7 +143,6 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 		t.Fatalf("第二个新元组应 recorded 且占桶 2: %+v err=%v", resB, err)
 	}
 	tupleC := b3UnknownInput(t0.Add(10*time.Second), "w1", "shell", "r2", b3FP2, []byte{4, 5, 6, 7})
-	tupleC.AttemptID = "att-c"
 	resC, err := st.RecordReportAdmissionUnknown(ctx, tupleC)
 	if err != nil || resC.Outcome != UnknownAdmissionRecorded || resC.BucketCount != 3 {
 		t.Fatalf("第三个新元组应 recorded 且占桶 3: %+v err=%v", resC, err)
@@ -156,7 +153,6 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 
 	beforeThrottle := snapshotWholeStore(t, st)
 	tupleD := b3UnknownInput(t0.Add(20*time.Second), "w1", "shell", "r3", b3FP2, []byte{9, 9})
-	tupleD.AttemptID = "att-d"
 	throttled, err := st.RecordReportAdmissionUnknown(ctx, tupleD)
 	if err != nil {
 		t.Fatalf("超限不是存储错误: %v", err)
@@ -184,13 +180,11 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 
 	// 不同 work、不同 source_service 各自独立分桶。
 	otherWork := b3UnknownInput(t0.Add(20*time.Second), "w2", "shell", "r3", b3FP2, []byte{9, 9})
-	otherWork.AttemptID = "att-w2"
 	resOtherWork, err := st.RecordReportAdmissionUnknown(ctx, otherWork)
 	if err != nil || resOtherWork.Outcome != UnknownAdmissionRecorded || resOtherWork.BucketCount != 1 {
 		t.Fatalf("不同 work 应独立计桶: %+v err=%v", resOtherWork, err)
 	}
 	otherSource := b3UnknownInput(t0.Add(20*time.Second), "w1", "timer", "r3", b3FP2, []byte{9, 9})
-	otherSource.AttemptID = "att-timer"
 	resOtherSource, err := st.RecordReportAdmissionUnknown(ctx, otherSource)
 	if err != nil || resOtherSource.Outcome != UnknownAdmissionRecorded || resOtherSource.BucketCount != 1 {
 		t.Fatalf("不同 source_service 应独立计桶: %+v err=%v", resOtherSource, err)
@@ -206,7 +200,6 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 
 	// 窗口滚动：新窗计数恢复，旧审计行与旧桶都不删；旧元组仍不占新窗额度。
 	tupleE := b3UnknownInput(nextWindow, "w1", "shell", "r4", b3FP1, []byte{7, 7, 7})
-	tupleE.AttemptID = "att-e"
 	resE, err := st.RecordReportAdmissionUnknown(ctx, tupleE)
 	if err != nil || resE.Outcome != UnknownAdmissionRecorded || resE.BucketCount != 1 || resE.WindowStart != windowStart+int64(window) {
 		t.Fatalf("新窗口应恢复计数并 recorded: %+v err=%v", resE, err)
@@ -218,17 +211,14 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 		t.Fatalf("窗口滚动不得删旧审计行，期望 6，实际 %d", got)
 	}
 	tupleF := b3UnknownInput(nextWindow.Add(2*time.Second), "w1", "shell", "r5", b3FP1, []byte{8, 8})
-	tupleF.AttemptID = "att-f"
 	if res, err := st.RecordReportAdmissionUnknown(ctx, tupleF); err != nil || res.Outcome != UnknownAdmissionRecorded || res.BucketCount != 2 {
 		t.Fatalf("新窗第二条应 recorded 占桶 2: %+v err=%v", res, err)
 	}
 	tupleG := b3UnknownInput(nextWindow.Add(3*time.Second), "w1", "shell", "r6", b3FP1, []byte{8, 9})
-	tupleG.AttemptID = "att-g"
 	if res, err := st.RecordReportAdmissionUnknown(ctx, tupleG); err != nil || res.Outcome != UnknownAdmissionRecorded || res.BucketCount != 3 {
 		t.Fatalf("新窗第三条应 recorded 占桶 3: %+v err=%v", res, err)
 	}
 	tupleH := b3UnknownInput(nextWindow.Add(4*time.Second), "w1", "shell", "r7", b3FP1, []byte{8, 10})
-	tupleH.AttemptID = "att-h"
 	if res, err := st.RecordReportAdmissionUnknown(ctx, tupleH); err != nil || res.Outcome != UnknownAdmissionThrottled || res.BucketCount != 3 {
 		t.Fatalf("新窗第 K+1 条应再次 throttled: %+v err=%v", res, err)
 	}
@@ -243,6 +233,9 @@ func TestD10UnknownAuditTwoLayerKeys(t *testing.T) {
 	}
 	if got := countTable(t, st, `SELECT COUNT(*) FROM report_admission_unknown`); got != 8 {
 		t.Fatalf("最终审计行应 8（旧 5 + 新窗 3），实际 %d", got)
+	}
+	if got := countTable(t, st, `SELECT COUNT(DISTINCT attempt_id) FROM report_admission_unknown`); got != 8 {
+		t.Fatalf("store 应为每条已落盘审计生成独立 attempt_id，8 行中只有 %d 个不同值", got)
 	}
 }
 
