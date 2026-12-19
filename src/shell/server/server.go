@@ -32,6 +32,7 @@ import (
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/shell/payloads"
+	shellstore "github.com/NouSart/sump/shell/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -69,6 +70,7 @@ type Config struct {
 	// 签名密钥文件（空 = data/keys/<服务名>.key；"-" = 只放内存）、
 	// 入站认证口径 strict / off（空 = 骨架默认 strict；off 仅供本地调试）。
 	EnrollFile, KeyFile, AuthMode string
+	DBPath                        string // shell 自有库路径（空 = data/shell.db；仅 Windows 使用）
 }
 
 // Server 是 shell 服务实例（服务骨架 + 执行名额）。
@@ -97,6 +99,13 @@ type Server struct {
 	tracked    map[string]trackedJob
 	trackOrder []string
 	cancelWait time.Duration // 取消后等执行路径收尾的上限（默认 cancelSettleTimeout）
+
+	shellInstanceID string
+	dbPath          string
+	platformOnce    sync.Once
+	platformErr     error
+	plat            platformState
+	store           *shellstore.Store
 }
 
 // job 是一条已受理的命令：审批 → 执行，全程带着补报所需的信息。
@@ -158,6 +167,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		}
 		cfg.Root = wd
 	}
+	if strings.TrimSpace(cfg.DBPath) == "" {
+		cfg.DBPath = "data/shell.db"
+	}
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -179,6 +191,8 @@ func New(cfg Config, logger *log.Logger) *Server {
 		pendingApprovals: make(chan struct{}, maxPendingApprovals),
 		tracked:          map[string]trackedJob{},
 		cancelWait:       cancelSettleTimeout,
+		shellInstanceID:  protocol.NewID(),
+		dbPath:           cfg.DBPath,
 	}
 	// 名片不在服务侧另写一份动作清单：骨架按已注册 method 出名册条目（Tool/LongRunning/
 	// Batchable 取 method 标志；Input/Output 就是方法自己的 Schema）。迁移前的散文已搬进
@@ -330,7 +344,17 @@ func New(cfg Config, logger *log.Logger) *Server {
 
 // Start 启动服务骨架；设置同步由骨架负责（注册后全量下发 + 拉取兜底）。
 func (s *Server) Start(ctx context.Context) error {
+	if err := s.ensurePlatform(); err != nil {
+		return err
+	}
 	return s.Service.Start(ctx)
+}
+
+func (s *Server) Shutdown() {
+	s.Service.Shutdown()
+	if s.store != nil {
+		_ = s.store.Close()
+	}
 }
 
 // RunningCount 返回正在执行的命令数（退出时记日志用）。

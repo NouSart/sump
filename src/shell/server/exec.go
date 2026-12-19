@@ -29,6 +29,14 @@ const waitDelay = 10 * time.Second
 // 生产路径始终是 killTree（Windows: taskkill /T /F，POSIX: 进程组 SIGKILL）。
 var killProcessTree = killTree
 
+type processRun struct {
+	started  bool
+	startErr error
+	waitErr  error
+	killErr  error
+	exited   bool
+}
+
 // runCommand 真正执行一条命令。
 // 返回的 error 只表示“没能跑起来 / 没能跑完”（shell 缺失、进程启动失败等）；
 // 超时属于执行结果（TimedOut=true，退出码 -1）。
@@ -58,32 +66,16 @@ func (s *Server) runCommand(j *job, limit int64) (payloads.ShellEventData, error
 	// 父 ctx 是命令的生命周期（owner_control cancel 取消它）；超时是执行路径上的第二层闸。
 	ctx, cancel := context.WithTimeout(j.lifecycleCtx(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = j.workDir
-	if j.plan != nil {
-		cmd.Env = j.environment
-	}
-	cmd.SysProcAttr = sysProcAttr()
 	stdout, stderr := newLimitWriter(limit), newLimitWriter(limit)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	// 超时终止整棵进程树（只杀直接子进程会留下“还在跑”的孙进程）。
-	// killErr 留档：终止失败要如实进补报——不许默认“已终止”。
-	var killErr error
-	cmd.Cancel = func() error {
-		killErr = killProcessTree(cmd.Process)
-		return killErr
+	outcome := s.runProcess(ctx, j, exe, args, stdout, stderr)
+	if !outcome.started {
+		res.Error = outcome.startErr.Error()
+		return res, fmt.Errorf("启动失败: %w", outcome.startErr)
 	}
-	cmd.WaitDelay = waitDelay
-
-	if err := cmd.Start(); err != nil {
-		res.Error = err.Error()
-		return res, fmt.Errorf("启动失败: %w", err)
-	}
-	werr := cmd.Wait()
-	// 把收尾事实留给控制面：取消是 Canceled、超时是 DeadlineExceeded；
-	// ProcessState 非 nil 表示进程已被 Wait 收回（真的不再运行）。
+	werr := outcome.waitErr
+	killErr := outcome.killErr
 	if j.ctl != nil {
-		j.ctl.recordRun(errors.Is(ctx.Err(), context.Canceled), cmd.ProcessState != nil, killErr)
+		j.ctl.recordRun(errors.Is(ctx.Err(), context.Canceled), outcome.exited, killErr)
 	}
 
 	res.Stdout = decodeOutput(stdout.Bytes())
@@ -109,7 +101,7 @@ func (s *Server) runCommand(j *job, limit int64) (payloads.ShellEventData, error
 		}
 		return res, nil
 	}
-	var ee *exec.ExitError
+	var ee interface{ ExitCode() int }
 	switch {
 	case werr == nil:
 		res.ExitCode = 0

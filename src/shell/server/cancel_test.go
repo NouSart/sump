@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -62,8 +63,9 @@ func TestOwnerControlCancelUnconfirmedWhenKillFails(t *testing.T) {
 	killProcessTree = func(*os.Process) error { return errors.New("simulated taskkill denial") }
 	t.Cleanup(func() { killProcessTree = old })
 
-	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: sh, Approver: fixtureApprover{}},
-		log.New(io.Discard, "", 0))
+	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: sh, Approver: fixtureApprover{},
+		DBPath: filepath.Join(t.TempDir(), "shell.db")}, log.New(io.Discard, "", 0))
+	t.Cleanup(s.Shutdown)
 	body, err := protocol.EncodePayload(protocol.ShellRunPayload{Command: sleepCmd})
 	if err != nil {
 		t.Fatal(err)
@@ -109,8 +111,9 @@ func TestOwnerControlCancelTimeoutKeepsLedgerTruthful(t *testing.T) {
 	killProcessTree = func(*os.Process) error { return errors.New("simulated taskkill denial") }
 	t.Cleanup(func() { killProcessTree = old })
 
-	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: sh, Approver: fixtureApprover{}},
-		log.New(io.Discard, "", 0))
+	s := New(Config{Name: "shell", Root: t.TempDir(), Shell: sh, Approver: fixtureApprover{},
+		DBPath: filepath.Join(t.TempDir(), "shell.db")}, log.New(io.Discard, "", 0))
+	t.Cleanup(s.Shutdown)
 	s.cancelWait = 50 * time.Millisecond // 强制走「窗口内未见收尾」分支
 	body, err := protocol.EncodePayload(protocol.ShellRunPayload{Command: sleepCmd})
 	if err != nil {

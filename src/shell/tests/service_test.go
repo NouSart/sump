@@ -528,6 +528,9 @@ func startShell(t *testing.T, sc *stubCenter, cfg server.Config) *server.Server 
 	// 第四步 B：被测服务显式跑在严格模式（骨架默认也是它），签名密钥落在临时目录。
 	cfg.AuthMode = service.AuthModeStrict
 	cfg.KeyFile = filepath.Join(t.TempDir(), "shell.key")
+	if cfg.DBPath == "" {
+		cfg.DBPath = filepath.Join(t.TempDir(), "shell.db")
+	}
 	logger := log.New(os.Stdout, "[shell-test] ", log.LstdFlags|log.Lmicroseconds)
 	s := server.New(cfg, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

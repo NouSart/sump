@@ -131,6 +131,7 @@ func m1StartShell(t *testing.T, centerURL, root, bash string) string {
 		"-root", root,
 		"-shell", bash,
 		"-approval", "e2e-approval",
+		"-db", filepath.Join(t.TempDir(), "shell.db"),
 	)
 	waitWSReady(t, url, 60*time.Second)
 	return url
@@ -170,6 +171,7 @@ func m1StrictStartShell(t *testing.T, h *authHarness, centerURL, root, bash stri
 		"-root", root,
 		"-shell", bash,
 		"-approval", "e2e-approval",
+		"-db", filepath.Join(t.TempDir(), "shell.db"),
 	)...)
 	waitWSReady(t, url, 60*time.Second)
 	return url
