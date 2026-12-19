@@ -1,0 +1,105 @@
+{
+  "schema": "sump.credcal.v1",
+  "mutations": [
+    {
+      "id": "stamp-check-disabled",
+      "defense": "入站章检查：无章/零值章不得入账（样本 1、5）",
+      "status": "pending-B3",
+      "samples": ["T9-01", "T9-05"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-0(1|5)",
+      "edits": [],
+      "note": "B3 admitReport 落地后填 edits：让缺章/零值章被当作通过（或去掉铸造/绑定校验）。副本里 T9-01 的 1a/1b、T9-05 的 5b 必须变红。"
+    },
+    {
+      "id": "guard-live-conn-check-disabled",
+      "defense": "守卫：裸造 Call（conn=nil）不得铸章、不得调处理器（样本 5 守卫侧）",
+      "status": "pending-B3",
+      "samples": ["T9-05"],
+      "module": "src/service",
+      "test_regex": "TestT9Sample05GuardRejectsBareCall",
+      "edits": [],
+      "note": "B3 在 service 守卫加 HasLiveConn/铸章硬校验后填 edits：去掉 conn==nil 拒绝分支。src/service 的 TestT9Sample05GuardRejectsBareCall 四个子用例必须变红。"
+    },
+    {
+      "id": "source-binding-disabled",
+      "defense": "来源绑定：reasoner 借 store 代 shell 补报必须 report_source_unauthorized（样本 4）",
+      "status": "pending-B3",
+      "samples": ["T9-04"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-04",
+      "edits": [],
+      "note": "B3 来源/角色判定落地后填 edits：退回按 work 成员授权或按 Report.SourceService 自报绑定。T9-04 的 4a（及 4b 填签后）必须变红。"
+    },
+    {
+      "id": "missing-signature-branch-disabled",
+      "defense": "缺签硬拒：strict 两条补报路径无签名字段→signature_missing（样本 6）",
+      "status": "pending-B2",
+      "samples": ["T9-06"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-06",
+      "edits": [],
+      "note": "需 B2 信封 PA-01/PA-02 与 B3 缺签分支都落地后填 edits：把缺签分支改成放行/落 unsigned。T9-06 必须变红；同载荷 off 对照仍进 unsigned_self_report。"
+    },
+    {
+      "id": "verify-after-fp-skipped",
+      "defense": "指纹相符仍须完整 ed25519.Verify（样本 2、3；D04）",
+      "status": "pending-B3",
+      "samples": ["T9-02", "T9-03"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-0(2|3)",
+      "edits": [],
+      "note": "B3 验签门禁落地后填 edits：把「指纹相符即通过」变异为跳过 Verify。T9-02（坏签一位）与 T9-03（逐字段篡改）必须变红；正向完整性用例同时必须失败。"
+    },
+    {
+      "id": "content-type-gate-disabled",
+      "defense": "入口 content_type 门控先于业务解码/验签：非 MsgPack→invalid_argument/unsupported_content_type（样本 7）",
+      "status": "pending-B3",
+      "samples": ["T9-07"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-07",
+      "edits": [],
+      "note": "B3 在 report_result 与 store 入口加 MsgPack-only 门控后填 edits：门控短路为放行。T9-07 非 MsgPack 的 strict/off 两入口子用例必须变红，off 正对照仍绿。"
+    },
+    {
+      "id": "report-first-layer-early-dedup-restored",
+      "defense": "Report!=nil 时第一层不得同 hash 早退为 Deduped；原始值全量身份比较（样本 8；A16/A17）",
+      "status": "pending-B3",
+      "samples": ["T9-08"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-08",
+      "edits": [],
+      "note": "B3 两层去重修正落地后填 edits：把 RecordV2Atomic 第一层恢复为「同 hash 且 item 非空即 Commit 返回 Deduped」。T9-08 的 tail_beyond_8000、data_raw_bytes、remote_item_raw 子用例必须变红（off 现已是红基线，B3 后应变绿再被该变异打红）。"
+    },
+    {
+      "id": "outer-field-normalization-disabled",
+      "defense": "Report!=nil 时 StorePayload 14 个外层字段账本派生或锁死（样本 9；A18）",
+      "status": "pending-B3",
+      "samples": ["T9-09"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-09",
+      "edits": [],
+      "note": "B3 外层字段规范化/锁死落地后填 edits：改回采信网络 StorePayload 外层值。T9-09 中现基线红的 8 个字段子用例（conversation_id/boss/role/kind/meta/task_id/client_item_id/visibility）必须再次变红。"
+    },
+    {
+      "id": "local-synthesis-restored",
+      "defense": "本地合成终态已移除：无章本地路径不得写工具回执（样本 1；F08）",
+      "status": "pending-B4",
+      "samples": ["T9-01"],
+      "module": "src/session",
+      "test_regex": "TestT9CredibilitySamples/T9-01",
+      "edits": [],
+      "note": "B4 删除 recordCallTimeout 并改写样本 1a 为无章直调准入后填 edits：把 B4 的本地合成移除恢复为可写回执/本地生成。T9-01 必须变红。B3 已让 1a/1b 因 inbound_stamp_missing 变绿，本变异证明 1a 抓的是去合成防线。"
+    },
+    {
+      "id": "judgment-wake-exemption-disabled",
+      "defense": "judgment 唤醒不受 CountInFlightCalls==0 闸门约束（§7.3 第 2 步；F13）",
+      "status": "pending-B4",
+      "samples": ["F13"],
+      "module": "src/session",
+      "test_regex": "",
+      "edits": [],
+      "note": "B4 落地 judgment 唤醒豁免与其 F13 测试后填 module/run/edits（把 judgment 也套回 CountInFlightCalls==0 闸门）。对应 F13 测试必须变红；非 T9 九类之一，但规格 §7.3 明确列入逐防线变异。"
+    }
+  ]
+}
