@@ -45,7 +45,7 @@ jobs:
 
       - name: 各模块测试
         run: |
-          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/timer src/batch src/approval src/mcp testing/approval-integration testing/evals; do
+          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/reportverify src/timer src/batch src/approval src/mcp testing/approval-integration testing/evals; do
             echo "== 模块: $m =="
             if [[ "$m" == *approval* ]]; then
               (cd "$m" && go test -v ./... -count=1 -timeout 300s)
@@ -56,7 +56,7 @@ jobs:
 
       - name: 各模块静态检查（go vet）
         run: |
-          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/timer src/batch src/approval src/mcp testing/approval-integration testing/tests testing/evals; do
+          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/reportverify src/timer src/batch src/approval src/mcp testing/approval-integration testing/tests testing/evals; do
             echo "== 模块: $m =="
             (cd "$m" && go vet ./...)
           done
@@ -79,7 +79,7 @@ jobs:
 
       - name: 脱离工作区构建（GOWORK=off）
         run: |
-          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/timer src/batch src/approval src/mcp testing/tests testing/approval-integration testing/evals; do
+          for m in src/protocol src/spv2 src/service src/settings-center src/reasoner src/session src/experience src/images src/files src/qq src/shell src/l1check src/reportverify src/timer src/batch src/approval src/mcp testing/tests testing/approval-integration testing/evals; do
             echo "== $m =="
             (cd "$m" && GOWORK=off go build ./...)
           done
@@ -168,7 +168,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($m in @('src/approval', 'testing/approval-integration', 'src/shell', 'src/l1check')) {
+          foreach ($m in @('src/approval', 'testing/approval-integration', 'src/shell', 'src/l1check', 'src/reportverify')) {
             Write-Host "== 模块: $m =="
             Push-Location $m
             go test ./... -count=1 -timeout 600s
