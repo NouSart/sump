@@ -280,14 +280,20 @@ func (s *Service) Caller(call *spv2.Call) Caller {
 	return c
 }
 
-// guardHandler 在入站 method 之前做两层守卫（与 from 守卫同一处）：
+// guardHandler 在入站 method 之前做守卫（与 from 守卫同一处）：
+//   - 调用必须来自真实入站连接（call 非 nil 且绑定服务端 conn）；不满足直接 permission_denied，不铸章、不调处理器；
 //   - strict 下帧的 from.id 必须等于连接身份；不一致时 call 回 permission_denied、event 丢弃；
 //   - 帧带 cap 时令牌必须验得过（strict 与 off 一致）：坏令牌是攻击，一律拒绝，
 //     处理器不执行——「关掉连接认证」不等于「接受假令牌」。
 //
-// 两层都通过才执行处理器；off 模式且不带 cap 时行为与接入认证之前完全一致。
+// 全部通过后铸 InboundStamp 并经不可导出 context key 交付处理器：strict 记已验签 peer，off 只记未认证自称。
+// off 模式且不带 cap 时业务行为与接入认证之前一致，只是处理器会读到未认证档的章。
 func (s *Service) guardHandler(name string, h spv2.Handler) spv2.Handler {
 	return func(ctx context.Context, call *spv2.Call) error {
+		if call == nil || !call.HasLiveConn() {
+			return spv2.ErrCode(spv2.CodePermissionDenied,
+				fmt.Sprintf("拒绝执行 %s：入站调用没有真实连接", name), false, nil)
+		}
 		if s.cfg.AuthMode == AuthModeStrict {
 			peer := call.Peer()
 			if peer == "" || call.Frame.From.ID != peer {
@@ -312,7 +318,19 @@ func (s *Service) guardHandler(name string, h spv2.Handler) spv2.Handler {
 					fmt.Sprintf("能力令牌无效，拒绝执行 %s: %v", name, err), false, nil)
 			}
 		}
-		return h(ctx, call)
+		stamp, ok := mintInboundStamp(s.cfg.AuthMode, name, call)
+		if !ok {
+			if call.Frame.Type == spv2.TypeEvent {
+				s.logger.Printf("%s: 丢弃 event %q：无法取得入站凭据", s.cfg.Name, name)
+				return nil
+			}
+			return call.ReplyError(spv2.CodePermissionDenied,
+				fmt.Sprintf("拒绝执行 %s：无法取得入站凭据", name), false, nil)
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return h(context.WithValue(ctx, inboundStampContextKey{}, stamp), call)
 	}
 }
 
