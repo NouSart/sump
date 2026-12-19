@@ -16,10 +16,11 @@ import (
 // asyncImports owns only local in-flight translations, not Reasoner tasks or a
 // durable job queue. Admission limits remain held through bounded delivery.
 type asyncImports struct {
-	mu     sync.Mutex
-	active map[string]*asyncImport
-	closed bool
-	wg     sync.WaitGroup
+	mu         sync.Mutex
+	active     map[string]*asyncImport
+	closed     bool
+	wg         sync.WaitGroup
+	signReport reportSigner
 }
 
 // asyncImport 是一次在途异步导入的本地记录：归属、本地等待的撤销钩子，以及受理帧头
@@ -76,24 +77,13 @@ func (r *importRoute) nextReportSeq() int {
 	return r.seq
 }
 
-// stampLedger 给一条补报盖上账本标识：report_id 只生成一次（同一份载荷的任何重发都
-// 复用它），report_seq 在同一 call_id 内单调。旧调用方的补报原样返回，线上形状不变。
-func (r *importRoute) stampLedger(p protocol.AsyncResultPayload) protocol.AsyncResultPayload {
-	if !r.ledger {
-		return p
-	}
-	p.ReportID = protocol.NewID()
-	p.ReportSeq = r.nextReportSeq()
-	return p
-}
-
 type importReceipt struct {
 	ItemID string `msgpack:"item_id"`
 	Phase  string `msgpack:"phase"`
 }
 
 func newAsyncImports() *asyncImports {
-	return &asyncImports{active: make(map[string]*asyncImport)}
+	return &asyncImports{active: make(map[string]*asyncImport), signReport: defaultReportSigner}
 }
 
 func (a *asyncImports) add(id string, entry *asyncImport) bool {
@@ -208,14 +198,14 @@ func (s *Server) asyncImport(ctx context.Context, action string, body []byte, ro
 		// 走账本的调用：受理后先补一条 accepted（回填句柄），再上报执行——它一定排在
 		// 这一轮的所有终态补报之前。没有 report_to 的旧调用方不期望这条，也不发。
 		if entry.route.ledger {
-			s.reportImport(id, entry.route, entry.route.stampLedger(acceptedImportReport(id)))
+			s.reportImport(id, entry.route, acceptedImportReport(id))
 		}
 		value, runErr := prepared.Run(workCtx)
 		s.asyncImports.observed(id)
 		report := importReport(id, value, runErr, prepared.submitted.Load())
 		// 本地执行结束：补报阶段翻成执行维（已经确认取消的句柄不被这里的终态覆盖）。
 		s.importExecs.finished(id, importExecOfPhase(report.Phase))
-		s.reportImport(id, entry.route, entry.route.stampLedger(report))
+		s.reportImport(id, entry.route, report)
 	}()
 	return importReceipt{ItemID: id, Phase: "accepted"}, nil
 }
@@ -245,14 +235,23 @@ func (s *Server) reportImport(id string, route *importRoute, report protocol.Asy
 	// acknowledgment never triggers replay of the remote business operation.
 	deliveryCtx, stop := context.WithTimeout(context.Background(), s.cfg.DeliveryTimeout)
 	defer stop()
-	var ack []byte
-	var err error
 	if route.ledger {
-		ack, err = s.svc.CallWithHeader(deliveryCtx, route.reportTo.ID, "report_result", report, route.trace,
-			service.CallHeader{CallID: route.callID})
-	} else {
-		ack, err = s.svc.Call(deliveryCtx, route.reportTo.ID, "report_result", report, route.trace)
+		signed, err := s.prepareLedgerReport(route, report)
+		if err != nil {
+			s.cfg.Logger.Printf("L2 缺口：MCP 账本补报未发送: item_id=%s phase=%s: %v", id, report.Phase, err)
+			s.svc.Report("fire", fmt.Sprintf("MCP ledger report L2 gap: item_id=%s phase=%s; signed report not sent", id, report.Phase))
+			return
+		}
+		ack, err := s.deliverLedgerReport(deliveryCtx, signed)
+		if err != nil || importDeliveryUnconfirmed(ack) {
+			s.cfg.Logger.Printf("L2 缺口：MCP 账本补报未确认送达: item_id=%s phase=%s report_id=%s report_seq=%d: %v",
+				id, report.Phase, signed.reportID, signed.reportSeq, err)
+			s.svc.Report("fire", fmt.Sprintf("MCP result delivery unconfirmed: item_id=%s phase=%s report_id=%s report_seq=%d; remote operation not replayed",
+				id, report.Phase, signed.reportID, signed.reportSeq))
+		}
+		return
 	}
+	ack, err := s.svc.Call(deliveryCtx, route.reportTo.ID, "report_result", report, route.trace)
 	if err != nil || importDeliveryUnconfirmed(ack) {
 		s.svc.Report("fire", fmt.Sprintf("MCP result delivery unconfirmed: item_id=%s phase=%s; remote operation not replayed", id, report.Phase))
 	}
