@@ -14,6 +14,10 @@ package store
 //     同一 claim_id 的再次提交返回既有事实（calls → state=exists；final → 原 deliver_id），
 //     不重复写消息、不重复开账；outcome 种类与已落账事实不符仍回 conflict。
 //
+// outcome=failed（模型失败收口）：与其它 outcome 共用同一 claim_id/租约围栏，通过后在同一
+// 事务里落 reasoning 失败原文（meta.step_failed=true）、收口触发 completed、把 work 合法
+// 迁移到 stalled；租约已失 / 已被新认领推进 / 已由别的认领收口 → ErrTriggerConflict 零副作用。
+//
 // 开账去重键是 (work, trigger_kind, trigger_item, call_index)（step_calls 表）：
 // 同一触发重放返回既有 call_id，不产生第二行 calls。call_id 的分配复用
 // createCallVia（call_open 的同一份内部逻辑），不复制第二套。
@@ -248,8 +252,12 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 			return StepCommitReceipt{}, errors.New("CommitStepAtomic: outcome=final 非静默必须带交付载荷")
 		}
 	case "parked":
+	case "failed":
+		if strings.TrimSpace(in.Text) == "" {
+			return StepCommitReceipt{}, errors.New("CommitStepAtomic: outcome=failed 必须带失败原文 text")
+		}
 	default:
-		return StepCommitReceipt{}, fmt.Errorf("CommitStepAtomic: outcome 种类 %q 非法（calls|final|parked）", in.OutcomeKind)
+		return StepCommitReceipt{}, fmt.Errorf("CommitStepAtomic: outcome 种类 %q 非法（calls|final|parked|failed）", in.OutcomeKind)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -305,6 +313,8 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 		out, err = s.commitFinal(ctx, tx, in, now)
 	case "parked":
 		out, err = s.commitParked(ctx, tx, in, now)
+	case "failed":
+		out, err = s.commitFailed(ctx, tx, in, now)
 	}
 	if err != nil {
 		return StepCommitReceipt{}, err
@@ -503,6 +513,51 @@ func (s *Store) commitParked(ctx context.Context, tx *sql.Tx, in StepCommitInput
 		return out, err
 	}
 	return out, nil
+}
+
+// commitFailed 落本步失败（outcome=failed，仅存活租约 + claim_id 匹配的提交能走到这里）：
+// 失败原文以 reasoning 消息入账（meta.step_failed=true）、触发收口 completed、work 经
+// 合法迁移置 stalled，全部在同一事务里；迟到的失败在 CommitStepAtomic 围栏处即被拒且
+// 零副作用。work 已终态或当前状态不允许迁移到 stalled 时回 ErrTriggerConflict 并整事务回滚。
+func (s *Store) commitFailed(ctx context.Context, tx *sql.Tx, in StepCommitInput, now string) (StepCommitReceipt, error) {
+	var out StepCommitReceipt
+	if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
+		ConversationID: in.ConversationID, Role: "assistant", Kind: "reasoning",
+		Content: in.Text, Meta: metaJSON(map[string]any{"step_failed": true}), TaskID: in.TaskID, WorkID: in.Work, Visibility: "work",
+	}); err != nil {
+		return out, fmt.Errorf("落失败原文: %w", err)
+	}
+	if err := finishTriggerVia(ctx, tx, in, TriggerStateCompleted, now); err != nil {
+		return out, err
+	}
+	if err := stallWorkVia(ctx, tx, in.Work, in.Now); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// stallWorkVia 在事务内把 work 合法迁移到 stalled：已 stalled 幂等不动；终态或迁移表
+// 不允许的源状态回 ErrTriggerConflict（调用方整事务回滚）。updated_at 与 UpdateStatus 同格式。
+func stallWorkVia(ctx context.Context, tx *sql.Tx, work string, now time.Time) error {
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM works WHERE id = ?`, work).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: work %s 不存在，失败收口不能置 stalled", ErrTriggerConflict, work)
+	}
+	if err != nil {
+		return fmt.Errorf("读 work %s 状态: %w", work, err)
+	}
+	if status == spv2.WorkStalled {
+		return nil
+	}
+	if spv2.IsTerminal(status) || !spv2.CanTransition(status, spv2.WorkStalled) {
+		return fmt.Errorf("%w: work %s 当前状态 %s，失败收口不能置 stalled", ErrTriggerConflict, work, status)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE works SET status = ?, updated_at = ? WHERE id = ?`,
+		spv2.WorkStalled, now.UTC().Format(time.RFC3339), work); err != nil {
+		return fmt.Errorf("work %s 置 stalled: %w", work, err)
+	}
+	return nil
 }
 
 // finishTriggerVia 收口本步：置目标状态并释放认领（lease_until 清空；claim_id 保留，

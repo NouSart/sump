@@ -9,7 +9,9 @@ package session
 //     既有 context / trigger_complete 保持只读投影，行为不变。
 //   - step_commit：先校验围栏（claim_id 必须等于当前存活租约的 claim_id，否则 conflict
 //     且零副作用），再单事务落账并释放认领（store.CommitStepAtomic）。
-//     outcome 三选一：calls / final / parked；判定（judge）并入 outcome。
+//     outcome 四选一：calls / final / parked / failed；判定（judge）并入 outcome。
+//     failed 在同一事务里落失败原文、收口触发并把 work 合法迁移到 stalled（claim 围栏
+//     不过的迟到失败一律拒绝且零副作用）。
 //
 // 鉴权：调用方必须是该 work 的 agent（或 owner / runtime）——入口服务（entry）不算：
 // 单步推理是 agent 的职责，入口只投递输入与接收交付。授权先于任何读写。
@@ -82,7 +84,7 @@ func stepOpenMethod() spv2.Method {
 func stepCommitMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "step_commit",
-		Description: "校验认领围栏后单事务落账本步结果并释放认领（outcome 三选一：calls/final/parked；围栏不匹配回 conflict 且零副作用；同一 work 已有待确认交付时非静默 final 回 conflict 且零副作用）",
+		Description: "校验认领围栏后单事务落账本步结果并释放认领（outcome 四选一：calls/final/parked/failed；围栏不匹配回 conflict 且零副作用；同一 work 已有待确认交付时非静默 final 回 conflict 且零副作用；failed 落失败原文并把 work 合法迁移到 stalled）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
@@ -92,7 +94,7 @@ func stepCommitMethod() spv2.Method {
 			"claim_id":  stringSchema(),
 			"reasoning": map[string]any{"type": "object"},
 			"outcome":   map[string]any{"type": "object"},
-		}, "work", "trigger", "claim_id", "outcome"), "{work, trigger:{kind,item}, claim_id, reasoning?, outcome:{calls|final|parked}}（判定并入 outcome；不暴露给模型）"),
+		}, "work", "trigger", "claim_id", "outcome"), "{work, trigger:{kind,item}, claim_id, reasoning?, outcome:{calls|final|parked|failed}}（failed.text 为失败原文；判定并入 outcome；不暴露给模型）"),
 		Output: withDesc(objectSchema(map[string]any{
 			"calls":   map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 			"deliver": map[string]any{"type": "object"},
@@ -468,17 +470,17 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 	return resp, nil
 }
 
-// fillStepOutcome 校验 outcome 三选一并填好 store 输入（形状错误一律 invalid_argument，
+// fillStepOutcome 校验 outcome 四选一并填好 store 输入（形状错误一律 invalid_argument，
 // 发生在任何落账之前）。
 func fillStepOutcome(in *store.StepCommitInput, oc protocol.StepOutcome, task protocol.Task) error {
 	n := 0
-	for _, set := range []bool{oc.Calls != nil, oc.Final != nil, oc.Parked != nil} {
+	for _, set := range []bool{oc.Calls != nil, oc.Final != nil, oc.Parked != nil, oc.Failed != nil} {
 		if set {
 			n++
 		}
 	}
 	if n != 1 {
-		return v2Error(spv2.CodeInvalidArgument, "step_commit: outcome 必须恰好是 calls / final / parked 之一（收到 %d 个）", n)
+		return v2Error(spv2.CodeInvalidArgument, "step_commit: outcome 必须恰好是 calls / final / parked / failed 之一（收到 %d 个）", n)
 	}
 	switch {
 	case oc.Calls != nil:
@@ -545,6 +547,12 @@ func fillStepOutcome(in *store.StepCommitInput, oc protocol.StepOutcome, task pr
 			return err
 		}
 		in.Judgement = j
+	case oc.Failed != nil:
+		if strings.TrimSpace(oc.Failed.Text) == "" {
+			return v2Error(spv2.CodeInvalidArgument, "step_commit: outcome.failed 必须带 text（失败原文）")
+		}
+		in.OutcomeKind = "failed"
+		in.Text = oc.Failed.Text
 	}
 	return nil
 }
