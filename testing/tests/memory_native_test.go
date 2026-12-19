@@ -6,11 +6,13 @@ package tests
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/protocol/reportsig"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -234,7 +236,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 	// 调用账本 / 常驻目录（R-023 P3）：直连 session；先登记一条 work（经 work_open 网络调用）。
 	var callWork protocol.WorkOpenResult
 	mustOn("w-native-call", "work_open", protocol.WorkOpenPayload{
-		Work: "w-native-call", ConversationID: "native-call", TaskName: "调用账本", Boss: "stub-boss",
+		Work: "w-native-call", ConversationID: "native-call", TaskName: "调用账本", Boss: "shell",
 	}, &callWork)
 	if callWork.TaskID == "" {
 		t.Fatalf("work_open 应返回 task_id，实际: %+v", callWork)
@@ -297,7 +299,7 @@ func TestMemoryNativeSPv2(t *testing.T) {
 		Work: "w-native-call", Service: "shell", Action: "run",
 		Mode: "resident", Pausable: true,
 	}, &acceptedCall)
-	mustOn("w-native-call", "store", protocol.StorePayload{
+	report := protocol.StorePayload{
 		ConversationID: "native-call", Work: "w-native-call", TaskID: callWork.TaskID,
 		ClientItemID: "report:shell:accept-native-pause", Role: "tool_result", Kind: "tool_result",
 		Content: "owner 已受理（未回填受理句柄）",
@@ -305,7 +307,37 @@ func TestMemoryNativeSPv2(t *testing.T) {
 			SourceService: "shell", ReportID: "accept-native-pause", ReportSeq: 1,
 			CallID: acceptedCall.CallID, Phase: "accepted",
 		},
-	}, nil)
+	}
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	env, err := reportsig.Sign(reportsig.RawFields{
+		Work: report.Work, CallID: report.Report.CallID, SourceService: report.Report.SourceService,
+		ReportID: report.Report.ReportID, ReportSeq: report.Report.ReportSeq,
+		RemoteItemID: report.Report.RemoteItemID, RawPhase: report.Report.Phase,
+		Final: report.Report.Final, Text: report.Content, Data: append([]byte(nil), report.Report.Data...),
+	}, reportsig.RoleOwnerTool, seed)
+	if err != nil {
+		t.Fatalf("签 store 补报失败: %v", err)
+	}
+	report.ReportSig = &protocol.ReportSignature{SigAlg: env.SigAlg, SignerKeyFP: env.SignerKeyFP, Sig: append([]byte(nil), env.Sig...)}
+	shellConn, err := spv2.Dial(ctx, sessURL)
+	if err != nil {
+		t.Fatalf("连接 shell→session 失败: %v", err)
+	}
+	defer shellConn.Close()
+	if _, err := shellConn.Hello(ctx, spv2.ServiceRef("shell"), spv2.ServiceRef("session")); err != nil {
+		t.Fatalf("shell 连接握手失败: %v", err)
+	}
+	reportFrame, err := spv2.NewCall("w-native-call", spv2.ServiceRef("shell"), spv2.ServiceRef("session"), "store", report)
+	if err != nil {
+		t.Fatalf("构造 store+Report 帧失败: %v", err)
+	}
+	reportFrame.CallID = acceptedCall.CallID
+	if _, err := shellConn.Call(ctx, reportFrame); err != nil {
+		t.Fatalf("store+Report 原生调用失败: %v", err)
+	}
 	if _, err := callOn("w-native-call", "call_control", protocol.CallControlPayload{
 		ID: acceptedCall.CallID, ControlID: "ctl-native-pause-unbound", Op: "pause", TTLMS: 2000,
 	}); err == nil {
