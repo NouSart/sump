@@ -802,6 +802,10 @@ func (c *Call) WorkID() string { return c.Frame.Work }
 // 处理器改不了，也就伪造不了「我是谁」。
 func (c *Call) Peer() string { return c.peer }
 
+// HasLiveConn 报告这次调用是否绑定在服务端的真实入站连接上。
+// 它只说明调用来自真实连接，不是认证结论：off 连接同样为真，认证身份以 Peer 的验签结果为准。
+func (c *Call) HasLiveConn() bool { return c != nil && c.conn != nil }
+
 // HelloRequest 是 hello 载荷。
 //
 // Auth 是连接认证（可选）：未设置时线上不出现 auth 键，旧服务端照旧互通；

@@ -59,7 +59,7 @@ func (f Frame) DecodeBody(dst any) error {
 		*b = append([]byte(nil), f.Body...)
 		return nil
 	default:
-		return ErrCode(CodeInvalidArgument, "不支持的 content_type: "+f.ContentType, false, nil)
+		return ErrCode(CodeInvalidArgument, "不支持的 content_type: "+f.ContentType, false, map[string]any{"reason": reasonUnsupportedContentType})
 	}
 }
 
