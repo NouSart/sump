@@ -7,7 +7,9 @@ require (
 	github.com/NouSart/sump/service v0.0.0
 	github.com/NouSart/sump/spv2 v0.0.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
+	golang.org/x/sys v0.47.0
 	golang.org/x/text v0.43.0
+	modernc.org/sqlite v1.59.0
 )
 
 require (
@@ -19,11 +21,9 @@ require (
 	github.com/oklog/ulid/v2 v2.1.2 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 	modernc.org/libc v1.75.7 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.59.0 // indirect
 )
 
 replace github.com/NouSart/sump/protocol => ../protocol
