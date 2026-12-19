@@ -4,102 +4,224 @@
     {
       "id": "stamp-check-disabled",
       "defense": "入站章检查：无章/零值章不得入账（样本 1、5）",
-      "status": "pending-B3",
-      "samples": ["T9-01", "T9-05"],
+      "status": "active",
+      "samples": [
+        "T9-01",
+        "T9-05"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-0(1|5)",
-      "edits": [],
-      "note": "B3 admitReport 落地后填 edits：让缺章/零值章被当作通过（或去掉铸造/绑定校验）。副本里 T9-01 的 1a/1b、T9-05 的 5b 必须变红。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tstamp, ok := service.InboundStampFrom(ctx)\n\tif !ok || stamp.AuthMode() == \"\" {\n\t\treturn service.InboundStamp{}, reportRejectError(spv2.CodePermissionDenied, reportReasonInboundStampMissing, \"补报准入缺少入站章\")\n\t}",
+          "new": "\tstamp, ok := service.InboundStampFrom(ctx)\n\tif false && (!ok || stamp.AuthMode() == \"\") {\n\t\treturn service.InboundStamp{}, reportRejectError(spv2.CodePermissionDenied, reportReasonInboundStampMissing, \"补报准入缺少入站章\")\n\t}"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tdefault:\n\t\treturn service.InboundStamp{}, reportRejectError(spv2.CodePermissionDenied, reportReasonInboundStampMismatch, \"未知的入站认证模式\")\n\t}",
+          "new": "\tdefault:\n\t\treturn stamp, nil\n\t}"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tclaimed := stamp.ClaimedID()\n\tif strings.TrimSpace(claimed) == \"\" {",
+          "new": "\tclaimed := stamp.ClaimedID()\n\tif claimed == \"\" {\n\t\tclaimed = call.Frame.From.ID\n\t}\n\tif strings.TrimSpace(claimed) == \"\" {"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tenv := req.Envelope\n\tif stamp.AuthMode() == store.InboundAuthModeOff {",
+          "new": "\tenv := req.Envelope\n\tif stamp.AuthMode() != store.InboundAuthModeStrict {"
+        }
+      ],
+      "note": "去掉无章/未知章拒绝并退回按帧自称的 off 低档：样本 1a/1b 与 5b/5c 的无章直调不再被 inbound_stamp_missing 拦住（预期转成成功入账，t9ExpectHardReject 报错）。"
     },
     {
       "id": "guard-live-conn-check-disabled",
       "defense": "守卫：裸造 Call（conn=nil）不得铸章、不得调处理器（样本 5 守卫侧）",
-      "status": "pending-B3",
-      "samples": ["T9-05"],
+      "status": "active",
+      "samples": [
+        "T9-05"
+      ],
       "module": "src/service",
       "test_regex": "TestT9Sample05GuardRejectsBareCall",
-      "edits": [],
-      "note": "B3 在 service 守卫加 HasLiveConn/铸章硬校验后填 edits：去掉 conn==nil 拒绝分支。src/service 的 TestT9Sample05GuardRejectsBareCall 四个子用例必须变红。"
+      "edits": [
+        {
+          "file": "src/service/auth.go",
+          "old": "\t\tif call == nil || !call.HasLiveConn() {\n\t\t\treturn spv2.ErrCode(spv2.CodePermissionDenied,\n\t\t\t\tfmt.Sprintf(\"拒绝执行 %s：入站调用没有真实连接\", name), false, nil)\n\t\t}",
+          "new": "\t\tif false && (call == nil || !call.HasLiveConn()) {\n\t\t\treturn spv2.ErrCode(spv2.CodePermissionDenied,\n\t\t\t\tfmt.Sprintf(\"拒绝执行 %s：入站调用没有真实连接\", name), false, nil)\n\t\t}"
+        }
+      ],
+      "note": "去掉守卫的 HasLiveConn 拒绝分支：裸造 Call 会继续走身份/回执路径并对缺少服务端连接的 Call 触发 panic 或非 permission_denied，TestT9Sample05GuardRejectsBareCall 四个子用例变红。"
     },
     {
       "id": "source-binding-disabled",
       "defense": "来源绑定：reasoner 借 store 代 shell 补报必须 report_source_unauthorized（样本 4）",
-      "status": "pending-B3",
-      "samples": ["T9-04"],
+      "status": "active",
+      "samples": [
+        "T9-04"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-04",
-      "edits": [],
-      "note": "B3 来源/角色判定落地后填 edits：退回按 work 成员授权或按 Report.SourceService 自报绑定。T9-04 的 4a（及 4b 填签后）必须变红。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\t\tdefault:\n\t\t\treturn \"\", \"\", reportRejectError(spv2.CodePermissionDenied, reportReasonSourceUnauthorized, \"strict 补报来源既不是受理服务也不是该 work 的同步 agent\")\n\t\t}\n\t\tif req.Method == store.InboundMethodStore && cand.SourceService != peer {\n\t\t\treturn \"\", \"\", reportRejectError(spv2.CodePermissionDenied, reportReasonSourceUnauthorized, \"store+Report 的 source_service 与可信连接身份不一致\")\n\t\t}\n\t\treturn role, peer, nil",
+          "new": "\t\tdefault:\n\t\t\trole = reportsig.RoleOwnerTool\n\t\t}\n\t\t_ = peer\n\t\treturn role, cand.SourceService, nil"
+        }
+      ],
+      "note": "来源判定退化为按载荷 Report.SourceService 自报绑定并放行任意服务：4a 变成 signature_missing（原因不符），4b reasoner 自签代 shell 直接验签通过入账，样本 4 变红。"
     },
     {
       "id": "missing-signature-branch-disabled",
       "defense": "缺签硬拒：strict 两条补报路径无签名字段→signature_missing（样本 6）",
-      "status": "pending-B2",
-      "samples": ["T9-06"],
+      "status": "active",
+      "samples": [
+        "T9-06"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-06",
-      "edits": [],
-      "note": "需 B2 信封 PA-01/PA-02 与 B3 缺签分支都落地后填 edits：把缺签分支改成放行/落 unsigned。T9-06 必须变红；同载荷 off 对照仍进 unsigned_self_report。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tenv := req.Envelope\n\tif stamp.AuthMode() == store.InboundAuthModeOff {",
+          "new": "\tenv := req.Envelope\n\tif env.IsMissing() {\n\t\tadmission.Provenance = store.ProvenanceUnsignedSelfReport\n\t}\n\tif stamp.AuthMode() == store.InboundAuthModeOff || env.IsMissing() {"
+        }
+      ],
+      "note": "strict 缺签分支改为按低档 unsigned_self_report 放行：两条 strict 漏签补报被受理并落回执，样本 6 strict 子用例变红；off 同载荷对照仍进 unsigned。"
     },
     {
       "id": "verify-after-fp-skipped",
       "defense": "指纹相符仍须完整 ed25519.Verify（样本 2、3；D04）",
-      "status": "pending-B3",
-      "samples": ["T9-02", "T9-03"],
+      "status": "active",
+      "samples": [
+        "T9-02",
+        "T9-03"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-0(2|3)",
-      "edits": [],
-      "note": "B3 验签门禁落地后填 edits：把「指纹相符即通过」变异为跳过 Verify。T9-02（坏签一位）与 T9-03（逐字段篡改）必须变红；正向完整性用例同时必须失败。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\t\tif err := reportsig.Verify(pub, cand.signatureFields(), role, env); err != nil {\n\t\t\treturn s.reportRejected(reportRejectError(spv2.CodePermissionDenied, reportReasonSignatureInvalid, err.Error()))\n\t\t}",
+          "new": "\t\t_ = pub\n\t\tif false {\n\t\t\tif err := reportsig.Verify(pub, cand.signatureFields(), role, env); err != nil {\n\t\t\t\treturn s.reportRejected(reportRejectError(spv2.CodePermissionDenied, reportReasonSignatureInvalid, err.Error()))\n\t\t\t}\n\t\t}"
+        }
+      ],
+      "note": "指纹与名册相符后跳过完整 ed25519.Verify：样本 2 翻位坏签被入账、样本 3 篡改矩阵/角色切换被放行，T9-02 与 T9-03 多处断言变红；正向真签仍绿。"
     },
     {
       "id": "content-type-gate-disabled",
       "defense": "入口 content_type 门控先于业务解码/验签：非 MsgPack→invalid_argument/unsupported_content_type（样本 7）",
-      "status": "pending-B3",
-      "samples": ["T9-07"],
+      "status": "active",
+      "samples": [
+        "T9-07"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-07",
-      "edits": [],
-      "note": "B3 在 report_result 与 store 入口加 MsgPack-only 门控后填 edits：门控短路为放行。T9-07 非 MsgPack 的 strict/off 两入口子用例必须变红，off 正对照仍绿。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tif call.Frame.ContentType == \"\" || call.Frame.ContentType == spv2.ContentTypeMsgPack {\n\t\treturn nil\n\t}\n\treturn spv2.ErrCode(spv2.CodeInvalidArgument, \"补报入口只接受 MsgPack 帧，收到 content_type=\"+call.Frame.ContentType, false,\n\t\tmap[string]any{\"reason\": reportReasonUnsupportedContentType})",
+          "new": "\t_ = call\n\treturn nil"
+        }
+      ],
+      "note": "requireMsgPackCall 放行所有 content_type：已知非 MsgPack 帧继续进入解码/验签/入账，样本 7 的 strict/off 两入口子用例与真签带坏 content_type 子用例变红，off MsgPack 正对照仍绿。"
     },
     {
       "id": "report-first-layer-early-dedup-restored",
       "defense": "Report!=nil 时第一层不得同 hash 早退为 Deduped；原始值全量身份比较（样本 8；A16/A17）",
-      "status": "pending-B3",
-      "samples": ["T9-08"],
+      "status": "active",
+      "samples": [
+        "T9-08"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-08",
-      "edits": [],
-      "note": "B3 两层去重修正落地后填 edits：把 RecordV2Atomic 第一层恢复为「同 hash 且 item 非空即 Commit 返回 Deduped」。T9-08 的 tail_beyond_8000、data_raw_bytes、remote_item_raw 子用例必须变红（off 现已是红基线，B3 后应变绿再被该变异打红）。"
+      "edits": [
+        {
+          "file": "src/session/store/record_v2.go",
+          "old": "if in.Report == nil && storedItem != \"\" {",
+          "new": "if storedItem != \"\" {"
+        }
+      ],
+      "note": "第一层恢复为任意 store+Report 在 hash 相等且既有 item 非空时直接 Commit 返回 Deduped：实跑样本 8 的 off tail_beyond_8000、off data_raw_bytes、strict 签名 tail_beyond_8000、strict 签名 data_raw_bytes、strict signed store tail_beyond_8000 五个子用例不再返回 conflict，变红。"
     },
     {
       "id": "outer-field-normalization-disabled",
       "defense": "Report!=nil 时 StorePayload 14 个外层字段账本派生或锁死（样本 9；A18）",
-      "status": "pending-B3",
-      "samples": ["T9-09"],
+      "status": "active",
+      "samples": [
+        "T9-09"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-09",
-      "edits": [],
-      "note": "B3 外层字段规范化/锁死落地后填 edits：改回采信网络 StorePayload 外层值。T9-09 中现基线红的 8 个字段子用例（conversation_id/boss/role/kind/meta/task_id/client_item_id/visibility）必须再次变红。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "type reportAdmissionRequest struct {\n\tMethod    string\n\tCandidate reportCandidate\n\tEnvelope  reportsig.Envelope\n}",
+          "new": "type reportAdmissionRequest struct {\n\tMethod    string\n\tCandidate reportCandidate\n\tEnvelope  reportsig.Envelope\n\tOuter     *protocol.StorePayload\n}"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "InboundWitnessJSON string",
+          "new": "InboundWitnessJSON string\nOuter              *protocol.StorePayload"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "admission := &reportAdmission{Candidate: cand, Work: w, Call: row, InboundWitnessJSON: string(witnessJSONRaw)}",
+          "new": "admission := &reportAdmission{Candidate: cand, Work: w, Call: row, InboundWitnessJSON: string(witnessJSONRaw), Outer: req.Outer}"
+        },
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tres, err := s.recordStoreV2With(&protocol.StorePayload{Report: &protocol.StoreReport{}}, storeV2Options{\n\t\tunledgeredReport: !ledgerOK, report: admission,\n\t})",
+          "new": "\touter := &protocol.StorePayload{Report: &protocol.StoreReport{}}\n\tif req.Outer != nil {\n\t\touter = req.Outer\n\t}\n\tres, err := s.recordStoreV2With(outer, storeV2Options{\n\t\tunledgeredReport: !ledgerOK, report: admission,\n\t})"
+        },
+        {
+          "file": "src/session/store_v2.go",
+          "old": "\tif p.Report != nil && opt.report != nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)",
+          "new": "\tif p.Report != nil && opt.report != nil && opt.report.Outer == nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)"
+        },
+        {
+          "file": "src/session/actions.go",
+          "old": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t})",
+          "new": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t\tOuter:     p,\n\t})"
+        }
+      ],
+      "note": "store+Report 改为把原始网络 StorePayload 透传到入账并跳过 canonicalReportStorePayload：外层篡改的 conversation_id/boss/role/kind/meta/task_id/client_item_id/visibility 子用例写入错值，t9RequireCanonicalStoreReport 变红；规范真签正对照仍绿。"
     },
     {
       "id": "local-synthesis-restored",
       "defense": "本地合成终态已移除：无章本地路径不得写工具回执（样本 1；F08）",
-      "status": "pending-B4",
-      "samples": ["T9-01"],
+      "status": "active",
+      "samples": [
+        "T9-01"
+      ],
       "module": "src/session",
       "test_regex": "TestT9CredibilitySamples/T9-01",
-      "edits": [],
-      "note": "B4 删除 recordCallTimeout 并改写样本 1a 为无章直调准入后填 edits：把 B4 的本地合成移除恢复为可写回执/本地生成。T9-01 必须变红。B3 已让 1a/1b 因 inbound_stamp_missing 变绿，本变异证明 1a 抓的是去合成防线。"
+      "edits": [
+        {
+          "file": "src/session/report_admission.go",
+          "old": "\tstamp, err := validateReportStamp(ctx, call, req)\n\tif err != nil {\n\t\treturn s.reportRejected(err)\n\t}",
+          "new": "\tstamp, err := validateReportStamp(ctx, call, req)\n\tif err != nil {\n\t\tif req.Method == store.InboundMethodReportResult && req.Candidate.RawPhase == \"timeout\" && strings.HasPrefix(req.Candidate.ReportID, \"reconcile-timeout:\") {\n\t\t\tif w, werr := s.cfg.Store.GetWork(ctx, req.Candidate.Work); werr == nil {\n\t\t\t\tif row, rerr := s.cfg.Store.GetCall(ctx, req.Candidate.CallID); rerr == nil {\n\t\t\t\t\tmeta, _ := json.Marshal(map[string]any{\"tool\": row.Service, \"call_id\": row.ID, \"phase\": \"timeout\", \"reconcile\": true})\n\t\t\t\t\tsp := &protocol.StorePayload{\n\t\t\t\t\t\tConversationID: row.ConversationID, Work: row.Work, TaskID: row.Task, Boss: w.Entry.ID,\n\t\t\t\t\t\tRole: \"tool\", Kind: \"tool_result\", Content: req.Candidate.RawText, Meta: string(meta),\n\t\t\t\t\t\tClientItemID: \"report:\" + row.Service + \":\" + req.Candidate.ReportID,\n\t\t\t\t\t\tReport: &protocol.StoreReport{SourceService: row.Service, ReportID: req.Candidate.ReportID, ReportSeq: req.Candidate.ReportSeq, CallID: row.ID, Phase: \"timeout\", Final: true, RemoteItemID: req.Candidate.RemoteItemID},\n\t\t\t\t\t}\n\t\t\t\t\tif res, lerr := s.recordStoreV2With(sp, storeV2Options{}); lerr == nil {\n\t\t\t\t\t\treturn reportAdmissionResult{Result: res, Admission: &reportAdmission{Candidate: req.Candidate, Work: w, Call: row, LedgerOK: true, Phase: \"timeout\", Content: req.Candidate.RawText, Meta: string(meta), Provenance: store.ProvenanceUnsignedSelfReport}}, nil\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn s.reportRejected(err)\n\t}"
+        }
+      ],
+      "note": "在无章 timeout 候选上恢复旧 recordCallTimeout 式本地合成：直接用 row/w 拼 StorePayload 调 recordStoreV2With 写工具回执与消息、推进 calls；样本 1a 的无章直调意外成功且业务零写入被破坏，T9-01 变红。"
     },
     {
       "id": "judgment-wake-exemption-disabled",
       "defense": "judgment 唤醒不受 CountInFlightCalls==0 闸门约束（§7.3 第 2 步；F13）",
-      "status": "pending-B4",
-      "samples": ["F13"],
+      "status": "active",
+      "samples": [
+        "F13"
+      ],
       "module": "src/session",
-      "test_regex": "",
-      "edits": [],
-      "note": "B4 落地 judgment 唤醒豁免与其 F13 测试后填 module/run/edits（把 judgment 也套回 CountInFlightCalls==0 闸门）。对应 F13 测试必须变红；非 T9 九类之一，但规格 §7.3 明确列入逐防线变异。"
+      "test_regex": "TestJudgmentWakeExemptInFlightButWaitsWorkMutex",
+      "edits": [
+        {
+          "file": "src/session/judgment_wake.go",
+          "old": "\tif woken == nil {\n\t\twoken = map[string]bool{}\n\t}\n\ts.notifyReconcileWake(w, store.TriggerStateRow{",
+          "new": "\tif woken == nil {\n\t\twoken = map[string]bool{}\n\t}\n\tif n, cerr := s.cfg.Store.CountInFlightCalls(ctx, in.Work); cerr != nil || n > 0 {\n\t\treturn res.Judgment, true\n\t}\n\ts.notifyReconcileWake(w, store.TriggerStateRow{"
+        }
+      ],
+      "note": "把 judgment 也套回 CountInFlightCalls==0 闸门：在途调用>0 时判断仍落库/登记待处理 judgment 触发但不再即时唤醒，TestJudgmentWakeExemptInFlightButWaitsWorkMutex 等不到 judgment resume 而变红。"
     }
   ]
 }
