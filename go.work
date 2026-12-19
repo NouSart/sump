@@ -6,6 +6,7 @@ use (
 	./src/experience
 	./src/files
 	./src/images
+	./src/l1check
 	./src/mcp
 	./src/protocol
 	./src/spv2
