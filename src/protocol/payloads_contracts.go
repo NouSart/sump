@@ -62,6 +62,12 @@ type MessagePayload struct {
 	Notes  []string `msgpack:"notes,omitempty" json:"notes,omitempty"`
 }
 
+type ReportSignature struct {
+	SigAlg      string `msgpack:"sig_alg,omitempty" json:"sig_alg,omitempty"`
+	SignerKeyFP string `msgpack:"signer_key_fp,omitempty" json:"signer_key_fp,omitempty"`
+	Sig         []byte `msgpack:"sig,omitempty" json:"sig,omitempty"`
+}
+
 // StorePayload 是 store 的 payload：向记忆服务记一条会话记录。
 // Kind 区分记录类型（空 = 按 Role 推断）：user / assistant / reasoning / tool_call / tool_result。
 // Seq 是**会话内单调序号**（由写入方给）：让并发写（Fire 是 goroutine）也能按真实先后落库与排序。
@@ -101,6 +107,8 @@ type StorePayload struct {
 	// 之后创建 user 触发并尽力唤醒 work.agent（入口投递用户消息用）。不参与 payload_hash
 	// （它是投递指令，不是消息内容）；其它 kind 带 true 不生效。
 	Wake bool `msgpack:"wake,omitempty" json:"wake,omitempty"`
+	// ReportSig 是 store 携 Report 补报路径的发送方签名信封；无 Report 的普通 store 不得携带。
+	ReportSig *ReportSignature `msgpack:"report_sig,omitempty" json:"report_sig,omitempty"`
 }
 
 // HistoryPayload 是 history 的 payload：向记忆服务要某会话最近的消息（供门户回填对话视图）。
@@ -270,8 +278,11 @@ type AsyncResultPayload struct {
 	// report_result 时由工具生成——report_id 在重试间保持稳定，report_seq 在同一 call_id
 	// 内单调（从 1 开始）。call_id 走帧头（spv2.Frame.CallID），不在载荷里重复。
 	// 旧调用方（补报发回原调用方）不填，线上形状不变。
-	ReportID  string `msgpack:"report_id,omitempty" json:"report_id,omitempty"`
-	ReportSeq int    `msgpack:"report_seq,omitempty" json:"report_seq,omitempty"`
+	ReportID    string `msgpack:"report_id,omitempty" json:"report_id,omitempty"`
+	ReportSeq   int    `msgpack:"report_seq,omitempty" json:"report_seq,omitempty"`
+	SigAlg      string `msgpack:"sig_alg,omitempty" json:"sig_alg,omitempty"`
+	SignerKeyFP string `msgpack:"signer_key_fp,omitempty" json:"signer_key_fp,omitempty"`
+	Sig         []byte `msgpack:"sig,omitempty" json:"sig,omitempty"`
 }
 
 // ---------- 单步推理（llm 服务的裸入口） ----------
