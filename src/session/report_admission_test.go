@@ -194,6 +194,104 @@ func TestAdmissionA09SignedReportResultAccepted(t *testing.T) {
 	})
 }
 
+// 自名同步调用（例如 reasoner 走未声明工具 reasoner__echo）由 work agent 在本步内执行并补报；
+// 当 calls.service 与 work.agent 同名时优先按 sync/work_agent 判角色，不能先命中 owner_tool。
+// 普通同步调用由受理方工具补报的既有通道仍由 owner_tool 兜底（见 report_sync_test.go）。
+func TestReportResultSelfNameSyncRoleClassification(t *testing.T) {
+	t.Run("strict_self_name_sync", func(t *testing.T) {
+		env, fx := t9Fresh(t, t9ModeStrict, "adm-sync-self-strict", "reasoner", "frontend")
+		callID := seedSyncCall(t, env.st, fx.work, "reasoner", "echo")
+		sfx := fx
+		sfx.call = callID
+		conn := env.conn(t, "reasoner")
+
+		before := t9TakeSnapshot(t, env.st)
+		bad := protocol.AsyncResultPayload{
+			ItemID: callID, Phase: "failed", Text: "错误: 工具不可用（未提供或属保留动作）: reasoner__echo",
+			Final: true, ReportID: "r-self-owner-claim", ReportSeq: 1,
+		}
+		_, err := admSendResult(t, env, conn, sfx, "reasoner", reportsig.RoleOwnerTool, bad)
+		if !admExpectReject(t, err, spv2.CodePermissionDenied, reportReasonSignatureInvalid, admBool(false)) {
+			t.Fatalf("自名 sync 的 owner_tool 签应被拒: %v", err)
+		}
+		t9RequireNoBusinessWrite(t, before, t9TakeSnapshot(t, env.st))
+
+		good := bad
+		good.ReportID = "r-self-work-agent"
+		res, err := admSendResult(t, env, conn, sfx, "reasoner", reportsig.RoleWorkAgent, good)
+		if err != nil {
+			t.Fatalf("自名 sync 的 work_agent 补报应入账: %v", err)
+		}
+		if res.Status != "recorded" || !res.Ledgered || res.ItemID == "" {
+			t.Fatalf("自名 sync failed 终态应 recorded/ledgered: %+v", res)
+		}
+		if observe, exec, phase, resultRef := callState(t, env.st, callID); observe != store.CallObserveClosed ||
+			exec != store.CallExecFailed || phase != store.CallPhaseFailed || resultRef != res.ItemID {
+			t.Fatalf("自名 sync failed 应关闭调用并指向结果消息，实际 (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+		}
+		var provenance, sourceKind string
+		if err := env.st.DB().QueryRow(`SELECT provenance, source_kind FROM report_receipts WHERE work = ? AND report_id = ?`,
+			fx.work, good.ReportID).Scan(&provenance, &sourceKind); err != nil {
+			t.Fatal(err)
+		}
+		if provenance != store.ProvenanceSignedVerified || sourceKind != reportsig.RoleWorkAgent {
+			t.Fatalf("自名 sync 终报应为 signed_verified/work_agent，实际 %q/%q", provenance, sourceKind)
+		}
+	})
+
+	t.Run("off_self_name_sync", func(t *testing.T) {
+		env, fx := t9Fresh(t, t9ModeOff, "adm-sync-self-off", "reasoner", "frontend")
+		callID := seedSyncCall(t, env.st, fx.work, "reasoner", "echo")
+		sfx := fx
+		sfx.call = callID
+		conn := env.conn(t, "reasoner")
+		p := protocol.AsyncResultPayload{
+			ItemID: callID, Phase: "failed", Text: "错误: 工具不可用（未提供或属保留动作）: reasoner__echo",
+			Final: true, ReportID: "r-self-off", ReportSeq: 1,
+		}
+		res, err := admSendResult(t, env, conn, sfx, "reasoner", reportsig.RoleWorkAgent, p)
+		if err != nil {
+			t.Fatalf("off 自名 sync 补报应入账: %v", err)
+		}
+		if res.Status != "recorded" || !res.Ledgered {
+			t.Fatalf("off 自名 sync 应 recorded/ledgered: %+v", res)
+		}
+		if observe, exec, phase, _ := callState(t, env.st, callID); observe != store.CallObserveClosed ||
+			exec != store.CallExecFailed || phase != store.CallPhaseFailed {
+			t.Fatalf("off 自名 sync failed 应关闭调用，实际 (%s,%s,%s)", observe, exec, phase)
+		}
+		var provenance, sourceKind string
+		if err := env.st.DB().QueryRow(`SELECT provenance, source_kind FROM report_receipts WHERE work = ? AND report_id = ?`,
+			fx.work, p.ReportID).Scan(&provenance, &sourceKind); err != nil {
+			t.Fatal(err)
+		}
+		if provenance != store.ProvenanceUnsignedSelfReport || sourceKind != reportsig.RoleWorkAgent {
+			t.Fatalf("off 自名 sync 应落 unsigned_self_report/work_agent，实际 %q/%q", provenance, sourceKind)
+		}
+	})
+
+	t.Run("sync_unrelated_caller_denied", func(t *testing.T) {
+		for _, mode := range []string{t9ModeStrict, t9ModeOff} {
+			t.Run(mode, func(t *testing.T) {
+				env, fx := t9Fresh(t, mode, "adm-sync-unrelated-"+mode, "reasoner", "frontend")
+				callID := seedSyncCall(t, env.st, fx.work, "reasoner", "echo")
+				sfx := fx
+				sfx.call = callID
+				conn := env.conn(t, "shell")
+				p := protocol.AsyncResultPayload{
+					ItemID: callID, Phase: "failed", Text: "错误: 工具不可用", Final: true, ReportID: "r-unrelated", ReportSeq: 1,
+				}
+				before := t9TakeSnapshot(t, env.st)
+				_, err := admSendResult(t, env, conn, sfx, "shell", reportsig.RoleOwnerTool, p)
+				if !admExpectReject(t, err, spv2.CodePermissionDenied, reportReasonSourceUnauthorized, admBool(false)) {
+					t.Fatalf("既非该 work 的 agent 也非受理服务的调用方不得补报 sync 调用: %v", err)
+				}
+				t9RequireNoBusinessWrite(t, before, t9TakeSnapshot(t, env.st))
+			})
+		}
+	})
+}
+
 func TestAdmissionA10SignedStoreReportAccepted(t *testing.T) {
 	env, fx := t9Fresh(t, t9ModeStrict, "adm-a10", "shell", "frontend")
 	conn := env.conn(t, "shell")

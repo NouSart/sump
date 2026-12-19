@@ -209,10 +209,10 @@ func (s *Server) authorizeReportSource(stamp service.InboundStamp, call *spv2.Ca
 		}
 		role := ""
 		switch {
-		case call.Frame.From.Kind == "service" && row.Service == peer:
-			role = reportsig.RoleOwnerTool
 		case (call.Frame.From.Kind == "service" || call.Frame.From.Kind == "agent") && row.Sync && w.Agent.ID == peer:
 			role = reportsig.RoleWorkAgent
+		case call.Frame.From.Kind == "service" && row.Service == peer:
+			role = reportsig.RoleOwnerTool
 		default:
 			return "", "", reportRejectError(spv2.CodePermissionDenied, reportReasonSourceUnauthorized, "strict 补报来源既不是受理服务也不是该 work 的同步 agent")
 		}
@@ -231,10 +231,10 @@ func (s *Server) authorizeReportSource(stamp service.InboundStamp, call *spv2.Ca
 	}
 	role := ""
 	switch {
-	case kind == "service" && strings.TrimSpace(row.Service) == strings.TrimSpace(claimed):
-		role = reportsig.RoleOwnerTool
 	case row.Sync && strings.TrimSpace(w.Agent.ID) == strings.TrimSpace(claimed):
 		role = reportsig.RoleWorkAgent
+	case kind == "service" && strings.TrimSpace(row.Service) == strings.TrimSpace(claimed):
+		role = reportsig.RoleOwnerTool
 	default:
 		return "", "", reportRejectError(spv2.CodePermissionDenied, reportReasonSourceUnauthorized, "off 自称身份不是受理服务或同步 agent")
 	}
