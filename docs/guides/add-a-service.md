@@ -138,7 +138,7 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
    - `phase=reason` → 以回执上下文为基座（长期记忆等软依赖缺席只降级标注），调**一次**模型；
    - `phase=redispatch` → 对回执里的未受理调用按原幂等键补派发（异步）或本步执行并补报（同步），不调模型；
    - `phase=deliver` → 重发同一 `deliver_id` 的交付并收口，不调模型。
-3. **用 `step_commit` 提交**：`claim_id` 原样带回，outcome 三选一——`calls`（工具调用列表，每项可带 `wake` / `sync` / `input`）/ `final`（最终答复 + 判定）/ `parked`（停车）。围栏不匹配回 `conflict` 且零副作用；同一 work 已有待确认交付（`deliveries.state=pending`）时，非静默 `final` 也回 `conflict` 且零副作用——一个 work 同时至多一份未确认交付，前一份交付收口后下一份 `final` 才可落账；同 claim_id 重放返回 `exists` / 原 `deliver_id`——**不重复派发、不重复落账**。
+3. **用 `step_commit` 提交**：`claim_id` 原样带回，outcome 四选一——`calls`（工具调用列表，每项可带 `wake` / `sync` / `input`）/ `final`（最终答复 + 判定）/ `parked`（停车）/ `failed`（模型失败：`{text}` 失败原文由 session 在同一事务里落 reasoning（`meta.step_failed:true`）、收口触发并把 work 置 `stalled`；成功收口后你才向入口发失败说明，迟到 / 失租约的失败会被围栏拒绝回 `conflict` 且零副作用）。围栏不匹配回 `conflict` 且零副作用；同一 work 已有待确认交付（`deliveries.state=pending`）时，非静默 `final` 也回 `conflict` 且零副作用——一个 work 同时至多一份未确认交付，前一份交付收口后下一份 `final` 才可落账；同 claim_id 重放返回 `exists` / 原 `deliver_id`——**不重复派发、不重复落账**。
 4. **推进与收口**：只推进提交回执里 `state=new` 的调用（派发帧头带 `call_id` / `report_to` / `idempotency_key = call_id`）；同步工具本步内执行后用 `report_result` 补报（出错也补报 failed，不让调用悬挂）。final 向该 work 的入口发 `deliver`（帧头 `idempotency_key = deliver_id`），成功后 `trigger_complete` 收口。
 5. **一步一释放**：不保留任何按会话索引的跨请求状态——工具结果在后续步骤经账本唤醒送达；崩溃 / 重启后由 session 对账唤醒续跑。不轮询、不自递归、不在进程内等结果。
 

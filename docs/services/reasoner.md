@@ -14,6 +14,7 @@
 - 任务状态在**收尾那一刻**落库（done → `task_finish` 顺带改名，否则 `task_rename`；work 置 done）；正常交付与交付重发共用同一套收尾（幂等）。
 - 同步工具在本步内执行并用 `report_result` 补报（出错也补报 failed）；异步工具按账本帧头（`call_id` / `report_to` / `idempotency_key`）派发，工具直报 session。
 - 交付到该 work 的入口（`deliver`，帧头 `idempotency_key = deliver_id`、`from` = agent + runtime）；交付失败不收口，由 session 对账以 deliver 阶段重发。同一 work 同时至多一份未确认交付：已有待确认交付时 session 对非静默 `final` 回 `conflict`，本服务只记日志、不交付（幂等重放与 deliver 阶段重发不受影响）。交付收口后**同步**复盘写经验网（`reflect.on`，不起后台协程）。
+- 模型失败走带 `claim_id`/租约围栏的 `step_commit(failed)`：失败原文、work 置 `stalled`、触发收口由 session 同一事务落账；只有围栏通过才向入口 `deliver` 失败说明，迟到 / 失租约的失败由围栏拒绝（回 `conflict`，不裸发 `work_update(stalled)`、不写原文、不交付）。不自动重试。
 - 实况唯一责任点：`reasoning` / `tool_call` / 同步 `tool_result` 经 `pushProgress` 推向声明了 `progress` 的入口；异步终态 `tool_result` 由 session 入账后推（两侧互不重叠）。
 
 ## 身份与能力令牌

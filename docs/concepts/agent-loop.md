@@ -17,13 +17,14 @@
    - `redispatch`：该触发有「已开账、未受理」的调用，回执带原 `call_id` / 服务 / 动作 / 开账时保存的 `input` / `sync`——异步调用按**原幂等键**重发派发帧（不重复扣租约），同步调用在本步内执行并补报；不调模型；
    - `deliver`：触发处于 completing（交付已落账、入口未确认），重发**同一 `deliver_id`** 的交付并收口；不调模型。
 4. **组装上下文**（reason）：基座取自 `step_open` 回执——入口根 work 按**任务**组装（该任务全部 work 的消息），子 work 按 **work** 组装；认领时活组装、不落快照（租约过期重新认领要看到最新事实）。experience 记忆是软注入：缺席 / 超时（`experience.timeout_ms`）只降级，标注「长期记忆本次不可用」，本步照常推理。前置单步系统提示、内联最近一条带图消息的图片，**调一次模型**，usage 计入 token 租约（扣不到就中止本步）。思考经 `store` 落账，幂等键由 `(work, trigger, 序号)` 确定——重放同一步不重复写。
-5. **提交**：`step_commit {work, trigger, claim_id, outcome}`。围栏不匹配 → `conflict` 且零副作用；同一 claim_id 重放只读已落账事实（调用回 `exists`、交付回原 `deliver_id`），不重复开账、不重复写消息。outcome 三选一：
+5. **提交**：`step_commit {work, trigger, claim_id, outcome}`。围栏不匹配 → `conflict` 且零副作用；同一 claim_id 重放只读已落账事实（调用回 `exists`、交付回原 `deliver_id`），不重复开账、不重复写消息。outcome 四选一：
    - `calls`：有外部工具调用 → 每个调用开账，然后派发 / 同步执行（§1.3）；
    - `final`：最终答复 + 判定 → 交付与收口（§1.4）；
-   - `parked`：缺判定 / 只有判定 / 空响应 → 停车落账，不在原地烧模型（§1.5）。
+   - `parked`：缺判定 / 只有判定 / 空响应 → 停车落账，不在原地烧模型（§1.5）；
+   - `failed`：模型调用失败 → 失败原文 + 触发收口 + work 置 `stalled`（同事务、同一 `claim_id`/租约围栏；见下方「模型失败」）。
 6. **结束**：本步到此为止，全部上下文释放。下一步由下一次账本唤醒驱动——不驻留循环、不自递归、不轮询。
 
-**模型失败**：失败说明经 `deliver` 通知入口、work 置 `stalled`、失败原文落账（`kind=reasoning`、`meta.step_failed`），**不自动重试**。stalled 的 work 不被自动唤醒，等入口 `retry` 或新消息。
+**模型失败**：经带 `claim_id`/租约围栏的 `step_commit(failed)` 收口——session 在同一事务里把失败原文落账（`kind=reasoning`、`meta.step_failed:true`）、把触发收口为 `completed`、把 work 合法迁移到 `stalled`；reasoner 只有在围栏通过后才经 `deliver` 通知入口失败说明，**不自动重试**。租约已失 / 触发已被新认领推进或收口 / work 已终态时，迟到的失败被围栏拒绝回 `conflict`：不写失败原文、不标 `stalled`、不通知入口，零副作用。stalled 的 work 不被自动唤醒，等入口 `retry` 或新消息。
 
 ### 1.2 触发与唤醒：全部来自账本
 
@@ -102,7 +103,7 @@
 | --- | --- | --- |
 | `user` | 用户消息 | reasoner 入口（`store` 带 `wake:true`）／入口服务（qq「只记录」路径） |
 | `assistant` | 智能体答复（含 final 的最终答复） | session（`step_commit` 落账） |
-| `reasoning` | 模型这一轮的思考（`reasoning_content`）、失败原文、停车与静默文本 | reasoner（思考 / 失败原文经 `store`）／session（停车与静默文本经 `step_commit`） |
+| `reasoning` | 模型这一轮的思考（`reasoning_content`）、失败原文、停车与静默文本 | reasoner（思考经 `store`）／session（失败原文经 `step_commit(failed)`、停车与静默文本经 `step_commit`） |
 | `tool_call` | 工具调用（shell 类工具直接给出 `command`） | session（`step_commit(calls)` 落账，**派发前**） |
 | `tool_result` | 工具输出（终态补报的文本，不是「已受理」回执） | session（异步工具直报 / 同步工具由 agent 补报 / 对账超时报告，统一入账） |
 
