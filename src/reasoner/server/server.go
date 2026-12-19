@@ -72,8 +72,10 @@ type Server struct {
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
 	share   bool          // 复盘摘要是否进共享经验库（share.on）
 
-	stepMu     sync.Mutex      // 后台单步生命周期锁（关闭闸门 + WaitGroup 计数）
+	stepMu     sync.Mutex      // 后台单步生命周期锁（关闭闸门 + 并发计数 + WaitGroup 计数）
 	stepClosed bool            // 已开始关闭：不再受理新的后台单步
+	stepActive int             // 在途后台单步数
+	stepLimit  int             // 后台单步并发上限（New 默认 defaultStepConcurrency；饱和时回受理回执但不新起单步，触发仍在账本由对账重派）
 	stepCtx    context.Context // 后台单步的生命周期 ctx（New 创建，Shutdown 取消；不受请求超时约束）
 	stepCancel context.CancelFunc
 	stepWG     sync.WaitGroup // 在途后台单步（Shutdown 有上限地等待其退出）
@@ -87,6 +89,17 @@ type Server struct {
 	experience string       // 当前经验服务名
 	images     string       // 当前图片服务名
 }
+
+const (
+	// defaultStepConcurrency 是后台单步并发上限：饱和时受理回执照常、不新起单步并记指标，
+	// 触发已持久化由对账重派，不无限堆 goroutine。
+	defaultStepConcurrency = 64
+	// stepCommitMargin 是每次后台尝试给自己留的提交余量：预算取 step_open 的 lease_until
+	// 减这段余量，到点取消本步后续调用（提交本身另有 claim_id/租约围栏）。
+	stepCommitMargin = 15 * time.Second
+	// stepSaturatedMetric 统计后台单步并发饱和、未启动的次数（低基数）。
+	stepSaturatedMetric = "sump_reasoner_step_saturated_total"
+)
 
 // New 创建实例并注册动作。
 func New(cfg Config, logger *log.Logger) *Server {
@@ -123,6 +136,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 
 		stepCtx:    stepCtx,
 		stepCancel: stepCancel,
+		stepLimit:  defaultStepConcurrency,
 
 		llm:        cfg.LLM,
 		session:    cfg.Session,
@@ -300,18 +314,44 @@ func (s *Server) Shutdown() {
 }
 
 // runStepBackground 在后台执行完整一步（受理回执已先行返回，结局以账本为准）。
-// ctx 取服务生命周期（Shutdown 取消），与触发它的 resume 请求超时解耦；关闭闸门与
-// WaitGroup 计数在同一把锁下，关闭开始后不再启动新的后台单步。
+// ctx 取服务生命周期（Shutdown 取消），与触发它的 resume 请求超时解耦；关闭闸门、
+// 并发上限与 WaitGroup 计数在同一把锁下：关闭开始后不再启动；并发饱和时不新起单步
+// （受理回执照常、计饱和指标，触发仍在账本由对账重派），不无限堆 goroutine。
 func (s *Server) runStepBackground(work string, trigger protocol.Trigger) {
 	s.stepMu.Lock()
 	if s.stepClosed {
 		s.stepMu.Unlock()
 		return
 	}
+	limit := s.stepLimit
+	if limit <= 0 {
+		limit = defaultStepConcurrency
+	}
+	if s.stepActive >= limit {
+		s.stepMu.Unlock()
+		s.logger.Printf("resume: 后台单步并发饱和（上限 %d），本次不启动（work=%s trigger=%s/%s；触发已持久化，由对账重派）", limit, work, trigger.Kind, trigger.Item)
+		if reg := s.metricsRegistry(); reg != nil {
+			reg.Counter(stepSaturatedMetric, "reasoner 后台单步并发饱和、未启动的次数（触发已持久化，由对账重派）", nil, 1)
+		}
+		return
+	}
+	s.stepActive++
 	s.stepWG.Add(1)
 	s.stepMu.Unlock()
 	go func() {
 		defer s.stepWG.Done()
+		defer func() {
+			s.stepMu.Lock()
+			s.stepActive--
+			s.stepMu.Unlock()
+		}()
+		// 后台单步脱离了 SPv2 handler 的 panic 隔离：在这里自己兜住，一次单步炸掉不能掀翻整个服务；
+		// 认领的租约留给 session 对账过期后重开。
+		defer func() {
+			if r := recover(); r != nil {
+				s.logger.Printf("resume: 后台单步 panic 已隔离（work=%s trigger=%s/%s）: %v", work, trigger.Kind, trigger.Item, r)
+			}
+		}()
 		if _, err := s.stepRun(s.stepCtx, work, trigger); err != nil {
 			s.logger.Printf("resume: 后台单步失败（work=%s trigger=%s/%s）: %v", work, trigger.Kind, trigger.Item, err)
 		}

@@ -336,3 +336,42 @@ func TestResumeSlowModelAcceptedPromptly(t *testing.T) {
 	}
 	assertNoStepState(t, env.s)
 }
+
+// panicLLM 是必 panic 的模型客户端替身：后台单步脱离 SPv2 handler 的 panic 隔离，
+// 必须由后台执行器自己 recover，否则一次单步炸掉会掀翻整个服务进程。
+type panicLLM struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *panicLLM) Chat(context.Context, llm.ChatRequest) (llm.ChatResult, error) {
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+	panic("模型客户端炸了")
+}
+
+func (p *panicLLM) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+// TestResumeBackgroundPanicIsolated：后台单步里的 panic 被隔离在这一次执行里，服务进程不崩、
+// 仍继续受理后续 resume（第二帧照常进入后台单步；没有 recover 时测试进程直接崩）。
+func TestResumeBackgroundPanicIsolated(t *testing.T) {
+	bad := &panicLLM{}
+	env := startStepEnv(t, stepEnvOpts{client: bad})
+	resume := protocol.ResumePayload{Work: "w-step", Trigger: protocol.Trigger{Kind: "user", Item: "msg-1"}}
+	out, err := fireResumeStep(t, env.s, "session", resume)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("resume 应立即受理 accepted: out=%v err=%v", out, err)
+	}
+	waitFor(t, "首个后台单步进入会 panic 的模型调用", func() bool { return bad.count() == 1 })
+	out, err = fireResumeStep(t, env.s, "session", resume)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("panic 隔离后服务应继续受理 resume: out=%v err=%v", out, err)
+	}
+	waitFor(t, "第二个后台单步也进入模型调用", func() bool { return bad.count() == 2 })
+	assertNoStepState(t, env.s)
+}
