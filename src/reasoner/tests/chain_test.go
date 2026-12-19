@@ -189,7 +189,7 @@ func TestInferChain(t *testing.T) {
 	if fake.CallCount() != 2 {
 		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
-	first := fake.Requests[0]
+	first := fake.RequestsSnapshot()[0]
 	// 名册动作映射为工具：显式声明 tool:true 的跨服务动作在列表中；未声明的动作、
 	// 调试动作（echo / debug_call）不暴露；无状态单步不再暴露内置 wait。
 	var hasPing, hasWait, hasEcho, hasDebug, hasHidden, hasJudge bool
@@ -226,7 +226,7 @@ func TestInferChain(t *testing.T) {
 		t.Fatalf("第一轮请求应含记忆块: %+v", first.Messages)
 	}
 	// 第二步请求：ping 同步执行的结果已作为配对 tool 消息回灌（含 pong）。
-	second := fake.Requests[1]
+	second := fake.RequestsSnapshot()[1]
 	hasResult := false
 	for _, m := range second.Messages {
 		if strings.Contains(m.Content, "错误") {
@@ -318,7 +318,7 @@ func TestUnadvertisedToolRejected(t *testing.T) {
 		t.Fatalf("Fake LLM 调用次数 = %d, want 2", fake.CallCount())
 	}
 	// 被拒的调用以 failed 补报入账，第二步上下文里以错误形态回灌（含「不可用」）。
-	second := fake.Requests[1]
+	second := fake.RequestsSnapshot()[1]
 	hasReject := false
 	for _, m := range second.Messages {
 		if strings.Contains(m.Content, "不可用") {

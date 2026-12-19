@@ -120,7 +120,7 @@ func TestImagePrefetch(t *testing.T) {
 	if fake.CallCount() != 1 {
 		t.Fatalf("Fake 调用次数 = %d, want 1", fake.CallCount())
 	}
-	req0 := fake.Requests[0]
+	req0 := fake.RequestsSnapshot()[0]
 	if req0.Images["img-1"] != "data:image/png;base64,QUJD" {
 		t.Fatalf("图片未内联到请求: %+v", req0.Images)
 	}
