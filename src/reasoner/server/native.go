@@ -164,7 +164,7 @@ func (s *Server) registerNativeMethods() {
 		Description: "补报（入站保留 method）：无状态单步不持有在途受理登记，一律回 ignored；工具补报请按帧头 report_to 直报会话服务",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "补报载荷 {item_id, phase, text?, data?, final?, report_id?, report_seq?}（异步动作受理之后的进展与终态）",
+			"description": "补报载荷 {item_id, phase, text?, data?, final?, report_id?, report_seq?, sig_alg?, signer_key_fp?, sig?}（异步动作受理之后的进展与终态；sig_alg / signer_key_fp / sig 是发送方账本补报的可选签名信封）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "受理回执里给出的句柄"},
 				"phase":   map[string]any{"type": "string", "description": "进展阶段（服务自定，如 done / failed）"},
@@ -174,6 +174,10 @@ func (s *Server) registerNativeMethods() {
 				// M1 加法字段：工具直报 session 时生成（入站保留 method 不消费它们）。
 				"report_id":  map[string]any{"type": "string", "description": "补报幂等标识（重试间稳定；直报账本时由工具生成）"},
 				"report_seq": map[string]any{"type": "integer", "description": "同一 call_id 内单调的补报序号（从 1 开始）"},
+				// PA-01 加法字段：发送方账本补报的可选签名信封（入站保留 method 不消费它们）。
+				"sig_alg":       map[string]any{"type": "string", "description": "发送方报告签名算法（ed25519）"},
+				"signer_key_fp": map[string]any{"type": "string", "description": "发送方 Ed25519 公钥的 SHA-256 指纹（64 位小写十六进制）"},
+				"sig":           map[string]any{"description": "64 字节 Ed25519 原始签名（MessagePack bytes / JSON base64）"},
 			},
 			"required": []any{"item_id", "phase"},
 		},

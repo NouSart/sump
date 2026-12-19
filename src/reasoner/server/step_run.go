@@ -499,14 +499,21 @@ func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.Co
 // stepReportSync 把同步调用的终态经 report_result 入账，并推送 tool_result 实况
 // （同步结果由本服务推；异步结果由工具直报 session，本服务不推——见文件头职责划分）。
 func (s *Server) stepReportSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID, phase, text string, data msgpack.RawMessage, execErr error) {
-	reportID := spv2.NewID() // 生成一次；Call 内部只对拨号失败安全重试，重试复用同一 id
+	reportID := spv2.NewID() // 生成一次；签发与编码都只对这份终态报告做一次
 	payload := protocol.AsyncResultPayload{
 		ItemID: callID, Phase: phase, Text: text, Data: data, Final: true,
 		ReportID: reportID, ReportSeq: 1,
 	}
+	wire, err := s.prepareSyncTerminalReport(work, callID, payload)
+	if err != nil {
+		// 签发或编码失败不得发出未签名/半成品补报：调用仍在途，由 session 对账兜底；如实记日志与指标。
+		s.recordCallFailure(callReportFailureMetric, s.cfg.Name, phase)
+		s.logger.Printf("stepRun: 同步调用补报签发失败（work=%s call=%s phase=%s）: %v", work, callID, phase, err)
+		return
+	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	raw, err := s.CallWithHeader(rctx, s.sessionName(), "report_result", payload, work, service.CallHeader{CallID: callID})
+	raw, err := s.CallWithHeader(rctx, s.sessionName(), "report_result", wire, work, service.CallHeader{CallID: callID})
 	if err != nil {
 		// 补报未入账：调用仍在途，由 session 对账的执行超时兜底；如实记日志与指标。
 		s.recordCallFailure(callReportFailureMetric, s.cfg.Name, phase)
