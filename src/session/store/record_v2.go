@@ -275,7 +275,7 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			return V2RecordResult{}, fmt.Errorf("写入补报幂等记录: %w", mapReceiptConflict(err))
 		}
 		if !in.Report.SkipLedger {
-			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch); err != nil {
+			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance); err != nil {
 				return V2RecordResult{}, err
 			}
 		}
@@ -415,6 +415,10 @@ func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork
 //     推进 exec=running、observe 回 waiting，**不写终态 phase**；
 //   - done / failed / timeout / cancelled：终态报告，exec 落对应值、phase 落报告值、
 //     observe=closed，result_ref 指向刚落库的消息（结果先落库、同一事务里关闭）。
+//   - paused 是临时控制态：只有经准入验签的 provenance=signed_verified final
+//     终态报告（done / failed / timeout / cancelled）是执行已恢复并收口的权威证据，
+//     先经合法跳 paused→running 再走终态；未签/unsigned_self_report、进度和仅
+//     accepted/approved 的报告不能关闭 paused，转移表不放宽。
 //
 // 补报若带 remote_item_id（R-030），在本事务里首次回填 calls.remote_item_id：
 // 空值忽略、同值幂等；已有值与新值不同（或句柄已被同 service/work 的另一条 call
@@ -422,7 +426,7 @@ func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork
 // 不因为一个句柄对不上就丢掉真实进展。
 //
 // 非法转移一律 ErrCallConflict，整笔回滚：补报不能让已取消的调用「复活成完成」。
-func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, itemID string, remoteMismatch *bool) error {
+func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, itemID string, remoteMismatch *bool, provenance string) error {
 	callWork, service, observe, exec, remote, sync, err := loadCallForReport(ctx, tx, r.CallID)
 	if err != nil {
 		return err
@@ -464,6 +468,17 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 		// 状态机本身没有放宽：SetCallState 仍然拒绝 created → 终态，
 		// 少这一跳的话，任何「owner 第一次报告就是终态」的补报都会被误判成非法。
 		if !canExec(CallExecCreated, CallExecRunning) {
+			return fmt.Errorf("%w: call %s exec %s → %s", ErrCallConflict, r.CallID, exec, CallExecRunning)
+		}
+		exec = CallExecRunning
+	}
+	if exec == CallExecPaused && r.Final &&
+		(r.Phase == "done" || r.Phase == "failed" || r.Phase == "timeout" || r.Phase == "cancelled") {
+		if provenance != ProvenanceSignedVerified {
+			return fmt.Errorf("%w: call %s 的 paused 只能由已签 final 终态报告收口（收到 provenance=%q phase=%s）",
+				ErrCallConflict, r.CallID, provenance, r.Phase)
+		}
+		if !canExec(CallExecPaused, CallExecRunning) {
 			return fmt.Errorf("%w: call %s exec %s → %s", ErrCallConflict, r.CallID, exec, CallExecRunning)
 		}
 		exec = CallExecRunning
