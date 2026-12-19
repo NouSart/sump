@@ -142,7 +142,7 @@ func TestNotifyModeBatch(t *testing.T) {
 	if fake.CallCount() < 2 {
 		t.Fatalf("Fake LLM 调用次数 = %d, want ≥2", fake.CallCount())
 	}
-	for i, req := range fake.Requests {
+	for i, req := range fake.RequestsSnapshot() {
 		if hasToolResult(req, "call_0") != hasToolResult(req, "call_1") {
 			t.Fatalf("batch 模式下不应只出现一个结果（第 %d 轮请求）: %+v", i+1, req.Messages)
 		}
@@ -213,7 +213,7 @@ func TestConfigureLive(t *testing.T) {
 		t.Fatal("超时：boss 未收到 deliver")
 	}
 
-	for i, req := range fake.Requests {
+	for i, req := range fake.RequestsSnapshot() {
 		if hasToolResult(req, "call_0") != hasToolResult(req, "call_1") {
 			t.Fatalf("configure 下发的 batch 未生效（第 %d 轮请求）: %+v", i+1, req.Messages)
 		}
@@ -260,7 +260,7 @@ func TestNotifyModeFromSettings(t *testing.T) {
 		t.Fatal("超时：boss 未收到 deliver")
 	}
 
-	for i, req := range fake.Requests {
+	for i, req := range fake.RequestsSnapshot() {
 		if hasToolResult(req, "call_0") != hasToolResult(req, "call_1") {
 			t.Fatalf("中心的 batch 覆盖未生效：第 %d 轮请求只出现一个结果: %+v", i+1, req.Messages)
 		}

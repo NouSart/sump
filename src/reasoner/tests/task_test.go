@@ -68,7 +68,7 @@ func TestTaskGate(t *testing.T) {
 	}
 
 	// 请求里应带着任务名；工具列表含内置 task_status。
-	first := fake.Requests[0]
+	first := fake.RequestsSnapshot()[0]
 	var hasTaskPrompt, hasTool bool
 	for _, m := range first.Messages {
 		if strings.Contains(m.Content, "当前任务：《看看现在几点》") {

@@ -9,20 +9,20 @@ import (
 // 它不是测试文件的一部分，供服务内测试与 e2e 复用。
 type Fake struct {
 	mu       sync.Mutex
-	Replies  []Message     // 依次返回；耗尽后重复最后一条
-	Usage    Usage         // 每次回复都带同一份用量（供指标测试）
-	Requests []ChatRequest // 收到的请求（供断言）
+	Replies  []Message // 依次返回；耗尽后重复最后一条
+	Usage    Usage     // 每次回复都带同一份用量（供指标测试）
+	requests []ChatRequest
 }
 
 // Chat 实现了 Client。
 func (f *Fake) Chat(_ context.Context, req ChatRequest) (ChatResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.Requests = append(f.Requests, req)
+	f.requests = append(f.requests, req)
 	if len(f.Replies) == 0 {
 		return ChatResult{Message: Message{Role: "assistant", Content: "(fake: 无剧本)"}, Usage: f.Usage}, nil
 	}
-	idx := len(f.Requests) - 1
+	idx := len(f.requests) - 1
 	if idx >= len(f.Replies) {
 		idx = len(f.Replies) - 1
 	}
@@ -33,18 +33,27 @@ func (f *Fake) Chat(_ context.Context, req ChatRequest) (ChatResult, error) {
 func (f *Fake) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.Requests)
+	return len(f.requests)
 }
 
 // LastRequest 返回最近一次请求（无请求时为 nil）。
 func (f *Fake) LastRequest() *ChatRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.Requests) == 0 {
+	if len(f.requests) == 0 {
 		return nil
 	}
-	req := f.Requests[len(f.Requests)-1]
+	req := f.requests[len(f.requests)-1]
 	return &req
+}
+
+// RequestsSnapshot 返回已处理请求的副本。
+func (f *Fake) RequestsSnapshot() []ChatRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]ChatRequest, len(f.requests))
+	copy(out, f.requests)
+	return out
 }
 
 // ChatStream 实现 StreamingClient：按内容分块回调，模拟 token 级流式。

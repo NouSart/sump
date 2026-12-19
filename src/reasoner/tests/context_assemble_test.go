@@ -127,10 +127,10 @@ func TestMemoryAssembledAfterFirstSystem(t *testing.T) {
 		t.Fatalf("交付文本不符: %q", got)
 	}
 
-	if len(fake.Requests) != 1 {
-		t.Fatalf("LLM 调用次数 = %d, want 1", len(fake.Requests))
+	if len(fake.RequestsSnapshot()) != 1 {
+		t.Fatalf("LLM 调用次数 = %d, want 1", len(fake.RequestsSnapshot()))
 	}
-	msgs := fake.Requests[0].Messages
+	msgs := fake.RequestsSnapshot()[0].Messages
 	if len(msgs) != 4 {
 		t.Fatalf("消息链应为 [系统提示, 基座 system, 记忆块, 用户消息]，实际 %d 条: %+v", len(msgs), msgs)
 	}
@@ -197,10 +197,10 @@ func TestExperienceAbsentDegrades(t *testing.T) {
 		t.Fatalf("交付文本不符: %q", got)
 	}
 
-	if len(fake.Requests) != 1 {
-		t.Fatalf("LLM 调用次数 = %d, want 1（experience 缺席不该拦住本轮）", len(fake.Requests))
+	if len(fake.RequestsSnapshot()) != 1 {
+		t.Fatalf("LLM 调用次数 = %d, want 1（experience 缺席不该拦住本轮）", len(fake.RequestsSnapshot()))
 	}
-	msgs := fake.Requests[0].Messages
+	msgs := fake.RequestsSnapshot()[0].Messages
 	if len(msgs) != 4 {
 		t.Fatalf("消息链应为 [系统提示, 基座 system, 降级提示, 用户消息]，实际 %d 条: %+v", len(msgs), msgs)
 	}
@@ -238,10 +238,10 @@ func TestExperienceTimeoutDegrades(t *testing.T) {
 		t.Fatalf("交付文本不符: %q", got)
 	}
 
-	if len(fake.Requests) != 1 {
-		t.Fatalf("LLM 调用次数 = %d, want 1（记忆超时不该拦住本轮）", len(fake.Requests))
+	if len(fake.RequestsSnapshot()) != 1 {
+		t.Fatalf("LLM 调用次数 = %d, want 1（记忆超时不该拦住本轮）", len(fake.RequestsSnapshot()))
 	}
-	msgs := fake.Requests[0].Messages
+	msgs := fake.RequestsSnapshot()[0].Messages
 	if len(msgs) != 4 {
 		t.Fatalf("消息链应为 [系统提示, 基座 system, 降级提示, 用户消息]，实际 %d 条: %+v", len(msgs), msgs)
 	}
