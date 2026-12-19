@@ -467,7 +467,7 @@ FROM jobs WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
 func (s *Store) Running() ([]Job, error) {
 	rows, err := s.db.Query(`SELECT item_id, service, action, caller, trace, kind, phase,
 total, ok, failed, skipped, key_total, key_done, woken, summary, created_at, started_at, finished_at,
-call_id, report_to_kind, report_to_id
+concurrency, timeout_ms, on_error, wake_mode, call_id, report_to_kind, report_to_id
 FROM jobs WHERE phase IN (?, ?, ?) ORDER BY created_at`, payloads.BatchPhaseAccepted,
 		payloads.BatchPhaseRunning, payloads.BatchPhasePaused)
 	if err != nil {
@@ -481,11 +481,18 @@ FROM jobs WHERE phase IN (?, ?, ?) ORDER BY created_at`, payloads.BatchPhaseAcce
 		var woken int
 		if err := rows.Scan(&j.ItemID, &j.Service, &j.Action, &j.Caller, &j.Trace, &j.Kind, &j.Phase,
 			&j.Total, &j.Ok, &j.Failed, &j.Skipped, &j.KeyTotal, &j.KeyDone, &woken, &j.Summary,
-			&created, &started, &finished, &j.CallID, &j.ReportToKind, &j.ReportToID); err != nil {
+			&created, &started, &finished, &j.Concurrency, &j.TimeoutMS, &j.OnError, &j.WakeMode,
+			&j.CallID, &j.ReportToKind, &j.ReportToID); err != nil {
 			return nil, err
 		}
 		j.Woken = woken != 0
 		j.CreatedAt = time.UnixMilli(created)
+		if started > 0 {
+			j.StartedAt = time.UnixMilli(started)
+		}
+		if finished > 0 {
+			j.FinishedAt = time.UnixMilli(finished)
+		}
 		out = append(out, j)
 	}
 	return out, rows.Err()

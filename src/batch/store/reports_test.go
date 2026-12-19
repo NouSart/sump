@@ -331,6 +331,26 @@ func TestUnconfirmedReportsAllIncludesTerminalJobs(t *testing.T) {
 	}
 }
 
+func TestRunningReturnsPersistedPolicyForRecovery(t *testing.T) {
+	s := newStore(t)
+	now := time.UnixMilli(1700000000650)
+	pol := Policy{Concurrency: 3, TimeoutMS: 4321, OnError: payloads.BatchOnErrorStop, WakeMode: payloads.BatchWakeKey}
+	route := Route{CallID: "call-running", ReportKind: "service", ReportID: "ledger"}
+	items := []payloads.BatchItem{{Input: []byte("a"), Key: true}, {Input: []byte("b")}}
+	if err := s.CreateJob("j-running", "worker", "ok", "caller", "w-running", "once", route, pol, items, now); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := s.Running()
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("Running() 失败: jobs=%+v err=%v", jobs, err)
+	}
+	got := jobs[0]
+	if got.Concurrency != pol.Concurrency || got.TimeoutMS != pol.TimeoutMS || got.OnError != pol.OnError ||
+		got.WakeMode != pol.WakeMode || got.KeyTotal != 1 || got.CallID != route.CallID || got.ReportToID != route.ReportID {
+		t.Fatalf("Running() 未带回恢复所需的完整策略/路由: %+v", got)
+	}
+}
+
 func TestPruneRetainsPendingOutboxAndCascadesResolved(t *testing.T) {
 	s := newStore(t)
 	now := time.UnixMilli(1700000000700)
