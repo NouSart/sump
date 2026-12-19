@@ -90,10 +90,11 @@ func TestStepPayloadsRoundTrip(t *testing.T) {
 		t.Fatalf("step_commit 回执不符: %+v", crBack)
 	}
 
-	// final / parked 两个分支各自往返。
+	// final / parked / failed 三个分支各自往返。
 	for _, oc := range []StepOutcome{
 		{Final: &StepFinal{Text: "最终答复", Silent: true, Judgement: &StepJudgement{Status: "done"}}},
 		{Parked: &StepParked{Text: "先停一下", Reason: "等工具结果"}},
+		{Failed: &StepFailed{Text: "（本轮推理失败）\n模型接口炸了"}},
 	} {
 		raw, err := EncodePayload(StepCommitRequest{Work: "w", Trigger: Trigger{Kind: "report", Item: "7"}, ClaimID: "c", Outcome: oc})
 		if err != nil {
@@ -103,9 +104,98 @@ func TestStepPayloadsRoundTrip(t *testing.T) {
 		if err := DecodeRaw(raw, &back); err != nil {
 			t.Fatal(err)
 		}
-		if (back.Outcome.Final == nil) != (oc.Final == nil) || (back.Outcome.Parked == nil) != (oc.Parked == nil) {
+		if (back.Outcome.Final == nil) != (oc.Final == nil) || (back.Outcome.Parked == nil) != (oc.Parked == nil) ||
+			(back.Outcome.Failed == nil) != (oc.Failed == nil) || (back.Outcome.Calls == nil) != (oc.Calls == nil) {
 			t.Fatalf("outcome 分支往返变形: %+v", back.Outcome)
 		}
+		if oc.Failed != nil && back.Outcome.Failed.Text != oc.Failed.Text {
+			t.Fatalf("failed.text 往返变形: %q", back.Outcome.Failed.Text)
+		}
+	}
+}
+
+// TestStepOutcomeFailedIsAdditive：failed 是只增分支——上线键名只含 failed.text，
+// calls/final/parked 既有分支与旧形状（无 failed 键）原样不变；只认识旧三分支的解码器
+// 读到 failed 帧时忽略未知键、不报错。
+func TestStepOutcomeFailedIsAdditive(t *testing.T) {
+	req := StepCommitRequest{
+		Work: "w-failed", Trigger: Trigger{Kind: "report", Item: "7"}, ClaimID: "claim-1",
+		Outcome: StepOutcome{Failed: &StepFailed{Text: "（本轮推理失败）\n模型接口炸了"}},
+	}
+	raw, err := EncodePayload(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]any
+	if err := DecodeRaw(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	outcome, ok := wire["outcome"].(map[string]any)
+	if !ok {
+		t.Fatalf("outcome 应是对象: %#v", wire["outcome"])
+	}
+	if len(outcome) != 1 {
+		t.Fatalf("failed outcome 线上只应有一个分支键: %#v", outcome)
+	}
+	failed, ok := outcome["failed"].(map[string]any)
+	if !ok || len(failed) != 1 || failed["text"] != req.Outcome.Failed.Text {
+		t.Fatalf("failed 线上形状应为 {text}: %#v", outcome["failed"])
+	}
+
+	// 既有分支不带 failed 键（omitempty，旧读者不受影响）。
+	for _, oc := range []StepOutcome{
+		{Calls: &StepCalls{ToolCalls: []LLMToolCall{{ID: "tc", Name: "shell__run", Arguments: "{}"}}}},
+		{Final: &StepFinal{Text: "答复"}},
+		{Parked: &StepParked{Text: "等等", Reason: "empty_response"}},
+	} {
+		raw, err := EncodePayload(StepCommitRequest{Work: "w", Trigger: Trigger{Kind: "user", Item: "1"}, ClaimID: "c", Outcome: oc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]any
+		if err := DecodeRaw(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		branches, _ := wire["outcome"].(map[string]any)
+		if _, has := branches["failed"]; has {
+			t.Fatalf("未填 failed 时线上不应出现该键: %#v", branches)
+		}
+	}
+
+	// 旧解码器（只认识 calls/final/parked）读新帧：未知键被忽略，不报错，既有分支均为空。
+	var old struct {
+		Work      string  `msgpack:"work"`
+		Trigger   Trigger `msgpack:"trigger"`
+		ClaimID   string  `msgpack:"claim_id"`
+		Reasoning any     `msgpack:"reasoning,omitempty"`
+		Outcome   struct {
+			Calls  *StepCalls  `msgpack:"calls,omitempty"`
+			Final  *StepFinal  `msgpack:"final,omitempty"`
+			Parked *StepParked `msgpack:"parked,omitempty"`
+		} `msgpack:"outcome"`
+	}
+	if err := DecodeRaw(raw, &old); err != nil {
+		t.Fatalf("旧解码器读 failed 帧不应报错（未知键忽略）: %v", err)
+	}
+	if old.ClaimID != "claim-1" || old.Outcome.Calls != nil || old.Outcome.Final != nil || old.Outcome.Parked != nil {
+		t.Fatalf("旧解码器应保留已知字段并忽略 failed: %+v", old)
+	}
+
+	// 旧帧（无 failed 键）由新解码器读：Failed 为 nil，既有分支原样。
+	oldReq := StepCommitRequest{
+		Work: "w-old", Trigger: Trigger{Kind: "user", Item: "1"}, ClaimID: "claim-old",
+		Outcome: StepOutcome{Parked: &StepParked{Text: "旧帧", Reason: "missing_judgement"}},
+	}
+	rawOld, err := EncodePayload(oldReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back StepCommitRequest
+	if err := DecodeRaw(rawOld, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Outcome.Failed != nil || back.Outcome.Parked == nil || back.Outcome.Parked.Text != "旧帧" {
+		t.Fatalf("旧帧应原样解码且 Failed 为空: %+v", back.Outcome)
 	}
 }
 
