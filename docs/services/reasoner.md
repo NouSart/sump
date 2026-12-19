@@ -33,7 +33,7 @@
 | --- | --- | --- | --- |
 | `message` | `{text, conversation?, sender?, images?, files?, notes?, work?, stream?}` | `{status: accepted}`（A2A 入队时带 `queued`） | 统一入口：human（owner）/ 入口 service（带 sender，代理人类）/ agent（入队目标 work 并唤醒）；`stream=true` 回 `not_supported`（token 级流式待另行设计，见 [TODO.md](../../TODO.md)） |
 | `report_result` | 补报载荷 | `{status: ignored}` | 入站保留 method：无状态单步不持有在途登记，形状校验后恒回 `ignored` + 日志；工具补报请按帧头 `report_to` 直报会话服务 |
-| `resume` | `{work, trigger:{kind,item}, report?, phase?}` | `{status}`（校验通过恒为 `accepted`） | 入站：session 的账本唤醒（只认会话服务来源、帧头 work 须与载荷一致；report/phase 仅提示，权威上下文由 step_open 给出）。校验通过即回受理回执，完整一步在后台用服务生命周期 ctx 执行（不受调用方 10s / 动作 30s 请求超时约束），结局（`calls` / `final` / `parked` / `stalled` / `deliver_failed` / `skipped` / `conflict`）只以账本为准 |
+| `resume` | `{work, trigger:{kind,item}, report?, phase?}` | `{status}`（校验通过恒为 `accepted`） | 入站：session 的账本唤醒（只认会话服务来源、帧头 work 须与载荷一致；report/phase 仅提示，权威上下文由 step_open 给出）。校验通过即回受理回执，完整一步在后台用服务生命周期 ctx 执行（不受调用方 10s / 动作 30s 请求超时约束），结局（`calls` / `final` / `parked` / `stalled` / `deliver_failed` / `skipped` / `conflict`）只以账本为准；后台并发有上限（饱和时回执仍受理、计 `sump_reasoner_step_saturated_total`，触发留在账本由对账重派）、每步 panic 隔离、尝试预算取 `step_open` 回执的 `lease_until` 减提交余量（到点取消、迟到结果不写账本） |
 | `user_hold` | `{conversation_id, hold?, paused_items?, notes?}` | `{status, level}` | 入站：停手落到账本——逐个 `call_control{cancel}` + work 置 cancelled；hold=none 只回受理（不是模型工具） |
 | `think` | `{prompt, system?, model?, max_tokens?}` | `{text}` | 一次补全：不带工具、不开任务；所有非任务型模型调用的统一出口 |
 | `retry` | `{conversation_id, work?}` | `{retried, conversation_id}` | 入口对上一轮失败、任务还开着的 work 再跑一步：来源按账本 entry/owner 校验，经 `wake{kind:retry}` 唤醒 |
@@ -55,7 +55,7 @@
 
 ## 数据
 
-**进程内没有按会话索引的状态**：`Server` 只有启动配置、可热改运行配置快照（LLM / 服务名）、骨架基础设施（连接 / 名册 / 设置）与后台单步的进程级生命周期（ctx / 取消 / WaitGroup，不按会话索引，关闭即取消）；结构门禁（`server/stateless_gate_test.go`）用反射禁止 map / chan 字段与指向含 map / chan 结构体的指针字段，每个单步用例另断言零内存残留。
+**进程内没有按会话索引的状态**：`Server` 只有启动配置、可热改运行配置快照（LLM / 服务名）、骨架基础设施（连接 / 名册 / 设置）与后台单步的进程级生命周期（生命周期 ctx / 取消 / 关闭闸门 / 在途计数与并发上限 / WaitGroup，全部是进程级标量与锁，不按会话索引；Shutdown 取消并在 5s 内等在途步退出）；结构门禁（`server/stateless_gate_test.go`）用反射禁止 map / chan 字段与指向含 map / chan 结构体的指针字段，每个单步用例另断言零内存残留。
 
 持久状态全在 session（会话记录 / 任务 / work 账本 / 触发与调用账 / 交付意图）与 experience（长期记忆 / 经验网）。**重启不丢在途结果、可续跑**：补报已入账，重启后由 session 对账唤醒继续推进（验收见 `testing/tests/stateless_loop_acceptance_test.go`：重启续跑 / 跨实例接力 / 恰好执行一次 / 恰好一份答复 / 超时收口）。
 
