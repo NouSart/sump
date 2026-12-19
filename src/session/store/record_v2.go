@@ -284,6 +284,10 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 		if err := verifyStoredReportProvenance(ctx, tx, work, in.Report.SourceService, in.Report.ReportID, reportNorm.Provenance); err != nil {
 			return V2RecordResult{}, err
 		}
+		// 批 B F15：已签真实终态回执与既有判断的修订同事务；修订失败则整笔回滚。
+		if err := reviseJudgmentForSignedReportVia(ctx, tx, work, in.Report, reportNorm.Provenance, time.Now().UTC()); err != nil {
+			return V2RecordResult{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
