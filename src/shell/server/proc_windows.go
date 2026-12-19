@@ -457,6 +457,21 @@ func (s *Server) runProcess(ctx context.Context, j *job, exe string, args []stri
 	return s.waitWindowsProcess(ctx, sp, stdoutDone, stderrDone)
 }
 
+func terminateWindowsProcess(process windows.Handle, pid uint32) error {
+	p, err := os.FindProcess(int(pid))
+	if err != nil || p == nil {
+		return fmt.Errorf("终止进程 %d 失败: %v", pid, err)
+	}
+	defer func() { _ = p.Release() }()
+	killErr := killProcessTree(p)
+	if killErr != nil {
+		if ev, waitErr := windows.WaitForSingleObject(process, 0); waitErr == nil && ev == windows.WAIT_OBJECT_0 {
+			return os.ErrProcessDone
+		}
+	}
+	return killErr
+}
+
 func (s *Server) waitWindowsProcess(ctx context.Context, sp *suspendedProc, stdoutDone, stderrDone <-chan error) processRun {
 	signaledCh := make(chan uint32, 1)
 	go func() {
@@ -473,18 +488,22 @@ func (s *Server) waitWindowsProcess(ctx context.Context, sp *suspendedProc, stdo
 	select {
 	case waitEvent = <-signaledCh:
 	case <-ctx.Done():
-		p, perr := os.FindProcess(int(sp.pid))
-		if perr != nil || p == nil {
-			killErr = fmt.Errorf("终止进程 %d 失败: %v", sp.pid, perr)
+		if ev, waitErr := windows.WaitForSingleObject(sp.process, 0); waitErr == nil && ev == windows.WAIT_OBJECT_0 {
+			waitEvent = windows.WAIT_OBJECT_0
+			killErr = os.ErrProcessDone
 		} else {
-			killErr = killProcessTree(p)
+			killErr = terminateWindowsProcess(sp.process, sp.pid)
 		}
 		timer := time.NewTimer(waitDelay)
 		select {
 		case waitEvent = <-signaledCh:
 			timer.Stop()
 		case <-timer.C:
-			_ = windows.TerminateProcess(sp.process, 1)
+			if sp.job != 0 {
+				_ = windows.TerminateJobObject(sp.job, 1)
+			} else {
+				_ = windows.TerminateProcess(sp.process, 1)
+			}
 			select {
 			case waitEvent = <-signaledCh:
 			case <-time.After(2 * time.Second):
