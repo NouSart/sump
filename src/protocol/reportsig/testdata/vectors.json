@@ -1,0 +1,1819 @@
+{
+  "domain": "sump.report.sig.v1",
+  "sig_alg": "ed25519",
+  "keys": [
+    {
+      "name": "primary",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "public_key_hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+      "fingerprint": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c"
+    },
+    {
+      "name": "other",
+      "seed_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "public_key_hex": "2543b92ff1095511476adc8369db6ddc933665a11978dda1404ee1066ca9559d",
+      "fingerprint": "03396219237f75a64f12aeb7f39723abf400b160c364980a765dac24aeba2464"
+    }
+  ],
+  "data_vectors": [
+    {
+      "name": "empty_missing",
+      "wire_hex": "",
+      "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tag": null
+    },
+    {
+      "name": "msgpack_nil",
+      "wire_hex": "c0",
+      "wire_sha256": "e4ff5e7d7a7f08e9800a3e25cb774533cb20040df30b6ba10f956f9acd0eb3f7",
+      "tag": {
+        "t": "nil"
+      }
+    },
+    {
+      "name": "bool_true",
+      "wire_hex": "c3",
+      "wire_sha256": "ae3f4619b0413d70d3004b9131c3752153074e45725be13b9a148978895e359e",
+      "tag": {
+        "t": "bool",
+        "v": true
+      }
+    },
+    {
+      "name": "bool_false",
+      "wire_hex": "c2",
+      "wire_sha256": "c557e71380112b980eaf1145fa80621130dfbdfa1e375d87ae0018b7c60ac16b",
+      "tag": {
+        "t": "bool",
+        "v": false
+      }
+    },
+    {
+      "name": "int_zero",
+      "wire_hex": "00",
+      "wire_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "tag": {
+        "t": "int",
+        "v": "0"
+      }
+    },
+    {
+      "name": "int_negative_fixint_minus_one",
+      "wire_hex": "ff",
+      "wire_sha256": "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89",
+      "tag": {
+        "t": "int",
+        "v": "-1"
+      }
+    },
+    {
+      "name": "int64_min",
+      "wire_hex": "d38000000000000000",
+      "wire_sha256": "d7b2b11c1e1a9eac30e7e6052af24eac81b70a20a177f335b451b5c5c1d4dc75",
+      "tag": {
+        "t": "int",
+        "v": "-9223372036854775808"
+      }
+    },
+    {
+      "name": "int64_max",
+      "wire_hex": "d37fffffffffffffff",
+      "wire_sha256": "d688321def9651c14ee5a4eecd6dccd43e20ece68dfe228bd1762576763237e7",
+      "tag": {
+        "t": "int",
+        "v": "9223372036854775807"
+      }
+    },
+    {
+      "name": "uint64_max",
+      "wire_hex": "cfffffffffffffffff",
+      "wire_sha256": "59dc4a15da1738f1dfdd1482d3644c8955965e87139b2fa19f5dd5e963a373d1",
+      "tag": {
+        "t": "int",
+        "v": "18446744073709551615"
+      }
+    },
+    {
+      "name": "uint8_one",
+      "wire_hex": "cc01",
+      "wire_sha256": "d35060019738b8cbe471784efb1bac742a9ff090daadf33900299a54f496bfc2",
+      "tag": {
+        "t": "int",
+        "v": "1"
+      }
+    },
+    {
+      "name": "fixint_one",
+      "wire_hex": "01",
+      "wire_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "tag": {
+        "t": "int",
+        "v": "1"
+      }
+    },
+    {
+      "name": "float32_one",
+      "wire_hex": "ca3f800000",
+      "wire_sha256": "44e6bbf70c7da633e3693aa3c4c153327e14a686b721259eadf9773c045d56b8",
+      "tag": {
+        "t": "f32",
+        "v": "0x3f800000"
+      }
+    },
+    {
+      "name": "float32_neg_zero",
+      "wire_hex": "ca80000000",
+      "wire_sha256": "62dd6b9905553b2208f40c1d47e84a41ec5ea9f15dc9750555c47a2590a74b85",
+      "tag": {
+        "t": "f32",
+        "v": "0x80000000"
+      }
+    },
+    {
+      "name": "float32_nan_payload",
+      "wire_hex": "ca7fc00001",
+      "wire_sha256": "81198821fe549d0d4452a1294bef1210559c8b231c3e0abfc6eae283e54c5f14",
+      "tag": {
+        "t": "f32",
+        "v": "0x7fc00001"
+      }
+    },
+    {
+      "name": "float64_one",
+      "wire_hex": "cb3ff0000000000000",
+      "wire_sha256": "8dc0d6607668f6fdb608916bdfb2673d5d0c2b5eee83fdb7c633c8bdb266c239",
+      "tag": {
+        "t": "f64",
+        "v": "0x3ff0000000000000"
+      }
+    },
+    {
+      "name": "float64_neg_zero",
+      "wire_hex": "cb8000000000000000",
+      "wire_sha256": "c96935e11c5e375d4091108a92c55bc3bb27726cdbfc869b912692be20e37b99",
+      "tag": {
+        "t": "f64",
+        "v": "0x8000000000000000"
+      }
+    },
+    {
+      "name": "float64_nan_payload",
+      "wire_hex": "cb7ff8000000000001",
+      "wire_sha256": "7a778c04cc944c2d63e94a275adf7f48d841837c08be3131cc591472fcd84ef0",
+      "tag": {
+        "t": "f64",
+        "v": "0x7ff8000000000001"
+      }
+    },
+    {
+      "name": "float64_pos_inf",
+      "wire_hex": "cb7ff0000000000000",
+      "wire_sha256": "950c76c2165354510aa574255f37bbc6b2b79b3590cac48ceb0f21b1d48cc10f",
+      "tag": {
+        "t": "f64",
+        "v": "0x7ff0000000000000"
+      }
+    },
+    {
+      "name": "bin_empty",
+      "wire_hex": "c400",
+      "wire_sha256": "6f2013565ba20b1a3247080cb8b2ec85189d499eb46adc089b4c01a122ec4397",
+      "tag": {
+        "t": "bin",
+        "v": ""
+      }
+    },
+    {
+      "name": "bin_url_alphabet",
+      "wire_hex": "c402fbff",
+      "wire_sha256": "4997066e67f9fdec68b8f50bb3e610565fce991366124fbd47c3de267676d37a",
+      "tag": {
+        "t": "bin",
+        "v": "-_8"
+      }
+    },
+    {
+      "name": "bin_00ff10",
+      "wire_hex": "c40300ff10",
+      "wire_sha256": "5f05e293b76167af95f7331d24eef28802ef746b004d3a221855c8f014e1e849",
+      "tag": {
+        "t": "bin",
+        "v": "AP8Q"
+      }
+    },
+    {
+      "name": "ext_fixext1_neg1",
+      "wire_hex": "d4ff01",
+      "wire_sha256": "da83e91fdd267432a762dc72c6fe5e90ea39c2a56aa95835ccb398a7ffa99c20",
+      "tag": {
+        "t": "ext",
+        "type": -1,
+        "v": "AQ"
+      }
+    },
+    {
+      "name": "ext_fixext2",
+      "wire_hex": "d50500ff",
+      "wire_sha256": "6003bdeb79a31f8536501e90d88d438bd2e30e2c4a254d80cfbdaf689861a0fb",
+      "tag": {
+        "t": "ext",
+        "type": 5,
+        "v": "AP8"
+      }
+    },
+    {
+      "name": "ext_fixext4",
+      "wire_hex": "d67f00010203",
+      "wire_sha256": "1bbbbe53e34ed8cafed64ee7e9810bd3abcc6b5858b6db9eb6f68402d02c80ba",
+      "tag": {
+        "t": "ext",
+        "type": 127,
+        "v": "AAECAw"
+      }
+    },
+    {
+      "name": "ext_fixext8",
+      "wire_hex": "d7010001020304050607",
+      "wire_sha256": "0d46c0ad44e5c2c0c914adf595850a74d234cbaea8c61d6d53dcbed1386e261f",
+      "tag": {
+        "t": "ext",
+        "type": 1,
+        "v": "AAECAwQFBgc"
+      }
+    },
+    {
+      "name": "ext_fixext16",
+      "wire_hex": "d880abababababababababababababababab",
+      "wire_sha256": "3bb30b2fbc46bf33d91364beb134fc482948b1fb9a26f5d884f736a835222170",
+      "tag": {
+        "t": "ext",
+        "type": -128,
+        "v": "q6urq6urq6urq6urq6urqw"
+      }
+    },
+    {
+      "name": "ext_ext8",
+      "wire_hex": "c7027f00ff",
+      "wire_sha256": "35de06aafa0c79b279496a7671722ee7e5f5e9a5e665ba9486c72ed4ebdc6194",
+      "tag": {
+        "t": "ext",
+        "type": 127,
+        "v": "AP8"
+      }
+    },
+    {
+      "name": "ext_ext16",
+      "wire_hex": "c80002fe00ff",
+      "wire_sha256": "3f2599bacc314c3a3625048272cdd131e77ad46d8f486b0882d1676292b940fc",
+      "tag": {
+        "t": "ext",
+        "type": -2,
+        "v": "AP8"
+      }
+    },
+    {
+      "name": "ext_ext32",
+      "wire_hex": "c9000000020100ff",
+      "wire_sha256": "e8a530cf9d7ead071cc647171bf20a2a110a811f41bd44bbf74fdecee63e5b2f",
+      "tag": {
+        "t": "ext",
+        "type": 1,
+        "v": "AP8"
+      }
+    },
+    {
+      "name": "str_unicode",
+      "wire_hex": "a3e4b8ad",
+      "wire_sha256": "1503ed8b7a0c5a79ddefd9b4062467cb12187353c28e52301653be9b578c7d15",
+      "tag": {
+        "t": "str",
+        "v": "中"
+      }
+    },
+    {
+      "name": "arr_empty",
+      "wire_hex": "90",
+      "wire_sha256": "9e076ceaf246b6003d9c2680a2b4cf0bffd069805902b0b5edeebf49039fe4bd",
+      "tag": {
+        "t": "arr",
+        "v": []
+      }
+    },
+    {
+      "name": "arr_fix_nested",
+      "wire_hex": "9401a161c3c0",
+      "wire_sha256": "701230ebfb8f417b5cf00ade35bafb45748d9743d05bdcb4a8c2df6523292672",
+      "tag": {
+        "t": "arr",
+        "v": [
+          {
+            "t": "int",
+            "v": "1"
+          },
+          {
+            "t": "str",
+            "v": "a"
+          },
+          {
+            "t": "bool",
+            "v": true
+          },
+          {
+            "t": "nil"
+          }
+        ]
+      }
+    },
+    {
+      "name": "map_empty",
+      "wire_hex": "80",
+      "wire_sha256": "76be8b528d0075f7aae98d6fa57a6d3c83ae480a8469e668d7b0af968995ac71",
+      "tag": {
+        "t": "map",
+        "v": []
+      }
+    },
+    {
+      "name": "map_int_key",
+      "wire_hex": "8101a161",
+      "wire_sha256": "08c845ab61294b11952670fd17bd8a207a98e2d22c2cfe6ff1e81d622f635ee9",
+      "tag": {
+        "t": "map",
+        "v": [
+          [
+            {
+              "t": "int",
+              "v": "1"
+            },
+            {
+              "t": "str",
+              "v": "a"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "map_str_key_one",
+      "wire_hex": "81a131a161",
+      "wire_sha256": "cb80a8638d7ca2d2737621faa030b8a616e6fff09521e1010aac20b234620fe8",
+      "tag": {
+        "t": "map",
+        "v": [
+          [
+            {
+              "t": "str",
+              "v": "1"
+            },
+            {
+              "t": "str",
+              "v": "a"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "map_duplicate_keys",
+      "wire_hex": "82a16101a16102",
+      "wire_sha256": "b62b068e9ba53735b6fb85533b75a4ebc1792bd2afb783931873cbf9c43c7c1b",
+      "tag": {
+        "t": "map",
+        "v": [
+          [
+            {
+              "t": "str",
+              "v": "a"
+            },
+            {
+              "t": "int",
+              "v": "1"
+            }
+          ],
+          [
+            {
+              "t": "str",
+              "v": "a"
+            },
+            {
+              "t": "int",
+              "v": "2"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "map_non_string_keys",
+      "wire_hex": "82c001c302",
+      "wire_sha256": "bbe8d0cde3a04aa11fb4ab115aad91704b000cd70068fdb86245cb1b726e5057",
+      "tag": {
+        "t": "map",
+        "v": [
+          [
+            {
+              "t": "nil"
+            },
+            {
+              "t": "int",
+              "v": "1"
+            }
+          ],
+          [
+            {
+              "t": "bool",
+              "v": true
+            },
+            {
+              "t": "int",
+              "v": "2"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "name": "map_nested_baseline",
+      "wire_hex": "82a17a9201c3a161c40200ff",
+      "wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+      "tag": {
+        "t": "map",
+        "v": [
+          [
+            {
+              "t": "str",
+              "v": "z"
+            },
+            {
+              "t": "arr",
+              "v": [
+                {
+                  "t": "int",
+                  "v": "1"
+                },
+                {
+                  "t": "bool",
+                  "v": true
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "t": "str",
+              "v": "a"
+            },
+            {
+              "t": "bin",
+              "v": "AP8"
+            }
+          ]
+        ]
+      }
+    }
+  ],
+  "digest_vectors": [
+    {
+      "name": "baseline",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "f176b3d92ad6a4672c081efd709b09aacd7b9281067e01711c5a0ac2d1c22af3"
+      }
+    },
+    {
+      "name": "field_change_domain_v2",
+      "domain": "sump.report.sig.v2",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v2\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "376516300a1534d655d497e9b7f8325b100dd1d48cf5011c914113256d2e4e94"
+      }
+    },
+    {
+      "name": "field_change_work",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": "work-other",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\"work-other\"}",
+        "digest": "1ccc142da4aeeab53d8a8d8160ef1798e59a54363288028f8bafece0d0224d1a"
+      }
+    },
+    {
+      "name": "field_change_call_id",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0002",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0002\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "2b71911dce85342bf2752a5873034ff481fdf109873baa03ddf8e803dda68ca2"
+      }
+    },
+    {
+      "name": "field_change_source_kind",
+      "domain": "sump.report.sig.v1",
+      "role": "work_agent",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"work_agent\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "ea048673b7dd5cc078c42e18b682a6ae6b668849e88385e3977d9c3d85238f9d"
+      }
+    },
+    {
+      "name": "field_change_source_service",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "timer",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"timer\",\"work\":\" work-原样 \"}",
+        "digest": "259631644a8984fc4804861d7b0da18d5f6368c40cbfc2f16204dbdb263f6040"
+      }
+    },
+    {
+      "name": "field_change_report_id",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0002",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0002\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "9c45d1112e1380960e3c57f08e3d9957d0c93c715e4286cda9f61d8b229b2aa6"
+      }
+    },
+    {
+      "name": "field_change_report_seq",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 2,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":2,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "23b24a34a3de66b8b2abc718b7883cc6879ebede3ab1638d286c60225b9c71ab"
+      }
+    },
+    {
+      "name": "field_change_remote_item_id",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": "item-2",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\"item-2\",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "dae008ea59467c5c1bbc3265535342c93dcf58b6c3ba7ce12c37d5466f159456"
+      }
+    },
+    {
+      "name": "field_change_raw_phase",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": "rejected",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\"rejected\",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "45e7a0d0c216a6d073552bb0a2cf84317dfbbff7b8862f368b692d52b85fca54"
+      }
+    },
+    {
+      "name": "field_change_final",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": false,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":false,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "e95a325f7681d8821b843469a4ba87afba578eac6802be23b7e92f3cc1882f4d"
+      }
+    },
+    {
+      "name": "field_change_body_sha256",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001!",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "4b63351b720c00702b709f39512aad3690bbec8a1436c7547fce47d9287f8ed1",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"4b63351b720c00702b709f39512aad3690bbec8a1436c7547fce47d9287f8ed1\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "18308278559f9e8f5212c106806e8d069f47b582cb582f1864a4344c4a2944b2"
+      }
+    },
+    {
+      "name": "field_change_data",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9202c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "8cac372865d4157cc73976d9bcafba62e514395b66caf9d0909d1dc3ae70710c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "2"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"2\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"8cac372865d4157cc73976d9bcafba62e514395b66caf9d0909d1dc3ae70710c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "0539f7c32d5cd8a96149de388aaf742f8a4774a57191e02224cfee0d2c13a944"
+      }
+    },
+    {
+      "name": "field_change_data_wire_sha256",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a92cc01c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "dc82b5ff3285e59b082082bfcad2f9fc810ce58811e583303a41b504312af79c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"dc82b5ff3285e59b082082bfcad2f9fc810ce58811e583303a41b504312af79c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "60873a13fdedb7061c07c5930aeddf15b50005ed32ea3b59fb0962c6b6e22d03"
+      }
+    },
+    {
+      "name": "field_change_signer_key_fp",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "03396219237f75a64f12aeb7f39723abf400b160c364980a765dac24aeba2464",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"03396219237f75a64f12aeb7f39723abf400b160c364980a765dac24aeba2464\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "a6944a5c35a436eb20813e67e35f2b8cddcec7bfaacfcb0480b2252ed9319349"
+      }
+    },
+    {
+      "name": "data_missing_or_empty",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": ""
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "data_tag": null,
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":null,\"data_wire_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "a15215b38e3d9a81bbc31d93d4b9a451b6daac59810c80fb97731c0b033644cb"
+      }
+    },
+    {
+      "name": "data_msgpack_nil",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "c0"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "e4ff5e7d7a7f08e9800a3e25cb774533cb20040df30b6ba10f956f9acd0eb3f7",
+        "data_tag": {
+          "t": "nil"
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"nil\"},\"data_wire_sha256\":\"e4ff5e7d7a7f08e9800a3e25cb774533cb20040df30b6ba10f956f9acd0eb3f7\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "e7748eb287adfee7cc1c61e8a78f0ffa64d21776aa27313d7f96f97254be4800"
+      }
+    },
+    {
+      "name": "text_tail_beyond_8000_A",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信尾甲",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a9f160ec0870029f5572ece01e15c8444a5c280c162c88879c4e0bfca7fbc2da",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a9f160ec0870029f5572ece01e15c8444a5c280c162c88879c4e0bfca7fbc2da\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "507e2698f12dade161f84fbbba725cb028a6045520bf447161ac16b6231c4b5a"
+      }
+    },
+    {
+      "name": "text_tail_beyond_8000_B",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信尾乙",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "d7bd87173c753acff6f3705a33d901cb3da96be63324a8760cd5ebdd28a2b204",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"d7bd87173c753acff6f3705a33d901cb3da96be63324a8760cd5ebdd28a2b204\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "2fc8f7b11f19777bdbb8e4b6706b98def4fdd3bc0a11f05bbb3a80fd306fddf1"
+      }
+    },
+    {
+      "name": "report_seq_max_safe_integer",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 9007199254740991,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\" Rejected \",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":9007199254740991,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\" work-原样 \"}",
+        "digest": "71d4c453c09580df22c85339f78ff8ed20657d622b6c56ed1848c4b146c0eb1c"
+      }
+    },
+    {
+      "name": "string_escaping_fields",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": "w/\"\\\b\f\n\r\t\u0000\u001f\u2028\u2029",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": "phase \"引号\" \\ 斜杠 / 换行\n制表\t\u0001",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "body_sha256": "a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847",
+        "data_wire_sha256": "407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c",
+        "data_tag": {
+          "t": "map",
+          "v": [
+            [
+              {
+                "t": "str",
+                "v": "z"
+              },
+              {
+                "t": "arr",
+                "v": [
+                  {
+                    "t": "int",
+                    "v": "1"
+                  },
+                  {
+                    "t": "bool",
+                    "v": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "t": "str",
+                "v": "a"
+              },
+              {
+                "t": "bin",
+                "v": "AP8"
+              }
+            ]
+          ]
+        },
+        "jcs": "{\"body_sha256\":\"a18174fff73a785badc7ca554315679df0a1c15ea878e1e50d575c2c4f599847\",\"call_id\":\"call-0001\",\"data\":{\"t\":\"map\",\"v\":[[{\"t\":\"str\",\"v\":\"z\"},{\"t\":\"arr\",\"v\":[{\"t\":\"int\",\"v\":\"1\"},{\"t\":\"bool\",\"v\":true}]}],[{\"t\":\"str\",\"v\":\"a\"},{\"t\":\"bin\",\"v\":\"AP8\"}]]},\"data_wire_sha256\":\"407fcc02349d84e176053e1e2c9058ec6ec02f5fe950d523dbb0ac8f0111188c\",\"domain\":\"sump.report.sig.v1\",\"final\":true,\"raw_phase\":\"phase \\\"引号\\\" \\\\ 斜杠 / 换行\\n制表\\t\\u0001\",\"remote_item_id\":\" item-1 \",\"report_id\":\"report-0001\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"shell\",\"work\":\"w/\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u001f\u2028\u2029\"}",
+        "digest": "d2be510db3f2fb05233a1565875eb911a93cfb2b9546f2d5c7d2fb43656c1a54"
+      }
+    },
+    {
+      "name": "empty_string_fields",
+      "domain": "sump.report.sig.v1",
+      "role": "owner_tool",
+      "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+      "raw": {
+        "work": "",
+        "call_id": "",
+        "source_service": "",
+        "report_id": "",
+        "report_seq": 1,
+        "remote_item_id": "",
+        "raw_phase": "",
+        "final": false,
+        "text": "",
+        "data_hex": ""
+      },
+      "expected": {
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "data_wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "data_tag": null,
+        "jcs": "{\"body_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"call_id\":\"\",\"data\":null,\"data_wire_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"domain\":\"sump.report.sig.v1\",\"final\":false,\"raw_phase\":\"\",\"remote_item_id\":\"\",\"report_id\":\"\",\"report_seq\":1,\"signer_key_fp\":\"56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c\",\"source_kind\":\"owner_tool\",\"source_service\":\"\",\"work\":\"\"}",
+        "digest": "3100eaa109aefe18d4d908d8d3f3e4b79267ba5c75450191001994715e4c5c8a"
+      }
+    }
+  ],
+  "sign_vectors": [
+    {
+      "name": "baseline_owner_tool",
+      "role": "owner_tool",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "a90eaa1644325d7b507f2fc615f7ebb83927004c2dbcdbbef39819759aefb2a104456d65c271b33a015cc9a45d6bd8560211a89a2e871ec0b641809a959b7402",
+        "digest": "f176b3d92ad6a4672c081efd709b09aacd7b9281067e01711c5a0ac2d1c22af3"
+      }
+    },
+    {
+      "name": "baseline_work_agent",
+      "role": "work_agent",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "c1fbb0a106cac1fd42520ae4b56eeeeccfd05d21a24cddabe91bf3e5e07868e79dcdd0c8e24463ad1bc40eb56d066ccc31397d898c8eddf58ae7a3de0f5c8508",
+        "digest": "ea048673b7dd5cc078c42e18b682a6ae6b668849e88385e3977d9c3d85238f9d"
+      }
+    },
+    {
+      "name": "baseline_other_key",
+      "role": "owner_tool",
+      "seed_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "03396219237f75a64f12aeb7f39723abf400b160c364980a765dac24aeba2464",
+        "sig_hex": "84238bbbd7ae693b156677094ece905d53d370fb5e16243d33da96e5431aee662ad4397fe5288b8d134538e8080a8e70906c673f1200330fa41c45f8f22ac902",
+        "digest": "a6944a5c35a436eb20813e67e35f2b8cddcec7bfaacfcb0480b2252ed9319349"
+      }
+    },
+    {
+      "name": "text_tail_beyond_8000_A",
+      "role": "owner_tool",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信尾甲",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "afec64106abc4c544b54476cf072ee4034192b2b1dd46ad56a4bb1b54c2b995046f7e6331b6ebafb14f2603dd2d286ef9231f1d93353ba5e9348e324ca29d706",
+        "digest": "507e2698f12dade161f84fbbba725cb028a6045520bf447161ac16b6231c4b5a"
+      }
+    },
+    {
+      "name": "text_tail_beyond_8000_B",
+      "role": "owner_tool",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信可信尾乙",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "df601681f41faae868c6d919dbd84a46b5de424fc70a89b8927681b1b7eb71a3151f39b58ba1f92c2de84f166bff3045ac5bcd62c41d2e7a741ea7ec2dbd6c0b",
+        "digest": "2fc8f7b11f19777bdbb8e4b6706b98def4fdd3bc0a11f05bbb3a80fd306fddf1"
+      }
+    },
+    {
+      "name": "data_msgpack_nil",
+      "role": "owner_tool",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 1,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "c0"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "8e4bd638f064c34f658105e00eb3d037bbb854e12a25603aa36377a5427b5a75b8aaead6c07b973c2defbabbf4156c2f57d7623175c393db610c38651e6dd20a",
+        "digest": "e7748eb287adfee7cc1c61e8a78f0ffa64d21776aa27313d7f96f97254be4800"
+      }
+    },
+    {
+      "name": "report_seq_max_safe_integer",
+      "role": "owner_tool",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "raw": {
+        "work": " work-原样 ",
+        "call_id": "call-0001",
+        "source_service": "shell",
+        "report_id": "report-0001",
+        "report_seq": 9007199254740991,
+        "remote_item_id": " item-1 ",
+        "raw_phase": " Rejected ",
+        "final": true,
+        "text": "原始正文：第一行\n第二行 🚀 \"quoted\" \\ / \u003c\u003e\u0026\u0001",
+        "data_hex": "82a17a9201c3a161c40200ff"
+      },
+      "expected": {
+        "sig_alg": "ed25519",
+        "signer_key_fp": "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c",
+        "sig_hex": "64ecfc023b075f622b61ddae6b5a44db58744f1686fb2e1f19737dd4b665071c2bca85a3c131540c4bc951a35ee504ade40d64bef418098d94e5126c93767f0c",
+        "digest": "71d4c453c09580df22c85339f78ff8ed20657d622b6c56ed1848c4b146c0eb1c"
+      }
+    }
+  ]
+}
