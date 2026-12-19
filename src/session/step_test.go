@@ -268,25 +268,71 @@ func TestStepCommitFinalDeliveryIntent(t *testing.T) {
 		t.Fatalf("completing 应回 phase=deliver 带原交付意图: %+v", again)
 	}
 
-	// 静默收尾（换一份触发）：直接 completed，不建交付意图。
+	// work 级认领互斥：触发 user/1 仍在 completing（交付待确认 / deliver 重认领持有租约），
+	// 换一份触发 user/2 的 step_open 必须 conflict 且零改写（不建行、不动 user/1 的认领）。
 	item2 := insertContextBaseMessage(t, st, workID, taskID, "user", "user", "第二条", "", 2)
 	req2 := protocol.StepOpenRequest{Work: workID, Trigger: protocol.Trigger{Kind: "user", Item: item2}}
-	open2, err := callStepOpen(t, s, req2)
+	if _, err := callStepOpen(t, s, req2); !spv2.IsCode(err, spv2.CodeConflict) {
+		t.Fatalf("交付未收口时其他触发的 step_open 应 conflict，实际: %v", err)
+	}
+	if n := stepCount(t, st, `SELECT COUNT(*) FROM trigger_states WHERE work=? AND trigger_item=?`, workID, item2); n != 0 {
+		t.Fatalf("被拒认领不得给第二触发建行: %d", n)
+	}
+	if claimID, lease, err := st.TriggerLease(context.Background(), workID, "user", item); err != nil || claimID != again.ClaimID || lease == "" {
+		t.Fatalf("被拒认领不得改写既有触发围栏: claim=%q lease=%q err=%v", claimID, lease, err)
+	}
+
+	// 交付收口：delivery=sent、触发 completed、work→done 同一事务。
+	if _, err := callTriggerComplete(t, s, protocol.TriggerCompletePayload{Work: workID, Trigger: req.Trigger}); err != nil {
+		t.Fatalf("交付收口失败: %v", err)
+	}
+	if state, _, err := st.GetTriggerState(context.Background(), workID, "user", item); err != nil || state != store.TriggerStateCompleted {
+		t.Fatalf("交付收口后触发应 completed: %q err=%v", state, err)
+	}
+	row, err := st.GetDelivery(context.Background(), workID, "user", item)
+	if err != nil || row.State != store.DeliveryStateSent {
+		t.Fatalf("交付行应 sent: %+v err=%v", row, err)
+	}
+	if w, err := st.GetWork(context.Background(), workID); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("交付收口应与 work→done 同事务: %q err=%v", w.Status, err)
+	}
+	// work 已终态：第二触发的 step_open 被拒（不再有 sent 之后还能开新步的窗口）。
+	if _, err := callStepOpen(t, s, req2); !spv2.IsCode(err, spv2.CodeConflict) {
+		t.Fatalf("work 终态后 step_open 应 conflict，实际: %v", err)
+	}
+}
+
+// TestStepCommitSilentFinalWorkDoneAtomically 静默 final 收尾：触发 completed、不建交付意图、
+// work→done 都在同一事务；重放幂等不重复写。
+func TestStepCommitSilentFinalWorkDoneAtomically(t *testing.T) {
+	const workID = "w-step-silent"
+	s, st, taskID := newContextBaseTestServer(t, workID)
+	item := insertContextBaseMessage(t, st, workID, taskID, "user", "user", "触发", "", 1)
+	req := protocol.StepOpenRequest{Work: workID, Trigger: protocol.Trigger{Kind: "user", Item: item}}
+	open, err := callStepOpen(t, s, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sresp, err := callStepCommit(t, s, protocol.StepCommitRequest{
-		Work: workID, Trigger: req2.Trigger, ClaimID: open2.ClaimID,
+	commit := protocol.StepCommitRequest{
+		Work: workID, Trigger: req.Trigger, ClaimID: open.ClaimID,
 		Outcome: protocol.StepOutcome{Final: &protocol.StepFinal{Text: "这一轮不说出去", Silent: true}},
-	})
+	}
+	sresp, err := callStepCommit(t, s, commit)
 	if err != nil || sresp.Deliver != nil {
 		t.Fatalf("静默收尾不应建交付意图: %+v err=%v", sresp, err)
 	}
-	if state, _, err := st.GetTriggerState(context.Background(), workID, "user", item2); err != nil || state != store.TriggerStateCompleted {
+	if state, _, err := st.GetTriggerState(context.Background(), workID, "user", item); err != nil || state != store.TriggerStateCompleted {
 		t.Fatalf("静默收尾应直接 completed: %q err=%v", state, err)
 	}
-	if n := stepCount(t, st, `SELECT COUNT(*) FROM deliveries`); n != 1 {
-		t.Fatalf("静默不得新增交付意图: %d", n)
+	if w, err := st.GetWork(context.Background(), workID); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("静默收尾应在同一事务把 work 置 done: %q err=%v", w.Status, err)
+	}
+	if n := stepCount(t, st, `SELECT COUNT(*) FROM deliveries`); n != 0 {
+		t.Fatalf("静默不得建交付意图: %d", n)
+	}
+	msgs := stepCount(t, st, `SELECT COUNT(*) FROM messages WHERE work_id=? AND kind='reasoning' AND content='这一轮不说出去'`, workID)
+	if msgs != 1 {
+		t.Fatalf("静默文本应落 reasoning 一条: %d", msgs)
 	}
 }
 

@@ -626,6 +626,43 @@ func s4TriggerState(t *testing.T, db *sql.DB, work, kind string) (state, item st
 	return state, item
 }
 
+// s4LedgerDigest 是某 work 在账本上的完整可观察快照：重复 resume 的受理回执只表示
+// 「已收到」，是否真的没有第二次认领 / 落账，只由账本与模型调用计数说话。
+type s4LedgerDigest struct {
+	WorkStatus   string
+	TriggerState string
+	ClaimID      string
+	LeaseUntil   string
+	Redispatch   int
+	Calls        int
+	Reports      int
+	Messages     int
+	StepCalls    int
+	Deliveries   int
+	TriggerRows  int
+}
+
+// s4DigestLedger 读该 work 的账本快照（测试主 goroutine 直接读只读连接）。
+func s4DigestLedger(t *testing.T, db *sql.DB, work string) s4LedgerDigest {
+	t.Helper()
+	var d s4LedgerDigest
+	if err := db.QueryRow(`SELECT status FROM works WHERE id = ?`, work).Scan(&d.WorkStatus); err != nil {
+		t.Fatalf("读 works 快照失败: %v", err)
+	}
+	if err := db.QueryRow(
+		`SELECT state, claim_id, lease_until, redispatch_count FROM trigger_states WHERE work = ? AND trigger_kind = 'user' ORDER BY created_at DESC LIMIT 1`,
+		work).Scan(&d.TriggerState, &d.ClaimID, &d.LeaseUntil, &d.Redispatch); err != nil {
+		t.Fatalf("读 trigger_states 快照失败: %v", err)
+	}
+	d.Calls = m1Count(t, db, `SELECT COUNT(*) FROM calls WHERE work = ?`, work)
+	d.Reports = m1Count(t, db, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work)
+	d.Messages = m1Count(t, db, `SELECT COUNT(*) FROM messages WHERE work_id = ?`, work)
+	d.StepCalls = m1Count(t, db, `SELECT COUNT(*) FROM step_calls WHERE work = ?`, work)
+	d.Deliveries = m1Count(t, db, `SELECT COUNT(*) FROM deliveries WHERE work = ?`, work)
+	d.TriggerRows = m1Count(t, db, `SELECT COUNT(*) FROM trigger_states WHERE work = ?`, work)
+	return d
+}
+
 func s4WaitTriggerState(t *testing.T, db *sql.DB, work, kind, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -860,7 +897,9 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 
 	portal := s4StartPortal(t, h)
 	marker := filepath.Join(dir, "runs.txt")
-	command := fmt.Sprintf("sleep 2 && printf 'x\\n' >> '%s'", filepath.ToSlash(marker))
+	// sleep 5：给「命令执行中再发重复 resume → 等后台让位 → 账本零改动」留足观察窗，
+	// 保证观察窗内命令尚未结束、终态补报不会先改变账本快照。
+	command := fmt.Sprintf("sleep 5 && printf 'x\\n' >> '%s'", filepath.ToSlash(marker))
 	args, _ := json.Marshal(map[string]any{"command": command})
 	// gate：首个模型调用先停住，便于在「认领租约持有中」精确插入重复唤醒。
 	llm := s4StartLLM(t, "shell__run", string(args), "命令执行完成", "S4 恰好一次答复", true)
@@ -882,12 +921,23 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 		t.Fatal("超时：首个模型调用未到达（第一步没开起来）")
 	}
 	_, userItem := s4TriggerState(t, db, work, "user")
-
-	// 重复唤醒①：模型调用进行中再发同一 (work, user 触发) 的 resume → 认领围栏 conflict。
-	// 账本唤醒只有会话服务能发：用 session 的登记身份连接。
+	// resume 已改为「校验通过即回 accepted、完整一步在后台跑」：重复唤醒的围栏权威在账本
+	// （后台 step_open 的认领围栏），不在回执。每次重复 resume 后都等后台那一步撞完围栏，
+	// 再断言账本快照逐项未动、模型调用次数未增。
 	rc := h.DialAs(t, "session", reasonerURL)
-	if status := s4SendResume(t, rc, work, "user", userItem); status != "conflict" {
-		t.Fatalf("租约持有中的重复 resume 应回 conflict，实际 %q", status)
+	beforeHeld := s4DigestLedger(t, db, work)
+
+	// 重复唤醒①：模型调用进行中（租约持有）再发同一 (work, user 触发) 的 resume →
+	// 受理 accepted；后台 step_open 因租约被占冲突让位，账本零改动、不再调模型。
+	if status := s4SendResume(t, rc, work, "user", userItem); status != "accepted" {
+		t.Fatalf("租约持有中的重复 resume 应回受理回执 accepted，实际 %q", status)
+	}
+	time.Sleep(1 * time.Second)
+	if got := s4DigestLedger(t, db, work); got != beforeHeld {
+		t.Fatalf("租约持有中的重复 resume 改动了账本:\n before=%+v\n  after=%+v", beforeHeld, got)
+	}
+	if n := llm.Calls(); n != 1 {
+		t.Fatalf("租约持有中的重复 resume 不应再调模型: 调用次数=%d（应 1）", n)
 	}
 	// 放行首个模型调用 → 第一步派发命令；message 受理回执随之返回。
 	llm.releaseGate()
@@ -900,10 +950,19 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 		t.Fatal("超时：message 受理回执未返回")
 	}
 
-	// 命令执行期间（approved 入账）再发同一触发的 resume → 触发已 completed，只补 ACK（skipped）。
+	// 命令执行期间（approved 入账）再发同一触发的 resume → 受理 accepted；后台 step_open
+	// 见触发已 completed 只补 ACK 直接退出，账本零改动、不调模型、不派发。
 	callID := m1WaitReceiptPhase(t, db, work, "approved", 60*time.Second)
-	if status := s4SendResume(t, rc, work, "user", userItem); status != "skipped" {
-		t.Fatalf("已完成触发的重复 resume 应回 skipped，实际 %q", status)
+	beforeDone := s4DigestLedger(t, db, work)
+	if status := s4SendResume(t, rc, work, "user", userItem); status != "accepted" {
+		t.Fatalf("已收口触发的重复 resume 应回受理回执 accepted，实际 %q", status)
+	}
+	time.Sleep(1 * time.Second)
+	if got := s4DigestLedger(t, db, work); got != beforeDone {
+		t.Fatalf("已完成触发的重复 resume 改动了账本:\n before=%+v\n  after=%+v", beforeDone, got)
+	}
+	if n := llm.Calls(); n != 1 {
+		t.Fatalf("已完成触发的重复 resume 不应再调模型: 调用次数=%d（应 1）", n)
 	}
 
 	// 命令完成 → 收尾交付。
@@ -929,7 +988,7 @@ func TestS4DuplicateWakeExecutesOnce(t *testing.T) {
 	}
 	s4WaitTaskDone(t, db, "s4-once-conv", 15*time.Second)
 	s4WaitWorkDone(t, db, work, 15*time.Second)
-	t.Logf("验收③通过：重复唤醒（conflict + skipped）下副作用恰好一次、一条终态、一份答复")
+	t.Logf("验收③通过：重复唤醒（accepted，后台 step_open 围栏让位，账本零改动）下副作用恰好一次、一条终态、一份答复")
 }
 
 // TestS4ExactlyOneDelivery：验收④——门户恰好收到一份最终答复（交付已送达、收口前崩溃）。

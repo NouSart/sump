@@ -194,7 +194,7 @@ func (s *Server) registerNativeMethods() {
 		Tool:        false,
 		LongRunning: false,
 		Batchable:   false,
-		Description: "账本唤醒：session 通知继续推进，走无状态单步（只认会话服务来源；上下文经 step_open 从账本组装）",
+		Description: "账本唤醒：session 通知继续推进（只认会话服务来源）；校验通过即回受理回执 accepted，完整一步在后台走无状态单步、结局以账本为准",
 		Input: map[string]any{
 			"type":        "object",
 			"description": "账本唤醒 {work, trigger:{kind, item}, report?, phase?}（帧头 work 须与载荷一致；report/phase 仅为提示，权威上下文与阶段由 step_open 回执给出）",
@@ -229,9 +229,9 @@ func (s *Server) registerNativeMethods() {
 		},
 		Output: map[string]any{
 			"type":        "object",
-			"description": "回执 {status}：本步的可观察结局（calls/final/parked/stalled/deliver_failed/skipped/conflict）",
+			"description": "受理回执 {status}：校验通过恒为 accepted；本步结局（step_commit / stepFail）只体现在账本，不随回执返回",
 			"properties": map[string]any{
-				"status": map[string]any{"type": "string", "description": "calls / final / parked / stalled / deliver_failed / skipped / conflict"},
+				"status": map[string]any{"type": "string", "description": "恒为 accepted（校验未通过一律回错误）"},
 			},
 		},
 	}, s.nativeResume)

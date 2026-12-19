@@ -802,6 +802,9 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if p := req.Outcome.Parked; p != nil && p.Text != "" {
 			appendStore("assistant", "reasoning", p.Text, `{"parked_reason":"`+p.Reason+`"}`)
 		}
+		if f := req.Outcome.Failed; f != nil {
+			appendStore("assistant", "reasoning", f.Text, `{"step_failed":true}`)
+		}
 		m.mu.Unlock()
 		resp := protocol.StepCommitResponse{}
 		if req.Outcome.Calls != nil {

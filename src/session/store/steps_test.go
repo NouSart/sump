@@ -60,6 +60,23 @@ func stepCommitInput(work, item, claim, conv, task string, now time.Time) StepCo
 	}
 }
 
+// forceClaimTrigger 直接把某触发写成「running + 持有 claim + 活租约」（绕过 ClaimTrigger
+// 的 work 级互斥）：只给提交期纵深围栏的测试构造「并发认领已越权发生 / 旧行已持 claim」
+// 的既成事实；正常认领路径仍走 ClaimTrigger。
+func forceClaimTrigger(t *testing.T, st *Store, work, kind, item, claimID string, until, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.EnsureTriggerPending(ctx, work, kind, item, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(
+		`UPDATE trigger_states SET state = ?, claim_id = ?, lease_until = ?, updated_at = ?
+		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
+		TriggerStateRunning, claimID, until.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), work, kind, item); err != nil {
+		t.Fatalf("forceClaimTrigger(%s/%s/%s): %v", work, kind, item, err)
+	}
+}
+
 // TestClaimTriggerFence 认领成功；租约内第二个认领者被拒；过期后可重新认领；
 // completed 只回 ACK；completing 认领后仍保持 completing。
 func TestClaimTriggerFence(t *testing.T) {
@@ -303,38 +320,35 @@ func TestCommitStepFinalAndSilent(t *testing.T) {
 		t.Fatalf("交付意图应唯一: %d", n)
 	}
 
-	// 静默收尾（换一份触发）：直接 completed，不建交付意图。
-	res, err := st.DB().Exec(
-		`INSERT INTO messages(conversation_id, role, content, kind, meta, seq, task_id, work_id, visibility, created_at)
-		 VALUES(?, 'user', '第二条', 'user', '', 2, ?, ?, 'work', ?)`,
-		conv, task, work, time.Now().Format(time.RFC3339Nano))
+	// 静默收尾（独立 work；上面 work 已有待确认交付，被 work 级互斥占住）：直接 completed、
+	// 不建交付意图、work→done 与触发收口同一事务。
+	const silentWork = "w-final-silent"
+	sst, stask, sconv, sitem := newStepStore(t, silentWork)
+	sclaim, err := sst.ClaimTrigger(ctx, silentWork, "user", sitem, 3*time.Minute, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := res.LastInsertId()
-	item2 := fmt.Sprintf("%d", id)
-	claim2, err := st.ClaimTrigger(ctx, work, "user", item2, 3*time.Minute, now.Add(2*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	silent := stepCommitInput(work, item2, claim2.ClaimID, conv, task, now.Add(2*time.Minute))
+	silent := stepCommitInput(silentWork, sitem, sclaim.ClaimID, sconv, stask, now.Add(time.Second))
 	silent.OutcomeKind = "final"
 	silent.Text = "这一轮不说出去"
 	silent.Silent = true
-	sout, err := st.CommitStepAtomic(ctx, silent)
+	sout, err := sst.CommitStepAtomic(ctx, silent)
 	if err != nil || sout.DeliverID != "" {
 		t.Fatalf("静默收尾不应建交付意图: %+v err=%v", sout, err)
 	}
-	state, _, err = st.GetTriggerState(ctx, work, "user", item2)
-	if err != nil || state != TriggerStateCompleted {
+	if state, _, err := sst.GetTriggerState(ctx, silentWork, "user", sitem); err != nil || state != TriggerStateCompleted {
 		t.Fatalf("静默收尾应直接 completed: %q err=%v", state, err)
 	}
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM deliveries`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("静默不得新增交付意图: %d", n)
+	var sn int
+	if err := sst.DB().QueryRow(`SELECT COUNT(*) FROM deliveries`).Scan(&sn); err != nil || sn != 0 {
+		t.Fatalf("静默不得建交付意图: %d err=%v", sn, err)
+	}
+	if w, err := sst.GetWork(ctx, silentWork); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("静默收尾应在同一事务把 work 置 done: %q err=%v", w.Status, err)
 	}
 	// 静默文本落 reasoning（它没有对任何人说过这句话）。
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE work_id=? AND kind='reasoning' AND content='这一轮不说出去'`, work).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("静默文本应落 reasoning: %d err=%v", n, err)
+	if err := sst.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE work_id=? AND kind='reasoning' AND content='这一轮不说出去'`, silentWork).Scan(&sn); err != nil || sn != 1 {
+		t.Fatalf("静默文本应落 reasoning: %d err=%v", sn, err)
 	}
 }
 

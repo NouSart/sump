@@ -1159,8 +1159,9 @@ func (f *stepFailLLM) count() int {
 	return f.calls
 }
 
-// TestStepRunModelFailureStalls：模型失败 → 入口收到失败说明、work 置 stalled、
-// 失败原文落账；不自动重试。
+// TestStepRunModelFailureStalls：模型失败 → 经带 claim_id 围栏的 step_commit(failed) 提交
+// 失败原文（work 置 stalled、触发收口、失败原文落 reasoning 由 session 同事务完成）→
+// 入口收到失败说明；不裸发 work_update(stalled)、不再裸 store 失败原文；不自动重试。
 func TestStepRunModelFailureStalls(t *testing.T) {
 	bad := &stepFailLLM{}
 	env := startStepEnv(t, stepEnvOpts{client: bad})
@@ -1172,22 +1173,22 @@ func TestStepRunModelFailureStalls(t *testing.T) {
 	if len(delivers) != 1 || !strings.Contains(delivers[0].Payload.Text, "本轮推理失败") || !strings.Contains(delivers[0].Payload.Text, "模型接口炸了") {
 		t.Fatalf("入口应收到失败说明: %+v", delivers)
 	}
-	waitFor(t, "work 置 stalled", func() bool { return hasStatus(env.sess.snapshot().statuses, "stalled") })
 	snap := env.sess.snapshot()
-	foundFailure := false
+	if len(snap.commits) != 1 {
+		t.Fatalf("模型失败应经 step_commit(failed) 收口一次: %+v", snap.commits)
+	}
+	c := snap.commits[0]
+	if c.ClaimID != "claim-1" || c.Outcome.Failed == nil ||
+		!strings.Contains(c.Outcome.Failed.Text, "本轮推理失败") || !strings.Contains(c.Outcome.Failed.Text, "模型接口炸了") {
+		t.Fatalf("step_commit 应原样带回 claim_id 并提交 failed 失败原文: %+v", c)
+	}
+	if hasStatus(snap.statuses, "stalled") {
+		t.Fatalf("失败收口不得裸发 work_update(stalled): %v", snap.statuses)
+	}
 	for _, sp := range snap.stores {
-		if strings.Contains(sp.Content, "模型接口炸了") {
-			foundFailure = true
-			if sp.ClientItemID != "step:w-step:user:msg-1:1" {
-				t.Fatalf("失败原文幂等键不符: %q", sp.ClientItemID)
-			}
+		if strings.Contains(sp.Content, "模型接口炸了") || strings.Contains(sp.Meta, "step_failed") {
+			t.Fatalf("失败原文不得再经裸 store 落账（由 step_commit(failed) 单事务落）: %+v", sp)
 		}
-	}
-	if !foundFailure {
-		t.Fatal("失败原文应落账")
-	}
-	if len(snap.commits) != 0 {
-		t.Fatalf("模型失败不做 step_commit: %+v", snap.commits)
 	}
 	if n := bad.count(); n != 1 {
 		t.Fatalf("不自动重试: 模型被调 %d 次", n)
