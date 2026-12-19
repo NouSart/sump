@@ -72,6 +72,12 @@ type Server struct {
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
 	share   bool          // 复盘摘要是否进共享经验库（share.on）
 
+	stepMu     sync.Mutex      // 后台单步生命周期锁（关闭闸门 + WaitGroup 计数）
+	stepClosed bool            // 已开始关闭：不再受理新的后台单步
+	stepCtx    context.Context // 后台单步的生命周期 ctx（New 创建，Shutdown 取消；不受请求超时约束）
+	stepCancel context.CancelFunc
+	stepWG     sync.WaitGroup // 在途后台单步（Shutdown 有上限地等待其退出）
+
 	liveMu     sync.RWMutex // 可热改运行配置快照锁（LLM 客户端 / 服务名）
 	llm        llm.Client   // 当前 LLM 客户端（llm.base/model/key 任一变化即重建；Key 为空 = nil）
 	llmBase    string       // 当前 LLM API 地址（重建用）
@@ -105,6 +111,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.NotifyMode == "" {
 		cfg.NotifyMode = "each"
 	}
+	stepCtx, stepCancel := context.WithCancel(context.Background())
 	s := &Server{
 		cfg: cfg, logger: logger,
 		notify:  cfg.NotifyMode,
@@ -113,6 +120,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		expTime: cfg.ExperienceTimeout,
 		reflect: cfg.Reflect,
 		share:   cfg.Share,
+
+		stepCtx:    stepCtx,
+		stepCancel: stepCancel,
 
 		llm:        cfg.LLM,
 		session:    cfg.Session,
@@ -268,6 +278,44 @@ func New(cfg Config, logger *log.Logger) *Server {
 // Start 启动服务骨架；设置同步由骨架负责（注册后全量下发 + 拉取兜底）。
 func (s *Server) Start(ctx context.Context) error {
 	return s.Service.Start(ctx)
+}
+
+// Shutdown 先取消在途的后台单步，再关闭服务骨架，并在有上限的时间内等它们退出。
+func (s *Server) Shutdown() {
+	s.stepMu.Lock()
+	s.stepClosed = true
+	s.stepMu.Unlock()
+	s.stepCancel()
+	s.Service.Shutdown()
+	done := make(chan struct{})
+	go func() {
+		s.stepWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.logger.Printf("关闭等待超时：仍有后台单步未退出")
+	}
+}
+
+// runStepBackground 在后台执行完整一步（受理回执已先行返回，结局以账本为准）。
+// ctx 取服务生命周期（Shutdown 取消），与触发它的 resume 请求超时解耦；关闭闸门与
+// WaitGroup 计数在同一把锁下，关闭开始后不再启动新的后台单步。
+func (s *Server) runStepBackground(work string, trigger protocol.Trigger) {
+	s.stepMu.Lock()
+	if s.stepClosed {
+		s.stepMu.Unlock()
+		return
+	}
+	s.stepWG.Add(1)
+	s.stepMu.Unlock()
+	go func() {
+		defer s.stepWG.Done()
+		if _, err := s.stepRun(s.stepCtx, work, trigger); err != nil {
+			s.logger.Printf("resume: 后台单步失败（work=%s trigger=%s/%s）: %v", work, trigger.Kind, trigger.Item, err)
+		}
+	}()
 }
 
 // toolTimeout 返回单个工具调用的执行超时（当前生效值）。

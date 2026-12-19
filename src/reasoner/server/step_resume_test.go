@@ -8,6 +8,7 @@ package server
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,8 +38,8 @@ func fireResumeStep(t *testing.T, s *Server, from string, p protocol.ResumePaylo
 	return out, nil
 }
 
-// TestResumeStepGoesStateless：resume（kind=report）走无状态路径——step_open → 模型 →
-// step_commit(calls) → 异步派发；零黑板 / 零代写补报。
+// TestResumeStepGoesStateless：resume（kind=report）只回受理回执，后台走无状态路径——
+// step_open → 模型 → step_commit(calls) → 异步派发；零黑板 / 零代写补报。
 func TestResumeStepGoesStateless(t *testing.T) {
 	env := startStepEnv(t, stepEnvOpts{})
 	env.fake.Replies = []llm.Message{{
@@ -50,9 +51,13 @@ func TestResumeStepGoesStateless(t *testing.T) {
 		Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"},
 		Report:  &protocol.ResumeReport{SourceService: "worker", RemoteItemID: "job-1", CallID: "call-1", Phase: "done", Text: "命令执行完成", Final: true},
 	})
-	if err != nil || out["status"] != "calls" {
-		t.Fatalf("resume 应走无状态单步并提交 calls: out=%v err=%v", out, err)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%v err=%v", out, err)
 	}
+	waitFor(t, "后台单步提交 calls 并派发", func() bool {
+		snap := env.sess.snapshot()
+		return len(snap.commits) == 1 && len(env.worker.framesSnapshot()) == 1
+	})
 	snap := env.sess.snapshot()
 	if len(snap.opens) != 1 || snap.opens[0].Trigger.Kind != "report" || snap.opens[0].Trigger.Item != "msg-1" {
 		t.Fatalf("resume 应经 step_open 认领（trigger 原样）: %+v", snap.opens)
@@ -83,13 +88,21 @@ func TestResumeStepFinalDelivers(t *testing.T) {
 	out, err := fireResumeStep(t, env.s, "session", protocol.ResumePayload{
 		Work: "w-step", Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"},
 	})
-	if err != nil || out["status"] != "final" {
-		t.Fatalf("resume 应走 final 交付: out=%v err=%v", out, err)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%v err=%v", out, err)
 	}
+	waitFor(t, "后台单步交付", func() bool {
+		delivers, _ := env.portal.snapshot()
+		return len(delivers) == 1
+	})
 	delivers, _ := env.portal.snapshot()
 	if len(delivers) != 1 || delivers[0].Payload.Text != "最终答复" {
 		t.Fatalf("入口应收到一份交付: %+v", delivers)
 	}
+	waitFor(t, "final 落账", func() bool {
+		snap := env.sess.snapshot()
+		return len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil
+	})
 	assertNoStepState(t, env.s)
 }
 
@@ -106,9 +119,13 @@ func TestResumeStepAcceptsNonReportKinds(t *testing.T) {
 			out, err := fireResumeStep(t, env.s, "session", protocol.ResumePayload{
 				Work: "w-step", Trigger: protocol.Trigger{Kind: kind, Item: "msg-1"},
 			})
-			if err != nil || out["status"] != "final" {
-				t.Fatalf("kind=%s 应走无状态单步: out=%v err=%v", kind, out, err)
+			if err != nil || out["status"] != "accepted" {
+				t.Fatalf("kind=%s 应立即受理（accepted）: out=%v err=%v", kind, out, err)
 			}
+			waitFor(t, "kind="+kind+" 后台单步落账", func() bool {
+				snap := env.sess.snapshot()
+				return len(snap.opens) == 1 && len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil
+			})
 			snap := env.sess.snapshot()
 			if len(snap.opens) != 1 || snap.opens[0].Trigger.Kind != kind {
 				t.Fatalf("step_open 应原样带触发 kind=%s: %+v", kind, snap.opens)
@@ -179,9 +196,13 @@ func TestResumeStepSyncRedispatchExecutes(t *testing.T) {
 	out, err := fireResumeStep(t, env.s, "session", protocol.ResumePayload{
 		Work: "w-step", Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"},
 	})
-	if err != nil || out["status"] != "calls" {
-		t.Fatalf("sync 补派发应本步执行: out=%v err=%v", out, err)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%v err=%v", out, err)
 	}
+	waitFor(t, "后台补派发执行并补报、收口", func() bool {
+		snap := env.sess.snapshot()
+		return len(env.files.framesSnapshot()) == 1 && len(snap.reports) == 1 && len(snap.completes) == 1
+	})
 	// 同步工具在本步内被执行（files 替身收到一帧），且经 report_result 入账。
 	if len(env.files.framesSnapshot()) != 1 {
 		t.Fatalf("sync 调用应在本步内执行: %d", len(env.files.framesSnapshot()))
@@ -223,9 +244,13 @@ func TestResumeStepAsyncRedispatchResends(t *testing.T) {
 	out, err := fireResumeStep(t, env.s, "session", protocol.ResumePayload{
 		Work: "w-step", Trigger: protocol.Trigger{Kind: "report", Item: "msg-1"},
 	})
-	if err != nil || out["status"] != "calls" {
-		t.Fatalf("async 补派发应重发帧: out=%v err=%v", out, err)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%v err=%v", out, err)
 	}
+	waitFor(t, "后台补派发重发帧并收口", func() bool {
+		snap := env.sess.snapshot()
+		return len(env.worker.framesSnapshot()) == 1 && len(snap.completes) == 1
+	})
 	frames := env.worker.framesSnapshot()
 	if len(frames) != 1 || frames[0].CallID != "call-async" || frames[0].IdempotencyKey != "call-async" {
 		t.Fatalf("async 补派发帧头应与首次派发相同: %+v", frames)
@@ -240,6 +265,74 @@ func TestResumeStepAsyncRedispatchResends(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(snap.statuses, ","), "waiting") {
 		t.Fatalf("补派发不推进 work 状态: %v", snap.statuses)
+	}
+	assertNoStepState(t, env.s)
+}
+
+// slowStepLLM 是尾延迟模型替身：Chat 阻塞 delay，期间 ctx 被取消则立即返回 ctx.Err()
+// （复现旧同步 resume 在 SPv2 默认 30s 动作时限下被取消、进入 stepFail 的路径）。
+type slowStepLLM struct {
+	delay   time.Duration
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (f *slowStepLLM) Chat(ctx context.Context, _ llm.ChatRequest) (llm.ChatResult, error) {
+	f.once.Do(func() { close(f.entered) })
+	timer := time.NewTimer(f.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return llm.ChatResult{}, ctx.Err()
+	case <-timer.C:
+	}
+	return llm.ChatResult{Message: llm.Message{
+		Role:      "assistant",
+		Content:   "慢模型最终答复",
+		ToolCalls: []llm.ToolCall{stepToolCall("task_status", `{"status":"done"}`)},
+	}}, nil
+}
+
+// TestResumeSlowModelAcceptedPromptly：模型尾延迟超过 SPv2 默认 30s 动作时限时，resume 仍立即回
+// accepted（不等模型、不被 10s/30s 请求超时打断）；后台单步用生命周期 ctx 跑到模型返回，
+// 照常经 step_commit(final) 落账并交付，全程不出现迟到 stalled。
+func TestResumeSlowModelAcceptedPromptly(t *testing.T) {
+	slow := &slowStepLLM{delay: 31 * time.Second, entered: make(chan struct{})}
+	env := startStepEnv(t, stepEnvOpts{client: slow})
+	start := time.Now()
+	out, err := fireResumeStep(t, env.s, "session", protocol.ResumePayload{
+		Work: "w-step", Trigger: protocol.Trigger{Kind: "user", Item: "msg-1"},
+	})
+	elapsed := time.Since(start)
+	if err != nil || out["status"] != "accepted" {
+		t.Fatalf("慢模型下 resume 应立即回受理回执 accepted: out=%v err=%v（耗时 %s）", out, err, elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("resume 受理被慢模型阻塞: 耗时 %s（应远小于 10s/30s 请求超时）", elapsed)
+	}
+	select {
+	case <-slow.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("后台单步没有开始调用模型")
+	}
+	deadline := time.Now().Add(40 * time.Second)
+	for {
+		delivers, _ := env.portal.snapshot()
+		snap := env.sess.snapshot()
+		if len(delivers) == 1 && len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil {
+			if delivers[0].Payload.Text != "慢模型最终答复" {
+				t.Fatalf("交付文本不符: %+v", delivers[0].Payload)
+			}
+			if hasStatus(snap.statuses, "stalled") {
+				t.Fatalf("慢模型步不应被标 stalled: %v", snap.statuses)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("模型返回后后台单步未完成落账/交付: delivers=%d commits=%d statuses=%v",
+				len(delivers), len(snap.commits), snap.statuses)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	assertNoStepState(t, env.s)
 }
