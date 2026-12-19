@@ -92,7 +92,7 @@ func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
 	if spv2.IsTerminal(w.Status) {
 		return nil, v2Error(spv2.CodeConflict, "wake: work %s 已终态（%s），不能再唤醒", work, w.Status)
 	}
-	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
+	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "wake: %v", err)
 	}

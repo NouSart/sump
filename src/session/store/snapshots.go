@@ -23,6 +23,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -82,13 +83,21 @@ type MessageRow struct {
 // ImageRow / ListImageIndex 不搬：新架构没有 image_index 表（R-023 D7），
 // 图片通道归 images 服务；在没有消费者的阶段建表 = 第二份真相。
 
-// TriggerItemExists 判断 trigger.item 是否已作为消息落库、且属于本 work。
+// TriggerItemExists 判断 trigger.item 是否已落库且属于本 work（按 trigger.kind 分流）。
 //
-// item 是 messages.id 的十进制字符串（INTEGER 自增）。归属判定只有一条：消息的
-// work_id 是本 work。work_id 为空字符串的老记录不再兜底（R-014 T4）：版本闸门是重置，
-// 重置后的库里不该再有这种行，放宽读路径等于给兼容层留下永久入口。
-// 非十进制 / 负数一律视为「不存在」，不把解析失败升级成服务端错误。
-func (s *Store) TriggerItemExists(ctx context.Context, work, item string) (bool, error) {
+// 仅 kind=="judgment" 时：item 是 local_judgments.judgment_id 原值，精确匹配且同 work；
+// 不按数值解析、不回退查 messages；空/仅空白/不存在/别的 work 一律 false。
+// 其它所有 kind（六种既有值与任意未识别字符串）：逐字保留旧语义——item 是 messages.id
+// 的十进制字符串（INTEGER 自增），ParseInt>0 且消息的 work_id 是本 work；work_id 为空
+// 的老记录不兜底（R-014 T4）；非十进制/负数/零视为不存在，不把解析失败升级成错误；
+// 绝不回退查 local_judgments。
+func (s *Store) TriggerItemExists(ctx context.Context, work, kind, item string) (bool, error) {
+	if kind == JudgmentTriggerKind {
+		if strings.TrimSpace(work) == "" || strings.TrimSpace(item) == "" {
+			return false, nil
+		}
+		return s.JudgmentExists(ctx, work, item)
+	}
 	id, err := strconv.ParseInt(item, 10, 64)
 	if err != nil || id <= 0 {
 		return false, nil

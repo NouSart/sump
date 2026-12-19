@@ -63,12 +63,84 @@ func TestTriggerItemExists(t *testing.T) {
 		{"不是十进制", "w1", "not-an-id", false},
 		{"空 item", "w1", "", false},
 	} {
-		got, err := st.TriggerItemExists(ctx, tc.work, tc.item)
+		got, err := st.TriggerItemExists(ctx, tc.work, "user", tc.item)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if got != tc.want {
-			t.Errorf("%s: TriggerItemExists(%q,%q) = %v，期望 %v", tc.name, tc.work, tc.item, got, tc.want)
+			t.Errorf("%s: TriggerItemExists(%q,%q,%q) = %v，期望 %v", tc.name, tc.work, "user", tc.item, got, tc.want)
+		}
+	}
+}
+
+// TestTriggerItemExistsJudgmentKind（F16）：kind=="judgment" 仅精确接受同 work 的
+// local_judgments.judgment_id；空/仅空白/不存在/别 work/消息 id 均 false，不回退查 messages。
+// 其它六类与任意未识别 kind 仍只接受正十进制同 work messages.id，绝不回退查 local_judgments。
+func TestTriggerItemExistsJudgmentKind(t *testing.T) {
+	st, _, _, _ := newStepStore(t, "w-judge-1")
+	ctx := context.Background()
+	if _, err := st.EnsureWork(ctx, spv2.Work{
+		ID: "w-judge-2", Root: "w-judge-2", Class: spv2.ClassRequest,
+		Owner: spv2.HumanRef("owner"), Agent: spv2.AgentRef("reasoner"),
+		Entry: spv2.ServiceRef("frontend"), Status: spv2.WorkRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	in1 := baseJudgmentInput("w-judge-1", "", now)
+	j1, err := st.AppendJudgmentWithTrigger(ctx, in1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := st.AppendJudgmentWithTrigger(ctx, baseJudgmentInput("w-judge-2", "", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := insertSnapshotMessage(t, st, "w-judge-1", "", "user", "user", "本 work 消息", "", 7)
+	other := insertSnapshotMessage(t, st, "w-judge-2", "", "user", "user", "别 work 消息", "", 8)
+
+	for _, tc := range []struct {
+		name, work, kind, item string
+		want                   bool
+	}{
+		{"judgment 本 work 精确命中", "w-judge-1", JudgmentTriggerKind, j1.Judgment.JudgmentID, true},
+		{"judgment 别 work", "w-judge-1", JudgmentTriggerKind, j2.Judgment.JudgmentID, false},
+		{"judgment 空 item", "w-judge-1", JudgmentTriggerKind, "", false},
+		{"judgment 仅空白", "w-judge-1", JudgmentTriggerKind, "   ", false},
+		{"judgment 带空白不精确", "w-judge-1", JudgmentTriggerKind, " " + j1.Judgment.JudgmentID, false},
+		{"judgment 尾随空白不精确", "w-judge-1", JudgmentTriggerKind, j1.Judgment.JudgmentID + " ", false},
+		{"judgment 不存在", "w-judge-1", JudgmentTriggerKind, "session.judgment:NOPE", false},
+		{"judgment 不按数值解析", "w-judge-1", JudgmentTriggerKind, "7", false},
+		{"judgment 不回退查 messages", "w-judge-1", JudgmentTriggerKind, mine, false},
+		{"judgment 别 work 消息 id", "w-judge-1", JudgmentTriggerKind, other, false},
+		{"judgment 前缀仅部分匹配", "w-judge-1", JudgmentTriggerKind, "session.judgment:", false},
+
+		{"user 本 work 消息", "w-judge-1", "user", mine, true},
+		{"report 本 work 消息", "w-judge-1", "report", mine, true},
+		{"continue 本 work 消息", "w-judge-1", "continue", mine, true},
+		{"reminder 本 work 消息", "w-judge-1", "reminder", mine, true},
+		{"message 本 work 消息", "w-judge-1", "message", mine, true},
+		{"retry 本 work 消息", "w-judge-1", "retry", mine, true},
+		{"未识别 kind 仍按消息", "w-judge-1", "whatever-kind", mine, true},
+		{"空 kind 仍按消息", "w-judge-1", "", mine, true},
+		{"别 work 消息", "w-judge-1", "user", other, false},
+		{"负数消息 id", "w-judge-1", "user", "-7", false},
+		{"零消息 id", "w-judge-1", "user", "0", false},
+		{"非十进制消息 id", "w-judge-1", "user", "not-an-id", false},
+		{"空消息 item", "w-judge-1", "report", "", false},
+		{"非 judgment kind 不得查 local_judgments", "w-judge-1", "user", j1.Judgment.JudgmentID, false},
+		{"report kind 不得借用 judgment", "w-judge-1", "report", j1.Judgment.JudgmentID, false},
+		{"retry kind 不得借用 judgment", "w-judge-1", "retry", j1.Judgment.JudgmentID, false},
+		{"判断类别当 kind 也不得借用", "w-judge-1", JudgmentKindWaitExpired, j1.Judgment.JudgmentID, false},
+		{"未识别 kind 不得借用 judgment", "w-judge-1", "unknown-kind", j1.Judgment.JudgmentID, false},
+		{"judgment kind 别 work 精确 id", "w-judge-2", JudgmentTriggerKind, j1.Judgment.JudgmentID, false},
+	} {
+		got, err := st.TriggerItemExists(ctx, tc.work, tc.kind, tc.item)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: TriggerItemExists(%q,%q,%q) = %v，期望 %v", tc.name, tc.work, tc.kind, tc.item, got, tc.want)
 		}
 	}
 }

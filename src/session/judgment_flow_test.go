@@ -227,12 +227,99 @@ func TestJudgmentWakeExemptInFlightButWaitsWorkMutex(t *testing.T) {
 	assertNoBusinessCalls(t, env)
 }
 
+// R8 残留边界（已接受，不私改 completed / 不重开触发 / 不放松 ON CONFLICT）：
+// judgment 触发上的判断步自身失败（Q2 fenced Failed）→ 触发 completed、work stalled；
+// 人工 retry 打开新 kind=retry 的步时，不回投影旧 judgment（旧判断只在库里留审计），
+// 也不重新打开已 completed 的 judgment 触发。R9：stalled 期间无自动唤醒，人工 retry 才继续。
+func TestR8FailedJudgmentStepNotProjectedOnRetry(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-r8-boundary"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	callID, err := env.st.CreateCall(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.SetCallState(ctx, callID, store.CallObserveWaiting, store.CallExecRunning, "", "dispatched"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := env.st.AppendJudgmentWithTrigger(ctx, waitExpiredJudgmentInput(
+		store.CallRow{ID: callID, Work: work, Service: "shell", Action: "run"},
+		"exec_timeout", judgmentPolicyExecDeadline, "1000", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := res.Judgment
+	rawOld := judgmentRawSnapshot(t, env.st, work, j.JudgmentID)
+
+	open, err := reconcileStepOpen(t, env, work, "judgment", j.JudgmentID)
+	if err != nil || !open.Claimed || open.Judgment == nil || open.Judgment.JudgmentID != j.JudgmentID {
+		t.Fatalf("judgment 步应可认领并带只读投影: %+v err=%v", open, err)
+	}
+	failBody, err := protocol.EncodePayload(protocol.StepCommitRequest{
+		Work: work, Trigger: protocol.Trigger{Kind: "judgment", Item: j.JudgmentID}, ClaimID: open.ClaimID,
+		Outcome: protocol.StepOutcome{Failed: &protocol.StepFailed{Text: "判断步模型调用失败"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.stepCommit(ctx, failBody, testCaller(work, spv2.AgentRef("agent-r"))); err != nil {
+		t.Fatalf("判断步 failed 收口应成功: %v", err)
+	}
+	if w, err := env.st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkStalled {
+		t.Fatalf("判断步失败后 work 应 stalled: %+v err=%v", w, err)
+	}
+	if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStateCompleted {
+		t.Fatalf("判断步失败后 judgment 触发应 completed: %+v", row)
+	}
+	drainResumes(env)
+
+	// stalled 期间再对账一轮：不自动唤醒、不重开 completed judgment 触发。
+	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+	if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStateCompleted {
+		t.Fatalf("对账不得重开 completed 的 judgment 触发: %+v", row)
+	}
+	// 人工 retry：新 kind=retry 的触发可登记并推进；R8 接受边界——不投影旧 judgment。
+	wakeBody, err := protocol.EncodePayload(protocol.WakePayload{
+		Work: work, Trigger: protocol.Trigger{Kind: "retry", Item: item},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.wake(ctx, wakeBody, testCaller(work, spv2.AgentRef("agent-r"))); err != nil {
+		t.Fatalf("人工 retry 应可登记: %v", err)
+	}
+	retryWake := waitReconcileResume(t, env)
+	if retryWake.Trigger.Kind != "retry" {
+		t.Fatalf("人工 retry 应唤醒 retry 触发: %+v", retryWake)
+	}
+	retryOpen, err := reconcileStepOpen(t, env, work, "retry", item)
+	if err != nil || !retryOpen.Claimed {
+		t.Fatalf("人工 retry 后新步应可认领: %+v err=%v", retryOpen, err)
+	}
+	if retryOpen.Judgment != nil {
+		t.Fatalf("R8 已接受边界：retry 新 kind 不投影旧 judgment，实际 %+v", retryOpen.Judgment)
+	}
+	if retryOpen.Context != nil && retryOpen.Context.Judgment != nil {
+		t.Fatalf("R8 边界：retry 的上下文也不投影旧 judgment")
+	}
+	if got := judgmentRawSnapshot(t, env.st, work, j.JudgmentID); got != rawOld {
+		t.Fatalf("旧判断行应只留审计且不可变")
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("retry 不得追加或覆盖判断: %d", n)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
 // R9/F13：stalled work 仍照常写判断与 pending 触发，但零自动 resume（含规则 c 重派）；
 // 在途计数不被清；人工 retry 触发可照常登记（后续由人工重试推进）。
 func TestStalledWorkWritesJudgmentButDoesNotAutoWake(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-judge-stalled"
-	seedReconcileWork(t, env, work)
+	item := seedReconcileWork(t, env, work)
 	ctx := context.Background()
 	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
 	callID, err := env.st.CreateCallWithOptions(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000,
@@ -270,6 +357,28 @@ func TestStalledWorkWritesJudgmentButDoesNotAutoWake(t *testing.T) {
 	assertNoReconcileResume(t, env)
 	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
 		t.Fatalf("重复对账不得新增判断: %d", n)
+	}
+	// 边界：stalled 不自动唤醒，但人工发起新的 retry 触发仍可登记并推进下一步。
+	wakeBody, err := protocol.EncodePayload(protocol.WakePayload{
+		Work: work, Trigger: protocol.Trigger{Kind: "retry", Item: item},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := env.srv.wake(ctx, wakeBody, testCaller(work, spv2.AgentRef("agent-r")))
+	if err != nil {
+		t.Fatalf("人工 retry 应可登记: %v", err)
+	}
+	if wr, ok := out.(protocol.WakeResult); !ok || !wr.Pending {
+		t.Fatalf("人工 retry 回执应 pending: %+v", out)
+	}
+	retryWake := waitReconcileResume(t, env)
+	if retryWake.Trigger.Kind != "retry" || retryWake.Trigger.Item != item {
+		t.Fatalf("人工 retry 应发 resume(retry): %+v", retryWake)
+	}
+	retryOpen, err := reconcileStepOpen(t, env, work, "retry", item)
+	if err != nil || !retryOpen.Claimed || retryOpen.Phase != "reason" {
+		t.Fatalf("人工 retry 后应可认领新一步: %+v err=%v", retryOpen, err)
 	}
 	assertNoBusinessCalls(t, env)
 }

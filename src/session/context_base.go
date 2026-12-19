@@ -179,7 +179,7 @@ func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, e
 	}
 
 	// 触发条目必须已落库：没落库的 item 会让快照绑定到一个不存在的事实上。
-	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
+	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
@@ -196,7 +196,11 @@ func (s *Server) contextBase(ctx context.Context, body []byte, c caller) (any, e
 	case store.TriggerStateCompleted:
 		// 已完成：只补 ACK。这一步的意义在于「不做事」——不重新组装、不再灌一遍历史，
 		// 否则 agent 会以为拿到了新一轮的上下文，把已经收口的对话再推理一次（§3.1.1）。
-		return completedTriggerAck(snapshotID), nil
+		resp := completedTriggerAck(snapshotID)
+		if err := s.attachContextJudgment(ctx, work, kind, item, &resp); err != nil {
+			return nil, v2Error(spv2.CodeInternal, "context: %v", err)
+		}
+		return resp, nil
 	case store.TriggerStateAssembled:
 		// 同一轮的续跑：沿用那份不可变投影，不重新查库、不重新组装。
 		return s.loadContextBaseSnapshot(ctx, work, kind, item, state)
@@ -244,6 +248,11 @@ func (s *Server) loadContextBaseSnapshot(ctx context.Context, work, kind, item, 
 	}
 	// 状态以 trigger_states 为准（快照是那份不可变投影，不随身边的状态改）。
 	resp.TriggerState = state
+	// 快照不保存判断；判断字段一律按当前权威行现读现填（不返回旧快照里的过期判断/旧修订）。
+	resp.Judgment = nil
+	if err := s.attachContextJudgment(ctx, work, kind, item, &resp); err != nil {
+		return protocol.ContextResponse{}, v2Error(spv2.CodeInternal, "context: %v", err)
+	}
 	return resp, nil
 }
 
@@ -321,7 +330,12 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 		AssembledAt:  now.UTC().Format(time.RFC3339Nano),
 		TriggerState: store.TriggerStateAssembled,
 	}
-	payload, err := protocol.EncodePayload(resp)
+	if err := s.attachContextJudgment(ctx, work, kind, item, &resp); err != nil {
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
+	}
+	snapResp := resp
+	snapResp.Judgment = nil
+	payload, err := protocol.EncodePayload(snapResp)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "context: 序列化快照失败: %v", err)
 	}
@@ -380,7 +394,7 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if _, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete", protocol.CapSessionWrite); err != nil {
 		return nil, err
 	}
-	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
+	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "trigger_complete: %v", err)
 	}
