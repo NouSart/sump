@@ -45,7 +45,12 @@ func (s *Server) registerNative() {
 				"data":           map[string]any{"type": "object"},
 				"remote_item_id": stringSchema(),
 			}, "source_service", "report_id", "report_seq", "call_id"),
-		}, "work"), "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, wake?, report?}（work 必填；client_item_id 是幂等键；report 只走补报路径；wake=true 且 kind=user 时落库后创建 user 触发并唤醒）"),
+			"report_sig": objectSchema(map[string]any{
+				"sig_alg":       stringSchema(),
+				"signer_key_fp": stringSchema(),
+				"sig":           map[string]any{},
+			}),
+		}, "work"), "{work, conversation_id, role, content, boss?, kind?, meta?, seq?, task_id?, client_item_id?, visibility?, wake?, report?, report_sig?}（work 必填；client_item_id 是幂等键；report 只走补报路径；report_sig 仅在 report 非空时作为补报签名信封；wake=true 且 kind=user 时落库后创建 user 触发并唤醒）"),
 		Output: withDesc(objectSchema(map[string]any{
 			"item_id": stringSchema(),
 			"seq":     integerSchema(),
@@ -357,8 +362,8 @@ func (s *Server) registerNative() {
 
 // ---------- 原生 handler ----------
 
-func (s *Server) nativeStore(_ context.Context, call *spv2.Call) error {
-	out, err := s.store(call.Frame.Body, s.callerOf(call))
+func (s *Server) nativeStore(ctx context.Context, call *spv2.Call) error {
+	out, err := s.storeCall(ctx, call)
 	if err != nil {
 		// v2 路径用 spv2.ErrCode 区分 conflict / not_found / invalid_argument；
 		// 旧路径的错误保持原样（一律 invalid_argument），线上行为不变。

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/protocol/reportsig"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
@@ -141,10 +142,30 @@ func reportFrame(t *testing.T, work, callID string, from spv2.Ref, p protocol.As
 	return &spv2.Call{Frame: spv2.Frame{Work: work, From: from, CallID: callID, Body: body}}
 }
 
-// doReport 打一次 report_result 共享实现。
+// doReport 经真 strict 回环发送一条已签 report_result；空身份仍直调以验证无章拒绝。
 func doReport(t *testing.T, env *reportEnv, work, callID string, from spv2.Ref, p protocol.AsyncResultPayload) (reportResultReceipt, error) {
 	t.Helper()
-	return env.srv.reportResult(context.Background(), reportFrame(t, work, callID, from, p))
+	if from.ID == "" {
+		return env.srv.reportResult(context.Background(), reportFrame(t, work, callID, from, p))
+	}
+	role := reportsig.RoleOwnerTool
+	if w, werr := env.st.GetWork(context.Background(), work); werr == nil && w.Agent.ID == from.ID {
+		var sync bool
+		if qerr := env.st.DB().QueryRow(`SELECT sync FROM calls WHERE id = ?`, callID).Scan(&sync); qerr == nil && sync {
+			role = reportsig.RoleWorkAgent
+		}
+	}
+	p = admSignResult(t, work, callID, from.ID, role, p)
+	conn := dialAs(t, context.Background(), env.srv.WsURL(), "session", from.ID)
+	raw, err := t9Send(t, conn, t9ReportResultFrame(t, work, callID, from, p))
+	if err != nil {
+		return reportResultReceipt{}, err
+	}
+	var out reportResultReceipt
+	if err := protocol.DecodeRaw(raw, &out); err != nil {
+		t.Fatalf("解码 report_result 回执: %v", err)
+	}
+	return out, nil
 }
 
 // acceptedReport / doneReport 是两条合法补报载荷。

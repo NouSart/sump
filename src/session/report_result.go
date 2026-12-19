@@ -44,8 +44,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -83,11 +81,14 @@ func reportResultMethod() spv2.Method {
 			"text":    stringSchema(),
 			// data 是 owner 自定的 msgpack 透传字节（RawMessage），不限定形状——
 			// 与 mcp 的 report_result 声明同口径（空 Schema = 任意类型）。
-			"data":       map[string]any{},
-			"final":      booleanSchema(),
-			"report_id":  stringSchema(),
-			"report_seq": integerSchema(),
-		}, "phase", "report_id", "report_seq"), "{item_id, phase, text?, data?, final?, report_id, report_seq}（work 与 call_id 走帧头；report_id 重试间稳定，report_seq 同一 call 内从 1 单调）"),
+			"data":          map[string]any{},
+			"final":         booleanSchema(),
+			"report_id":     stringSchema(),
+			"report_seq":    integerSchema(),
+			"sig_alg":       stringSchema(),
+			"signer_key_fp": stringSchema(),
+			"sig":           map[string]any{},
+		}, "phase", "report_id", "report_seq"), "{item_id, phase, text?, data?, final?, report_id, report_seq, sig_alg?, signer_key_fp?, sig?}（work 与 call_id 走帧头；report_id 重试间稳定，report_seq 同一 call 内从 1 单调；签名字段仅在 strict 入站启用）"),
 		Output: withDesc(objectSchema(map[string]any{
 			"status":   stringSchema(),
 			"item_id":  stringSchema(),
@@ -108,112 +109,47 @@ func (s *Server) nativeReportResult(ctx context.Context, call *spv2.Call) error 
 
 // reportResult 是共享实现（单测直接构造 *spv2.Call 打这里）。
 func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResultReceipt, error) {
+	if err := requireMsgPackCall(call); err != nil {
+		return reportResultReceipt{}, err
+	}
 	var p protocol.AsyncResultPayload
 	if err := protocol.DecodeRaw(call.Frame.Body, &p); err != nil {
 		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument, "report_result body 无效: "+err.Error())
 	}
-	work := strings.TrimSpace(call.WorkID())
-	callID := strings.TrimSpace(call.Frame.CallID)
-	from := call.Frame.From
-	if work == "" || callID == "" {
-		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument, "report_result: 帧头 work 与 call_id 必填")
-	}
-	// 鉴权 1：服务或 agent 身份才能补报（工具是服务；同步调用由该 work 的 agent 补报，
-	// 见鉴权 3；匿名 / 人类身份一律拒绝）。
-	if (from.Kind != "service" && from.Kind != "agent") || strings.TrimSpace(from.ID) == "" {
-		return reportResultReceipt{}, authDenied("report_result", "调用方必须是服务或 agent（from.kind=service|agent 且 ID 非空）")
-	}
-	reportID := strings.TrimSpace(p.ReportID)
-	if reportID == "" || p.ReportSeq <= 0 {
-		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument,
-			fmt.Sprintf("report_result: report_id 必填且 report_seq 从 1 开始（收到 %q / %d）", p.ReportID, p.ReportSeq))
-	}
-	// 载荷形状：item_id（owner 的受理句柄）与 phase（补报阶段）都是必填。
-	if strings.TrimSpace(p.ItemID) == "" || strings.TrimSpace(p.Phase) == "" {
-		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument,
-			fmt.Sprintf("report_result: item_id 与 phase 必填（收到 item_id=%q phase=%q）", p.ItemID, p.Phase))
-	}
-	// phase 能映射到账本词汇才推进 calls；映射不了（进展类 progress / phase-final 不自洽）
-	// 只入消息与回执——内容照旧交付，账本保持原值。
-	phase, ledgerOK := ledgerPhaseOf(p.Phase, p.Final)
-	ownerPhase := strings.TrimSpace(p.Phase)
-	if !ledgerOK {
-		phase = ownerPhase // 词汇外的 phase 原样记入 report_receipts 与通知，翻译只在账本路径发生
-	}
-
-	// 鉴权 2：work 必须存在（not_found 不含归属信息）。
-	w, err := s.cfg.Store.GetWork(ctx, work)
-	if err != nil {
-		return reportResultReceipt{}, mapCallError(err)
-	}
-	// 鉴权 3：call 必须属于该 work，且调用方是受理方工具或（同步调用时）该 work 的
-	// agent（身份取自帧头与账本，不信载荷自报）。
-	row, err := s.cfg.Store.GetCall(ctx, callID)
-	if err != nil {
-		return reportResultReceipt{}, mapCallError(err)
-	}
-	if strings.TrimSpace(row.Work) != work {
-		return reportResultReceipt{}, authDenied("report_result", "调用与帧头 work 不一致，拒绝跨 work 补报")
-	}
-	// 受理方工具（service 身份且 ID 与 calls.service 一致），或该 work 的 agent
-	// 为同步调用（sync=true）补报（M2 S1c-1）；异步调用仍只认受理方工具。
-	byOwnerTool := from.Kind == "service" && strings.TrimSpace(row.Service) == strings.TrimSpace(from.ID)
-	byAgentSync := row.Sync && strings.TrimSpace(from.ID) == strings.TrimSpace(w.Agent.ID)
-	if !byOwnerTool && !byAgentSync {
-		return reportResultReceipt{}, authDenied("report_result", "调用方不是受理该调用的服务（同步调用可由该 work 的 agent 补报）")
-	}
-
-	// 构造与 reasoner 代写一致的 store 载荷：归属（会话 / 任务 / 入口）从账本联表取，
-	// 不猜也不收载荷自报；幂等键 = report:<source_service>:<report_id>（S-001 §3.0 规则 5）。
-	content, truncated := clampReportText(p.Text)
-	metaFields := map[string]any{
-		"tool": row.Service, "call_id": callID, "item_id": p.ItemID, "phase": p.Phase,
-	}
-	if truncated {
-		metaFields["truncated"] = true
-		metaFields["full_chars"] = len([]rune(p.Text))
-	}
-	meta, err := json.Marshal(metaFields)
-	if err != nil {
-		return reportResultReceipt{}, callsError(spv2.CodeInternal, "report_result: 编码补报 meta: "+err.Error())
-	}
-	sp := &protocol.StorePayload{
-		ConversationID: row.ConversationID, Work: work, TaskID: row.Task, Boss: w.Entry.ID,
-		Role: "tool", Kind: "tool_result", Content: content, Meta: string(meta),
-		ClientItemID: "report:" + from.ID + ":" + reportID,
-		Report: &protocol.StoreReport{
-			SourceService: from.ID, ReportID: reportID, ReportSeq: int64(p.ReportSeq),
-			CallID: callID, Phase: phase, Final: p.Final, Data: p.Data,
-			RemoteItemID: p.ItemID,
-		},
-	}
-	res, err := s.recordStoreV2With(sp, storeV2Options{unledgeredReport: !ledgerOK})
+	adm, err := s.admitReport(ctx, call, reportAdmissionRequest{
+		Method:    store.InboundMethodReportResult,
+		Candidate: reportCandidateFromResult(call, p),
+		Envelope:  reportEnvelopeFromResult(p),
+	})
 	if err != nil {
 		return reportResultReceipt{}, err
 	}
+	admission := adm.Admission
+	res := adm.Result
+	cand := admission.Candidate
+	w := admission.Work
+	row := admission.Call
+	ledgerOK := admission.LedgerOK
 	if res.Deduped {
-		// 重放：不写第二条消息，也不再通知（首次入账时已通知过）。
 		return reportResultReceipt{Status: "duplicate", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
 	}
 	if !ledgerOK {
 		s.logger.Printf("report_result: phase=%q final=%v 不在账本词汇（或与 final 不自洽），只入消息不推进账本（work=%s call=%s）",
-			p.Phase, p.Final, work, callID)
+			cand.RawPhase, cand.Final, cand.Work, cand.CallID)
 	}
-
-	// 实况单一职责（M2 边界 3，见 progress_push.go）：异步调用的终态补报由本服务
-	// 推一条 tool_result 实况（reasoner 只为同步调用推；中间态 accepted/approved
-	// 只入账不推——门户对一次调用恰好一条 tool_call + 一条终态 tool_result）。
-	if ledgerOK && p.Final && !row.Sync {
-		s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, content, string(meta))
+	if ledgerOK && cand.Final && !row.Sync {
+		s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, admission.Content, admission.Meta)
 	}
-
-	// 唤醒 work 的 agent：work 已终态只入账不唤醒；唤醒策略按该调用行的 wake
-	// （each / batch）评估，触发持久化先于通知，通知失败不影响 recorded。
 	if spv2.IsTerminal(w.Status) {
 		s.logger.Printf("report_result: work %s 已终态（%s），补报只入账不唤醒 agent（call=%s phase=%s）",
-			work, w.Status, callID, phase)
+			cand.Work, w.Status, cand.CallID, admission.Phase)
 	} else {
-		s.wakeAfterReport(w, work, row.Wake, from.ID, callID, phase, content, res.ItemID, p)
+		resumePayload := protocol.AsyncResultPayload{
+			ItemID: cand.RemoteItemID, Phase: cand.RawPhase, Text: cand.RawText,
+			Data: append([]byte(nil), cand.Data...), Final: cand.Final,
+			ReportID: cand.ReportID, ReportSeq: int(cand.ReportSeq),
+		}
+		s.wakeAfterReport(w, cand.Work, row.Wake, cand.SourceService, cand.CallID, admission.Phase, admission.Content, res.ItemID, resumePayload)
 	}
 	return reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
 }

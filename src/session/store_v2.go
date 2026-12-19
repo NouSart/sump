@@ -78,6 +78,7 @@ type storeV2Options struct {
 	// 不自洽。入账仍写消息与 report_receipts，但不校验账本词汇、不推进 calls 行。
 	// store 入口一律为 false：reasoner 代写只带已翻译的账本词汇，别处必须在那里就拦下。
 	unledgeredReport bool
+	report           *reportAdmission
 }
 
 // recordStoreV2 是 store 的入账部分（task 派生 / hash / 幂等 / 原子事务 / 派生记账）。
@@ -90,6 +91,13 @@ func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, 
 
 // recordStoreV2With 同 recordStoreV2，带上「这条补报是否驱动账本」的选择。
 func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options) (protocol.StoreResult, error) {
+	if p.Report != nil && opt.report != nil {
+		canonical, err := canonicalReportStorePayload(opt.report)
+		if err != nil {
+			return protocol.StoreResult{}, err
+		}
+		p = canonical
+	}
 	work := strings.TrimSpace(p.Work)
 	// task_id 可由 work 派生：work_open 已把 work 挂到唯一任务（works.task），
 	// 调用方只带 work 时不必再查一次任务 id（消息仍归属同一个任务，history 不会漏）。
@@ -147,6 +155,17 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 			Data:          p.Report.Data,
 			RemoteItemID:  p.Report.RemoteItemID,
 			SkipLedger:    opt.unledgeredReport,
+		}
+		if opt.report != nil {
+			in.Report.Provenance = opt.report.Provenance
+			in.Report.SourceKind = opt.report.Candidate.SourceKind
+			in.Report.RawPhase = opt.report.Candidate.RawPhase
+			in.Report.RawItemID = opt.report.Candidate.RemoteItemID
+			in.Report.RawTextSHA256 = opt.report.Candidate.BodySHA256
+			in.Report.SigAlg = opt.report.SigAlg
+			in.Report.Sig = append([]byte(nil), opt.report.Sig...)
+			in.Report.SignerKeyFP = opt.report.SignerKeyFP
+			in.Report.InboundWitnessJSON = opt.report.InboundWitnessJSON
 		}
 	}
 	res, err := s.cfg.Store.RecordV2Atomic(context.Background(), in)

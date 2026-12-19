@@ -146,6 +146,11 @@ func storeMethod() spv2Method {
 				"data":           map[string]any{"type": "object"},
 				"remote_item_id": stringSchema(),
 			}, "source_service", "report_id", "report_seq", "call_id"),
+			"report_sig": objectSchema(map[string]any{
+				"sig_alg":       stringSchema(),
+				"signer_key_fp": stringSchema(),
+				"sig":           map[string]any{},
+			}),
 		}, "work"),
 		Output: objectSchema(map[string]any{
 			"item_id": stringSchema(),
