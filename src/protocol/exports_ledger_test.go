@@ -46,9 +46,15 @@ var exportsLedger = map[string]bool{
 	"StepParked":         true,
 	"StepFailed":         true,
 	"StepJudgement":      true,
-	"StepCommitResponse": true,
-	"CallCommitItem":     true,
-	"DeliveryIntent":     true,
+	"LocalJudgmentView":  true,
+	"LocalJudgmentBasis": true,
+	// PB-01：触发词表与本地判断类别是两套词表
+	"TriggerKindJudgment":               true,
+	"LocalJudgmentKindWaitExpired":      true,
+	"LocalJudgmentKindExecutionUnknown": true,
+	"StepCommitResponse":                true,
+	"CallCommitItem":                    true,
+	"DeliveryIntent":                    true,
 	// A2A 消息与 actor 引用（无引用类型，归入账本一族，等 WP-3.1 搬迁；原在 payloads_unused.go）
 	"A2AMessage": true,
 	"ActorRef":   true,

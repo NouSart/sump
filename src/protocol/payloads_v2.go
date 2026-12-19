@@ -65,10 +65,50 @@ type WorkOpenResult struct {
 // Trigger 是一次 context 组装的触发源（S-001 §3.1）。
 // Kind 取 user / tool_result / timer / resume / spawn / report（report 是第三步 M1
 // 新增的补报唤醒触发，见 ResumePayload）；M2 S1b 起 wake / step_open 还接受
-// retry / reflect / reminder 等账本触发词汇。Item 是已落库的触发条目 id。
+// retry / reflect / reminder 等账本触发词汇；judgment 是本地判断唤醒触发（PB-01），
+// Item 是 session 自有的 judgment_id。Item 是已落库的触发条目 id。
 type Trigger struct {
 	Kind string `msgpack:"kind" json:"kind"`
 	Item string `msgpack:"item" json:"item"`
+}
+
+// TriggerKindJudgment 是 trigger.kind 的判断唤醒词表值；判断类别在 local_judgments.kind，
+// 是另一套词表（LocalJudgmentKind*），不得写进 trigger.kind。
+const TriggerKindJudgment = "judgment"
+
+// LocalJudgmentKind* 是 local_judgments.kind 的判断类别词表（与 trigger.kind 分开）。
+const (
+	LocalJudgmentKindWaitExpired      = "wait_expired"
+	LocalJudgmentKindExecutionUnknown = "execution_unknown"
+)
+
+// LocalJudgmentView 是 session 本地判断（local_judgments 一行）的只读投影。
+// 它只随 judgment 触发的 step_open / context 回执活组装返回，是 session 的判断与建议，
+// 不是工具终态或工具报告，也不进入 tool_results / ResumeReport / report_result。
+// 所有字段零值不上线；Kind 是判断类别（LocalJudgmentKind*），不是 trigger.kind。
+type LocalJudgmentView struct {
+	JudgmentID        string               `msgpack:"judgment_id,omitempty" json:"judgment_id,omitempty"`
+	Work              string               `msgpack:"work,omitempty" json:"work,omitempty"`
+	CallID            string               `msgpack:"call_id,omitempty" json:"call_id,omitempty"`
+	Kind              string               `msgpack:"kind,omitempty" json:"kind,omitempty"`
+	Producer          string               `msgpack:"producer,omitempty" json:"producer,omitempty"`
+	PolicyKey         string               `msgpack:"policy_key,omitempty" json:"policy_key,omitempty"`
+	PolicyValue       string               `msgpack:"policy_value,omitempty" json:"policy_value,omitempty"`
+	Basis             []LocalJudgmentBasis `msgpack:"basis,omitempty" json:"basis,omitempty"`
+	Uncertainty       string               `msgpack:"uncertainty,omitempty" json:"uncertainty,omitempty"`
+	RecommendedAction string               `msgpack:"recommended_action,omitempty" json:"recommended_action,omitempty"`
+	RevisesID         string               `msgpack:"revises_id,omitempty" json:"revises_id,omitempty"`
+	CreatedAt         string               `msgpack:"created_at,omitempty" json:"created_at,omitempty"`
+}
+
+// LocalJudgmentBasis 是带类别的判断依据条目：Category 保留证据档位/类别标签
+// （如 signed_verified / unsigned_self_report / unknown_attempt / legacy_history），
+// Summary 是说明，Ref 是被引用条目标识，At 是该依据的观察时间或基线。
+type LocalJudgmentBasis struct {
+	Category string `msgpack:"category,omitempty" json:"category,omitempty"`
+	Summary  string `msgpack:"summary,omitempty" json:"summary,omitempty"`
+	Ref      string `msgpack:"ref,omitempty" json:"ref,omitempty"`
+	At       string `msgpack:"at,omitempty" json:"at,omitempty"`
 }
 
 // Degraded 是依赖降级说明（S-001 §3.1 / §8）：level 取 fatal / severe / warn。
@@ -155,6 +195,9 @@ type ContextResponse struct {
 	AssembledAt  string       `msgpack:"assembled_at" json:"assembled_at"`
 	TriggerState string       `msgpack:"trigger_state,omitempty" json:"trigger_state,omitempty"`
 	Completed    bool         `msgpack:"completed,omitempty" json:"completed,omitempty"`
+	// Judgment 是直接 context 回执的本地判断只读投影；仅 judgment 触发活组装填入，
+	// 其余触发及嵌套在 step_open 里的 Context 不填（零值省略）。
+	Judgment *LocalJudgmentView `msgpack:"judgment,omitempty" json:"judgment,omitempty"`
 }
 
 // TriggerCompletePayload / TriggerCompleteResult：agent 在模型输出与后续动作安全落库后
@@ -361,6 +404,7 @@ type ResidentListResult struct {
 // Trigger.Item 是刚落库的账本消息 id；wake / store(wake:true) 的唤醒（M2 S1b）
 // 带对应的触发 kind/item 与 Phase="reason"，不带 Report。
 // agent 据此经 step_open / context / history 取权威记录，通知本身不是第二份真相。
+// judgment 触发的 Trigger.Item 是 session 自有的 judgment_id，Report 为空。
 // Work 是执行单元 id（与帧头 work 一致）。
 type ResumePayload struct {
 	Work    string        `msgpack:"work" json:"work"`
@@ -439,6 +483,9 @@ type StepOpenResponse struct {
 	Deliver      *DeliveryIntent  `msgpack:"deliver,omitempty" json:"deliver,omitempty"`
 	Warnings     []string         `msgpack:"warnings,omitempty" json:"warnings,omitempty"`
 	Cap          string           `msgpack:"cap,omitempty" json:"cap,omitempty"`
+	// Judgment 是 judgment 触发的本地判断只读投影；只填顶层，不在内嵌 Context 重复
+	// （零值省略，其余触发与旧响应语义不变）。
+	Judgment *LocalJudgmentView `msgpack:"judgment,omitempty" json:"judgment,omitempty"`
 }
 
 // RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），
