@@ -12,6 +12,7 @@ use (
 	./src/spv2
 	./src/qq
 	./src/reasoner
+	./src/reportverify
 	./src/service
 	./src/session
 	./src/settings-center
