@@ -6,8 +6,8 @@ package session
 //   - reasoning / tool_call / 同步工具的 tool_result：由 reasoner 经它自己的
 //     pushProgress 推送（同步结果它在本步内执行、补报入账后推一次）；
 //   - 异步工具的 tool_result：工具直报本服务入账，reasoner 不推——由本服务在
-//     **非重复的终态补报入账成功后**向该 work 的入口推一条 tool_result 实况
-//     （report_result.go 的 reportResult 与对账的 recordCallTimeout 两个入账点）。
+//     **非重复的真实终态补报入账成功后**向该 work 的入口推一条 tool_result 实况
+//     （report_result.go 的 reportResult 一个入账点；本地判断不是工具结果，不推实况）。
 //     中间态补报（accepted / approved）只入账供模型后续步骤读取，不推实况：
 //     门户对一次调用恰好看到一条 tool_call（reasoner 派发时推）与一条终态
 //     tool_result（这里推），不多不少。

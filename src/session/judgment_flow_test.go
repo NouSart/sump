@@ -1,0 +1,404 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/protocol/reportsig"
+	"github.com/NouSart/sump/session/store"
+	"github.com/NouSart/sump/spv2"
+)
+
+func countRowsSQL(t *testing.T, st *store.Store, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := st.DB().QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("统计查询失败: %v\nSQL: %s", err, query)
+	}
+	return n
+}
+
+func judgmentRawSnapshot(t *testing.T, st *store.Store, work, id string) string {
+	t.Helper()
+	var line string
+	if err := st.DB().QueryRow(
+		`SELECT judgment_id||'|'||idempotency_key||'|'||work||'|'||COALESCE(call_id,'')||'|'||kind||'|'||producer||'|'||policy_key||'|'||policy_value||'|'||basis_json||'|'||uncertainty||'|'||recommended_action||'|'||COALESCE(revises_id,'')||'|'||created_at
+		   FROM local_judgments WHERE work = ? AND judgment_id = ?`, work, id).Scan(&line); err != nil {
+		t.Fatalf("读判断 %s/%s: %v", work, id, err)
+	}
+	return line
+}
+
+// F02/F03（执行未知）：owner 失联落 unknown/orphaned 后产生 execution_unknown 判断与
+// pending judgment 触发；不合成工具终态；重复对账不重复追加。
+func TestOrphanProducesExecutionUnknownJudgmentIdempotent(t *testing.T) {
+	s, st := newReconcileServer(t)
+	const work = "w-orphan-judge"
+	seedCallsWork(t, st, work, "alice", "reasoner")
+	fake := &fakeReconcileOwner{complete: true}
+	s.SetOwnerClient(fake)
+	ctx := context.Background()
+
+	callID := openReconcileCall(t, s, work, "svc", 300000)
+	markReconcileRunning(t, st, callID, "r-lost")
+	reg := spv2.NewRegistry()
+	s.reconcileCallsTo(ctx, reg)
+	row := reconcileRow(t, st, callID)
+	if row.Observe != store.CallObserveNotWaiting || row.Exec != store.CallExecUnknown || row.Phase != store.CallPhaseOrphaned {
+		t.Fatalf("应落 unknown/orphaned: %+v", row)
+	}
+	j, found, err := st.LatestJudgmentForCall(ctx, work, callID)
+	if err != nil || !found {
+		t.Fatalf("应产生 execution_unknown 判断: found=%v err=%v", found, err)
+	}
+	if j.Kind != store.JudgmentKindExecutionUnknown || j.CallID != callID || j.Producer != "session" ||
+		j.PolicyKey != judgmentPolicyOwner || j.PolicyValue != "orphaned" || j.Uncertainty != judgmentUncertaintyUnknown {
+		t.Fatalf("执行未知判断字段不对: %+v", j)
+	}
+	items, err := store.ParseJudgmentBasis(j.BasisJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawUnknown bool
+	for _, it := range items {
+		if it.Category == store.JudgmentBasisUnknownAttempt {
+			sawUnknown = true
+		}
+		if strings.TrimSpace(it.Category) == "" {
+			t.Fatalf("basis 项缺类别: %+v", it)
+		}
+	}
+	if !sawUnknown {
+		t.Fatalf("执行未知判断应带 unknown_attempt 依据: %s", j.BasisJSON)
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'judgment' AND trigger_item = ? AND state = 'pending'`, work, j.JudgmentID); n != 1 {
+		t.Fatalf("应同事务登记 pending judgment 触发: %d", n)
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM report_receipts`); n != 0 {
+		t.Fatalf("执行未知不得写 report_receipts: %d", n)
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM messages WHERE kind = 'tool_result'`); n != 0 {
+		t.Fatalf("执行未知不得写工具终态消息: %d", n)
+	}
+	if got := reconcileRow(t, st, callID); got.Exec != store.CallExecUnknown || got.Phase != store.CallPhaseOrphaned || got.Observe != store.CallObserveNotWaiting {
+		t.Fatalf("判断不得改写 calls 状态: %+v", got)
+	}
+
+	// 重复对账：幂等键命中，不新增判断/触发。
+	raw := judgmentRawSnapshot(t, st, work, j.JudgmentID)
+	s.reconcileCallsTo(ctx, reg)
+	again, found, err := st.LatestJudgmentForCall(ctx, work, callID)
+	if err != nil || !found || again.JudgmentID != j.JudgmentID {
+		t.Fatalf("重复对账不得新增执行未知判断: %+v found=%v err=%v", again, found, err)
+	}
+	if got := judgmentRawSnapshot(t, st, work, j.JudgmentID); got != raw {
+		t.Fatalf("执行未知判断行被改写")
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("重复对账后应恰 1 条判断: %d", n)
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'judgment'`, work); n != 1 {
+		t.Fatalf("重复对账后应恰 1 个 judgment 触发: %d", n)
+	}
+}
+
+// F02：created 超期转 unknown（dispatch_unconfirmed）与 owner 直接报 unknown 也产生
+// execution_unknown 判断；不写工具终态。
+func TestCreatedExpiredAndOwnerUnknownProduceExecutionUnknownJudgment(t *testing.T) {
+	s, st := newReconcileServer(t)
+	const work = "w-unknown-kinds"
+	seedCallsWork(t, st, work, "alice", "reasoner")
+	fake := &fakeReconcileOwner{complete: true, states: map[string]string{"r-says-unknown": "unknown"}}
+	s.SetOwnerClient(fake)
+	ctx := context.Background()
+
+	createdID := openReconcileCall(t, s, work, "svc", 60000)
+	backdateCreated(t, st, createdID, 2*time.Minute)
+	unknownID := openReconcileCall(t, s, work, "svc", 300000)
+	markReconcileRunning(t, st, unknownID, "r-says-unknown")
+
+	s.reconcileCallsTo(ctx, spv2.NewRegistry())
+	if row := reconcileRow(t, st, createdID); row.Exec != store.CallExecUnknown || row.Reason != "dispatch_unconfirmed" || row.Phase != "" {
+		t.Fatalf("created 超期应转 unknown/dispatch_unconfirmed 且不写 phase: %+v", row)
+	}
+	if row := reconcileRow(t, st, unknownID); row.Exec != store.CallExecUnknown || row.Phase != "" {
+		t.Fatalf("owner 报 unknown 应落 exec=unknown 保留 phase 空: %+v", row)
+	}
+	for _, tc := range []struct {
+		callID, policyKey, policyValue string
+	}{
+		{createdID, judgmentPolicyExecDeadline, "60000"},
+		{unknownID, judgmentPolicyOwner, "owner_reported_unknown"},
+	} {
+		j, found, err := st.LatestJudgmentForCall(ctx, work, tc.callID)
+		if err != nil || !found || j.Kind != store.JudgmentKindExecutionUnknown || j.PolicyKey != tc.policyKey || j.PolicyValue != tc.policyValue {
+			t.Fatalf("call %s 应有 execution_unknown 判断（%s）: %+v found=%v err=%v", tc.callID, tc.policyValue, j, found, err)
+		}
+		if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind='judgment' AND trigger_item = ?`, work, j.JudgmentID); n != 1 {
+			t.Fatalf("judgment 触发应存在: %d", n)
+		}
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 2 {
+		t.Fatalf("应恰 2 条执行未知判断: %d", n)
+	}
+	if n := countRowsSQL(t, st, `SELECT COUNT(*) FROM report_receipts`); n != 0 {
+		t.Fatalf("不得写工具回执: %d", n)
+	}
+}
+
+// F13 + work 级互斥排队：在途调用 CountInFlightCalls>0（batch 策略）时，running 超期仍
+// 写出并送达 judgment 唤醒（豁免 in-flight 闸门，不清 unknown/在途计数）；同时 judgment
+// 不得绕过 work 级认领互斥：同 work 活跃步持有租约时 ClaimTrigger 冲突让位、pending 留存，
+// 当前步释放后交接 drain 再唤醒同一 judgment 触发。其它 kind 的 batch 闸门不变。
+func TestJudgmentWakeExemptInFlightButWaitsWorkMutex(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-judge-mutex"
+	item := seedReconcileWork(t, env, work)
+	ctx := context.Background()
+
+	open, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil || !open.Claimed || open.ClaimID == "" {
+		t.Fatalf("先开一个活跃步: %+v err=%v", open, err)
+	}
+	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
+	callID, err := env.st.CreateCallWithOptions(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000,
+		store.CallOptions{Wake: store.CallWakeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, callID, spv2.ServiceRef("shell"), acceptedReport("r-batch", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := env.st.CountInFlightCalls(ctx, work); err != nil || n != 1 {
+		t.Fatalf("应有一个在途调用: n=%d err=%v", n, err)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'report'`, work); n != 0 {
+		t.Fatalf("batch 受理补报在 in-flight>0 时仍不得建 report 触发: %d", n)
+	}
+	if extra := drainResumes(env); len(extra) != 0 {
+		t.Fatalf("batch 受理补报不应唤醒: %+v", extra)
+	}
+
+	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	got := waitReconcileResume(t, env)
+	if got.Work != work || got.Trigger.Kind != "judgment" || got.Report != nil {
+		t.Fatalf("in-flight>0 时 judgment 仍应发出 resume（只带 kind/item）: %+v", got)
+	}
+	j, found, err := env.st.GetJudgment(ctx, work, got.Trigger.Item)
+	if err != nil || !found || j.Kind != store.JudgmentKindWaitExpired || j.CallID != callID {
+		t.Fatalf("judgment resume item 应指向 wait_expired 判断: %+v found=%v err=%v", j, found, err)
+	}
+	if n, err := env.st.CountInFlightCalls(ctx, work); err != nil || n != 1 {
+		t.Fatalf("judgment 唤醒不得清零或忽略在途计数: n=%d err=%v", n, err)
+	}
+	// judgment 受 work 级认领互斥约束：活跃步租约未过期 → 冲突零改写，pending 留存。
+	if _, err := env.st.ClaimTrigger(ctx, work, "judgment", j.JudgmentID, time.Minute, time.Now()); err == nil {
+		t.Fatal("同 work 活跃步持租约时 judgment 认领应冲突")
+	} else if !errors.Is(err, store.ErrTriggerConflict) {
+		t.Fatalf("应为 ErrTriggerConflict: %v", err)
+	}
+	if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStatePending || row.LeaseUntil != "" || row.ClaimID != "" {
+		t.Fatalf("冲突不得改写 pending judgment 触发: %+v", row)
+	}
+
+	// 当前步释放（parked）后，交接 drain 唤醒最早的 pending（judgment）同一触发。
+	body, err := protocol.EncodePayload(protocol.StepCommitRequest{
+		Work: work, Trigger: protocol.Trigger{Kind: "user", Item: item}, ClaimID: open.ClaimID,
+		Outcome: protocol.StepOutcome{Parked: &protocol.StepParked{Reason: "让位给判断", Judgement: &protocol.StepJudgement{Status: "continue"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.stepCommit(ctx, body, testCaller(work, spv2.AgentRef("agent-r"))); err != nil {
+		t.Fatalf("释放活跃步失败: %v", err)
+	}
+	next := waitReconcileResume(t, env)
+	if next.Trigger.Kind != "judgment" || next.Trigger.Item != j.JudgmentID || next.Report != nil {
+		t.Fatalf("交接 drain 应唤醒同一 judgment 触发: %+v", next)
+	}
+	if _, err := env.st.ClaimTrigger(ctx, work, "judgment", j.JudgmentID, time.Minute, time.Now()); err != nil {
+		t.Fatalf("当前步释放后 judgment 应可认领: %v", err)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// R9/F13：stalled work 仍照常写判断与 pending 触发，但零自动 resume（含规则 c 重派）；
+// 在途计数不被清；人工 retry 触发可照常登记（后续由人工重试推进）。
+func TestStalledWorkWritesJudgmentButDoesNotAutoWake(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "w-judge-stalled"
+	seedReconcileWork(t, env, work)
+	ctx := context.Background()
+	rp := &reportEnv{srv: env.srv, st: env.st, resumes: env.resumes}
+	callID, err := env.st.CreateCallWithOptions(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000,
+		store.CallOptions{Wake: store.CallWakeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doReport(t, rp, work, callID, spv2.ServiceRef("shell"), acceptedReport("r-stalled", 1)); err != nil {
+		t.Fatal(err)
+	}
+	drainResumes(env)
+	if err := env.st.UpdateStatus(ctx, work, spv2.WorkStalled); err != nil {
+		t.Fatalf("置 stalled: %v", err)
+	}
+
+	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+
+	j, found, err := env.st.LatestJudgmentForCall(ctx, work, callID)
+	if err != nil || !found || j.Kind != store.JudgmentKindWaitExpired {
+		t.Fatalf("stalled work 仍应写 wait_expired 判断: %+v found=%v err=%v", j, found, err)
+	}
+	if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStatePending {
+		t.Fatalf("stalled work 仍应有 pending judgment 触发: %+v", row)
+	}
+	if n, err := env.st.CountInFlightCalls(ctx, work); err != nil || n != 1 {
+		t.Fatalf("stalled 判断不得清在途计数: n=%d err=%v", n, err)
+	}
+	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecRunning || phase != "" {
+		t.Fatalf("stalled 判断不得把 calls 压成终态: (%s,%s)", exec, phase)
+	}
+	// 规则 c 周期重派也不得自动唤醒 stalled work。
+	env.srv.reconcileLedger(ctx)
+	assertNoReconcileResume(t, env)
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("重复对账不得新增判断: %d", n)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+// F15 正向闭环：判断已产出并经 judgment 触发走完终稿交付（delivery sent / work done）后，
+// 工具迟到真实 signed_verified 终态补报经 strict 真身份＋有效签入账：账本回执一条、
+// 工具结果消息一条、终稿交付一次；旧判断不变，新判断 revises_id 指旧且 basis 标 signed_verified；
+// 不新建 judgment/report 触发，不产生二次交付或重复终稿。
+func TestF15LateSignedReportRevisesJudgmentAfterFinalDelivery(t *testing.T) {
+	const work = "w-f15-late"
+	env, fx := t9Fresh(t, t9ModeStrict, work, "shell", "frontend")
+	ctx := context.Background()
+
+	callID, err := env.st.CreateCall(ctx, work, "shell", "run", store.CallModeOnce, false, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.SetCallState(ctx, callID, store.CallObserveWaiting, store.CallExecRunning, "", "dispatched"); err != nil {
+		t.Fatal(err)
+	}
+	// 先把判断走到终稿交付：judgment 触发认领 → final（交付 pending）→ trigger_complete（sent/done）。
+	initial, err := env.st.AppendJudgmentWithTrigger(ctx, waitExpiredJudgmentInput(
+		store.CallRow{ID: callID, Work: work, Service: "shell", Action: "run"},
+		"exec_timeout", judgmentPolicyExecTimeout, "1000", time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC()))
+	if err != nil {
+		t.Fatalf("种初始判断: %v", err)
+	}
+	old := initial.Judgment
+	oldRaw := judgmentRawSnapshot(t, env.st, work, old.JudgmentID)
+	now := time.Now()
+	claim, err := env.st.ClaimTrigger(ctx, work, "judgment", old.JudgmentID, time.Minute, now)
+	if err != nil || claim.ClaimID == "" {
+		t.Fatalf("judgment 触发应可认领: %+v err=%v", claim, err)
+	}
+	finalText := "已收到执行未知判断：等待人工核实，不自动重试有副作用操作。"
+	deliverPayload, err := protocol.EncodePayload(protocol.DeliverPayload{
+		Text: finalText, ConversationID: fx.conv, TaskID: fx.task,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.CommitStepAtomic(ctx, store.StepCommitInput{
+		Work: work, TriggerKind: "judgment", TriggerItem: old.JudgmentID, ClaimID: claim.ClaimID,
+		ConversationID: fx.conv, TaskID: fx.task, OutcomeKind: "final", Text: finalText,
+		DeliverPayload: deliverPayload, Now: now,
+	}); err != nil {
+		t.Fatalf("judgment 步 final: %v", err)
+	}
+	if err := env.st.CompleteTrigger(ctx, work, "judgment", old.JudgmentID); err != nil {
+		t.Fatalf("judgment 交付收口: %v", err)
+	}
+	if w, err := env.st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("终稿交付收口后 work 应 done: %+v err=%v", w, err)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM deliveries WHERE work = ? AND state = 'sent'`, work); n != 1 {
+		t.Fatalf("终稿交付应恰一条且已发送: %d", n)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'assistant'`, work); n != 1 {
+		t.Fatalf("终稿 assistant 消息应恰一条: %d", n)
+	}
+
+	// 工具迟到真实已签终态补报：strict 真连接 + shell 本人有效签。
+	conn := env.conn(t, "shell")
+	p := protocol.AsyncResultPayload{
+		ItemID: "late-item-1", Phase: "done", Text: "迟到真实终态：命令已完成。", Final: true,
+		ReportID: "r-late-signed", ReportSeq: 1,
+	}
+	receipt, err := admSendResult(t, env, conn, t9Fixture{work: work, call: callID}, "shell", reportsig.RoleOwnerTool, p)
+	if err != nil {
+		t.Fatalf("迟到已签 report_result 应正常入账: %v", err)
+	}
+	if receipt.Status != "recorded" || !receipt.Ledgered {
+		t.Fatalf("迟到已签回执应 recorded/ledgered: %+v", receipt)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ? AND call_id = ?`, work, callID); n != 1 {
+		t.Fatalf("账本应恰一条已签回执: %d", n)
+	}
+	var provenance string
+	if err := env.st.DB().QueryRow(`SELECT provenance FROM report_receipts WHERE work = ? AND report_id = ?`, work, "r-late-signed").Scan(&provenance); err != nil || provenance != store.ProvenanceSignedVerified {
+		t.Fatalf("回执应落 signed_verified: %q err=%v", provenance, err)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != 1 {
+		t.Fatalf("工具结果消息应恰一条: %d", n)
+	}
+	if observe, exec, phase, resultRef := callState(t, env.st, callID); observe != store.CallObserveClosed || exec != store.CallExecDone || phase != store.CallPhaseDone || resultRef != receipt.ItemID {
+		t.Fatalf("calls 应按真实报告推进: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM deliveries WHERE work = ?`, work); n != 1 {
+		t.Fatalf("迟到补报不得产生第二份交付: %d", n)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'assistant'`, work); n != 1 {
+		t.Fatalf("迟到补报不得产生第二份终稿: %d", n)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 2 {
+		t.Fatalf("应恰两条判断（旧＋修订）: %d", n)
+	}
+	if got := judgmentRawSnapshot(t, env.st, work, old.JudgmentID); got != oldRaw {
+		t.Fatalf("旧判断行必须原样不变:\n旧: %s\n今: %s", oldRaw, got)
+	}
+	latest, found, err := env.st.LatestJudgmentForCall(ctx, work, callID)
+	if err != nil || !found {
+		t.Fatalf("读修订判断: found=%v err=%v", found, err)
+	}
+	if latest.JudgmentID == old.JudgmentID || latest.RevisesID != old.JudgmentID || latest.Kind != old.Kind {
+		t.Fatalf("新判断应 revises_id 指旧判断并保持类别: %+v", latest)
+	}
+	items, err := store.ParseJudgmentBasis(latest.BasisJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signedRef, priorRef string
+	for _, it := range items {
+		switch it.Category {
+		case store.JudgmentBasisSignedVerified:
+			signedRef = it.Ref
+		case store.JudgmentBasisPriorJudgment:
+			priorRef = it.Ref
+		}
+	}
+	if signedRef != "shell/r-late-signed" || priorRef != old.JudgmentID {
+		t.Fatalf("修订依据应引用 signed_verified 回执并指回旧判断: signed=%q prior=%q basis=%s", signedRef, priorRef, latest.BasisJSON)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'judgment'`, work); n != 1 {
+		t.Fatalf("修订不得登记新的 judgment 触发: %d", n)
+	}
+	if n := countRowsSQL(t, env.st, `SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'report'`, work); n != 0 {
+		t.Fatalf("终态 work 的迟到补报不得新建 report 触发: %d", n)
+	}
+	if w, err := env.st.GetWork(ctx, work); err != nil || w.Status != spv2.WorkDone {
+		t.Fatalf("终态 work 不得被迟到补报/修订唤醒或改写: %+v err=%v", w, err)
+	}
+}

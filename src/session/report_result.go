@@ -161,7 +161,7 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 //   - 账本词表外的进展补报（只入消息的那些）遵循同一策略。
 //
 // 触发持久化先于通知；通知失败只记日志与指标，不影响触发已持久化的事实。
-// 下一小块生成到期超时报告时走同一条「入账 + 评估唤醒」路径（recordStoreV2With + 本函数）。
+// 本函数只服务真实工具补报；等待到期/执行未知的本地判断走 judgment 触发，不伪造工具补报。
 func (s *Server) wakeAfterReport(w spv2.Work, work, wakePolicy, source, callID, phase, text, itemID string, p protocol.AsyncResultPayload) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/protocol/reportsig"
 	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
@@ -495,7 +496,7 @@ func t9Sample01NoStamp(t *testing.T) {
 	t.Run("1a_local_reconcile_timeout_path", func(t *testing.T) {
 		env, fx := t9Fresh(t, t9ModeStrict, "t9-01a", "reasoner", "frontend")
 		before := t9TakeSnapshot(t, env.st)
-		err := t9Sample01LocalSynthesis(env, fx)
+		err := t9Sample01LocalSynthesis(t, env, fx)
 		after := t9TakeSnapshot(t, env.st)
 		t9ExpectHardReject(t, err, "", t9ReasonInboundStampMissing)
 		t9RequireNoBusinessWrite(t, before, after)
@@ -515,19 +516,30 @@ func t9Sample01NoStamp(t *testing.T) {
 	})
 }
 
-// B4 删除 recordCallTimeout 后改为直调不带章的准入入口（同一断言：inbound_stamp_missing + 零写入）。
-func t9Sample01LocalSynthesis(env *t9Env, fx t9Fixture) error {
+// 去合成后旧本地超时合成路径已删除；本样本直接不带章调用新准入入口：候选仍自称
+// 他方 SourceService=shell、timeout 终态，断言 inbound_stamp_missing + 全表零写入。
+func t9Sample01LocalSynthesis(t *testing.T, env *t9Env, fx t9Fixture) error {
+	t.Helper()
 	ctx := context.Background()
-	w, err := env.st.GetWork(ctx, fx.work)
-	if err != nil {
-		return fmt.Errorf("读取夹具 work: %w", err)
+	text := "session 对账：调用 " + fx.call + " 超时，已按终态标败；结果不会再送达。"
+	reportID := "reconcile-timeout:" + fx.call
+	p := protocol.AsyncResultPayload{
+		ItemID: "item-1", Phase: "timeout", Text: text, Final: true,
+		ReportID: reportID, ReportSeq: 1,
 	}
-	row, err := env.st.GetCall(ctx, fx.call)
-	if err != nil {
-		return fmt.Errorf("读取夹具 call: %w", err)
+	bare := &spv2.Call{Frame: t9NewFrame(t, fx.work, fx.call, "report_result", spv2.ServiceRef("shell"), t9Encode(t, p), nil)}
+	cand := reportCandidate{
+		Work: fx.work, CallID: fx.call, SourceService: "shell", SourceKind: reportsig.RoleOwnerTool,
+		ReportID: reportID, ReportSeq: 1, RemoteItemID: "item-1", RawPhase: "timeout", Final: true,
+		RawText: text, BodySHA256: reportsig.TextSHA256(text), DataWireSHA256: reportsig.DataWireSHA256(nil),
 	}
-	env.srv.recordCallTimeout(ctx, w, row, "exec_timeout", nil)
-	return nil
+	_, err := env.srv.admitReport(ctx, bare, reportAdmissionRequest{
+		Method: store.InboundMethodReportResult, Candidate: cand, Envelope: reportsig.Envelope{},
+	})
+	if err != nil {
+		return err
+	}
+	return errors.New("无章直调新准入入口意外成功")
 }
 
 func t9Sample04StoreImpersonation(t *testing.T) {

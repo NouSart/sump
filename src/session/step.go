@@ -75,7 +75,8 @@ func stepOpenMethod() spv2.Method {
 			"deliver":       map[string]any{"type": "object"},
 			"warnings":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"cap":           stringSchema(),
-		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings, cap}（不暴露给模型）"),
+			"judgment":      map[string]any{"type": "object"},
+		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings, cap, judgment?}（judgment 为可选的只读本地判断投影；不暴露给模型）"),
 		Tool: false,
 	}
 }

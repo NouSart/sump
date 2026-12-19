@@ -446,6 +446,26 @@ func (s *Store) JudgmentExists(ctx context.Context, work, judgmentID string) (bo
 	return n > 0, nil
 }
 
+// HasJudgmentWithPolicy 判断某 call 是否已有指定类别且策略键在给定集合内的判断
+// （对账用它识别已经作出等待到期结论的调用，避免去合成后反复重开同一触发）。
+func (s *Store) HasJudgmentWithPolicy(ctx context.Context, work, callID, kind string, policyKeys ...string) (bool, error) {
+	if strings.TrimSpace(work) == "" || strings.TrimSpace(callID) == "" || strings.TrimSpace(kind) == "" || len(policyKeys) == 0 {
+		return false, nil
+	}
+	args := []any{work, callID, kind}
+	marks := make([]string, 0, len(policyKeys))
+	for _, k := range policyKeys {
+		marks = append(marks, "?")
+		args = append(args, k)
+	}
+	var n int
+	q := `SELECT COUNT(*) FROM local_judgments WHERE work = ? AND call_id = ? AND kind = ? AND policy_key IN (` + strings.Join(marks, ",") + `)`
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+		return false, fmt.Errorf("查询 call %s 的判断策略记录: %w", callID, err)
+	}
+	return n > 0, nil
+}
+
 // LatestJudgmentForCall 返回 (work, call_id) 最新未被取代的判断（只读）。
 func (s *Store) LatestJudgmentForCall(ctx context.Context, work, callID string) (JudgmentRow, bool, error) {
 	if strings.TrimSpace(work) == "" {

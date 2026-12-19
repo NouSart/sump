@@ -73,7 +73,8 @@ func contextBaseMethod() spv2.Method {
 			"assembled_at":  stringSchema(),
 			"trigger_state": stringSchema(),
 			"completed":     booleanSchema(),
-		}, "schema", "trigger_state", "snapshot_id"), "{schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed}（不暴露给模型）"),
+			"judgment":      map[string]any{"type": "object"},
+		}, "schema", "trigger_state", "snapshot_id"), "{schema, snapshot_id, expires_at, messages, task, work, degraded, warnings, assembled_at, trigger_state, completed, judgment?}（judgment 为可选的只读本地判断投影；不暴露给模型）"),
 		Tool: false,
 	}
 }

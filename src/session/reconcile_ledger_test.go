@@ -325,8 +325,8 @@ func TestReconcileExpiredLeaseRedispatch(t *testing.T) {
 	assertNoBusinessCalls(t, env)
 }
 
-// 规则 a：受理期限已过 → 为每个未受理调用生成可见 timeout 终态报告（消息可见、
-// calls 行 exec=failed/phase=timeout、按 each 策略唤醒），触发收口 completed。
+// 规则 a：受理期限已过 → 为未受理调用写 wait_expired 本地判断并唤醒 judgment 触发，
+// 触发收口 completed；不合成工具终态、不写 report_receipts/tool_result、不改 calls 行。
 func TestReconcileExpiredLeaseAcceptTimeout(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-rc-a2"
@@ -338,30 +338,52 @@ func TestReconcileExpiredLeaseAcceptTimeout(t *testing.T) {
 	env.srv.reconcileLedger(ctx)
 
 	got := waitReconcileResume(t, env)
-	if got.Trigger.Kind != "report" || got.Report == nil || got.Report.Phase != "timeout" || !got.Report.Final || got.Report.CallID != callID {
-		t.Fatalf("超时应按补报路径唤醒（report/timeout/final）: %+v", got)
+	if got.Work != work || got.Trigger.Kind != "judgment" || got.Report != nil || got.Trigger.Item == "" {
+		t.Fatalf("等待到期应以 judgment 触发唤醒（不携带工具报告）: %+v", got)
 	}
-	// 会话记录可见：tool_result 消息，meta 明示 session 对账判定。
-	var content, meta string
-	if err := env.st.DB().QueryRow(`SELECT content, meta FROM messages WHERE id = ?`, got.Trigger.Item).Scan(&content, &meta); err != nil {
-		t.Fatalf("超时报告应在会话记录可见: %v", err)
+	j, found, err := env.st.GetJudgment(ctx, work, got.Trigger.Item)
+	if err != nil || !found {
+		t.Fatalf("judgment 触发 item 应指向 local_judgments 权威行: found=%v err=%v", found, err)
 	}
-	if content == "" || !strings.Contains(meta, `"reconcile":true`) || !strings.Contains(meta, `"timeout_reason":"accept_timeout"`) {
-		t.Fatalf("超时报告应明示对账判定: content=%q meta=%s", content, meta)
+	if j.Kind != store.JudgmentKindWaitExpired || j.CallID != callID || j.PolicyKey != "call.accept_timeout_ms" || j.PolicyValue != "60000" || j.RevisesID != "" || j.Producer != "session" {
+		t.Fatalf("wait_expired 判断字段不对: %+v", j)
 	}
-	// calls 行到达终态并指向报告消息。
+	if _, err := store.ParseJudgmentBasis(j.BasisJSON); err != nil {
+		t.Fatalf("basis_json 应带类别: %v", err)
+	}
+	// calls 行保持 created 原值（未受理、未标败、未关闭）。
 	observe, exec, phase, resultRef := callState(t, env.st, callID)
-	if observe != store.CallObserveClosed || exec != store.CallExecFailed || phase != store.CallPhaseTimeout || resultRef != got.Trigger.Item {
-		t.Fatalf("超时应关闭调用: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+	if observe != store.CallObserveWaiting || exec != store.CallExecCreated || phase != "" || resultRef != "" {
+		t.Fatalf("去合成后 calls 不得被改写: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
 	}
-	// 触发收口 completed；report 触发已持久化。
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 0 {
+		t.Fatalf("不得写工具回执: %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != 0 {
+		t.Fatalf("不得写 tool_result 消息: %d", n)
+	}
+	select {
+	case p := <-env.entryProgress:
+		t.Fatalf("本地判断不得推成 tool_result 实况: %+v", p)
+	default:
+	}
+	// 触发收口 completed；judgment 触发同事务登记且 pending。
 	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted {
-		t.Fatalf("超时后触发应 completed: %+v", row)
+		t.Fatalf("等待到期收口后触发应 completed: %+v", row)
 	}
-	if state := reportTriggerState(t, &reportEnv{st: env.st}, work, got.Trigger.Item); state != store.TriggerStatePending {
-		t.Fatalf("report 触发应 pending: %q", state)
+	if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStatePending {
+		t.Fatalf("judgment 触发应 pending: %+v", row)
 	}
 	assertNoBusinessCalls(t, env)
+
+	// 下一轮：calls 仍是 created，但已完成 accept_timeout 判断的触发不得被 a′ 重新打开。
+	env.srv.reconcileLedger(ctx)
+	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted || row.RedispatchCount != 0 {
+		t.Fatalf("已作出等待到期判断的 completed 触发不得被重新打开: %+v", row)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("重复对账不得新增判断: %d", n)
+	}
 }
 
 // 规则 a：补派发达到上限（3 次）后转为超时报告（受理期限未过也标败），不再重发。
@@ -384,24 +406,30 @@ func TestReconcileRedispatchCapBecomesTimeout(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond) // 让极短租约确定过期
 	}
-	// 第四轮：达上限 → 超时报告，触发 completed，计数不再增长。
+	// 第四轮：达上限 → wait_expired 本地判断（不合成工具终态），触发 completed，计数不再增长。
 	env.srv.reconcileLedger(ctx)
 	got := waitReconcileResume(t, env)
-	if got.Trigger.Kind != "report" || got.Report == nil || got.Report.Phase != "timeout" {
-		t.Fatalf("达上限应转超时报告: %+v", got)
+	if got.Trigger.Kind != "judgment" || got.Report != nil {
+		t.Fatalf("达上限应转本地判断唤醒: %+v", got)
 	}
-	var meta string
-	if err := env.st.DB().QueryRow(`SELECT meta FROM messages WHERE id = ?`, got.Trigger.Item).Scan(&meta); err != nil {
-		t.Fatal(err)
+	j, found, err := env.st.GetJudgment(ctx, work, got.Trigger.Item)
+	if err != nil || !found {
+		t.Fatalf("judgment 触发 item 应指向权威判断: found=%v err=%v", found, err)
 	}
-	if !strings.Contains(meta, `"timeout_reason":"redispatch_cap"`) {
-		t.Fatalf("超时原因应为补派发上限: %s", meta)
+	if j.Kind != store.JudgmentKindWaitExpired || j.PolicyKey != "redispatch_cap" || j.PolicyValue != "3" || j.CallID != resp.Calls[0].CallID {
+		t.Fatalf("补派发上限判断字段不对: %+v", j)
 	}
 	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted || row.RedispatchCount != 3 {
 		t.Fatalf("达上限后应 completed 且计数停在 3: %+v", row)
 	}
-	if _, exec, phase, _ := callState(t, env.st, resp.Calls[0].CallID); exec != store.CallExecFailed || phase != store.CallPhaseTimeout {
-		t.Fatalf("调用应超时终态: (%s,%s)", exec, phase)
+	if observe, exec, phase, resultRef := callState(t, env.st, resp.Calls[0].CallID); observe != store.CallObserveWaiting || exec != store.CallExecCreated || phase != "" || resultRef != "" {
+		t.Fatalf("去合成后 calls 应保持 created 原值: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 0 {
+		t.Fatalf("不得写工具回执: %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != 0 {
+		t.Fatalf("不得写 tool_result 消息: %d", n)
 	}
 	assertNoBusinessCalls(t, env)
 }
@@ -474,7 +502,8 @@ func TestReconcileCompletedUnacceptedRedispatchThenTimeout(t *testing.T) {
 	}
 	assertNoBusinessCalls(t, env)
 
-	// 补派发后 reasoner 又崩溃（租约过期、仍未受理）：受理期限已过 → 超时标败。
+	// 补派发后 reasoner 又崩溃（租约过期、仍未受理）：受理期限已过 → 写 wait_expired 判断，
+	// 触发收口 completed；不合成工具终态。
 	// 把 step_open 发放的租约直接置为过期（模拟崩溃后时间流逝）。
 	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 	if _, err := env.st.DB().Exec(
@@ -485,11 +514,29 @@ func TestReconcileCompletedUnacceptedRedispatchThenTimeout(t *testing.T) {
 	env.srv.nowFn = func() time.Time { return time.Now().Add(122 * time.Second) }
 	env.srv.reconcileLedger(ctx)
 	got = waitReconcileResume(t, env)
-	if got.Trigger.Kind != "report" || got.Report == nil || got.Report.Phase != "timeout" {
-		t.Fatalf("补派发后仍未受理应超时标败: %+v", got)
+	if got.Trigger.Kind != "judgment" || got.Report != nil {
+		t.Fatalf("补派发后仍未受理应转本地判断唤醒: %+v", got)
+	}
+	j, found, err := env.st.GetJudgment(ctx, work, got.Trigger.Item)
+	if err != nil || !found || j.Kind != store.JudgmentKindWaitExpired || j.PolicyKey != "call.accept_timeout_ms" {
+		t.Fatalf("等待到期判断字段不对: %+v found=%v err=%v", j, found, err)
 	}
 	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted {
-		t.Fatalf("超时后触发应 completed: %+v", row)
+		t.Fatalf("等待到期收口后触发应 completed: %+v", row)
+	}
+	if _, exec, phase, _ := callState(t, env.st, resp.Calls[0].CallID); exec != store.CallExecCreated || phase != "" {
+		t.Fatalf("去合成后调用应保持 created 原值: (%s,%s)", exec, phase)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 0 {
+		t.Fatalf("不得写工具回执: %d", n)
+	}
+	// 再对账一轮：已作出等待到期判断，不得被 a′ 重新打开或重复追加判断。
+	env.srv.reconcileLedger(ctx)
+	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted || row.RedispatchCount != 1 {
+		t.Fatalf("不得重新打开已作等待到期判断的触发: %+v", row)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("重复对账不得新增判断: %d", n)
 	}
 	assertNoBusinessCalls(t, env)
 }
@@ -507,20 +554,20 @@ func drainResumes(env *reconcileEnv) []protocol.ResumePayload {
 	}
 }
 
-// timeoutResumes 过滤出 timeout 终态报告的唤醒帧。
-func timeoutResumes(ps []protocol.ResumePayload) []protocol.ResumePayload {
+// judgmentResumes 过滤出 judgment 触发的唤醒帧（不携带工具报告摘要）。
+func judgmentResumes(ps []protocol.ResumePayload) []protocol.ResumePayload {
 	var out []protocol.ResumePayload
 	for _, p := range ps {
-		if p.Report != nil && p.Report.Phase == "timeout" && p.Report.Final {
+		if p.Trigger.Kind == "judgment" && p.Report == nil {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// 规则 b：已受理（running）且超过 calls 行 exec_deadline_ms 仍无终态
-// → 可见 timeout 终态报告并按 each 策略唤醒；paused 不判执行超时
-// （状态机禁止 paused→failed，暂停的收口归 owner / cancel）；不越界调用业务工具。
+// 规则 b：已受理（running）且超过 calls 行 exec_deadline_ms 仍无终态 → 写 wait_expired
+// 本地判断并唤醒 judgment 触发；calls 行保持 running（不合成 failed/timeout、不写工具回执），
+// paused 不判执行超时；不越界调用业务工具。
 func TestReconcileExecDeadlineTimeout(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-rc-b1"
@@ -542,43 +589,53 @@ func TestReconcileExecDeadlineTimeout(t *testing.T) {
 	if _, err := doReport(t, rp, work, c2, spv2.ServiceRef("timer"), acceptedReport("r2", 1)); err != nil {
 		t.Fatal(err)
 	}
-	// c2 进入 paused：状态机禁止 paused→failed，对账不得替 owner 宣判失败。
+	// c2 进入 paused：暂停是 owner 确认的事实，对账不得替它宣判失败或写等待到期判断。
 	if err := env.st.SetCallState(ctx, c2, store.CallObserveNotWaiting, store.CallExecPaused, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	drainResumes(env) // 受理补报的 each 唤醒先取走
+	beforeToolResults := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work)
 
 	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
 	env.srv.reconcileLedger(ctx)
 
-	got := timeoutResumes(drainResumes(env))
+	got := judgmentResumes(drainResumes(env))
 	if len(got) != 1 {
-		t.Fatalf("只有 running 的超期调用应唤醒（paused 不判）: %+v", got)
+		t.Fatalf("只有 running 的超期调用应写判断并唤醒（paused 不判）: %+v", got)
 	}
 	if _, exec, phase, _ := callState(t, env.st, c2); exec != store.CallExecPaused || phase != "" {
-		t.Fatalf("paused 调用不得被标败: (%s,%s)", exec, phase)
+		t.Fatalf("paused 调用不得被改写: (%s,%s)", exec, phase)
 	}
-	for i, cid := range []string{c1} {
-		if got[i].Report.CallID != cid {
-			t.Fatalf("第 %d 条超时唤醒应对应 %s: %+v", i, cid, got[i])
-		}
-		observe, exec, phase, resultRef := callState(t, env.st, cid)
-		if observe != store.CallObserveClosed || exec != store.CallExecFailed || phase != store.CallPhaseTimeout || resultRef != got[i].Trigger.Item {
-			t.Fatalf("超期调用应关闭并指向报告消息: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
-		}
-		var meta string
-		if err := env.st.DB().QueryRow(`SELECT meta FROM messages WHERE id = ?`, got[i].Trigger.Item).Scan(&meta); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(meta, `"timeout_reason":"exec_timeout"`) {
-			t.Fatalf("超时原因应为执行期限: %s", meta)
-		}
+	j, found, err := env.st.GetJudgment(ctx, work, got[0].Trigger.Item)
+	if err != nil || !found {
+		t.Fatalf("judgment 触发 item 应指向权威判断: found=%v err=%v", found, err)
+	}
+	if j.Kind != store.JudgmentKindWaitExpired || j.CallID != c1 || j.PolicyKey != "call.exec_deadline_ms" || j.PolicyValue != "1000" {
+		t.Fatalf("执行期限判断字段不对: %+v", j)
+	}
+	observe, exec, phase, resultRef := callState(t, env.st, c1)
+	if observe != store.CallObserveWaiting || exec != store.CallExecRunning || phase != "" || resultRef != "" {
+		t.Fatalf("去合成后超期调用应保持 running 原值: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 2 {
+		t.Fatalf("只应有两条真实受理回执，不得新增合成回执: %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != beforeToolResults {
+		t.Fatalf("不得写合成 tool_result 消息: %d -> %d", beforeToolResults, n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("只应为 c1 写一条判断，实际 %d", n)
+	}
+	select {
+	case p := <-env.entryProgress:
+		t.Fatalf("本地判断不得推成 tool_result 实况: %+v", p)
+	default:
 	}
 	assertNoBusinessCalls(t, env)
 }
 
 // 规则 b：calls 行没有期限字段时用设置项 call.exec_timeout_ms（默认 3600000）兜底：
-// 期限内不标败；超过后生成 timeout 终态。
+// 期限内不写判断；超过后写 wait_expired 判断并唤醒，calls 保持 running。
 func TestReconcileExecTimeoutDefaultSetting(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-rc-b2"
@@ -595,32 +652,42 @@ func TestReconcileExecTimeoutDefaultSetting(t *testing.T) {
 	drainResumes(env)
 	base := time.Now() // 期限以开账时间为基准；固定 base 避免环境耗时吃掉边界余量
 
-	// 期限内（3599s < 3600s）：不标败、无超时报告。
+	// 期限内（3599s < 3600s）：不写判断、不唤醒。
 	env.srv.nowFn = func() time.Time { return base.Add(3599 * time.Second) }
 	env.srv.reconcileLedger(ctx)
-	if len(timeoutResumes(drainResumes(env))) != 0 {
-		t.Fatal("期限内不得生成超时报告")
+	if len(judgmentResumes(drainResumes(env))) != 0 {
+		t.Fatal("期限内不得生成等待到期判断")
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 0 {
+		t.Fatalf("期限内不得写判断: %d", n)
 	}
 	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecRunning || phase != "" {
 		t.Fatalf("期限内调用应保持 running: (%s,%s)", exec, phase)
 	}
 
-	// 超过兜底期限：timeout 终态 + 唤醒。
+	// 超过兜底期限：wait_expired 判断 + 唤醒；calls 仍保持 running。
 	env.srv.nowFn = func() time.Time { return base.Add(3601 * time.Second) }
 	env.srv.reconcileLedger(ctx)
-	got := timeoutResumes(drainResumes(env))
-	if len(got) != 1 || got[0].Report.CallID != callID {
-		t.Fatalf("超期应生成一次超时唤醒: %+v", got)
+	got := judgmentResumes(drainResumes(env))
+	if len(got) != 1 {
+		t.Fatalf("超期应产生一次 judgment 唤醒: %+v", got)
 	}
-	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecFailed || phase != store.CallPhaseTimeout {
-		t.Fatalf("超期应超时终态: (%s,%s)", exec, phase)
+	j, found, err := env.st.GetJudgment(ctx, work, got[0].Trigger.Item)
+	if err != nil || !found || j.CallID != callID || j.PolicyKey != "call.exec_timeout_ms" || j.PolicyValue != "3600000" {
+		t.Fatalf("兜底期限判断字段不对: %+v found=%v err=%v", j, found, err)
+	}
+	if _, exec, phase, _ := callState(t, env.st, callID); exec != store.CallExecRunning || phase != "" {
+		t.Fatalf("超期后 calls 仍应保持 running: (%s,%s)", exec, phase)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 1 {
+		t.Fatalf("只应有真实受理回执，不得新增合成回执: %d", n)
 	}
 	assertNoBusinessCalls(t, env)
 }
 
-// 规则 b + batch：两个 batch 调用同轮超期，只有全部到达终态后才唤醒一次
-// （timeout 报告计入 batch 的终态统计）。
-func TestReconcileExecTimeoutBatchCountsTerminal(t *testing.T) {
+// 规则 b + judgment 唤醒豁免：两个 batch 调用在途（CountInFlightCalls=2）同轮超期时，
+// 仍各自写 wait_expired 判断并唤醒（不受 batch 的终态计数闸门约束），calls 保持 running。
+func TestReconcileExecDeadlineBatchCallsStillJudged(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-rc-b3"
 	seedReconcileWork(t, env, work)
@@ -641,21 +708,42 @@ func TestReconcileExecTimeoutBatchCountsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	drainResumes(env) // batch 受理不唤醒，这里应为空
+	beforeToolResults := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work)
 
 	env.srv.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
 	env.srv.reconcileLedger(ctx)
 
-	got := timeoutResumes(drainResumes(env))
-	if len(got) != 1 || got[0].Report.CallID != c2 {
-		t.Fatalf("batch 应只在全部终态后唤醒一次（最后一条）: %+v", got)
+	got := judgmentResumes(drainResumes(env))
+	if len(got) != 2 {
+		t.Fatalf("两个在途超期调用应各产生一次 judgment 唤醒（不经 in-flight 闸门）: %+v", got)
 	}
-	for _, cid := range []string{c1, c2} {
-		if _, exec, phase, _ := callState(t, env.st, cid); exec != store.CallExecFailed || phase != store.CallPhaseTimeout {
-			t.Fatalf("两个调用都应超时终态: %s (%s,%s)", cid, exec, phase)
+	seenCalls := map[string]bool{}
+	for _, p := range got {
+		j, found, err := env.st.GetJudgment(ctx, work, p.Trigger.Item)
+		if err != nil || !found || j.Kind != store.JudgmentKindWaitExpired {
+			t.Fatalf("judgment 唤醒应指向 wait_expired 判断: %+v found=%v err=%v", j, found, err)
+		}
+		seenCalls[j.CallID] = true
+		if row := triggerRow(t, env.st, work, "judgment", j.JudgmentID); row.State != store.TriggerStatePending {
+			t.Fatalf("judgment 触发应 pending: %+v", row)
 		}
 	}
-	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE kind='tool_result' AND meta LIKE '%"reconcile":true%'`); n != 2 {
-		t.Fatalf("两条超时报告都应在会话记录可见: %d", n)
+	if !seenCalls[c1] || !seenCalls[c2] {
+		t.Fatalf("两条判断应分别对应 c1/c2: %v", seenCalls)
+	}
+	for _, cid := range []string{c1, c2} {
+		if _, exec, phase, _ := callState(t, env.st, cid); exec != store.CallExecRunning || phase != "" {
+			t.Fatalf("去合成后调用应保持 running: %s (%s,%s)", cid, exec, phase)
+		}
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 2 {
+		t.Fatalf("应写两条 wait_expired 判断: %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != beforeToolResults {
+		t.Fatalf("不得写合成 tool_result 消息: %d -> %d", beforeToolResults, n)
+	}
+	if n, err := env.st.CountInFlightCalls(ctx, work); err != nil || n != 2 {
+		t.Fatalf("unknown/running 在途计数不得被清零或改写: n=%d err=%v", n, err)
 	}
 	assertNoBusinessCalls(t, env)
 }
@@ -901,6 +989,7 @@ func ledgerSnapshot(t *testing.T, st *store.Store) string {
 		`SELECT id, role, kind, content FROM messages ORDER BY id`,
 		`SELECT work, source_service, report_id, call_id, report_seq, phase, final FROM report_receipts ORDER BY work, source_service, report_id`,
 		`SELECT deliver_id, state FROM deliveries ORDER BY deliver_id`,
+		`SELECT judgment_id, idempotency_key, work, COALESCE(call_id,''), kind, producer, policy_key, policy_value, basis_json, uncertainty, recommended_action, COALESCE(revises_id,''), created_at FROM local_judgments ORDER BY judgment_id`,
 	} {
 		rows, err := st.DB().Query(q)
 		if err != nil {
@@ -1009,7 +1098,8 @@ func TestReconcileTwoRoundsIdempotent(t *testing.T) {
 	assertNoBusinessCalls(t, env)
 }
 
-// 规则 f：超时判定幂等——连续两轮对账不写第二条超时报告、不重复超时唤醒。
+// 规则 f：等待到期判断幂等——连续两轮对账不写第二条判断、不重复登记触发；
+// 账本零变化（pending judgment 触发由规则 c 兜底重通知同一 judgment_id，不是重复判定）。
 func TestReconcileTimeoutIdempotentTwoRounds(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-rc-f4"
@@ -1018,19 +1108,25 @@ func TestReconcileTimeoutIdempotentTwoRounds(t *testing.T) {
 	env.srv.nowFn = func() time.Time { return time.Now().Add(61 * time.Second) }
 
 	env.srv.reconcileLedger(ctx)
-	got := timeoutResumes(drainResumes(env))
+	got := judgmentResumes(drainResumes(env))
 	if len(got) != 1 {
-		t.Fatalf("第一轮应生成一次超时唤醒: %+v", got)
+		t.Fatalf("第一轮应生成一次 judgment 唤醒: %+v", got)
 	}
+	judgmentID := got[0].Trigger.Item
 	snap1 := ledgerSnapshot(t, env.st)
 
 	env.srv.reconcileLedger(ctx)
 	snap2 := ledgerSnapshot(t, env.st)
 	if snap1 != snap2 {
-		t.Fatalf("超时判定应幂等（账本零变化）:\n%s\n%s", snap1, snap2)
+		t.Fatalf("等待到期判断应幂等（账本零变化）:\n%s\n%s", snap1, snap2)
 	}
-	if extra := timeoutResumes(drainResumes(env)); len(extra) != 0 {
-		t.Fatalf("第二轮不得重复超时唤醒: %+v", extra)
+	for _, p := range judgmentResumes(drainResumes(env)) {
+		if p.Trigger.Item != judgmentID {
+			t.Fatalf("第二轮不得产生新判断唤醒: %+v（期望仅重通知 %s）", p, judgmentID)
+		}
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("两轮后应恰一条判断: %d", n)
 	}
 	if row := triggerRow(t, env.st, work, "user", item); row.State != store.TriggerStateCompleted {
 		t.Fatalf("触发应保持 completed: %+v", row)

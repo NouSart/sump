@@ -29,6 +29,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -133,6 +134,17 @@ func (s *Server) reconcileCallsTo(ctx context.Context, metrics *spv2.Registry) {
 			continue
 		}
 		recordReconcileMetric(metrics, reconcileUpdatedMetric, 1, nil)
+		if w, werr := s.cfg.Store.GetWork(ctx, row.Work); werr == nil {
+			deadlineMS := row.ExecDeadlineMS
+			if deadlineMS <= 0 {
+				deadlineMS = int64(s.currentCallExecTimeoutMS())
+			}
+			in := executionUnknownJudgmentInput(row, "dispatch_unconfirmed", judgmentPolicyExecDeadline,
+				fmt.Sprintf("%d", deadlineMS), s.waitDeadlineAt(row, deadlineMS), time.Now())
+			s.appendJudgmentAndWake(ctx, w, in, nil, metrics)
+		} else if s.logger != nil {
+			s.logger.Printf("call 对账: 读 work %s 失败，跳过派发未确认的本地判断: %v", row.Work, werr)
+		}
 	}
 }
 
@@ -233,8 +245,12 @@ func (s *Server) mergeOwnerExec(ctx context.Context, row store.CallRow, ownerExe
 		return
 	}
 	if ownerExec == protocol.OwnerExecUnknown {
-		// owner 自己说「不知道」不是新事实：本地已经 unknown 时不覆盖（尤其别清掉 orphaned）。
+		// owner 自己说「不知道」不是新事实：本地已经 unknown 时不覆盖（尤其别清掉 orphaned），
+		// 但仍幂等确保 execution_unknown 判断存在（崩溃恢复）。
 		if row.Exec == store.CallExecUnknown {
+			if row.Phase != store.CallPhaseOrphaned {
+				s.ensureExecutionUnknownJudgment(ctx, row, "owner_reports_unknown", judgmentPolicyOwner, "owner_reported_unknown", "", metrics)
+			}
 			return
 		}
 		// 从已知状态退回 unknown：保留既有 phase（如有），不把 phase 一起抹掉。
@@ -260,12 +276,20 @@ func (s *Server) mergeOwnerExec(ctx context.Context, row store.CallRow, ownerExe
 		return
 	}
 	recordReconcileMetric(metrics, reconcileUpdatedMetric, 1, nil)
+	if target.exec == store.CallExecUnknown {
+		updated := row
+		updated.Observe, updated.Exec, updated.Phase, updated.Reason = target.observe, target.exec, target.phase, target.reason
+		s.ensureExecutionUnknownJudgment(ctx, updated, "owner_reports_unknown", judgmentPolicyOwner, "owner_reported_unknown", "", metrics)
+	}
 }
 
 // mergeOrphan 把「owner 恢复完整且明确不认识」的已受理 call 落成 unknown/orphaned（§5.4）。
 // 只写执行维 / phase；observe 改为 not_waiting（不再等一个执行真相已经丢失的调用）。
+// calls 进入 unknown/orphaned 后幂等产生 execution_unknown 本地判断并对可唤醒的 work 通知；
+// 已处于 unknown/orphaned 时仍幂等确保判断存在（状态已写、判断未写的崩溃窗口由下一轮补齐）。
 func (s *Server) mergeOrphan(ctx context.Context, row store.CallRow, metrics *spv2.Registry) {
 	if row.Exec == store.CallExecUnknown && row.Phase == store.CallPhaseOrphaned {
+		s.ensureExecutionUnknownJudgment(ctx, row, "owner_handle_unknown", judgmentPolicyOwner, "orphaned", "", metrics)
 		return
 	}
 	if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveNotWaiting,
@@ -277,6 +301,9 @@ func (s *Server) mergeOrphan(ctx context.Context, row store.CallRow, metrics *sp
 		return
 	}
 	recordReconcileMetric(metrics, reconcileUpdatedMetric, 1, nil)
+	updated := row
+	updated.Observe, updated.Exec, updated.Phase, updated.Reason = store.CallObserveNotWaiting, store.CallExecUnknown, store.CallPhaseOrphaned, "orphaned"
+	s.ensureExecutionUnknownJudgment(ctx, updated, "owner_handle_unknown", judgmentPolicyOwner, "orphaned", "", metrics)
 }
 
 // createdExpired 判断 created 是否已过 exec_deadline_ms（从本地意图落库时间算）。
@@ -353,8 +380,8 @@ func reconcileMetricHelp(name string) string {
 		return "周期对账 owner 批次失败次数"
 	case ledgerRedispatchMetric:
 		return "账本对账把过期未受理调用交回 agent 补派发的次数"
-	case ledgerTimeoutMetric:
-		return "账本对账生成的 timeout 终态报告条数"
+	case ledgerJudgmentMetric:
+		return "对账与失联处理新增的本地判断条数"
 	case ledgerWakeMetric:
 		return "账本对账唤醒 work.agent 的次数"
 	default:

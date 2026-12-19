@@ -471,6 +471,7 @@ func contextBaseMethodDecl() spv2Method {
 			"task":          map[string]any{"type": "object"},
 			"work":          map[string]any{"type": "object"},
 			"degraded":      map[string]any{"type": "object"},
+			"judgment":      map[string]any{"type": "object"},
 			"warnings":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"assembled_at":  stringSchema(),
 			"trigger_state": stringSchema(),

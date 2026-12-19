@@ -1,12 +1,13 @@
 package session
 
-// 账本对账（第三步 M2 S1c-2）：启动即扫 + 周期扫库（间隔 = 设置项 reconcile.interval_ms），
+// 账本对账（批 B 去合成后）：启动即扫 + 周期扫库（间隔 = 设置项 reconcile.interval_ms），
 // 与既有 owner 对账（reconcile.go 的 reconcileCalls）共用同一个循环。
 //
-// **硬边界：对账只做账本读写与向 work.agent 发 resume，绝不调用 shell / files / mcp
-// 等业务工具的业务方法。** 补派发 = 把触发重新打开为待处理并唤醒 agent，由 reasoner
-// 在 step_open 的 redispatch 阶段拿原 call_id / input 按原幂等键重发；超时 = 生成
-// 可见的 timeout 终态报告（走 report_result 的同一入账路径）再按策略唤醒。
+// **硬边界：对账只做账本读写、本地判断与向 work.agent 发 resume，绝不调用 shell / files /
+// mcp 等业务工具的业务方法，也不合成工具终态。** 补派发 = 把触发重新打开为待处理并唤醒
+// agent，由 reasoner 在 step_open 的 redispatch 阶段拿原 call_id / input 按原幂等键重发；
+// 等待到期 / 未受理收口 = 写 local_judgments 并在同一事务登记 judgment 触发，提交成功后
+// 经现有 resume 链唤醒（revises_id 非空的修订只写信息/审计，不建立可行动唤醒）。
 //
 // 逐类规则（一轮内按序执行；同一触发一轮内至多唤醒一次，woken 集合去重）：
 //
@@ -14,23 +15,24 @@ package session
 //	   先 releaseA2AForTrigger 回队本次领取的 A2A 消息；
 //	   - 有「已开账、未受理」的调用：受理期限（call.accept_timeout_ms，自开账起算）
 //	     已过或补派发已达上限（redispatchCap=3，计数落 trigger_states.redispatch_count）
-//	     → 为每个未受理调用生成 timeout 终态报告并把触发收口为 completed；
+//	     → 为每个未受理调用写 wait_expired 本地判断，再把触发收口为 completed（不改 calls 行）；
 //	     否则记一次补派发、重新打开为待处理并唤醒（step_open 返回 redispatch）。
 //	   - 没有未受理调用：直接重新打开为待处理并唤醒（模型可能调到一半崩溃，提交尚未发生）。
 //	a′. completed 触发带未受理调用（step_commit(calls) 已落账但派发前崩溃——M2 边界 1
 //	   的场景；提交即收口触发，这类崩溃不会留下 running 租约）：开账仍在受理期限内
 //	   → 不动（派发可能正在进行）；已过期限 → 补派发未达上限时重新打开为待处理并唤醒
-//	   （redispatch），达上限后生成 timeout 终态报告（触发保持 completed）。
-//	b. 超期未终态的在途调用（已受理 running）→ timeout 终态报告并评估唤醒；
-//	   paused 不判（状态机禁止 paused→failed，暂停的收口归 owner / cancel）。
-//	c. 无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）。
+//	   （redispatch），达上限或已有等待到期判断后只写 wait_expired 判断（触发保持 completed）。
+//	b. 超期未终态的在途调用（已受理 running）→ 写 wait_expired 本地判断并唤醒；
+//	   calls 行保持原值；paused 不判（暂停的收口归 owner / cancel）。
+//	b′. exec=unknown 的调用 → 幂等确保 execution_unknown 判断存在（崩溃恢复），不压成 failed/done。
+//	c. 无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）；judgment 触发不经在途计数闸门。
 //	d. completing 的交付超过 deliver.retry_ms 仍未收口 → 以 deliver 阶段唤醒
 //	   （持有活租约 = 正有人重发，不打扰；session 自己不投递任何交付）。
 //	e. 闲置 work（running、无在途调用、无存活租约、任务未收口）→ 建 continue 触发并唤醒；
 //	   stalled（等人工重试）与终态 work 不自动唤醒。
 //
-// 幂等（f）：状态转移都带围栏（store 层单事务先判后写）；timeout 报告的 report_id
-// 由 call_id 确定（重放走 report_receipts 去重，不写第二条消息、不重复唤醒）；
+// 幂等（f）：状态转移都带围栏（store 层单事务先判后写）；本地判断按
+// (work, call_id, kind, policy, 证据水位) 的幂等键去重（重复对账不增行、不重复唤醒）；
 // 补派发计数只在重新打开成功时 +1；continue 触发经 EnsureTriggerPending 幂等建。
 // 连续两轮对账账本结果一致（仍待处理的触发会按 c 再通知——那是丢失唤醒的兜底语义，
 // 不是重复的账本动作）。
@@ -40,12 +42,10 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
@@ -65,14 +65,13 @@ const (
 	// 永不回报（进程消失 / 补报丢失）才会触到它，任务不会无限挂起。
 	defaultCallExecTimeoutMS = 3600000
 	// redispatchCap 是同一触发的补派发上限（规格定值 3）：达上限后未受理调用
-	// 转为可见的 timeout 终态，不再无限重发。
+	// 由 wait_expired 本地判断给出说法并把触发收口为 completed，不再无限重发。
 	redispatchCap = 3
 )
 
 // 对账动作的低基数指标（不带业务 label）。
 const (
 	ledgerRedispatchMetric = "sump_ledger_reconcile_redispatch_total"
-	ledgerTimeoutMetric    = "sump_ledger_reconcile_timeouts_total"
 	ledgerWakeMetric       = "sump_ledger_reconcile_wakes_total"
 )
 
@@ -107,8 +106,10 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 		}
 		s.reconcileCompletedUnaccepted(ctx, tr, now, woken, metrics)
 	}
-	// b：超期未终态的在途调用（在 a/a′ 之后重新读账本：刚标败的调用已是终态，不重复判定）。
+	// b：超期未终态的在途调用（在 a/a′ 之后读账本，calls 行保持原值，只写 wait_expired 判断）。
 	s.reconcileOverdueCalls(ctx, now, metrics)
+	// b′：exec=unknown 的调用幂等补齐 execution_unknown 判断（崩溃恢复；不改 calls 行、不压终态）。
+	s.reconcileUnknownCallJudgments(ctx, now, metrics)
 	// c：无存活租约的待处理触发 → 唤醒（上一次通知可能丢失）。
 	// a/a′ 本轮刚重新打开并唤醒过的触发经 woken 去重，不再重复通知。
 	for _, tr := range triggers {
@@ -251,7 +252,8 @@ func triggerLeaseActive(tr store.TriggerStateRow, now time.Time) bool {
 }
 
 // reconcileOverdueCalls 处理「已受理但超过执行期限仍无终态」的调用（规则 b）：
-// 生成可见的 timeout 终态报告并按该调用行的 wake 策略评估唤醒（batch 计入终态统计）。
+// 写 wait_expired 本地判断（与 judgment 触发同事务）并在提交成功后经现有 resume 链唤醒；
+// calls 行保持原值（不合成 timeout/failed 终态、不写工具回执/工具消息）。
 //
 // 期限取值：优先用 calls 行已有的 exec_deadline_ms；没有（<=0）用设置项
 // call.exec_timeout_ms（默认 3600000）。起算点与既有 createdExpired 同口径——
@@ -259,9 +261,8 @@ func triggerLeaseActive(tr store.TriggerStateRow, now time.Time) bool {
 // 允许执行的时长」，兜底期限沿用同一口径，不另造第二种时间基准。
 //
 // 只看 running（已受理且在执行）：created 的生死由 a/a′ 与既有 dispatch_unconfirmed
-// 规则处理；paused 不判执行超时——两维状态机禁止 paused→failed（暂停是 owner 确认的
-// 事实，本地不得替它宣判失败），其收口走 resume / cancel 或 owner 对账；unknown 是
-// 「执行真相不可判定」，由 owner 对账保守合并，不在这里凭期限猜成失败。
+// 规则处理；paused 不判执行超时（暂停是 owner 确认的事实），其收口走 resume / cancel
+// 或 owner 对账；unknown 由 owner 对账保守合并并在 b′ 幂等确保执行未知判断。
 func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metrics *spv2.Registry) {
 	rows, err := s.cfg.Store.ListCallsForReconcile(ctx)
 	if err != nil {
@@ -297,7 +298,51 @@ func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metri
 		if w.ID == "" {
 			continue // work 不存在或已终态：不改写、不唤醒
 		}
-		s.recordCallTimeout(ctx, w, row, "exec_timeout", metrics)
+		deadlineMS := row.ExecDeadlineMS
+		policyKey := judgmentPolicyExecDeadline
+		if deadlineMS <= 0 {
+			deadlineMS = int64(s.currentCallExecTimeoutMS())
+			policyKey = judgmentPolicyExecTimeout
+		}
+		in := waitExpiredJudgmentInput(row, "exec_timeout", policyKey, fmt.Sprintf("%d", deadlineMS),
+			s.waitDeadlineAt(row, deadlineMS), now)
+		s.appendJudgmentAndWake(ctx, w, in, nil, metrics)
+	}
+}
+
+// reconcileUnknownCallJudgments 幂等补齐 exec=unknown 调用的 execution_unknown 判断（规则 b′）：
+// 状态迁移与判断写入之间崩溃时由周期对账恢复；不改 calls 行、不把未知压成终态。
+func (s *Server) reconcileUnknownCallJudgments(ctx context.Context, now time.Time, metrics *spv2.Registry) {
+	rows, err := s.cfg.Store.ListCallsForReconcile(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("账本对账: 读未知调用失败（本轮跳过执行未知判断补齐）: %v", err)
+		}
+		return
+	}
+	for _, row := range rows {
+		if row.Exec != store.CallExecUnknown {
+			continue
+		}
+		w, ok := s.workForReconcile(ctx, row.Work)
+		if !ok {
+			continue
+		}
+		var in store.JudgmentInput
+		switch {
+		case row.Phase == store.CallPhaseOrphaned:
+			in = executionUnknownJudgmentInput(row, "owner_handle_unknown", judgmentPolicyOwner, "orphaned", "", now)
+		case row.Reason == "dispatch_unconfirmed":
+			deadlineMS := row.ExecDeadlineMS
+			if deadlineMS <= 0 {
+				deadlineMS = int64(s.currentCallExecTimeoutMS())
+			}
+			in = executionUnknownJudgmentInput(row, "dispatch_unconfirmed", judgmentPolicyExecDeadline,
+				fmt.Sprintf("%d", deadlineMS), s.waitDeadlineAt(row, deadlineMS), now)
+		default:
+			in = executionUnknownJudgmentInput(row, "owner_reports_unknown", judgmentPolicyOwner, "owner_reported_unknown", "", now)
+		}
+		s.appendJudgmentAndWake(ctx, w, in, nil, metrics)
 	}
 }
 
@@ -377,14 +422,22 @@ func (s *Server) reconcileExpiredTrigger(ctx context.Context, tr store.TriggerSt
 		return
 	}
 	if s.acceptWindowExpired(unaccepted, now) || tr.RedispatchCount >= redispatchCap {
-		// 受理期限已过或补派发达上限：为每个未受理调用生成可见的 timeout 终态报告
-		// （按各自 wake 策略评估唤醒），再把触发收口为 completed。
+		// 受理期限已过或补派发达上限：为每个未受理调用写 wait_expired 本地判断
+		// （与 judgment 触发同事务；不写工具回执/工具消息、不改 calls 行），全部成功后
+		// 再把触发收口为 completed（合法触发维护，不代表调用终态）。
 		reason := "accept_timeout"
 		if tr.RedispatchCount >= redispatchCap && !s.acceptWindowExpired(unaccepted, now) {
 			reason = "redispatch_cap"
 		}
+		allOK := true
 		for _, row := range unaccepted {
-			s.recordCallTimeout(ctx, w, row, reason, metrics)
+			in := s.waitExpiredJudgmentForExpiredTrigger(row, reason, tr.RedispatchCount, now)
+			if _, ok := s.appendJudgmentAndWake(ctx, w, in, woken, metrics); !ok {
+				allOK = false
+			}
+		}
+		if !allOK {
+			return
 		}
 		if err := s.cfg.Store.CompleteExpiredTrigger(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem, now); err != nil {
 			s.logReconcileFence("超时收口", tr, err)
@@ -405,7 +458,9 @@ func (s *Server) reconcileExpiredTrigger(ctx context.Context, tr store.TriggerSt
 // step_commit(calls) 落账即收口触发，reasoner 在派发前崩溃时不会留下 running 租约，
 // 只有这里能兜住（M2 边界 1）。开账仍在受理期限内不动（派发可能正在进行，补派发
 // 靠幂等键也不会重复执行，但没必要抢跑）；已过期限则补派发（重新打开 → redispatch），
-// 达上限后生成 timeout 终态报告（触发保持 completed，唤醒由补报路径评估）。
+// 达上限后写 wait_expired 本地判断（触发保持 completed，不合成工具终态）。
+// 已完成 accept_timeout 结论的触发不再被重开：calls 保持 created（不再被本地合成标败），
+// 以已写入的等待到期判断为停止条件。
 func (s *Server) reconcileCompletedUnaccepted(ctx context.Context, tr store.TriggerStateRow, now time.Time, woken map[string]bool, metrics *spv2.Registry) {
 	unaccepted, err := s.cfg.Store.UnacceptedStepCalls(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem)
 	if err != nil || len(unaccepted) == 0 {
@@ -420,7 +475,26 @@ func (s *Server) reconcileCompletedUnaccepted(ctx context.Context, tr store.Trig
 	}
 	if tr.RedispatchCount >= redispatchCap {
 		for _, row := range unaccepted {
-			s.recordCallTimeout(ctx, w, row, "redispatch_cap", metrics)
+			in := waitExpiredJudgmentInput(row, "redispatch_cap", judgmentPolicyRedispatchCap,
+				fmt.Sprintf("%d", redispatchCap), fmt.Sprintf("redispatch_count=%d", tr.RedispatchCount), now)
+			s.appendJudgmentAndWake(ctx, w, in, woken, metrics)
+		}
+		return
+	}
+	alreadyJudged := false
+	for _, row := range unaccepted {
+		if s.hasTerminalWaitJudgment(ctx, tr.Work, row.ID) {
+			alreadyJudged = true
+			break
+		}
+	}
+	if alreadyJudged {
+		for _, row := range unaccepted {
+			if s.hasTerminalWaitJudgment(ctx, tr.Work, row.ID) {
+				continue
+			}
+			in := s.waitExpiredJudgmentForExpiredTrigger(row, "accept_timeout", tr.RedispatchCount, now)
+			s.appendJudgmentAndWake(ctx, w, in, woken, metrics)
 		}
 		return
 	}
@@ -460,7 +534,7 @@ func (s *Server) notifyReconcileWake(w spv2.Work, tr store.TriggerStateRow, phas
 	}
 	woken[key] = true
 	recordReconcileMetric(metrics, ledgerWakeMetric, 1, nil)
-	s.notifyAgentPhase(w, tr.Work, tr.TriggerKind, tr.TriggerItem, phase)
+	s.safeNotifyReconcilePhase(w, tr.Work, tr.TriggerKind, tr.TriggerItem, phase)
 }
 
 // logReconcileFence 记录围栏冲突（并发认领 / 收口抢先）与其它失败：冲突是正常竞态，
@@ -475,64 +549,4 @@ func (s *Server) logReconcileFence(op string, tr store.TriggerStateRow, err erro
 		return
 	}
 	s.logger.Printf("账本对账: %s触发（%s/%s/%s）失败: %v", op, tr.Work, tr.TriggerKind, tr.TriggerItem, err)
-}
-
-// recordCallTimeout 为一个调用生成可见的 timeout 终态报告（规则 a/a′/b 共用）：
-// 走 report_result 的同一入账路径（recordStoreV2With → 消息 + report_receipts +
-// calls 行推进为 exec=failed / phase=timeout），再按该调用行的 wake 策略评估唤醒。
-//
-// 幂等键：report_id = "reconcile-timeout:" + call_id（同一调用的超时判定只有一份，
-// 连续两轮对账重放走 report_receipts 去重，不写第二条消息、不重复唤醒）；
-// report_seq 取该 call 已用的最大序号 +1（不与工具已发的补报抢号）。
-// source_service 取调用的受理方服务（账本来源核对与幂等键都以它为维度）；消息正文
-// 与 meta 明示这是 session 对账的判定（reconcile:true），不冒充工具直报。
-func (s *Server) recordCallTimeout(ctx context.Context, w spv2.Work, row store.CallRow, reason string, metrics *spv2.Registry) {
-	seq, err := s.cfg.Store.MaxReportSeq(ctx, row.Work, row.Service, row.ID)
-	if err != nil {
-		if s.logger != nil {
-			s.logger.Printf("账本对账: 读 call %s 的补报序号失败（本轮跳过超时判定）: %v", row.ID, err)
-		}
-		return
-	}
-	seq++
-	reportID := "reconcile-timeout:" + row.ID
-	text := fmt.Sprintf("session 对账：调用 %s（%s__%s）超时（%s），已按终态标败；结果不会再送达。", row.ID, row.Service, row.Action, reason)
-	meta, err := json.Marshal(map[string]any{
-		"tool": row.Service, "call_id": row.ID, "phase": "timeout",
-		"reconcile": true, "timeout_reason": reason,
-	})
-	if err != nil {
-		return
-	}
-	sp := &protocol.StorePayload{
-		ConversationID: row.ConversationID, Work: row.Work, TaskID: row.Task, Boss: w.Entry.ID,
-		Role: "tool", Kind: "tool_result", Content: text, Meta: string(meta),
-		ClientItemID: "report:" + row.Service + ":" + reportID,
-		Report: &protocol.StoreReport{
-			SourceService: row.Service, ReportID: reportID, ReportSeq: seq,
-			CallID: row.ID, Phase: "timeout", Final: true, RemoteItemID: row.RemoteItemID,
-		},
-	}
-	res, err := s.recordStoreV2With(sp, storeV2Options{})
-	if err != nil {
-		if s.logger != nil {
-			s.logger.Printf("账本对账: call %s 的超时报告入账失败（下一轮重试）: %v", row.ID, err)
-		}
-		return
-	}
-	if res.Deduped {
-		return // 已判定过：不重复计数、不重复唤醒
-	}
-	recordReconcileMetric(metrics, ledgerTimeoutMetric, 1, nil)
-	// 超时终态也是 tool_result 实况的唯一来源（M2 边界 3）：工具永不回报时
-	// reasoner 不会为它推实况，这条可见的超时由本服务推给入口（声明了 progress 才推）。
-	s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, text, string(meta))
-	if spv2.IsTerminal(w.Status) {
-		return
-	}
-	s.wakeAfterReport(w, row.Work, row.Wake, row.Service, row.ID, "timeout", text, res.ItemID,
-		protocol.AsyncResultPayload{
-			ItemID: row.RemoteItemID, Phase: "timeout", Text: text, Final: true,
-			ReportID: reportID, ReportSeq: int(seq),
-		})
 }
