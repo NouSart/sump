@@ -65,7 +65,9 @@ func (s *Server) chargeBeforeTool(ctx context.Context, trace string) error {
 	return nil
 }
 
-// updateWorkStatus 在轮次边界推进 work 状态；异步发出，失败会经 Fire 上报设置中心。
+// updateWorkStatus 在轮次边界推进 work 状态（waiting / done）；异步发出，失败会经 Fire
+// 上报设置中心。模型失败→stalled 不走这里：它经带 claim_id 围栏的 step_commit(failed)
+// 由 session 单事务落账（迟到失败被围栏拒绝，见 stepFail），不裸发 work_update。
 func (s *Server) updateWorkStatus(trace, status string) {
 	if s.workStatusHook != nil {
 		s.workStatusHook(trace, status)

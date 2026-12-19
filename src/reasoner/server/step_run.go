@@ -228,11 +228,11 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 	}
 	resp, usage, err := s.chatLLMWithUsage(ctx, req)
 	if err != nil {
-		return s.stepFail(ctx, work, trigger, base, err)
+		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 	// spec §6.4：LLM usage 计入 token 租约；扣不到就中止本步（不静默放行）。
 	if err := s.chargeTokenLease(ctx, work, usage); err != nil {
-		return s.stepFail(ctx, work, trigger, base, err)
+		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 
 	// 思考先落账（确定性幂等键，重放不重复写）；失败只记日志，不阻塞推理。
@@ -778,22 +778,30 @@ func (s *Server) stepParked(ctx context.Context, work string, trigger protocol.T
 
 // ---------- 模型失败 ----------
 
-// stepFail 模型调用失败：通知入口失败说明、work 置 stalled、失败原文落账；不自动重试。
-// 认领的租约留给 session 对账处理（stalled 的 work 不会被自动唤醒）。
-func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Trigger, base *protocol.ContextResponse, cause error) (map[string]any, error) {
+// stepFail 模型调用失败：失败原文、work→stalled、触发收口在同一个带 claim_id 围栏的
+// step_commit(failed) 里由 session 单事务落账；只有围栏通过（仍持有存活认领）才向入口
+// 发失败说明。迟到的失败（租约已失 / 触发已由新认领推进或收口）被围栏拒绝：不写失败
+// 原文、不标 stalled、不通知入口，零副作用。不自动重试。
+func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Trigger, claimID string, base *protocol.ContextResponse, cause error) (map[string]any, error) {
 	s.logger.Printf("stepRun: 模型调用失败（work=%s）: %v（不自动重试）", work, cause)
-	if err := s.stepRecord(ctx, work, trigger, base, kindReasoning, "assistant",
-		"（本轮推理失败）\n"+cause.Error(), map[string]any{"step_failed": true}, 1); err != nil {
-		s.logger.Printf("stepRun: 失败原文落账失败: work=%s: %v", work, err)
+	failText := "（本轮推理失败）\n" + cause.Error()
+	if _, err := s.stepCommit(ctx, work, trigger, claimID, protocol.StepOutcome{
+		Failed: &protocol.StepFailed{Text: failText},
+	}); err != nil {
+		if spv2.IsCode(err, spv2.CodeConflict) {
+			s.logger.Printf("stepRun: 失败收口围栏冲突（work=%s trigger=%s/%s，旧认领已失租约或触发已收口，迟到 stalled 丢弃）: %v",
+				work, trigger.Kind, trigger.Item, err)
+			return map[string]any{"status": "conflict"}, nil
+		}
+		return nil, fmt.Errorf("stepRun: 失败收口提交失败: %w", err)
 	}
-	s.updateWorkStatus(work, "stalled")
 	entry := base.Work.Entry
 	if entry != "" && entry != "self" {
-		text := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
+		notice := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := s.CallWithRef(cctx, s.deliverRef(), entry, "deliver",
-			protocol.DeliverPayload{Text: text, ConversationID: cidOf(base), TaskID: base.Task.ID}, work); err != nil {
+			protocol.DeliverPayload{Text: notice, ConversationID: cidOf(base), TaskID: base.Task.ID}, work); err != nil {
 			s.logger.Printf("stepRun: 失败说明没能送达入口(%s): %v", entry, err)
 		}
 	}
