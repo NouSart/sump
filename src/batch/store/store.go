@@ -151,7 +151,10 @@ CREATE TABLE IF NOT EXISTS items (
 	if err != nil {
 		return err
 	}
-	return s.addMissingJobColumns()
+	if err := s.addMissingJobColumns(); err != nil {
+		return err
+	}
+	return s.ensureReportSchema()
 }
 
 // 后来加的列：老账本没有就补上（幂等）。
@@ -232,6 +235,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		len(items), keyTotal, now.UnixMilli(),
 		pol.Concurrency, pol.TimeoutMS, pol.OnError, pol.WakeMode,
 		route.CallID, route.ReportKind, route.ReportID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO report_watermarks (job_item_id, call_id, max_seq, established) VALUES (?, ?, 0, 1)`,
+		itemID, route.CallID); err != nil {
 		return err
 	}
 	for i, it := range items {
@@ -517,15 +524,50 @@ func (s *Store) Counts() (payloads.BatchCounts, error) {
 // 只清终态：暂停中的任务即便很老也留着——它还没"结束"，清掉等于替用户放弃。
 func (s *Store) Prune(now time.Time, ttl time.Duration) (int, error) {
 	cutoff := now.Add(-ttl).UnixMilli()
-	res, err := s.db.Exec(`DELETE FROM jobs WHERE finished_at > 0 AND finished_at < ?`, cutoff)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	if _, err := s.db.Exec(`DELETE FROM items WHERE item_id NOT IN (SELECT item_id FROM jobs)`); err != nil {
-		return int(n), fmt.Errorf("清理孤儿明细失败: %w", err)
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT j.item_id FROM jobs j
+WHERE j.finished_at > 0 AND j.finished_at < ?
+  AND NOT EXISTS (SELECT 1 FROM report_outbox r WHERE r.job_item_id = j.item_id AND r.state IN (?, ?))
+ORDER BY j.item_id`, cutoff, ReportStateUnconfirmed, ReportStateDeliveryUnknown)
+	if err != nil {
+		return 0, err
 	}
-	return int(n), nil
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM report_outbox WHERE job_item_id = ?`, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM report_watermarks WHERE job_item_id = ?`, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM jobs WHERE item_id = ?`, id); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM items WHERE item_id NOT IN (SELECT item_id FROM jobs)`); err != nil {
+		return 0, fmt.Errorf("清理孤儿明细失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
 }
 
 // MarkInterrupted 把重启时"正在跑"的项标成失败（结果未知，不擅自重跑），并抹掉原始输入。
