@@ -1,0 +1,110 @@
+name: Probe Job Object
+
+on:
+  push:
+    branches: [probe/job-object-feasibility]
+    paths:
+      - .github/workflows/probe-jobobject.yml
+      - automation/probe-jobobject/main.go
+
+permissions:
+  contents: read
+
+jobs:
+  probe-jobobject:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+
+      - name: 打印 runner 的 OS 版本
+        shell: pwsh
+        run: |
+          Write-Host "OSVersion=$([System.Environment]::OSVersion.VersionString)"
+          Write-Host "ImageOS=$env:ImageOS ImageVersion=$env:ImageVersion"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture | Format-List | Out-String | Write-Host
+          go version
+          git --version
+
+      - name: 运行 Job Object 探针
+        shell: pwsh
+        run: |
+          $probe = './automation/probe-jobobject/main.go'
+          $probeDir = Join-Path $env:GITHUB_WORKSPACE 'data\tmp\probe-ci'
+          New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+          $pidFile = Join-Path $probeDir 'pids.txt'
+          $holderOut = Join-Path $probeDir 'holder.stdout.log'
+          $holderErr = Join-Path $probeDir 'holder.stderr.log'
+          $verifyLog = Join-Path $probeDir 'verify.console.log'
+          $metaLog = Join-Path $probeDir 'runner-meta.log'
+          $holder = $null
+          $verifyExit = 1
+
+          function Write-Meta([string]$line) {
+            Write-Host $line
+            Add-Content -LiteralPath $metaLog -Value $line -Encoding utf8
+          }
+
+          try {
+            $holder = Start-Process -FilePath 'go' -ArgumentList @('run', $probe, 'holder', '--dir', $probeDir) -WorkingDirectory $env:GITHUB_WORKSPACE -RedirectStandardOutput $holderOut -RedirectStandardError $holderErr -PassThru -NoNewWindow
+            Write-Meta "ci_holder_wrapper_pid=$($holder.Id)"
+            $ready = $false
+            $wait = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($wait.Elapsed.TotalSeconds -lt 150) {
+              if (Test-Path -LiteralPath $pidFile) {
+                $pidText = Get-Content -Raw -LiteralPath $pidFile -ErrorAction SilentlyContinue
+                if ($null -ne $pidText -and $pidText -match '(?m)^holder_ready=1\r?$') {
+                  $ready = $true
+                  break
+                }
+              }
+              if ($holder.HasExited) {
+                break
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            $wait.Stop()
+            Write-Meta "holder_ready=$ready wait_seconds=$([math]::Round($wait.Elapsed.TotalSeconds, 3)) holder_wrapper_exited=$($holder.HasExited)"
+
+            & go run $probe verify --dir $probeDir 2>&1 | Tee-Object -FilePath $verifyLog | ForEach-Object { Write-Host $_ }
+            $verifyExit = $LASTEXITCODE
+            Write-Meta "verify_exit=$verifyExit"
+          }
+          finally {
+            if ($null -ne $holder) {
+              if (-not $holder.HasExited) {
+                [void]$holder.WaitForExit(15000)
+              }
+              if (-not $holder.HasExited) {
+                Write-Meta 'holder_wrapper_guard=taskkill_started'
+                & taskkill /PID $holder.Id /T /F | ForEach-Object { Write-Host $_ }
+                [void]$holder.WaitForExit(5000)
+              }
+              Write-Meta "holder_wrapper_exited_after_verify=$($holder.HasExited)"
+            }
+            foreach ($entry in @(@('holder.stdout.log', $holderOut), @('holder.stderr.log', $holderErr), @('trace.log', (Join-Path $probeDir 'trace.log')))) {
+              Write-Host "=== $($entry[0]) ==="
+              if (Test-Path -LiteralPath $entry[1]) {
+                Get-Content -LiteralPath $entry[1] | ForEach-Object { Write-Host $_ }
+              } else {
+                Write-Host '<missing>'
+              }
+            }
+          }
+
+          if ($verifyExit -ne 0) {
+            exit $verifyExit
+          }
+
+      - name: 上传探针日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-object-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: data/tmp/probe-ci/
+          if-no-files-found: warn
+          retention-days: 7
