@@ -466,12 +466,14 @@ type StepCommitRequest struct {
 	Outcome   StepOutcome `msgpack:"outcome" json:"outcome"`
 }
 
-// StepOutcome 是本步结果，三选一（恰好一个非空，多填 / 全空都非法）：
-// calls（还要派工具）/ final（最终交付）/ parked（停车，等后续事件）。
+// StepOutcome 是本步结果，四选一（恰好一个非空，多填 / 全空都非法）：
+// calls（还要派工具）/ final（最终交付）/ parked（停车，等后续事件）/
+// failed（本步失败：失败原文落 reasoning、触发收口、work 置 stalled；只增字段）。
 type StepOutcome struct {
 	Calls  *StepCalls  `msgpack:"calls,omitempty" json:"calls,omitempty"`
 	Final  *StepFinal  `msgpack:"final,omitempty" json:"final,omitempty"`
 	Parked *StepParked `msgpack:"parked,omitempty" json:"parked,omitempty"`
+	Failed *StepFailed `msgpack:"failed,omitempty" json:"failed,omitempty"`
 }
 
 // StepCalls：assistant 消息 + 工具调用轨迹 + calls 行；触发置 completed，
@@ -497,6 +499,13 @@ type StepParked struct {
 	Text      string         `msgpack:"text,omitempty" json:"text,omitempty"`
 	Reason    string         `msgpack:"reason" json:"reason"`
 	Judgement *StepJudgement `msgpack:"judgement,omitempty" json:"judgement,omitempty"`
+}
+
+// StepFailed：本步失败（模型调用失败等）的 outcome 分支（只增字段）。
+// Text 是失败原文（必填，非空），session 以 kind=reasoning、meta.step_failed=true 落账，
+// 同一事务里收口触发并把 work 合法迁移到 stalled；不自动重试、不建交付意图。
+type StepFailed struct {
+	Text string `msgpack:"text" json:"text"`
 }
 
 // StepJudgement 是模型对任务完成情况的判定（并入 outcome；形状参照 reasoner

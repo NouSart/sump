@@ -52,6 +52,19 @@ func fireResume(t *testing.T, s *server.Server, from string, p protocol.ResumePa
 	return out, nil
 }
 
+// waitResumeLedger 轮询等待后台单步在账本上落定（resume 回执只表示受理，结局以账本为准）。
+func waitResumeLedger(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", what)
+}
+
 // assertNoReportStores 断言 reasoner 没有代写任何补报（新路径的账本职责在 session）。
 func assertNoReportStores(t *testing.T, mem *stubMemory) {
 	t.Helper()
@@ -73,10 +86,14 @@ func TestResumeStatelessFinalDelivers(t *testing.T) {
 		m.seedWork("w-resume", "default")
 	})
 	out, err := fireResume(t, s, "session", resumePayload("w-resume", "stub-async", "x", "call-1", "done", "命令执行完成", true))
-	if err != nil || out.Status != "final" {
-		t.Fatalf("resume 应走无状态 final: out=%+v err=%v", out, err)
+	if err != nil || out.Status != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%+v err=%v", out, err)
 	}
 	waitDelivery(t, boss, "最终答复")
+	waitResumeLedger(t, "后台单步 step_commit(final)", func() bool {
+		commits := mem.StepCommits()
+		return len(commits) == 1 && commits[0].Outcome.Final != nil
+	})
 	if opens := mem.StepOpens(); len(opens) != 1 || opens[0].Work != "w-resume" || opens[0].Trigger.Kind != "report" {
 		t.Fatalf("应经 step_open 认领（trigger 原样）: %+v", opens)
 	}
@@ -111,8 +128,8 @@ func TestResumeStatelessDrivesCalls(t *testing.T) {
 		m.seedWork("w-resume", "default")
 	})
 	out, err := fireResume(t, s, "session", resumePayload("w-resume", "stub-async", "x", "call-1", "done", "命令执行完成", true))
-	if err != nil || out.Status != "calls" {
-		t.Fatalf("resume 应走无状态 calls: out=%+v err=%v", out, err)
+	if err != nil || out.Status != "accepted" {
+		t.Fatalf("resume 应立即受理（accepted）: out=%+v err=%v", out, err)
 	}
 	select {
 	case frame := <-async.calls:
@@ -123,6 +140,10 @@ func TestResumeStatelessDrivesCalls(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("异步工具未被派发")
 	}
+	waitResumeLedger(t, "后台单步 step_commit(calls)", func() bool {
+		commits := mem.StepCommits()
+		return len(commits) == 1 && commits[0].Outcome.Calls != nil
+	})
 	if commits := mem.StepCommits(); len(commits) != 1 || commits[0].Outcome.Calls == nil {
 		t.Fatalf("应 step_commit(calls): %+v", commits)
 	}

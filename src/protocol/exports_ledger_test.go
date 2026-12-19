@@ -44,6 +44,7 @@ var exportsLedger = map[string]bool{
 	"StepCalls":          true,
 	"StepFinal":          true,
 	"StepParked":         true,
+	"StepFailed":         true,
 	"StepJudgement":      true,
 	"StepCommitResponse": true,
 	"CallCommitItem":     true,

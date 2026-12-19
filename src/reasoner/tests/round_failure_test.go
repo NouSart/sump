@@ -125,18 +125,32 @@ func TestRoundFailureNotifiesBossAndKeepsTask(t *testing.T) {
 		t.Fatalf("重试后应再跑一轮，LLM 调用次数 = %d", got)
 	}
 
-	// S3 核验：上一轮失败原文落在账本（stepFail 经 store 落账，meta 带 step_failed），
+	// S3 核验：上一轮失败原文经带 claim_id 围栏的 step_commit(failed) 提交（session 同一
+	// 事务落 reasoning + meta.step_failed 并置 work stalled），不再由 reasoner 裸 store 代写；
 	// retry 的受理与触发都来自账本事实——不是内存里的 lastError（已随黑板删除）。
 	// 注：组装规则把 kind=reasoning 排除在模型上下文外（session/assemble），失败原文
 	// 供账本回查与门户展示，不回灌模型——这是既有组装语义，本用例只钉住落账事实。
+	hasFailureCommit := false
+	for _, c := range mem.StepCommits() {
+		if c.Outcome.Failed != nil && strings.Contains(c.Outcome.Failed.Text, "（本轮推理失败）") &&
+			strings.Contains(c.Outcome.Failed.Text, "LLM 连接被重置") {
+			hasFailureCommit = true
+			if c.ClaimID == "" {
+				t.Fatalf("失败收口必须原样带回 claim_id: %+v", c)
+			}
+		}
+	}
+	if !hasFailureCommit {
+		t.Fatalf("失败原文应经 step_commit(failed) 提交: %+v", mem.StepCommits())
+	}
 	hasFailureRecord := false
-	for _, sp := range mem.Stores() {
+	for _, sp := range mem.AllRecords() {
 		if sp.Kind == "reasoning" && strings.Contains(sp.Content, "（本轮推理失败）") &&
 			strings.Contains(sp.Content, "LLM 连接被重置") && strings.Contains(sp.Meta, "step_failed") {
 			hasFailureRecord = true
 		}
 	}
 	if !hasFailureRecord {
-		t.Fatalf("失败原文应落账（kind=reasoning + step_failed）: %+v", mem.Stores())
+		t.Fatalf("失败原文应按 failed 落账（kind=reasoning + step_failed）: %+v", mem.AllRecords())
 	}
 }

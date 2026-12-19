@@ -79,6 +79,26 @@ const stepSystemPrompt = `你是 SUMP 服务网络中的“单步推理器”（
 - 「已@我 / 未@我」说明这条有没有点到你：没点到的群消息可能只是在说说，先想清楚是否真的需要开口。
 - 群里拿不准该不该说、该不该外发敏感内容时，默认**不说、不发**：用 task_status 的 silent 收尾。`
 
+// leaseBudget 由 step_open 回执的 lease_until 推出本次尝试的预算：给提交留
+// stepCommitMargin 余量（租约剩余不足两倍余量时只留剩余的一半），到点取消本步后续
+// 调用——不给已经可能被重派的账本写迟到结果（提交另有 claim_id/租约围栏）。回执
+// 没有或解不出 lease_until 时不加额外期限，只随服务生命周期取消。
+func leaseBudget(ctx context.Context, leaseUntil string, now time.Time) (context.Context, context.CancelFunc) {
+	trimmed := strings.TrimSpace(leaseUntil)
+	if trimmed == "" {
+		return context.WithCancel(ctx)
+	}
+	until, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return context.WithCancel(ctx)
+	}
+	margin := stepCommitMargin
+	if remaining := until.Sub(now); remaining > 0 && remaining <= 2*margin {
+		margin = remaining / 2
+	}
+	return context.WithDeadline(ctx, until.Add(-margin))
+}
+
 // stepRun 处理一次账本唤醒（resume 原生入口经 resumeStep 打到这里）。
 // 返回的 status 是本步的可观察结局：skipped（未认领）/ conflict（围栏冲突）/
 // calls / final / parked / stalled（模型失败）/ deliver_failed。
@@ -107,14 +127,16 @@ func (s *Server) stepRun(ctx context.Context, work string, trigger protocol.Trig
 		return map[string]any{"status": "skipped"}, nil
 	}
 
-	// 2. 按阶段分派：deliver / redispatch 都不调用模型。
+	// 2. 按阶段分派：deliver / redispatch 都不调用模型。尝试预算取自本次认领的租约余量。
+	attemptCtx, cancel := leaseBudget(ctx, open.LeaseUntil, time.Now())
+	defer cancel()
 	switch open.Phase {
 	case "deliver":
-		return s.stepRedeliver(ctx, work, trigger, &open)
+		return s.stepRedeliver(attemptCtx, work, trigger, &open)
 	case "redispatch":
-		return s.stepRedispatch(ctx, work, trigger, &open)
+		return s.stepRedispatch(attemptCtx, work, trigger, &open)
 	case "reason":
-		return s.stepReason(ctx, work, trigger, &open)
+		return s.stepReason(attemptCtx, work, trigger, &open)
 	default:
 		return nil, fmt.Errorf("stepRun: 未知的 step_open phase %q", open.Phase)
 	}
@@ -228,11 +250,11 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 	}
 	resp, usage, err := s.chatLLMWithUsage(ctx, req)
 	if err != nil {
-		return s.stepFail(ctx, work, trigger, base, err)
+		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 	// spec §6.4：LLM usage 计入 token 租约；扣不到就中止本步（不静默放行）。
 	if err := s.chargeTokenLease(ctx, work, usage); err != nil {
-		return s.stepFail(ctx, work, trigger, base, err)
+		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 
 	// 思考先落账（确定性幂等键，重放不重复写）；失败只记日志，不阻塞推理。
@@ -778,22 +800,36 @@ func (s *Server) stepParked(ctx context.Context, work string, trigger protocol.T
 
 // ---------- 模型失败 ----------
 
-// stepFail 模型调用失败：通知入口失败说明、work 置 stalled、失败原文落账；不自动重试。
-// 认领的租约留给 session 对账处理（stalled 的 work 不会被自动唤醒）。
-func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Trigger, base *protocol.ContextResponse, cause error) (map[string]any, error) {
-	s.logger.Printf("stepRun: 模型调用失败（work=%s）: %v（不自动重试）", work, cause)
-	if err := s.stepRecord(ctx, work, trigger, base, kindReasoning, "assistant",
-		"（本轮推理失败）\n"+cause.Error(), map[string]any{"step_failed": true}, 1); err != nil {
-		s.logger.Printf("stepRun: 失败原文落账失败: work=%s: %v", work, err)
+// stepFail 模型调用失败：失败原文、work→stalled、触发收口在同一个带 claim_id 围栏的
+// step_commit(failed) 里由 session 单事务落账；只有围栏通过（仍持有存活认领）才向入口
+// 发失败说明。迟到的失败（租约已失 / 触发已由新认领推进或收口）被围栏拒绝：不写失败
+// 原文、不标 stalled、不通知入口，零副作用。不自动重试。
+func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Trigger, claimID string, base *protocol.ContextResponse, cause error) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		// 尝试预算到点（租约余量）或服务正在关闭：这不是模型自身失败，不写失败收口；
+		// 认领的租约到期后由 session 对账重开，迟到的结果不进账本。
+		s.logger.Printf("stepRun: 尝试预算已到，放弃失败收口（work=%s trigger=%s/%s，原因 %v）: %v", work, trigger.Kind, trigger.Item, err, cause)
+		return map[string]any{"status": "skipped"}, nil
 	}
-	s.updateWorkStatus(work, "stalled")
+	s.logger.Printf("stepRun: 模型调用失败（work=%s）: %v（不自动重试）", work, cause)
+	failText := "（本轮推理失败）\n" + cause.Error()
+	if _, err := s.stepCommit(ctx, work, trigger, claimID, protocol.StepOutcome{
+		Failed: &protocol.StepFailed{Text: failText},
+	}); err != nil {
+		if spv2.IsCode(err, spv2.CodeConflict) {
+			s.logger.Printf("stepRun: 失败收口围栏冲突（work=%s trigger=%s/%s，旧认领已失租约或触发已收口，迟到 stalled 丢弃）: %v",
+				work, trigger.Kind, trigger.Item, err)
+			return map[string]any{"status": "conflict"}, nil
+		}
+		return nil, fmt.Errorf("stepRun: 失败收口提交失败: %w", err)
+	}
 	entry := base.Work.Entry
 	if entry != "" && entry != "self" {
-		text := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
+		notice := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := s.CallWithRef(cctx, s.deliverRef(), entry, "deliver",
-			protocol.DeliverPayload{Text: text, ConversationID: cidOf(base), TaskID: base.Task.ID}, work); err != nil {
+			protocol.DeliverPayload{Text: notice, ConversationID: cidOf(base), TaskID: base.Task.ID}, work); err != nil {
 			s.logger.Printf("stepRun: 失败说明没能送达入口(%s): %v", entry, err)
 		}
 	}
@@ -806,6 +842,9 @@ func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Tri
 // reasoning 不随提交重复携带：思考已经 stepRecord 落账（确定性幂等键 + 实况推送），
 // 这里只提交 outcome，避免第二份 reasoning。
 func (s *Server) stepCommit(ctx context.Context, work string, trigger protocol.Trigger, claimID string, outcome protocol.StepOutcome) (protocol.StepCommitResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.StepCommitResponse{}, fmt.Errorf("step_commit 已取消（尝试预算到点或服务关闭），不发送: %w", err)
+	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, err := s.Call(cctx, s.sessionName(), "step_commit", protocol.StepCommitRequest{

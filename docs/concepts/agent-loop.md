@@ -10,20 +10,23 @@
 
 ### 1.1 单步流程（resume → stepRun）
 
-1. **唤醒**：session 向该 work 的 agent 发一帧 `resume`（`{work, trigger:{kind,item}, phase?}`）。reasoner 只认会话服务来源（帧头 `from`），帧头 work 必须与载荷一致；`report` 摘要与 `phase` 提示都不消费——权威上下文与阶段由 `step_open` 回执给出。
-2. **认领**：向 session 调 `step_open {work, trigger}`，原子认领一次触发：`claim_id` 围栏 + 租约（时长 = 设置项 `step.lease_ms`，默认 180s）。触发已 completed → 只回 ACK、无任何动作；他人持有未过期租约 → `conflict`，静默让位（零副作用）。
+1. **唤醒**：session 向该 work 的 agent 发一帧 `resume`（`{work, trigger:{kind,item}, phase?}`）。reasoner 只认会话服务来源（帧头 `from`），帧头 work 必须与载荷一致；`report` 摘要与 `phase` 提示都不消费——权威上下文与阶段由 `step_open` 回执给出。校验通过即回受理回执 `{status:"accepted"}`，下面 2–6 的完整一步在后台用服务生命周期 ctx 执行（不随调用方 10s / 动作 30s 请求超时取消），结局只以账本为准（`step_commit` / stepFail），不随回执返回。后台执行受管：并发有上限（饱和时回执仍是受理，计饱和指标、不新起单步，触发留在账本由对账重派）、每个后台单步自带 panic 隔离（一次单步炸掉不掀翻服务，租约到期由对账重开）、尝试预算取本次 `step_open.lease_until` 减提交余量（到点取消后续调用，不把迟到结果写进账本）。
+2. **认领**：向 session 调 `step_open {work, trigger}`，原子认领一次触发：`claim_id` 围栏 + 租约（时长 = 设置项 `step.lease_ms`，默认 180s）。触发已 completed → 只回 ACK、无任何动作。**work 级互斥**：同一 work 同时只有一个活跃单步——同 work 其他触发持有未过期租约（running / completing 都算忙；租约按时间解析比较，不比字符串）、该 work 有待确认交付（`deliveries.state=pending`）或 work 已终态 → `conflict`，静默让位（零副作用，原 pending 触发原样保留）；自己的 completing 触发（deliver 阶段重发同一 `deliver_id`）重认领不受阻；已过期租约不算忙，由对账重开。
 3. **阶段分派**（回执 `phase`）：
    - `reason`：正常单步推理（下面第 4–6 步）；
    - `redispatch`：该触发有「已开账、未受理」的调用，回执带原 `call_id` / 服务 / 动作 / 开账时保存的 `input` / `sync`——异步调用按**原幂等键**重发派发帧（不重复扣租约），同步调用在本步内执行并补报；不调模型；
    - `deliver`：触发处于 completing（交付已落账、入口未确认），重发**同一 `deliver_id`** 的交付并收口；不调模型。
 4. **组装上下文**（reason）：基座取自 `step_open` 回执——入口根 work 按**任务**组装（该任务全部 work 的消息），子 work 按 **work** 组装；认领时活组装、不落快照（租约过期重新认领要看到最新事实）。experience 记忆是软注入：缺席 / 超时（`experience.timeout_ms`）只降级，标注「长期记忆本次不可用」，本步照常推理。前置单步系统提示、内联最近一条带图消息的图片，**调一次模型**，usage 计入 token 租约（扣不到就中止本步）。思考经 `store` 落账，幂等键由 `(work, trigger, 序号)` 确定——重放同一步不重复写。
-5. **提交**：`step_commit {work, trigger, claim_id, outcome}`。围栏不匹配 → `conflict` 且零副作用；同一 claim_id 重放只读已落账事实（调用回 `exists`、交付回原 `deliver_id`），不重复开账、不重复写消息。outcome 三选一：
+5. **提交**：`step_commit {work, trigger, claim_id, outcome}`。围栏不匹配 → `conflict` 且零副作用；同一 claim_id 重放只读已落账事实（调用回 `exists`、交付回原 `deliver_id`），不重复开账、不重复写消息。outcome 四选一：
    - `calls`：有外部工具调用 → 每个调用开账，然后派发 / 同步执行（§1.3）；
    - `final`：最终答复 + 判定 → 交付与收口（§1.4）；
-   - `parked`：缺判定 / 只有判定 / 空响应 → 停车落账，不在原地烧模型（§1.5）。
+   - `parked`：缺判定 / 只有判定 / 空响应 → 停车落账，不在原地烧模型（§1.5）；
+   - `failed`：模型调用失败 → 失败原文 + 触发收口 + work 置 `stalled`（同事务、同一 `claim_id`/租约围栏；见下方「模型失败」）。
 6. **结束**：本步到此为止，全部上下文释放。下一步由下一次账本唤醒驱动——不驻留循环、不自递归、不轮询。
 
-**模型失败**：失败说明经 `deliver` 通知入口、work 置 `stalled`、失败原文落账（`kind=reasoning`、`meta.step_failed`），**不自动重试**。stalled 的 work 不被自动唤醒，等入口 `retry` 或新消息。
+**模型失败**：经带 `claim_id`/租约围栏的 `step_commit(failed)` 收口——session 在同一事务里把失败原文落账（`kind=reasoning`、`meta.step_failed:true`）、把触发收口为 `completed`、把 work 合法迁移到 `stalled`；reasoner 只有在围栏通过后才经 `deliver` 通知入口失败说明，**不自动重试**。租约已失 / 触发已被新认领推进或收口 / work 已终态时，迟到的失败被围栏拒绝回 `conflict`：不写失败原文、不标 `stalled`、不通知入口，零副作用。stalled 的 work 不被自动唤醒，等入口 `retry` 或新消息；失败收口已清租约，人工 `retry` 可直接认领，不必等租约过期。
+
+**完成后交接（drain）**：`calls` / `parked` / `failed` 提交成功即清租约；session 在事务提交后按 `(created_at, kind, item)` 最早唤醒该 work 的一个 eligible pending 触发。`failed` 后 work=stalled、work 已终态不自动唤醒；没有 pending、通知失败或进程崩溃时触发仍在账本，由对账规则 c（与 kind 无关的周期重派）兜底。忙碌时被挡下的 pending 触发因此不会丢唤醒；租约过期同样由对账重开兜底。
 
 ### 1.2 触发与唤醒：全部来自账本
 
@@ -38,7 +41,7 @@
 
 `reflect` 在触发词汇里（resume 一视同仁地走单步），但生产复盘在交付后**同步**执行（§5），不经唤醒。
 
-唤醒方法是 session 的 `wake {work, trigger}`：幂等登记待处理触发（已 completed 不重开）+ 尽力向 `work.agent` 发 `resume`。通知失败只记日志与低基数指标，触发保持待处理，由对账兜底。**防重复执行靠认领围栏 + 开账去重键，不靠抑制通知**——重复 wake 照常通知，重复 resume 至多拿到 `conflict` / `skipped`。
+唤醒方法是 session 的 `wake {work, trigger}`：幂等登记待处理触发（已 completed 不重开）+ 尽力向 `work.agent` 发 `resume`。通知失败只记日志与低基数指标，触发保持待处理，由对账兜底。**防重复执行靠认领围栏 + 开账去重键，不靠抑制通知**——重复 wake 照常通知，`resume` 一律只回受理回执；重复的那一步在后台 `step_open` 被认领围栏挡住（work 级互斥：其他触发持有未过期租约 / 有待确认交付 / work 已终态，或本触发租约未过期 → `conflict` 让位；触发已 completed → 只补 ACK 直接退出），账本零改动、不重复调模型。同 work 的其他 pending 触发排队留在账本，持有者提交 `calls` / `parked` / `failed` 清租约后由交接 drain 唤醒最早的一个（失败或崩溃由对账规则 c 兜底）。
 
 ### 1.3 同步 / 异步工具的统一推进
 
@@ -53,10 +56,11 @@
 ### 1.4 交付精确一次
 
 - `step_commit(final)` 在 session 落一条交付意图（`deliver_id` 由 `(work, trigger)` 确定），触发置 completing；reasoner 向该 work 的入口发 `deliver`，**帧头 `idempotency_key = deliver_id`**，`from` = agent + runtime（spec §6.5 的交付授权）。
+- **一个 work 同时至多一份未确认交付（提交期纵深围栏）**：work 级认领互斥（§1.1 step 2）保证同一 work 同时只有一个活跃单步、交付待确认期间其他触发不能被认领；提交期仍保留两道纵深：非静默 `step_commit(final)` 在 `claim_id`/租约围栏通过后、同一事务内检查该 work 是否已有 `deliveries.state=pending`，有则回 `conflict` 且整事务回滚零副作用（不写消息、不建交付意图）；静默 `final` 也不得跨过仍 pending 的交付（同样 `conflict` 零副作用、不把 work 收口）。同一 `claim_id` 重放仍只读返回原 `deliver_id`；`phase=deliver` 重发不经这道围栏、不受影响。F1 只查 `pending`、不把已 `sent` 当永久占用：交付收口后 work 已同事务 done，靠 work 级互斥/终态闸门挡住后续认领，不会出现 any-status 的周期冲突空转。
 - 入口侧按幂等键去重（名片声明 `idempotent:true`，骨架重放缓存统一门控）：同键重发只执行一次、回原回执。
-- 交付成功 → `trigger_complete` 收口（交付行 sent、触发 completed）→ 任务收尾（§1.5）→ 复盘（§5）。
-- **交付失败 / 收口前崩溃**：触发保持 completing，对账以 `phase=deliver` 唤醒重发同一 `deliver_id`（§1.7）；重发路径与正常交付共用同一套收尾（幂等：任务已结束不再写、work 已终态不再更新）。
-- 静默收尾（判定 `silent:true`）：session 直接 completed，**不 deliver、不 trigger_complete、不复盘**；文本按 `kind=reasoning` 落账（`meta.silent:true`）——它没有对任何人说过这句话。
+- 交付成功 → `trigger_complete` 收口：交付行 `sent`、触发 `completed`、work→`done` 在**同一事务**里落定（关掉「已 sent 但 work 仍 running」的窗口）→ 任务收尾（§1.5）→ 复盘（§5）。
+- **交付失败 / 收口前崩溃**：触发保持 completing（交付行仍 pending、work 仍 running），对账以 `phase=deliver` 唤醒重发同一 `deliver_id`（§1.7）；重发路径与正常交付共用同一套收尾（幂等：任务已结束不再写、work 已终态不再更新）。
+- 静默收尾（判定 `silent:true`）：在同一事务里把触发置 `completed`、work 经合法迁移置 `done`，**不 deliver、不 trigger_complete、不复盘**；文本按 `kind=reasoning` 落账（`meta.silent:true`）——它没有对任何人说过这句话。
 
 ### 1.5 收尾门禁：判定、在途调用、静默
 
@@ -79,7 +83,7 @@
 - **过期租约的触发**：有未受理调用时——受理期限（`call.accept_timeout_ms`）已过或补派发达上限（3 次）→ 生成可见 `timeout` 终态报告并收口；否则计数 +1、重新打开为待处理并唤醒（`step_open` 回 `redispatch`）。无未受理调用 → 直接重开唤醒。A2A 领取随租约过期回队。
 - **提交后派发前崩溃**：`step_commit(calls)` 落账即 completed，崩溃不会留下 running 租约——completed 触发下的未受理调用过受理期限后同样补派发 / 超时标败。
 - **超期未终态的在途调用**：超过执行期限（calls 行 `exec_deadline_ms`，缺省 `call.exec_timeout_ms`）→ 生成可见 `timeout` 终态报告并按该行 wake 策略唤醒（§1.9）。paused 不判（暂停是 owner 确认的事实，本地不得替它宣判失败）。
-- **丢失的唤醒**：无存活租约的待处理触发每轮重通知（账本零改写）。
+- **丢失的唤醒**：无存活租约的待处理触发每轮重通知（账本零改写）。正常路径上，忙碌冲突没推进的 pending 触发在持有者提交 `calls` / `parked` / `failed` 清租约后由交接 drain 立即唤醒最早的一个；通知失败或进程崩溃时由本条周期重派兜底。
 - **未完成的交付**：completing 超过 `deliver.retry_ms` 仍未收口且无活租约 → 以 `phase=deliver` 唤醒重发（§1.4）。
 - **闲置 work**：running、无在途调用、无未完成触发、无交付意图 → 建 `continue` 触发并唤醒。stalled 与终态 work 不自动唤醒。
 - **幂等**：同一轮同一触发至多唤醒一次；超时报告按 `report_id` 去重，连续两轮账本结果一致。
@@ -101,7 +105,7 @@
 | --- | --- | --- |
 | `user` | 用户消息 | reasoner 入口（`store` 带 `wake:true`）／入口服务（qq「只记录」路径） |
 | `assistant` | 智能体答复（含 final 的最终答复） | session（`step_commit` 落账） |
-| `reasoning` | 模型这一轮的思考（`reasoning_content`）、失败原文、停车与静默文本 | reasoner（思考 / 失败原文经 `store`）／session（停车与静默文本经 `step_commit`） |
+| `reasoning` | 模型这一轮的思考（`reasoning_content`）、失败原文、停车与静默文本 | reasoner（思考经 `store`）／session（失败原文经 `step_commit(failed)`、停车与静默文本经 `step_commit`） |
 | `tool_call` | 工具调用（shell 类工具直接给出 `command`） | session（`step_commit(calls)` 落账，**派发前**） |
 | `tool_result` | 工具输出（终态补报的文本，不是「已受理」回执） | session（异步工具直报 / 同步工具由 agent 补报 / 对账超时报告，统一入账） |
 
