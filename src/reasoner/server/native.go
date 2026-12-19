@@ -192,7 +192,8 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeReportResult)
 	// resume：session 的账本唤醒（第三步 M1 新增；M2 S2-2 切换为无状态单步）。
 	// 只认会话服务来源，不暴露给模型。收到后走 stepRun：step_open 认领 → 单步推理 →
-	// step_commit → 派发 / 交付。trigger.kind 不限于 report（user/retry/reflect/reminder…）。
+	// step_commit → 派发 / 交付。trigger.kind 不限于 report（user/retry/reflect/reminder/judgment…）；
+	// judgment 不携带判断正文，只经 step_open 回执的可选只读投影进入模型上下文。
 	s.HandleNative(spv2.Method{
 		Name:        "resume",
 		Tool:        false,
@@ -206,10 +207,10 @@ func (s *Server) registerNativeMethods() {
 				"work": map[string]any{"type": "string", "description": "执行单元 id（与帧头 work 一致）"},
 				"trigger": map[string]any{
 					"type":        "object",
-					"description": "触发源（kind=report/user/retry/reflect/reminder/continue…；item=已落库的账本消息 id）",
+					"description": "触发源（kind=report/user/retry/reflect/reminder/continue/judgment…；item=已落库的账本消息 id，judgment 时为 judgment_id）",
 					"properties": map[string]any{
-						"kind": map[string]any{"type": "string", "description": "触发词汇（report=补报入账；user=用户消息；retry=重试…）"},
-						"item": map[string]any{"type": "string", "description": "账本消息 id"},
+						"kind": map[string]any{"type": "string", "description": "触发词汇（report=补报入账；user=用户消息；retry=重试；judgment=本地判断唤醒…）"},
+						"item": map[string]any{"type": "string", "description": "账本消息 id；judgment 时为 judgment_id（判断正文由 step_open 回执的可选只读投影提供）"},
 					},
 				},
 				"report": map[string]any{
