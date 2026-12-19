@@ -358,7 +358,7 @@ try {
     if (-not (Wait-Port $ApprovalAddr 60 $approvalSvc)) { throw 'approval 未在 60 秒内就绪' }
     $batchSvc = Start-Process -FilePath (Join-Path $binDir 'batch.exe') -ArgumentList (@('-addr', $BatchAddr, '-center', "ws://$CenterAddr/spv2", '-db', ('"' + (Join-Path $dataDir 'batch.db') + '"')) + (Get-EnrollArgs (Join-Path $binDir 'batch.exe') 'batch')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $BatchAddr 60 $batchSvc)) { throw 'batch 未在 60 秒内就绪' }
-    $shellSvc = Start-Process -FilePath (Join-Path $binDir 'shell.exe') -ArgumentList (@('-addr', $ShellAddr, '-center', "ws://$CenterAddr/spv2", '-root', ('"' + $root + '"'), '-approval', 'approval') + (Get-EnrollArgs (Join-Path $binDir 'shell.exe') 'shell')) -PassThru -WindowStyle Hidden
+    $shellSvc = Start-Process -FilePath (Join-Path $binDir 'shell.exe') -ArgumentList (@('-addr', $ShellAddr, '-center', "ws://$CenterAddr/spv2", '-root', ('"' + $root + '"'), '-approval', 'approval', '-db', ('"' + (Join-Path $dataDir 'shell.db') + '"')) + (Get-EnrollArgs (Join-Path $binDir 'shell.exe') 'shell')) -PassThru -WindowStyle Hidden
     if (-not (Wait-Port $ShellAddr 60 $shellSvc)) { throw 'shell 未在 60 秒内就绪' }
     # -portal frontend：把在计时器推给门户展示倒计时（留空 = 不推）。
     $timerSvc = Start-Process -FilePath (Join-Path $binDir 'timer.exe') -ArgumentList (@('-addr', $TimerAddr, '-center', "ws://$CenterAddr/spv2", '-portal', 'frontend') + (Get-EnrollArgs (Join-Path $binDir 'timer.exe') 'timer')) -PassThru -WindowStyle Hidden

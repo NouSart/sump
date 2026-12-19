@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,7 @@ func TestShellHotPathE2E(t *testing.T) {
 		"-addr", fmt.Sprintf("127.0.0.1:%d", shPort),
 		"-center", centerURL,
 		"-root", root,
+		"-db", filepath.Join(t.TempDir(), "shell.db"),
 	)...)
 
 	probe := startStrictReportProbe(t, h)

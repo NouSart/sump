@@ -27,6 +27,7 @@ func main() {
 	conc := flag.Int("max-running", 64, "同时在跑的命令上限（超过即拒绝，不排队）")
 	approval := flag.String("approval", "", "审批服务名（集成启动器使用 approval；留空仍不执行）")
 	approvalMS := flag.Int("approval-timeout-ms", 60000, "等审批超时（毫秒；超时按未通过处理）")
+	db := flag.String("db", "data/shell.db", "shell 自有库路径（spawn 基线与退出读数）")
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "[shell] ", log.LstdFlags|log.Lmicroseconds)
@@ -52,6 +53,7 @@ func main() {
 		EnrollFile:      *enrollFile,
 		KeyFile:         *keyFile,
 		AuthMode:        *authMode,
+		DBPath:          *db,
 	}, logger)
 	if err := s.Start(context.Background()); err != nil {
 		logger.Fatalf("启动失败: %v", err)

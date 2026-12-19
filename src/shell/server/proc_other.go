@@ -3,9 +3,14 @@
 package server
 
 import (
+	"context"
+	"io"
 	"os"
+	"os/exec"
 	"syscall"
 )
+
+type platformState struct{}
 
 // candidates 是自动探测的候选解释器（按优先级）：bash 优先，回退 POSIX sh。
 func candidates() []string {
@@ -26,4 +31,27 @@ func killTree(p *os.Process) error {
 		return p.Kill()
 	}
 	return nil
+}
+
+func (s *Server) ensurePlatform() error { return nil }
+
+func (s *Server) runProcess(ctx context.Context, j *job, exe string, args []string, stdout, stderr io.Writer) processRun {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Dir = j.workDir
+	if j.plan != nil {
+		cmd.Env = j.environment
+	}
+	cmd.SysProcAttr = sysProcAttr()
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	var killErr error
+	cmd.Cancel = func() error {
+		killErr = killProcessTree(cmd.Process)
+		return killErr
+	}
+	cmd.WaitDelay = waitDelay
+	if err := cmd.Start(); err != nil {
+		return processRun{startErr: err}
+	}
+	werr := cmd.Wait()
+	return processRun{started: true, waitErr: werr, killErr: killErr, exited: cmd.ProcessState != nil}
 }

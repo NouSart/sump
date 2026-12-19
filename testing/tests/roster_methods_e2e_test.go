@@ -7,6 +7,7 @@ package tests
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"testing"
 	"time"
@@ -67,6 +68,7 @@ func TestRosterMethodsMatchHelloCards(t *testing.T) {
 		"-addr", fmt.Sprintf("127.0.0.1:%d", shellPort),
 		"-center", centerURL,
 		"-root", t.TempDir(),
+		"-db", filepath.Join(t.TempDir(), "shell.db"),
 	)...)
 
 	obs := h.DialAs(t, "e2e-observer", centerURL)

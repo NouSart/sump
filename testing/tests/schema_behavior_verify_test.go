@@ -94,6 +94,9 @@ func TestVerifySchemaBehaviorRequiredFields(t *testing.T) {
 		if name == "files" {
 			args = append(args, "-dir", t.TempDir())
 		}
+		if name == "shell" {
+			args = append(args, "-db", filepath.Join(t.TempDir(), "shell.db"))
+		}
 		startProc(t, s.bin, args...)
 		waitWSReady(t, spv2URL(s.port), 60*time.Second)
 		services[name] = s
@@ -344,6 +347,9 @@ func TestVerifyFullStackRosterAudit(t *testing.T) {
 		}
 		if name == "mcp" {
 			args = append(args, "-config", mcpEmptyConfig(t), "-secret-file", "-")
+		}
+		if name == "shell" {
+			args = append(args, "-db", filepath.Join(t.TempDir(), "shell.db"))
 		}
 		startProc(t, s.bin, args...)
 		waitWSReady(t, spv2URL(s.port), 30*time.Second)
