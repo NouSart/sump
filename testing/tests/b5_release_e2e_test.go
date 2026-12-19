@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1100,6 +1101,9 @@ type b5L1Result struct {
 }
 
 func TestB5ReleaseF11ShellHardKillJudgmentAndL2GapE2E(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("F11 需要 Windows Job/L1/L2 真内核机制；POSIX 不提供该保证")
+	}
 	bash := m1Bash(t)
 	h := newAuthHarness(t)
 	h.Enroll("settings-center", "session", "experience", "reasoner", "shell", "e2e-approval", "e2e-boss", "e2e-observer")
