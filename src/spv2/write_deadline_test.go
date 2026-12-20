@@ -123,6 +123,36 @@ func TestCloseInterruptsEventWrite(t *testing.T) {
 	}
 }
 
+func TestEventSenderFollowsConnection(t *testing.T) {
+	a, _ := pausedServer(t)
+	b, _ := pausedServer(t)
+	first, next := a.EventSender(), a.EventSender()
+	if first.ConnectionDone() == nil || first.ConnectionDone() != next.ConnectionDone() ||
+		first.ConnectionDone() == b.EventSender().ConnectionDone() {
+		t.Fatal("发送端的生命周期应与底层连接一一对应")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-next.ConnectionDone():
+	default:
+		t.Fatal("同一连接的发送端未一起结束")
+	}
+	select {
+	case <-b.EventSender().ConnectionDone():
+		t.Fatal("关闭影响了另一条连接")
+	default:
+	}
+	if err := next.SendEvent("notice", nil); !errors.Is(err, ErrConnClosed) {
+		t.Fatalf("关闭后继续发事件: %v", err)
+	}
+	var stub Call
+	if stub.EventSender().ConnectionDone() != nil || !errors.Is(stub.SendEvent("notice", nil), ErrConnClosed) {
+		t.Fatal("无连接的调用不能订阅")
+	}
+}
+
 func TestServerEventWriteTimeout(t *testing.T) {
 	c, p := pausedServer(t, WithWriteTimeout(40*time.Millisecond))
 	done := make(chan error, 1)

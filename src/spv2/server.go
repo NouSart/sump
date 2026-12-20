@@ -215,7 +215,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	c := &conn{ws: ws, writeTimeout: s.opts.WriteTimeout}
+	c := &conn{ws: ws, writeTimeout: s.opts.WriteTimeout, done: make(chan struct{})}
 	defer c.Close()
 	if s.opts.MaxMessageBytes > 0 {
 		ws.SetReadLimit(s.opts.MaxMessageBytes)
@@ -549,6 +549,7 @@ type conn struct {
 	writeMu      sync.Mutex // 只串行化写入。关闭连接必须能打断阻塞的写入。
 	writeTimeout time.Duration
 	closed       atomic.Bool
+	done         chan struct{}
 	mu           sync.Mutex
 	helloDone    bool
 	// peer 是本连接的连接身份：hello 认证通过后由服务端填入，未经认证为空串。
@@ -659,6 +660,9 @@ func (c *conn) send(f Frame) error {
 func (c *conn) Close() error {
 	if c.closed.Swap(true) {
 		return nil
+	}
+	if c.done != nil {
+		close(c.done)
 	}
 	return c.ws.Close()
 }
@@ -782,15 +786,53 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 	return c.conn.send(f)
 }
 
-// SendEvent 向调用方发事件。event 不隶属于 call 的回执生命周期：服务可以在
-// 回复 register 之后继续用同一条连接推送 roster/settings，因此这里不能按
-// call 的 action timeout 拦截。
+// EventSender 供长期订阅使用。只持有连接和事件路由，不保留注册请求正文。
+type EventSender struct {
+	conn     *conn
+	work     string
+	from, to Ref
+}
+
+// EventSender 返回当前调用的事件发送端。回复调用后仍然有效，直到连接关闭。
+func (c *Call) EventSender() *EventSender {
+	if !c.HasLiveConn() {
+		return nil
+	}
+	return &EventSender{conn: c.conn, work: c.Frame.Work, from: c.srv.card.Actor, to: c.Frame.From}
+}
+
+// SendEvent 向调用方发事件。事件不受原调用的 action timeout 约束。
 func (c *Call) SendEvent(method string, body any) error {
-	f, err := NewEvent(c.Frame.Work, c.srv.card.Actor, c.Frame.From, method, body)
+	return c.EventSender().SendEvent(method, body)
+}
+
+// SendEvent 在订阅连接上按原调用的路由发送事件。
+func (s *EventSender) SendEvent(method string, body any) error {
+	if s == nil || s.conn == nil {
+		return ErrConnClosed
+	}
+	f, err := NewEvent(s.work, s.from, s.to, method, body)
 	if err != nil {
 		return err
 	}
-	return c.conn.send(f)
+	return s.conn.send(f)
+}
+
+// Close 关闭承载订阅的连接。
+func (s *EventSender) Close() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.Close()
+}
+
+// ConnectionDone 在底层连接关闭时关闭。同一连接上的调用共享这个信号。
+// 它只区分本地连接的生命周期，服务身份仍由 Call.Peer 给出。
+func (s *EventSender) ConnectionDone() <-chan struct{} {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.done
 }
 
 // SendStream 发送流式块；end=true 表示终态。
