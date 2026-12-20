@@ -2,6 +2,7 @@
 package hub
 
 import (
+	"errors"
 	"log"
 	"reflect"
 	"sort"
@@ -19,10 +20,11 @@ type Conn interface {
 
 // 每个接收端最多有一次名册写入和一份等待中的完整快照，均由 Hub.mu 保护。
 type subscriber struct {
-	conn     Conn
-	revision int64
-	pending  *protocol.RosterPayload
-	writing  bool
+	conn        Conn
+	revision    int64
+	pending     *protocol.RosterPayload
+	writing     bool
+	registering bool
 }
 
 // Hub 维护已注册服务的名片、连接与心跳时间。
@@ -55,16 +57,56 @@ func New(logger *log.Logger) *Hub {
 func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.connectLocked(card.Name, conn)
+	return h.registerLocked(card)
+}
+
+func (h *Hub) registerLocked(card protocol.ServiceCard) (protocol.RosterPayload, bool) {
 	old, existed := h.cards[card.Name]
 	changed := !existed || !reflect.DeepEqual(old, card)
 	h.cards[card.Name] = card
-	h.connectLocked(card.Name, conn)
 	h.lastSeen[card.Name] = time.Now()
 	delete(h.offline, card.Name)
 	if changed {
 		h.revision++
 	}
 	return h.snapshotLocked(), changed
+}
+
+// RegisterAndReply 让已注册者立即获知变更。新连接先收到注册回执，再追上期间的新名册。
+// 写入不持有名册锁。回执失败只清理本次连接，名片仍由心跳和后续注册更新。
+func (h *Hub) RegisterAndReply(card protocol.ServiceCard, conn Conn, reply func(protocol.RosterPayload) error) (bool, error) {
+	if conn == nil || reply == nil {
+		return false, errors.New("注册需要连接和回执")
+	}
+	h.mu.Lock()
+	roster, changed := h.registerLocked(card)
+	// 回执本身已经携带这个版本，不再排入同一连接。
+	sub := &subscriber{conn: conn, registering: true, revision: roster.Revision}
+	h.conns[card.Name] = sub
+	h.mu.Unlock()
+	if changed {
+		h.Broadcast(roster)
+	}
+	delivered := false
+	defer func() { h.finishRegistration(card.Name, sub, delivered) }()
+	err := reply(roster)
+	delivered = err == nil
+	return changed, err
+}
+
+func (h *Hub) finishRegistration(name string, sub *subscriber, delivered bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns[name] != sub {
+		return
+	}
+	if !delivered {
+		delete(h.conns, name)
+		return
+	}
+	sub.registering = false
+	h.startWriterLocked(name, sub)
 }
 
 func (h *Hub) connectLocked(name string, c Conn) {
@@ -222,17 +264,21 @@ func (h *Hub) Broadcast(roster protocol.RosterPayload) {
 		}
 		sub.revision = roster.Revision
 		sub.pending = &roster
-		if !sub.writing {
-			sub.writing = true
-			go h.sendRosters(name, sub)
-		}
+		h.startWriterLocked(name, sub)
+	}
+}
+
+func (h *Hub) startWriterLocked(name string, sub *subscriber) {
+	if !sub.registering && !sub.writing && sub.pending != nil {
+		sub.writing = true
+		go h.sendRosters(name, sub)
 	}
 }
 
 func (h *Hub) sendRosters(name string, sub *subscriber) {
 	for {
 		h.mu.Lock()
-		if h.conns[name] != sub || sub.pending == nil {
+		if h.conns[name] != sub || sub.registering || sub.pending == nil {
 			sub.writing = false
 			h.mu.Unlock()
 			return
@@ -241,8 +287,15 @@ func (h *Hub) sendRosters(name string, sub *subscriber) {
 		sub.pending = nil
 		h.mu.Unlock()
 		if err := sub.conn.SendEvent(protocol.TypeRoster, *r); err != nil {
-			h.Disconnect(name, sub.conn)
-			_ = sub.conn.Close()
+			h.mu.Lock()
+			cur := h.conns[name]
+			if cur == sub {
+				delete(h.conns, name)
+			}
+			h.mu.Unlock()
+			if cur == sub || (cur != nil && cur.conn != sub.conn) {
+				_ = sub.conn.Close()
+			}
 			h.log.Printf("roster 推送失败 (%s, rev %d): %v", name, r.Revision, err)
 			return
 		}

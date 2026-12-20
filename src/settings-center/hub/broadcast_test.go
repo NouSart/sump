@@ -181,3 +181,82 @@ func TestRosterBurstKeepsLatestSnapshot(t *testing.T) {
 	_ = c.Close()
 	wantRoster(t, c, last.Revision)
 }
+
+func TestRegisterReplyBeforeNextRoster(t *testing.T) {
+	h := New(log.New(io.Discard, "", 0))
+	existing, fresh := newRecorder(t), newRecorder(t)
+	existing.Close()
+	h.Register(protocol.ServiceCard{Name: "observer"}, existing)
+	var last int64
+	changed, err := h.RegisterAndReply(protocol.ServiceCard{Name: "joining"}, fresh, func(reply protocol.RosterPayload) error {
+		// 注册者尚未拿到回执，其他连接已经可以收到这版信息。
+		wantRoster(t, existing, reply.Revision)
+		for i := range 3 {
+			r, _ := h.Register(protocol.ServiceCard{Name: "other", HeartbeatMS: int64(i + 1)}, nil)
+			h.Broadcast(r)
+			wantRoster(t, existing, r.Revision)
+			last = r.Revision
+		}
+		h.mu.Lock()
+		sub := h.conns["joining"]
+		held := sub.registering && !sub.writing && sub.pending != nil && sub.pending.Revision == last
+		h.mu.Unlock()
+		if !held || len(fresh.received) != 0 {
+			t.Fatal("注册回执前发出了名册事件")
+		}
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatal("新注册未生效")
+	}
+	wantRoster(t, fresh, last)
+}
+
+func TestRosterReplyFailureKeepsReplacement(t *testing.T) {
+	h := New(log.New(io.Discard, "", 0))
+	observer, a, b := newRecorder(t), newRecorder(t), newRecorder(t)
+	observer.Close()
+	h.Register(protocol.ServiceCard{Name: "observer"}, observer)
+	card := protocol.ServiceCard{Name: "worker"}
+	changed, err := h.RegisterAndReply(card, a, func(reply protocol.RosterPayload) error {
+		wantRoster(t, observer, reply.Revision)
+		if changed, err := h.RegisterAndReply(card, b, func(r protocol.RosterPayload) error {
+			if r.Revision != reply.Revision {
+				t.Fatal("同名片重连增加了版本")
+			}
+			return nil
+		}); changed || err != nil {
+			t.Fatal("同一服务重连失败")
+		}
+		return io.ErrClosedPipe
+	})
+	if !changed || err != io.ErrClosedPipe {
+		t.Fatal("首条连接应报告回执失败")
+	}
+	if cur, ok := h.Conn(card.Name); !ok || cur != b {
+		t.Fatal("旧回执失败误删新连接")
+	}
+	r, _ := h.Register(protocol.ServiceCard{Name: "next"}, nil)
+	h.Broadcast(r)
+	wantRoster(t, b, r.Revision)
+}
+
+func TestFailedRegistrationDoesNotLeaveWriter(t *testing.T) {
+	h := New(log.New(io.Discard, "", 0))
+	card := protocol.ServiceCard{Name: "worker"}
+	a := newRecorder(t)
+	_, err := h.RegisterAndReply(card, a, func(r protocol.RosterPayload) error {
+		next, _ := h.Register(protocol.ServiceCard{Name: "other"}, nil)
+		h.Broadcast(next)
+		return io.ErrClosedPipe
+	})
+	if err == nil {
+		t.Fatal("未上报失败")
+	}
+	if _, ok := h.Conn(card.Name); ok || len(a.received) != 0 {
+		t.Fatal("回执失败后连接仍在收名册")
+	}
+	if _, ok := h.Lookup(card.Name); !ok {
+		t.Fatal("断线不应直接删除已登记的名片")
+	}
+}
