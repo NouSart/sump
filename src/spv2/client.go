@@ -91,7 +91,7 @@ func Dial(ctx context.Context, url string, opts ...ClientOption) (*Client, error
 	}
 	d := *websocket.DefaultDialer
 	d.HandshakeTimeout = 5 * time.Second
-	conn, _, err := d.DialContext(ctx, url, nil)
+	conn, err := dialWebSocket(ctx, d, url)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -110,6 +110,43 @@ func Dial(ctx context.Context, url string, opts ...ClientOption) (*Client, error
 	}
 	go c.readLoop()
 	return c, nil
+}
+
+// Gorilla 建立 TCP 连接后用截止时间等升级响应。提前取消也要能打断这段读写。
+// 只在拨号期间监听调用方的 ctx，交给连接池之后，原调用结束不能关闭共享连接。
+func dialWebSocket(ctx context.Context, d websocket.Dialer, url string) (*websocket.Conn, error) {
+	type dialFunc func(context.Context, string, string) (net.Conn, error)
+	var stop func() bool
+	watch := func(dial dialFunc) dialFunc {
+		return func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		}
+	}
+	if d.NetDialContext == nil {
+		d.NetDialContext = (&net.Dialer{}).DialContext
+		if legacy := d.NetDial; legacy != nil {
+			d.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+				return legacy(network, addr)
+			}
+		}
+	}
+	d.NetDialContext = watch(d.NetDialContext)
+	if d.NetDialTLSContext != nil {
+		d.NetDialTLSContext = watch(d.NetDialTLSContext)
+	}
+	conn, _, err := d.DialContext(ctx, url, nil)
+	if stop != nil {
+		stop()
+	}
+	if conn != nil && ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
+	return conn, err
 }
 
 // Close 关闭连接。

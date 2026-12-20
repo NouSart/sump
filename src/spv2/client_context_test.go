@@ -3,11 +3,72 @@ package spv2
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestCancelWhileWaitingForUpgrade(t *testing.T) {
+	arrived, disconnected := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		select {
+		case <-r.Context().Done():
+			close(disconnected)
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		client, err := Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/spv2")
+		if client != nil {
+			_ = client.Close()
+		}
+		result <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到升级请求")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("取消拨号返回 %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("取消后仍在等 HTTP 升级响应")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("对端的升级连接未关闭")
+	}
+}
+
+func TestDialContextEndsAfterUpgrade(t *testing.T) {
+	_, url := startHelloPeer(t, wsTestService)
+	ctx, cancel := context.WithCancel(t.Context())
+	c, err := Dial(ctx, url)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Call(wsCtx(t), helloAuthEchoCall(t, ServiceRef("caller"))); err != nil {
+		t.Fatalf("取消已结束的拨号影响连接复用 %v", err)
+	}
+}
 
 func TestCancelledBeforeHandshake(t *testing.T) {
 	peer, url := startHelloPeer(t, wsTestService)
