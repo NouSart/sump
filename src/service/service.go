@@ -307,7 +307,24 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	// spv2.md §12.1：每个服务必须实现 health / metrics 与 HTTP /healthz /readyz /metrics。
 	// Mux() 一次挂好这四个端点；/spv2 仍由同一个 handler 承担。
-	httpSrv := &http.Server{Handler: s.spv2Srv.Mux()}
+	// 中心在写出 register 回执后即可从另一条连接下发 configure。
+	// 首份名册尚未装好时只接收 HTTP 探针，避免拿空名册校验抢先到达的握手。
+	// 这道门只在首次启动期间生效。后续断线仍靠本地名册通信。
+	ready := make(chan struct{})
+	mux := s.spv2Srv.Mux()
+	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/spv2" {
+			select {
+			case <-ready:
+			case <-lifeCtx.Done():
+				http.Error(w, "服务已停止", http.StatusServiceUnavailable)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -345,6 +362,7 @@ func (s *Service) Start(ctx context.Context) error {
 		lifeCancel()
 		return fmt.Errorf("注册失败: %w", err)
 	}
+	close(ready)
 	s.goBackground(func() { s.watchCenter(lifeCtx) })
 	return nil
 }

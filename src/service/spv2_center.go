@@ -85,6 +85,8 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		return fmt.Errorf("spv2 register: %w", err)
 	}
 
+	// 先安装注册快照，再向就绪探针发布中心连接。
+	applied := events.activate(roster)
 	s.mu.Lock()
 	if s.closed || events.seq != s.centerSeq {
 		s.mu.Unlock()
@@ -96,7 +98,6 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 	regs := s.regs
 	s.mu.Unlock()
 	s.recordCenterConnected(regs)
-	applied := events.activate(roster)
 	switch {
 	case regs == 1 && applied:
 		s.logger.Printf("%s 已接入设置中心（名册 %d 个服务, rev %d）", s.cfg.Name, len(roster.Services), roster.Revision)
