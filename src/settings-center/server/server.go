@@ -246,6 +246,7 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 func (s *Server) Shutdown() error {
 	s.stopOnce.Do(func() {
 		close(s.done)
+		s.hub.Stop()
 		s.stopErr = errors.Join(s.httpSrv.Close(), s.spv2Srv.Close())
 	})
 	return s.stopErr

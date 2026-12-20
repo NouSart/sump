@@ -51,6 +51,44 @@ func TestHeartbeatAfterByeKeepsServiceOffline(t *testing.T) {
 // 注册、心跳和告别是三次调用，在同一连接上共享关闭信号。
 type nextCall struct{ *rosterRecorder }
 
+func TestStopDuringRegistration(t *testing.T) {
+	h := New(log.New(io.Discard, "", 0))
+	late, ready, fresh := newRecorder(t), newRecorder(t), newRecorder(t)
+	h.Register(protocol.ServiceCard{Name: "late", HeartbeatMS: 10000}, late)
+	h.mu.Lock()
+	h.lastSeen["late"] = time.Now().Add(-21 * time.Second)
+	h.mu.Unlock()
+	if _, changed := h.Sweep(time.Now(), time.Second); !changed || len(h.offline) != 1 {
+		t.Fatal("未进入恢复窗口")
+	}
+	h.Register(protocol.ServiceCard{Name: "ready"}, ready)
+	card := protocol.ServiceCard{Name: "joining"}
+	_, err := h.RegisterAndReply(card, fresh, func(r protocol.RosterPayload) error {
+		next, _ := h.Register(protocol.ServiceCard{Name: "other"}, nil)
+		h.Broadcast(next)
+		h.Stop()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RegisterAndReply(card, fresh, func(protocol.RosterPayload) error {
+		t.Fatal("关停后仍尝试注册")
+		return nil
+	}); err == nil {
+		t.Fatal("关停后仍接受注册")
+	}
+	if _, changed := h.NoteSeen("late", late); changed {
+		t.Fatal("停止后仍可恢复")
+	}
+	h.Stop()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.conns)+len(h.offline)+len(h.lastSeen)+len(h.cards) != 0 || len(fresh.received) != 0 {
+		t.Fatal("关停时仍有订阅、待恢复服务或待推送名册")
+	}
+}
+
 func TestHeartbeatRecoveryWindow(t *testing.T) {
 	for _, tc := range []string{"resume", "bye", "expired", "closed", "replace", "reregister", "missed-scan"} {
 		t.Run(tc, func(t *testing.T) {

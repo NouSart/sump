@@ -381,14 +381,14 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		declChanged = s.settings.Declare(reg.Name, reg.Settings)
 		return call.Reply(roster)
 	})
+	if replyErr != nil {
+		_ = call.Close()
+		return replyErr
+	}
 	if changed {
 		s.logger.Printf("原生注册: %s (%s)", reg.Name, reg.Addr)
 	} else {
 		s.logger.Printf("原生重连: %s（名片无变化）", reg.Name)
-	}
-	if replyErr != nil {
-		_ = call.Close()
-		return replyErr
 	}
 	if len(reg.Settings) > 0 {
 		if items := s.settings.PushItems(reg.Name); len(items) > 0 {

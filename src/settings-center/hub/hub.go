@@ -56,6 +56,7 @@ type timedOut struct {
 // Hub 维护已注册服务的名片、连接与心跳时间。
 type Hub struct {
 	mu       sync.Mutex
+	stopped  bool
 	cards    map[string]protocol.ServiceCard
 	offline  map[string]timedOut
 	conns    map[string]*subscriber
@@ -63,6 +64,19 @@ type Hub struct {
 	static   map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
 	revision int64
 	log      *log.Logger
+}
+
+// Stop 停止接受注册，释放内存中的订阅及待恢复记录。连接统一由 SPv2 关闭。
+// 在途回执即使稍后返回，finishRegistration 也不会再启动名册推送。
+func (h *Hub) Stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopped = true
+	clear(h.conns)
+	clear(h.offline)
+	clear(h.lastSeen)
+	clear(h.cards)
+	clear(h.static)
 }
 
 // New 创建空的 Hub。
@@ -82,6 +96,10 @@ func New(logger *log.Logger) *Hub {
 // 返回最新快照与“名册是否变化”。
 func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
+	if h.stopped {
+		defer h.mu.Unlock()
+		return h.snapshotLocked(), false
+	}
 	h.connectLocked(card.Name, conn)
 	roster, changed, retired := h.registerLocked(card, conn)
 	h.mu.Unlock()
@@ -117,6 +135,10 @@ func (h *Hub) RegisterAndReply(card protocol.ServiceCard, conn Conn, reply func(
 		return false, errors.New("注册需要连接和回执")
 	}
 	h.mu.Lock()
+	if h.stopped {
+		h.mu.Unlock()
+		return false, errors.New("设置中心已停止接入")
+	}
 	roster, changed, retired := h.registerLocked(card, conn)
 	// 回执本身已经携带这个版本，不再排入同一连接。
 	sub := &subscriber{conn: conn, registering: true, revision: roster.Revision}
@@ -180,6 +202,9 @@ func (h *Hub) Lookup(name string) (protocol.ServiceCard, bool) {
 func (h *Hub) PutSelf(card protocol.ServiceCard) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.stopped {
+		return
+	}
 	h.cards[card.Name] = card
 	h.static[card.Name] = true
 	h.revision++
