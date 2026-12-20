@@ -39,6 +39,7 @@
 - [ ] **自更新机制**
 - [ ] **面向编码 agent 调试**
 - [ ] **面向多模型优化**
+- [ ] **前端构建在本机 Windows 沙箱工作树里卡在 esbuild 临时文件清理** — 2026-12-20 实测：在带沙箱 ACL 的 agent 工作树（文件继承 `Low Mandatory Level (NW)`）里，`npm run build` 的 `vite build` 阶段（`[vite:esbuild-transpile]`）稳定报 `remove C:\Users\admin\AppData\Local\Temp\esbuild-<hash>: Access is denied`。根因是工作树内的 `esbuild.exe` 以低完整性级别运行，而变换输入超过 1MB 时 Node 写入系统 TEMP 的临时文件为中等完整性，低完整性进程无法删除它；与依赖版本无关（升级前的 lock 同样失败，esbuild 0.27.7 也同样失败，别用 overrides / pin 掩盖）。属本机工作树环境问题、非本批依赖升级引入；CI（Linux）前端构建是权威闸门。本机验证可在工作树内建一个目录（如 `src/frontend/node_modules/.tmp-build-polish`）并把 `TEMP` / `TMP` 指向它后跑 `npm run build`（当日实测含 typecheck / build:server / vite build / stamp 整条通过）。重议触发：工作树 ACL / 沙箱不再压低完整性级别，或 esbuild 不再经 TEMP 传递大输入。
 
 ## 技术待决（从 SPEC / DESIGN 迁入，别丢）
 
