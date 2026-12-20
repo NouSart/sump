@@ -9,10 +9,9 @@ package store
 //   - ReopenCompletedTrigger：completed → pending 并记一次补派发计数。
 //     只给「step_commit(calls) 已落账但派发前崩溃」的补派发用（调用是否未受理由
 //     调用方先查 UnacceptedStepCalls；这里只负责状态转移与计数）。
-//   - CompleteExpiredTrigger：running 且租约已过期 → completed（未受理调用已全部
-//     超时标败后的收口；调用方先落超时报告再收口）。
-//   - MaxReportSeq：某 (work, source_service, call_id) 已用的最大补报序号。
-//     对账生成的 timeout 终态报告取 max+1，不与工具已发的补报抢序号。
+//   - CompleteExpiredTrigger：running 且租约已过期 → completed（调用方已为未受理调用
+//     写入 wait_expired 本地判断后的收口；不合成 timeout 报告或工具终态）。
+//   - MaxReportSeq：某 (work, source_service, call_id) 已落库的最大补报序号；只读，无生产调用。
 //
 // redispatch_count 落 trigger_states（账本事实，重启不丢）：补派发上限由调用方判定。
 
@@ -124,8 +123,9 @@ func (s *Store) reopenTriggerVia(ctx context.Context, work, kind, item string, n
 	return count, nil
 }
 
-// CompleteExpiredTrigger 把「running 且租约已过期」的触发收口为 completed
-// （未受理调用已全部生成超时终态报告后的收口）。围栏不符 → ErrTriggerConflict 且零副作用。
+// CompleteExpiredTrigger 把「running 且租约已过期」的触发收口为 completed（调用方已为
+// 未受理调用写入 wait_expired 本地判断后的收口，不合成 timeout 报告或工具终态）。
+// 围栏不符 → ErrTriggerConflict 且零副作用。
 func (s *Store) CompleteExpiredTrigger(ctx context.Context, work, kind, item string, now time.Time) error {
 	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
 		return errors.New("CompleteExpiredTrigger: work / kind / item 必填")
@@ -186,7 +186,7 @@ func (s *Store) CountDeliveriesOfWork(ctx context.Context, work string) (int, er
 }
 
 // MaxReportSeq 返回某 (work, source_service, call_id) 已落库的最大补报序号（无记录时 0）。
-// 对账生成的 timeout 报告用它取 max+1：同一 call 内 report_seq 单调，不抢工具已用的号。
+// 只读，无生产调用。
 func (s *Store) MaxReportSeq(ctx context.Context, work, source, callID string) (int64, error) {
 	var seq sql.NullInt64
 	if err := s.db.QueryRowContext(ctx,
