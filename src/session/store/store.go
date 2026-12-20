@@ -22,11 +22,18 @@ type Store struct {
 	// snapshotTotalLimit 是 context_snapshots 已存载荷（gzip 后）的总量上限，单位字节。
 	// 只在 Open 时定值、之后只读：并发 SaveSnapshot 读它不需要锁（见 snapshots.go）。
 	snapshotTotalLimit int64
+
+	// unknownAuditLimit / unknownAuditWindow 是未知补报隔离审计的限额桶参数（I-07）。
+	// 只在 Open 时定值、之后只读。
+	unknownAuditLimit  int
+	unknownAuditWindow time.Duration
 }
 
 // openConfig 是 Open 的启动选项（零值由 Open 补默认）。
 type openConfig struct {
 	snapshotTotalLimit int64
+	unknownAuditLimit  int
+	unknownAuditWindow time.Duration
 }
 
 // Option 是 Open 的启动选项。
@@ -39,6 +46,16 @@ func WithSnapshotTotalLimit(limit int64) Option {
 	return func(o *openConfig) { o.snapshotTotalLimit = limit }
 }
 
+// WithReportAdmissionUnknownLimit 配置未知补报隔离审计的限额桶（I-07）：
+// 每个 (work, source_service) 在一个时间窗 W 内最多新增 K 条审计行。
+// K 与 W 必须是正数；默认值只是待 Q8 压测校准的初值，不是已证明的最优值。
+func WithReportAdmissionUnknownLimit(limit int, window time.Duration) Option {
+	return func(o *openConfig) {
+		o.unknownAuditLimit = limit
+		o.unknownAuditWindow = window
+	}
+}
+
 // Open 打开（或创建）数据库并建表。
 //
 // 版本闸门在**任何 DDL 之前**（S-001 §11.1）：
@@ -48,7 +65,11 @@ func WithSnapshotTotalLimit(limit int64) Option {
 //   - 其余（0 但已有表 = 旧库；或高于 SchemaVersion）→ ErrSchemaVersionMismatch，
 //     不建表、不写库，提示删库或改名备份后重建。
 func Open(path string, opts ...Option) (*Store, error) {
-	o := openConfig{snapshotTotalLimit: DefaultSnapshotTotalLimit}
+	o := openConfig{
+		snapshotTotalLimit: DefaultSnapshotTotalLimit,
+		unknownAuditLimit:  DefaultReportAdmissionUnknownLimit,
+		unknownAuditWindow: DefaultReportAdmissionUnknownWindow,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
@@ -56,6 +77,9 @@ func Open(path string, opts ...Option) (*Store, error) {
 	}
 	if o.snapshotTotalLimit <= 0 {
 		return nil, fmt.Errorf("快照总量上限必须是正数，收到 %d 字节", o.snapshotTotalLimit)
+	}
+	if o.unknownAuditLimit <= 0 || o.unknownAuditWindow <= 0 {
+		return nil, fmt.Errorf("未知补报审计限额必须是正数（K=%d，W=%s）", o.unknownAuditLimit, o.unknownAuditWindow)
 	}
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -92,7 +116,12 @@ func Open(path string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("迁移会话库 %s: %w", path, err)
 	}
-	return &Store{db: db, snapshotTotalLimit: o.snapshotTotalLimit}, nil
+	return &Store{
+		db:                 db,
+		snapshotTotalLimit: o.snapshotTotalLimit,
+		unknownAuditLimit:  o.unknownAuditLimit,
+		unknownAuditWindow: o.unknownAuditWindow,
+	}, nil
 }
 
 // migrate 补上后来加的列 / 索引（幂等：已有就跳过），并回填老数据。
@@ -224,7 +253,8 @@ var migrations = []struct{ name, ddl string }{
 //   - works.cap_token：第四步 D3-2 随任务落账的帧头能力令牌（见 work.go 的 SetWorkCapToken）；
 //   - messages.work_id / visibility：v2 落库的归属与可见性标签。
 //
-// report_receipts 的 phase / final / data 在 v2Schema 的建表语句里，不走补列。
+// report_receipts 的 phase / final / data 及批 B 的 S-01～S-09 新列在 v2Schema 的建表语句里；
+// 老库的 report_receipts 已存在，CREATE IF NOT EXISTS 不会补列，故这九列也在下面幂等补列。
 var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	{"works", "task", `ALTER TABLE works ADD COLUMN task TEXT NOT NULL DEFAULT ''`},
 	{"messages", "work_id", `ALTER TABLE messages ADD COLUMN work_id TEXT NOT NULL DEFAULT ''`},
@@ -240,6 +270,16 @@ var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	{"calls", "input", `ALTER TABLE calls ADD COLUMN input BLOB`},
 	// 第四步 D3-2：work 保存调用方帧头的能力令牌（无令牌 = 空串，后续步骤不带 cap）。
 	{"works", "cap_token", `ALTER TABLE works ADD COLUMN cap_token TEXT NOT NULL DEFAULT ''`},
+	// 批 B S-01～S-09：只加列，旧行读为 legacy、raw_* 保持空，不回填、不 UPDATE。
+	{"report_receipts", "provenance", `ALTER TABLE report_receipts ADD COLUMN provenance TEXT NOT NULL DEFAULT 'legacy'`},
+	{"report_receipts", "source_kind", `ALTER TABLE report_receipts ADD COLUMN source_kind TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "raw_phase", `ALTER TABLE report_receipts ADD COLUMN raw_phase TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "remote_item_id", `ALTER TABLE report_receipts ADD COLUMN remote_item_id TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "raw_text_sha256", `ALTER TABLE report_receipts ADD COLUMN raw_text_sha256 TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "sig_alg", `ALTER TABLE report_receipts ADD COLUMN sig_alg TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "sig", `ALTER TABLE report_receipts ADD COLUMN sig BLOB NULL`},
+	{"report_receipts", "signer_key_fp", `ALTER TABLE report_receipts ADD COLUMN signer_key_fp TEXT NOT NULL DEFAULT ''`},
+	{"report_receipts", "inbound_witness_json", `ALTER TABLE report_receipts ADD COLUMN inbound_witness_json TEXT NOT NULL DEFAULT ''`},
 }
 
 // tableColumns 返回一张表已有的列名集合（PRAGMA table_info）。

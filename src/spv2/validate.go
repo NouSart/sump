@@ -2,6 +2,8 @@ package spv2
 
 import "fmt"
 
+const reasonUnsupportedContentType = "unsupported_content_type"
+
 func validFromKind(k string) bool {
 	switch k {
 	case "human", "agent", "service", "system":
@@ -45,7 +47,7 @@ func (f Frame) Validate() error {
 	switch f.ContentType {
 	case "", ContentTypeMsgPack, ContentTypeJSON, ContentTypeText, ContentTypeBinary:
 	default:
-		return ErrCode(CodeInvalidArgument, "不支持的 content_type: "+f.ContentType, false, nil)
+		return ErrCode(CodeInvalidArgument, "不支持的 content_type: "+f.ContentType, false, map[string]any{"reason": reasonUnsupportedContentType})
 	}
 	if !validFromKind(f.From.Kind) || f.From.ID == "" {
 		return ErrCode(CodeInvalidArgument, "from 非法", false, nil)

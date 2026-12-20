@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/NouSart/sump/batch/payloads"
 	"github.com/NouSart/sump/protocol"
@@ -98,6 +97,14 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 	if j != nil {
 		return s.controlMemory(op, j)
 	}
+	s.reportSetupMu.Lock()
+	defer s.reportSetupMu.Unlock()
+	s.mu.Lock()
+	j = s.jobs[id]
+	s.mu.Unlock()
+	if j != nil {
+		return s.controlMemory(op, j)
+	}
 	// 不在内存里：可能是重启后转暂停的任务（resume 时重建）。
 	stored, ok, err := s.store.Job(id)
 	if err != nil {
@@ -122,7 +129,10 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 			s.mu.Lock()
 			s.jobs[id] = rj
 			s.mu.Unlock()
-			if !s.startBackground(func() { s.runJob(rj) }) {
+			if !s.startBackground(func() {
+				s.recoverReports(rj)
+				s.runJob(rj)
+			}) {
 				s.release(rj.reserved)
 				s.mu.Lock()
 				delete(s.jobs, id)
@@ -138,11 +148,7 @@ func (s *Server) controlOne(op, id string) (bool, error) {
 			if err != nil {
 				return false, fmt.Errorf("统计项状态失败: %w", err)
 			}
-			if err := s.store.Finish(id, payloads.BatchPhaseCancelled,
-				counts[payloads.BatchItemOK], counts[payloads.BatchItemFailed],
-				counts[payloads.BatchItemSkipped], "已取消（未开始的项作废）", time.Now()); err != nil {
-				return false, fmt.Errorf("取消落库失败: %w", err)
-			}
+			s.finishStoredPausedCancel(stored, counts)
 			return true, nil
 		}
 	case payloads.BatchPhaseAccepted, payloads.BatchPhaseRunning:
@@ -220,7 +226,10 @@ func (s *Server) controlMemory(op string, j *runningJob) (bool, error) {
 			s.release(need)
 			return false, fmt.Errorf("恢复状态落库失败: %w", err)
 		}
-		if !s.startBackground(func() { s.runScheduler(j) }) {
+		if !s.startBackground(func() {
+			s.recoverReports(j)
+			s.runScheduler(j)
+		}) {
 			s.release(need)
 			s.logger.Printf("任务 %s 恢复失败：服务正在关闭", j.id)
 			return false, nil

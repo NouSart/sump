@@ -909,23 +909,21 @@ var guards = []guard{
 		old: `			if storedHash != in.PayloadHash {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
-			if storedItem != "" {`,
+			if in.Report == nil && storedItem != "" {`,
 		new: `			if false && storedHash != in.PayloadHash {
 				return V2RecordResult{}, ErrPayloadConflict
 			}
-			if storedItem != "" {`,
+			if in.Report == nil && storedItem != "" {`,
 	},
 	{
 		name: "V2 record_v2 同 report_id 不同 hash 不报 conflict（补报覆盖写不被判出）",
 		file: "src/session/store/record_v2.go",
-		old: `			if storedHash != in.PayloadHash {
+		old: `			if !sameReportIdentity(stored, work, in.Report.SourceService, in.Report.ReportID, in.PayloadHash, in.Report, reportNorm) {
 				return V2RecordResult{}, ErrPayloadConflict
-			}
-			seq, err := seqOfItem(ctx, tx, storedItem)`,
-		new: `			if false && storedHash != in.PayloadHash {
+			}`,
+		new: `			if false && !sameReportIdentity(stored, work, in.Report.SourceService, in.Report.ReportID, in.PayloadHash, in.Report, reportNorm) {
 				return V2RecordResult{}, ErrPayloadConflict
-			}
-			seq, err := seqOfItem(ctx, tx, storedItem)`,
+			}`,
 	},
 	{
 		name: "V2 record_v2 换 report_id 重用 report_seq 被当成重放（占用判定失效）",
@@ -948,10 +946,10 @@ var guards = []guard{
 	{
 		name: "V2 record_v2 补报推进账本的错误被吞（非法补报照样入账）",
 		file: "src/session/store/record_v2.go",
-		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch); err != nil {
+		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance); err != nil {
 				return V2RecordResult{}, err
 			}`,
-		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch)`,
+		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance)`,
 	},
 	{
 		name: "V2 record_v2 不核对 call 的归属 work（可替别人的调用记账）",
@@ -980,7 +978,11 @@ var guards = []guard{
 		old: `	case store.TriggerStateCompleted:
 		// 已完成：只补 ACK。这一步的意义在于「不做事」——不重新组装、不再灌一遍历史，
 		// 否则 agent 会以为拿到了新一轮的上下文，把已经收口的对话再推理一次（§3.1.1）。
-		return completedTriggerAck(snapshotID), nil`,
+		resp := completedTriggerAck(snapshotID)
+		if err := s.attachContextJudgment(ctx, work, kind, item, &resp); err != nil {
+			return nil, v2Error(spv2.CodeInternal, "context: %v", err)
+		}
+		return resp, nil`,
 		new: `	case store.TriggerStateCompleted:
 		// 异变：改成读旧快照——snapshotID 仍被用到才编译得过，语义已经变成「重新打开已完成的一轮」。
 		_ = snapshotID

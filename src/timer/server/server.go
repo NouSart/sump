@@ -68,8 +68,9 @@ const maxNoteRunes = 200
 type Server struct {
 	*service.Service
 
-	cfg    Config
-	logger *log.Logger
+	cfg        Config
+	logger     *log.Logger
+	signReport reportSigner
 
 	setMu       sync.Mutex
 	maxDuration time.Duration
@@ -135,8 +136,9 @@ func New(cfg Config, logger *log.Logger) *Server {
 		cfg.MaxPending = 64
 	}
 	s := &Server{
-		cfg:    cfg,
-		logger: logger,
+		cfg:        cfg,
+		logger:     logger,
+		signReport: defaultReportSigner,
 
 		maxDuration: cfg.MaxDuration,
 		maxPending:  cfg.MaxPending,
@@ -586,16 +588,19 @@ func (s *Server) report(t *timing, phase, text string, final bool) {
 		s.Fire(t.reportTo.ID, "report_result", p, t.trace)
 		return
 	}
-	p.ReportID = protocol.NewID()
-	p.ReportSeq = t.nextReportSeq()
-	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d）→ %s（call_id=%q）",
-		t.item, phase, final, p.ReportSeq, t.reportTo.ID, t.callID)
+	signed, err := s.prepareLedgerReport(t, p)
+	if err != nil {
+		s.logger.Printf("L2 缺口：计时 %s 的账本补报（phase=%s）未发送: %v", t.item, phase, err)
+		return
+	}
+	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d, report_id=%s）→ %s（call_id=%q）",
+		t.item, phase, final, signed.reportSeq, signed.reportID, t.reportTo.ID, t.callID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := s.CallWithHeader(ctx, t.reportTo.ID, "report_result", p, t.trace,
-		service.CallHeader{CallID: t.callID}); err != nil {
-		// 补报失败只记账：计时本身的状态是权威的，不能因为账本暂时不可达就改口。
-		s.logger.Printf("补报 %s（phase=%s）未确认送达: %v", t.item, phase, err)
+	if err := s.deliverLedgerReport(ctx, signed); err != nil {
+		// 补报失败只记缺口：计时本身的状态是权威的，不能因为账本暂时不可达就改口或重签重发。
+		s.logger.Printf("L2 缺口：补报 %s（phase=%s, report_id=%s, seq=%d）未确认送达，不重发: %v",
+			t.item, phase, signed.reportID, signed.reportSeq, err)
 	}
 }
 

@@ -736,6 +736,12 @@ func waitFor(t *testing.T, msg string, cond func() bool) {
 	t.Fatalf("等待超时: %s", msg)
 }
 
+func activeStepCount(s *Server) int {
+	s.stepMu.Lock()
+	defer s.stepMu.Unlock()
+	return s.stepActive
+}
+
 func hasStatus(statuses []string, want string) bool {
 	for _, st := range statuses {
 		if st == want {

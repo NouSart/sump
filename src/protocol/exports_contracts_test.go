@@ -11,6 +11,7 @@ var exportsProtocolContracts = map[string]bool{
 	// payloads_contracts.go — 链机制载荷
 	"MessagePayload":        true,
 	"StorePayload":          true,
+	"ReportSignature":       true,
 	"Sender":                true,
 	"DeliverPayload":        true,
 	"TaskContext":           true,

@@ -164,7 +164,7 @@ func (s *Server) registerNativeMethods() {
 		Description: "补报（入站保留 method）：无状态单步不持有在途受理登记，一律回 ignored；工具补报请按帧头 report_to 直报会话服务",
 		Input: map[string]any{
 			"type":        "object",
-			"description": "补报载荷 {item_id, phase, text?, data?, final?, report_id?, report_seq?}（异步动作受理之后的进展与终态）",
+			"description": "补报载荷 {item_id, phase, text?, data?, final?, report_id?, report_seq?, sig_alg?, signer_key_fp?, sig?}（异步动作受理之后的进展与终态；sig_alg / signer_key_fp / sig 是发送方账本补报的可选签名信封）",
 			"properties": map[string]any{
 				"item_id": map[string]any{"type": "string", "description": "受理回执里给出的句柄"},
 				"phase":   map[string]any{"type": "string", "description": "进展阶段（服务自定，如 done / failed）"},
@@ -174,6 +174,10 @@ func (s *Server) registerNativeMethods() {
 				// M1 加法字段：工具直报 session 时生成（入站保留 method 不消费它们）。
 				"report_id":  map[string]any{"type": "string", "description": "补报幂等标识（重试间稳定；直报账本时由工具生成）"},
 				"report_seq": map[string]any{"type": "integer", "description": "同一 call_id 内单调的补报序号（从 1 开始）"},
+				// PA-01 加法字段：发送方账本补报的可选签名信封（入站保留 method 不消费它们）。
+				"sig_alg":       map[string]any{"type": "string", "description": "发送方报告签名算法（ed25519）"},
+				"signer_key_fp": map[string]any{"type": "string", "description": "发送方 Ed25519 公钥的 SHA-256 指纹（64 位小写十六进制）"},
+				"sig":           map[string]any{"description": "64 字节 Ed25519 原始签名（MessagePack bytes / JSON base64）"},
 			},
 			"required": []any{"item_id", "phase"},
 		},
@@ -188,7 +192,8 @@ func (s *Server) registerNativeMethods() {
 	}, s.nativeReportResult)
 	// resume：session 的账本唤醒（第三步 M1 新增；M2 S2-2 切换为无状态单步）。
 	// 只认会话服务来源，不暴露给模型。收到后走 stepRun：step_open 认领 → 单步推理 →
-	// step_commit → 派发 / 交付。trigger.kind 不限于 report（user/retry/reflect/reminder…）。
+	// step_commit → 派发 / 交付。trigger.kind 不限于 report（user/retry/reflect/reminder/judgment…）；
+	// judgment 不携带判断正文，只经 step_open 回执的可选只读投影进入模型上下文。
 	s.HandleNative(spv2.Method{
 		Name:        "resume",
 		Tool:        false,
@@ -202,10 +207,10 @@ func (s *Server) registerNativeMethods() {
 				"work": map[string]any{"type": "string", "description": "执行单元 id（与帧头 work 一致）"},
 				"trigger": map[string]any{
 					"type":        "object",
-					"description": "触发源（kind=report/user/retry/reflect/reminder/continue…；item=已落库的账本消息 id）",
+					"description": "触发源（kind=report/user/retry/reflect/reminder/continue/judgment…；item=已落库的账本消息 id，judgment 时为 judgment_id）",
 					"properties": map[string]any{
-						"kind": map[string]any{"type": "string", "description": "触发词汇（report=补报入账；user=用户消息；retry=重试…）"},
-						"item": map[string]any{"type": "string", "description": "账本消息 id"},
+						"kind": map[string]any{"type": "string", "description": "触发词汇（report=补报入账；user=用户消息；retry=重试；judgment=本地判断唤醒…）"},
+						"item": map[string]any{"type": "string", "description": "账本消息 id；judgment 时为 judgment_id（判断正文由 step_open 回执的可选只读投影提供）"},
 					},
 				},
 				"report": map[string]any{

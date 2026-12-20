@@ -12,7 +12,8 @@ package server
 //
 // M1 的 report 摘要不再注入内存黑板：上下文一律由 step_open 从账本活组装，通知本身
 // 不是第二份真相。trigger.kind 不限于 report——user / retry / reflect / reminder /
-// continue 等账本触发词汇都经同一条无状态路径推进。
+// continue / judgment 等账本触发词汇都经同一条无状态路径推进；judgment 不在本入口
+// 读取判断正文，只由 step_open 回执的可选只读投影带给模型作 L4 建议。
 //
 // 鉴权口径保持 M1：来源必须是会话服务（from.ID == s.sessionName()），其它来源一律
 // permission_denied；帧头 work 必须等于载荷 Work。授权先于任何动作。

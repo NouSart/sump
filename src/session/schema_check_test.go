@@ -146,6 +146,11 @@ func storeMethod() spv2Method {
 				"data":           map[string]any{"type": "object"},
 				"remote_item_id": stringSchema(),
 			}, "source_service", "report_id", "report_seq", "call_id"),
+			"report_sig": objectSchema(map[string]any{
+				"sig_alg":       stringSchema(),
+				"signer_key_fp": stringSchema(),
+				"sig":           map[string]any{},
+			}),
 		}, "work"),
 		Output: objectSchema(map[string]any{
 			"item_id": stringSchema(),
@@ -466,6 +471,7 @@ func contextBaseMethodDecl() spv2Method {
 			"task":          map[string]any{"type": "object"},
 			"work":          map[string]any{"type": "object"},
 			"degraded":      map[string]any{"type": "object"},
+			"judgment":      map[string]any{"type": "object"},
 			"warnings":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"assembled_at":  stringSchema(),
 			"trigger_state": stringSchema(),

@@ -194,6 +194,9 @@ func serviceDirs(t *testing.T, root string) []string {
 		// l1check 是独立只读 L1 事后核查库与命令（离线工具，有自己的 go.mod，不是网络服务、不进名册），
 		// 不进入服务清单。
 		"l1check": true,
+		// reportverify 是独立离线报告签名复核工具与命令（离线工具，有自己的 go.mod，不是网络服务、不进名册），
+		// 不进入服务清单。
+		"reportverify": true,
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "src"))
 	if err != nil {

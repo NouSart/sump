@@ -5,15 +5,15 @@ package session
 //     中间态（accepted）不推；同键重放（duplicate）不再推；
 //   - 同步调用的补报来自 reasoner（它自己推实况），session 不再推；
 //   - 入口在名册上没声明 progress 就不推（负向对照用入口指标取证）；
-//   - 对账生成的可见超时终态同样由 session 推一条 tool_result，两轮对账不重复。
+//   - 本地判断（等待到期/执行未知）不是工具结果，不推实况、不写 tool_result。
 
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -121,9 +121,9 @@ func TestReportProgressEntryWithoutProgressNotPushed(t *testing.T) {
 	assertEntryGotNoProgressCall(t, env)
 }
 
-// TestReconcileTimeoutPushesProgressOnce 对账的可见超时终态：session 向入口推一条
-// tool_result 实况；第二轮对账重放不重复推（report_receipts 去重）。
-func TestReconcileTimeoutPushesProgressOnce(t *testing.T) {
+// 去合成后等待到期只写本地判断并通过 judgment 触发唤醒：session 不得把判断推成
+// tool_result 实况（入口零 progress），calls 行保持原值，连续两轮都不推。
+func TestReconcileWaitExpiredDoesNotPushToolProgress(t *testing.T) {
 	env := startReconcileEnv(t)
 	const work = "w-pg-timeout"
 	_, resp := seedExpiredStepWithCalls(t, env, work)
@@ -135,24 +135,30 @@ func TestReconcileTimeoutPushesProgressOnce(t *testing.T) {
 
 	select {
 	case p := <-env.entryProgress:
-		if p.Kind != "tool_result" || !strings.Contains(p.Content, "超时") {
-			t.Fatalf("超时实况应是 tool_result 且说明超时: %+v", p)
-		}
-		var meta map[string]any
-		if err := json.Unmarshal([]byte(p.Meta), &meta); err != nil || meta["call_id"] != callID {
-			t.Fatalf("超时实况 meta 应带 call_id=%s: %q err=%v", callID, p.Meta, err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("对账超时终态后入口未收到 tool_result 实况")
+		t.Fatalf("本地判断不得推成 tool_result 实况: %+v", p)
+	case <-time.After(300 * time.Millisecond):
 	}
-	waitReconcileResume(t, env)
+	got := waitReconcileResume(t, env)
+	if got.Trigger.Kind != "judgment" || got.Report != nil {
+		t.Fatalf("应以 judgment 触发唤醒且不携带工具报告: %+v", got)
+	}
+	if observe, exec, phase, resultRef := callState(t, env.st, callID); observe != store.CallObserveWaiting || exec != store.CallExecCreated || phase != "" || resultRef != "" {
+		t.Fatalf("去合成后 calls 不得被推成终态: (%s,%s,%s,%s)", observe, exec, phase, resultRef)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 0 {
+		t.Fatalf("判断不得写 report_receipts: %d", n)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM messages WHERE work_id = ? AND kind = 'tool_result'`, work); n != 0 {
+		t.Fatalf("判断不得写 tool_result 消息: %d", n)
+	}
 	assertNoBusinessCalls(t, env)
 
-	// 第二轮对账：同一调用的超时判定已入账（duplicate），不重复推。
+	// 第二轮对账：判断幂等，仍不推任何工具实况。
 	env.srv.reconcileLedger(ctx)
 	select {
 	case p := <-env.entryProgress:
-		t.Fatalf("第二轮对账不应重复推实况: %+v", p)
+		t.Fatalf("第二轮对账也不应推实况: %+v", p)
 	case <-time.After(300 * time.Millisecond):
 	}
+	drainResumes(env)
 }

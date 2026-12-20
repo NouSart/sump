@@ -45,6 +45,9 @@ type Config struct {
 	PreviewBytes       int           // 每项摘要上限（默认 2048）
 	JobTTL             time.Duration // 终态任务可查询时长（默认 1h）
 	ResumeOnStart      bool          // 重启后是否自动恢复被转暂停的任务（默认 false）
+	ReportMaxAttempts  int           // 单条补报累计尝试上限 R（默认 3）
+	ReportProbeLimit   int           // 旧任务有界前探候选上限 M（默认 8）
+	ReportSendTimeout  time.Duration // 单次补报网络超时（默认 3s）
 
 	// EnrollFile / KeyFile / AuthMode 是连接认证的启动参数，原样交给骨架：
 	// 注册令牌文件（空 = 不带令牌；指定了但读不到 → 启动失败）、
@@ -61,19 +64,25 @@ type Server struct {
 	logger *log.Logger
 	store  *store.Store
 
-	setMu        sync.Mutex
-	defConc      int
-	maxConc      int
-	maxInflight  int
-	maxItems     int
-	itemTimeout  time.Duration
-	previewBytes int
-	jobTTL       time.Duration
-	resumeOnBoot bool
+	setMu          sync.Mutex
+	defConc        int
+	maxConc        int
+	maxInflight    int
+	maxItems       int
+	itemTimeout    time.Duration
+	previewBytes   int
+	jobTTL         time.Duration
+	resumeOnBoot   bool
+	reportAttempts int
+	reportProbes   int
+	reportTimeout  time.Duration
 
 	mu       sync.Mutex
 	jobs     map[string]*runningJob // 内存里的活动任务（终态即删）
 	inflight int                    // 已预留的槽位总数（跨任务）
+
+	reportSetupMu sync.Mutex
+	reportLocks   [reportLockStripes]sync.Mutex
 
 	// owner 控制面（owner_status）：recoverAfterRestart 是否已完成。启动早期为 false，
 	// 此时「不认识」不能判 orphaned。
@@ -115,19 +124,31 @@ func New(cfg Config, logger *log.Logger) *Server {
 	if cfg.JobTTL <= 0 {
 		cfg.JobTTL = time.Hour
 	}
+	if cfg.ReportMaxAttempts <= 0 {
+		cfg.ReportMaxAttempts = defaultReportMaxAttempts
+	}
+	if cfg.ReportProbeLimit <= 0 {
+		cfg.ReportProbeLimit = defaultReportProbeLimit
+	}
+	if cfg.ReportSendTimeout <= 0 {
+		cfg.ReportSendTimeout = defaultReportSendTimeout
+	}
 	s := &Server{
-		cfg:          cfg,
-		logger:       logger,
-		defConc:      cfg.DefaultConcurrency,
-		maxConc:      cfg.MaxConcurrency,
-		maxInflight:  cfg.MaxInflight,
-		maxItems:     cfg.MaxItems,
-		itemTimeout:  cfg.ItemTimeout,
-		previewBytes: cfg.PreviewBytes,
-		jobTTL:       cfg.JobTTL,
-		resumeOnBoot: cfg.ResumeOnStart,
-		jobs:         map[string]*runningJob{},
-		stopped:      make(chan struct{}),
+		cfg:            cfg,
+		logger:         logger,
+		defConc:        cfg.DefaultConcurrency,
+		maxConc:        cfg.MaxConcurrency,
+		maxInflight:    cfg.MaxInflight,
+		maxItems:       cfg.MaxItems,
+		itemTimeout:    cfg.ItemTimeout,
+		previewBytes:   cfg.PreviewBytes,
+		jobTTL:         cfg.JobTTL,
+		resumeOnBoot:   cfg.ResumeOnStart,
+		reportAttempts: cfg.ReportMaxAttempts,
+		reportProbes:   cfg.ReportProbeLimit,
+		reportTimeout:  cfg.ReportSendTimeout,
+		jobs:           map[string]*runningJob{},
+		stopped:        make(chan struct{}),
 	}
 	s.Service = service.New(service.Config{
 		Name:              cfg.Name,
@@ -258,6 +279,32 @@ func (s *Server) declareSettings() {
 	}, service.Label("重启后自动恢复"),
 		service.Hint("开：服务重启后自动接着跑被转暂停的任务。默认关——一次放起 50 个任务比手动点一下更危险"))
 
+	s.HandleSetting("report_max_attempts", strconv.Itoa(s.cfg.ReportMaxAttempts), func(v string) error {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 1 {
+			return fmt.Errorf("需要 ≥1 的整数，收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.reportAttempts = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("单条补报尝试上限"),
+		service.Hint("首条落盘计第一次；恢复时每次实际重发前持久递增，达到上限转投递未知并停止自动重发"),
+		service.As("number"), service.Unit("count"))
+
+	s.HandleSetting("report_probe_limit", strconv.Itoa(s.cfg.ReportProbeLimit), func(v string) error {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < 1 {
+			return fmt.Errorf("需要 ≥1 的整数，收到 %q", v)
+		}
+		s.setMu.Lock()
+		s.reportProbes = n
+		s.setMu.Unlock()
+		return nil
+	}, service.Label("旧任务补报前探上限"),
+		service.Hint("升级前旧任务没有水线时，最多用多少个全新候选探测空闲序号；全冲突则记缺口停止前探"),
+		service.As("number"), service.Unit("count"))
+
 	s.HandleReadOnly("db", s.cfg.DBPath)
 	s.HandleReadOnly("name", s.cfg.Name)
 	s.HandleReadOnly("addr", s.cfg.Listen)
@@ -367,69 +414,75 @@ func (s *Server) pruneLoop() {
 // 开着 resume_on_start 就直接接着跑。重启时正在跑的项一律标失败——结果未知，不能假装成功、
 // 也不能擅自重跑（可能有副作用）。
 func (s *Server) recoverAfterRestart() {
+	s.reportSetupMu.Lock()
+	defer s.reportSetupMu.Unlock()
+	handled := map[string]bool{}
 	jobs, err := s.store.Running()
 	if err != nil {
 		s.logger.Printf("读取未完成任务失败: %v", err)
-		return
-	}
-	if len(jobs) == 0 {
-		return
-	}
-	s.setMu.Lock()
-	autoResume := s.resumeOnBoot
-	s.setMu.Unlock()
-	for _, j := range jobs {
-		if n, err := s.store.MarkInterrupted(j.ItemID, "服务重启中断，执行结果未知"); err != nil {
-			s.logger.Printf("标记中断项失败（%s）: %v", j.ItemID, err)
-		} else if n > 0 {
-			s.logger.Printf("任务 %s：%d 项因服务重启中断（结果未知）", j.ItemID, n)
-			// 计数按项的真实状态重算——只改 items 不改 jobs 会让面板显示成 0 失败。
-			if counts, err := s.store.CountByStatus(j.ItemID); err == nil {
-				if err := s.store.SetCounts(j.ItemID, counts[payloads.BatchItemOK],
-					counts[payloads.BatchItemFailed], counts[payloads.BatchItemSkipped]); err != nil {
+	} else {
+		s.setMu.Lock()
+		autoResume := s.resumeOnBoot
+		s.setMu.Unlock()
+		for _, j := range jobs {
+			if n, err := s.store.MarkInterrupted(j.ItemID, "服务重启中断，执行结果未知"); err != nil {
+				s.logger.Printf("标记中断项失败（%s）: %v", j.ItemID, err)
+			} else if n > 0 {
+				s.logger.Printf("任务 %s：%d 项因服务重启中断（结果未知）", j.ItemID, n)
+				// 计数按项的真实状态重算——只改 items 不改 jobs 会让面板显示成 0 失败。
+				if counts, err := s.store.CountByStatus(j.ItemID); err == nil {
+					if err := s.store.SetCounts(j.ItemID, counts[payloads.BatchItemOK],
+						counts[payloads.BatchItemFailed], counts[payloads.BatchItemSkipped]); err != nil {
+						s.logger.Printf("重算任务 %s 计数失败: %v", j.ItemID, err)
+					}
+				} else {
 					s.logger.Printf("重算任务 %s 计数失败: %v", j.ItemID, err)
 				}
-			} else {
-				s.logger.Printf("重算任务 %s 计数失败: %v", j.ItemID, err)
-			}
-			// 重算过的计数必须重新读回来：拿重启前的旧快照去重建，收尾时会把中断项
-			// 从总数里蒸发掉（3+0+0 对不上 total=4）。
-			if fresh, ok, err := s.store.Job(j.ItemID); err != nil {
-				s.logger.Printf("重读任务 %s 失败: %v", j.ItemID, err)
-			} else if ok {
-				j = fresh
-			}
-		}
-		if autoResume {
-			if rj, err := s.rebuildJob(j); err != nil {
-				s.logger.Printf("恢复任务 %s 失败: %v", j.ItemID, err)
-				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
-					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
+				// 重算过的计数必须重新读回来：拿重启前的旧快照去重建，收尾时会把中断项
+				// 从总数里蒸发掉（3+0+0 对不上 total=4）。
+				if fresh, ok, err := s.store.Job(j.ItemID); err != nil {
+					s.logger.Printf("重读任务 %s 失败: %v", j.ItemID, err)
+				} else if ok {
+					j = fresh
 				}
-			} else if s.reserve(rj.reserved) {
-				s.mu.Lock()
-				s.jobs[rj.id] = rj
-				s.mu.Unlock()
-				if !s.startBackground(func() { s.runJob(rj) }) {
-					s.release(rj.reserved)
+			}
+			if autoResume {
+				if rj, err := s.rebuildJob(j); err != nil {
+					s.logger.Printf("恢复任务 %s 失败: %v", j.ItemID, err)
+					if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
+						s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
+					}
+				} else if s.reserve(rj.reserved) {
 					s.mu.Lock()
-					delete(s.jobs, rj.id)
+					s.jobs[rj.id] = rj
 					s.mu.Unlock()
+					handled[rj.id] = true
+					if !s.startBackground(func() {
+						s.recoverReports(rj)
+						s.runJob(rj)
+					}) {
+						delete(handled, rj.id)
+						s.release(rj.reserved)
+						s.mu.Lock()
+						delete(s.jobs, rj.id)
+						s.mu.Unlock()
+					}
+				} else {
+					s.logger.Printf("恢复任务 %s 失败：全局槽位不足，转暂停", j.ItemID)
+					if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
+						s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
+					}
 				}
-			} else {
-				s.logger.Printf("恢复任务 %s 失败：全局槽位不足，转暂停", j.ItemID)
-				if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
-					s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
-				}
+				continue
 			}
-			continue
+			if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
+				s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
+				continue
+			}
+			s.logger.Printf("任务 %s 因服务重启转暂停（resume 才会继续）", j.ItemID)
 		}
-		if err := s.store.SetPhase(j.ItemID, payloads.BatchPhasePaused); err != nil {
-			s.logger.Printf("任务 %s 转暂停失败: %v", j.ItemID, err)
-			continue
-		}
-		s.logger.Printf("任务 %s 因服务重启转暂停（resume 才会继续）", j.ItemID)
 	}
+	s.recoverOrphanedReports(handled)
 }
 
 // rebuildJob 从账本重建一个可继续跑的任务（重启自动恢复 / 恢复暂停任务用）。
@@ -467,6 +520,15 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 	default:
 		wakeMode = payloads.BatchWakeAll
 	}
+	reportSeq := 0
+	if wm, ok, err := s.store.ReportWatermark(j.ItemID); err != nil {
+		return nil, fmt.Errorf("读取任务 %s 的补报水线失败: %w", j.ItemID, err)
+	} else if ok {
+		reportSeq, err = reportSeqInt(wm.MaxSeq)
+		if err != nil {
+			return nil, err
+		}
+	}
 	rj := &runningJob{
 		id: j.ItemID, service: j.Service, action: j.Action,
 		caller: j.Caller, trace: j.Trace, kind: kindOf(j.Kind),
@@ -474,7 +536,7 @@ func (s *Server) rebuildJob(j store.Job) (*runningJob, error) {
 		timeout: timeout, concurrency: conc, reserved: conc,
 		ok: j.Ok, failed: j.Failed, skipped: j.Skipped,
 		keyTotal: j.KeyTotal, keyDone: j.KeyDone, woken: j.Woken,
-		failures: map[string][]string{},
+		failures: map[string][]string{}, reportSeq: reportSeq, reportMu: s.reportMutex(j.ItemID),
 	}
 	// 补报路由从账本读回来：走账本的任务重启后补报仍发往原目标；没存过的（旧调用方）
 	// 回退到原调用方，行为与改动前一致。

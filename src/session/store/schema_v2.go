@@ -15,6 +15,8 @@ package store
 // 版本策略沿用本模块惯例：SchemaVersion 不变，新库建表带新列、老库走 migrate 幂等补列，
 // 存量数据直接可用（ bump 版本会把既有库判成「旧库」拒启，违反只增不改）。
 // work_context_grants / image_index（D7）不在 P1–P5 内——没有消费者的表只会成为第二份真相。
+// 批 B（S-01～S-11）：report_receipts 只加原始值、签名与目击列（旧行读为 legacy，不回填），
+// 新增隔离审计 report_admission_unknown 与限额桶，以及仅建表的 local_judgments。
 
 import (
 	"database/sql"
@@ -189,10 +191,74 @@ CREATE TABLE IF NOT EXISTS report_receipts (
   final          INTEGER NOT NULL DEFAULT 0,
   data           BLOB,
   created_at     TEXT NOT NULL,
+  provenance     TEXT NOT NULL DEFAULT 'legacy',
+  source_kind    TEXT NOT NULL DEFAULT '',
+  raw_phase      TEXT NOT NULL DEFAULT '',
+  remote_item_id TEXT NOT NULL DEFAULT '',
+  raw_text_sha256 TEXT NOT NULL DEFAULT '',
+  sig_alg        TEXT NOT NULL DEFAULT '',
+  sig            BLOB NULL,
+  signer_key_fp  TEXT NOT NULL DEFAULT '',
+  inbound_witness_json TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (work, source_service, report_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_report_seq
   ON report_receipts(work, source_service, call_id, report_seq);
+CREATE TABLE IF NOT EXISTS report_admission_unknown (
+  unknown_key        TEXT NOT NULL UNIQUE,
+  attempt_id         TEXT NOT NULL,
+  first_seen_at      TEXT NOT NULL,
+  auth_mode          TEXT NOT NULL DEFAULT '',
+  authenticated      INTEGER NOT NULL DEFAULT 0,
+  peer_id            TEXT NOT NULL DEFAULT '',
+  claimed_id         TEXT NOT NULL DEFAULT '',
+  method             TEXT NOT NULL DEFAULT '',
+  frame_id           TEXT NOT NULL DEFAULT '',
+  stamp_work_id      TEXT NOT NULL DEFAULT '',
+  stamp_call_id      TEXT NOT NULL DEFAULT '',
+  work               TEXT NOT NULL,
+  call_id            TEXT NOT NULL DEFAULT '',
+  source_kind        TEXT NOT NULL DEFAULT '',
+  source_service     TEXT NOT NULL,
+  report_id          TEXT NOT NULL,
+  report_seq         INTEGER NOT NULL DEFAULT 0,
+  remote_item_id     TEXT NOT NULL DEFAULT '',
+  raw_phase          TEXT NOT NULL DEFAULT '',
+  final              INTEGER NOT NULL DEFAULT 0,
+  raw_text_sha256    TEXT NOT NULL DEFAULT '',
+  data_wire_sha256   TEXT NOT NULL DEFAULT '',
+  data               BLOB,
+  sig                BLOB,
+  claimed_fp         TEXT NOT NULL DEFAULT '',
+  roster_fp          TEXT NOT NULL DEFAULT '',
+  reason             TEXT NOT NULL,
+  class              TEXT NOT NULL DEFAULT 'unknown'
+);
+CREATE TABLE IF NOT EXISTS report_admission_unknown_buckets (
+  work           TEXT NOT NULL,
+  source_service TEXT NOT NULL,
+  window_start   INTEGER NOT NULL,
+  count          INTEGER NOT NULL DEFAULT 0,
+  updated_at     TEXT NOT NULL,
+  PRIMARY KEY (work, source_service, window_start)
+);
+CREATE TABLE IF NOT EXISTS local_judgments (
+  judgment_id        TEXT PRIMARY KEY,
+  idempotency_key    TEXT NOT NULL UNIQUE,
+  work               TEXT NOT NULL,
+  call_id            TEXT,
+  kind               TEXT NOT NULL,
+  producer           TEXT NOT NULL DEFAULT 'session',
+  policy_key         TEXT NOT NULL DEFAULT '',
+  policy_value       TEXT NOT NULL DEFAULT '',
+  basis_json         TEXT NOT NULL DEFAULT '',
+  uncertainty        TEXT NOT NULL DEFAULT '',
+  recommended_action TEXT NOT NULL DEFAULT '',
+  revises_id         TEXT,
+  created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_judgments_work
+  ON local_judgments(work, judgment_id);
 CREATE TABLE IF NOT EXISTS context_snapshots (
   snapshot_id  TEXT PRIMARY KEY,
   work         TEXT NOT NULL,

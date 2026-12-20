@@ -29,6 +29,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vmihailenco/msgpack/v5"
+
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/shell/payloads"
@@ -111,7 +113,7 @@ type Server struct {
 // job 是一条已受理的命令：审批 → 执行，全程带着补报所需的信息。
 type job struct {
 	item          string   // 受理句柄（补报原样带回）
-	callID        string   // 帧头 call_id（调用账本标识；空 = 非账本调用）
+	callID        string   // 帧头 call_id（调用账本标识；非账本旧回调保持透传）
 	reportTo      spv2.Ref // 补报目标：帧头 report_to，未设置时是受理时的调用方 from
 	ledgerCall    bool     // 帧头带 report_to（走账本）：受理后先补一条 accepted，补报带 report_id/report_seq
 	trace         string   // 链路 id（原样沿用）
@@ -128,8 +130,10 @@ type job struct {
 
 	// 补报序号：同一 call_id 内单调（accepted 占 1，之后从 2 起）。report 可能被
 	// process、panic 兜底与取消路径分别调用，所以用锁而不是「调用顺序」保证单调。
-	reportMu  sync.Mutex
-	reportSeq int
+	reportMu      sync.Mutex
+	reportSeq     int
+	reportCacheMu sync.Mutex
+	reportCache   map[reportCacheKey]pendingReport
 }
 
 // nextReportSeq 取本调用的下一个补报序号（从 1 起单调递增）。
@@ -618,35 +622,26 @@ func (s *Server) report(j *job, phase, text string, data payloads.ShellEventData
 		s.logger.Printf("命令 %s 无补报目标，补报丢弃（phase=%s）", j.item, phase)
 		return
 	}
-	data.Approval = j.approval
-	if j.approval != nil && (phase == "approved" || phase == "rejected") {
-		text = fmt.Sprintf("[审批 %s / %s / 规则 %s] %s\n%s", j.approval.Decision, j.approval.ReasonCode, j.approval.PolicyVersion, j.approval.Feedback.Summary, text)
-		if len(j.approval.Feedback.RuleIDs) > 0 {
-			text += "\n命中规则：" + strings.Join(j.approval.Feedback.RuleIDs, ", ")
-		}
-		if len(j.approval.Feedback.Unknowns) > 0 {
-			text += "\n未覆盖结构：" + strings.Join(j.approval.Feedback.Unknowns, ", ")
-		}
+	pending, err := s.buildReport(j, phase, text, data)
+	if err != nil {
+		s.recordReportGap(j, phase, pending.key.reportID, err)
+		return
 	}
-	p := protocol.AsyncResultPayload{ItemID: j.item, Phase: phase, Text: text, Final: isFinalPhase(phase)}
 	if j.ledgerCall {
-		// 直报账本：每条补报一个只生成一次、重试复用的 report_id，以及同一 call_id 内
-		// 单调的 report_seq（accepted 占 1，之后从 2 起）。非账本调用不带这两个标识。
-		p.ReportID = protocol.NewID()
-		p.ReportSeq = j.nextReportSeq()
+		j.cacheReport(pending)
+		defer j.forgetReport(pending.key)
 	}
-	if raw, err := protocol.EncodePayload(data); err == nil {
-		p.Data = raw
-	} else {
-		s.logger.Printf("补报载荷编码失败（结构化补充丢弃）: %v", err)
-	}
-	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d）→ %s", j.item, phase, p.Final, p.ReportSeq, j.reportTo.ID)
+	s.logger.Printf("补报 %s（phase=%s, final=%v, seq=%d）→ %s", j.item, phase, pending.payload.Final, pending.payload.ReportSeq, j.reportTo.ID)
 	// 在当前后台 job 内顺序投递，避免 done 抢在 approved 之前抵达并终结模型记账。
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := s.deliverReport(ctx, j, p); err != nil {
-		s.logger.Printf("补报 %s 未确认送达: %v", j.item, err)
-		s.Report("shell_feedback", "异步结果未确认送达；item="+j.item)
+	if err := s.deliverReport(ctx, j, pending); err != nil {
+		if isDefinitiveRejection(err) {
+			s.logger.Printf("补报 %s（phase=%s, report_id=%s）被对端明确拒绝: %v", j.item, phase, pending.key.reportID, err)
+			s.Report("shell_feedback", "异步结果被对端拒绝；item="+j.item+" report_id="+pending.key.reportID)
+			return
+		}
+		s.recordReportGap(j, phase, pending.key.reportID, err)
 	}
 }
 
@@ -658,35 +653,19 @@ func isFinalPhase(phase string) bool {
 // 受理回执与后台补报走不同连接，补报可能先到。只有明确 ignored
 // （对端尚未登记 item）才短暂重试；网络状态不明时不重发，避免重复启动模型轮次。
 // 补报只发往一个目标（帧头 report_to，未设置时是原调用方），绝不双发；
-// 帧头回传 call_id（未走账本时为空，不上线），账本据此把补报配回那次调用。
-func (s *Server) deliverReport(ctx context.Context, j *job, p protocol.AsyncResultPayload) error {
-	delay := 50 * time.Millisecond
-	hdr := service.CallHeader{CallID: j.callID}
-	for {
-		raw, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace, hdr)
-		if err != nil {
-			return err
+// 帧头原样回传入站 call_id（有则带、无则不带），账本据此把补报配回那次调用。
+func (s *Server) deliverReport(ctx context.Context, j *job, pending pendingReport) error {
+	entry := pending
+	if j.ledgerCall {
+		cached, ok := j.cachedReport(pending.key)
+		if !ok {
+			return errors.New("补报固定字节缓存缺失，放弃投递")
 		}
-		var receipt struct {
-			Status string `msgpack:"status"`
-		}
-		if err := protocol.DecodeRaw(raw, &receipt); err != nil {
-			return fmt.Errorf("反馈回执无效: %w", err)
-		}
-		if receipt.Status != "ignored" {
-			return nil
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-		if delay < 400*time.Millisecond {
-			delay *= 2
-		}
+		entry = cached
 	}
+	return deliverFixedReport(ctx, entry.raw, func(raw msgpack.RawMessage) (msgpack.RawMessage, error) {
+		return s.CallWithHeader(ctx, j.reportTo.ID, "report_result", raw, j.trace, entry.header)
+	})
 }
 
 // ---------- 运行时取值（设置下发即时生效） ----------

@@ -75,7 +75,8 @@ func stepOpenMethod() spv2.Method {
 			"deliver":       map[string]any{"type": "object"},
 			"warnings":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"cap":           stringSchema(),
-		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings, cap}（不暴露给模型）"),
+			"judgment":      map[string]any{"type": "object"},
+		}, "claimed", "phase"), "{claimed, claim_id, lease_until, scope, context, phase, redispatch, completed_ack, deliver, warnings, cap, judgment?}（judgment 为可选的只读本地判断投影；不暴露给模型）"),
 		Tool: false,
 	}
 }
@@ -166,7 +167,7 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 	if spv2.IsTerminal(w.Status) {
 		return nil, v2Error(spv2.CodeConflict, "step_open: work %s 已终态（%s），不能再开单步", work, w.Status)
 	}
-	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
+	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
 	}
@@ -190,11 +191,15 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 		return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
 	}
 	if claim.CompletedAck {
-		return protocol.StepOpenResponse{
+		resp := protocol.StepOpenResponse{
 			Phase:        "step",
 			CompletedAck: true,
 			Warnings:     []string{"本轮触发已完成，只补 ACK；要开始新一轮请换 trigger.item"},
-		}, nil
+		}
+		if err := s.attachStepOpenJudgment(ctx, work, kind, item, &resp); err != nil {
+			return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
+		}
+		return resp, nil
 	}
 	resp := protocol.StepOpenResponse{
 		Claimed:    true,
@@ -216,6 +221,9 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 			return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
 		}
 		resp.Deliver = &intent
+		if err := s.attachStepOpenJudgment(ctx, work, kind, item, &resp); err != nil {
+			return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
+		}
 		return resp, nil
 	}
 
@@ -260,6 +268,9 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 	}
 	resp.Scope = scope
 	resp.Context = &ctxResp
+	if err := s.attachStepOpenJudgment(ctx, work, kind, item, &resp); err != nil {
+		return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
+	}
 	return resp, nil
 }
 
@@ -400,7 +411,7 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 	if spv2.IsTerminal(w.Status) {
 		return nil, v2Error(spv2.CodeConflict, "step_commit: work %s 已终态（%s），不能再提交", work, w.Status)
 	}
-	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, item)
+	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "step_commit: %v", err)
 	}

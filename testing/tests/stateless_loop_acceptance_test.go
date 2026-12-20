@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/protocol/reportsig"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -317,6 +318,36 @@ func s4StartLLM(t *testing.T, toolName, toolArgs, doneMarker, finalText string, 
 	return l
 }
 
+// s4StartFailAfterToolLLM：第一次模型请求返回工具调用；之后的模型请求返回 HTTP 500，
+// 用于验收「永不回报工具的 wait_expired 判断步骤模型失败 → 触发 completed、work stalled、
+// 等待人工 retry、不自动唤醒」（#142 Q2 + R8/R9 边界）。
+func s4StartFailAfterToolLLM(t *testing.T, toolName, toolArgs string) *s4LLM {
+	t.Helper()
+	l := &s4LLM{toolName: toolName, toolArgs: toolArgs}
+	l.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		l.mu.Lock()
+		l.calls++
+		n := l.calls
+		l.requests = append(l.requests, req)
+		l.mu.Unlock()
+		if n > 1 {
+			http.Error(w, "model unavailable during judgment step", http.StatusInternalServerError)
+			return
+		}
+		msg := map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
+			"id": "call_first", "type": "function",
+			"function": map[string]any{"name": toolName, "arguments": toolArgs},
+		}}}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg}}})
+	}))
+	t.Cleanup(l.srv.Close)
+	return l
+}
+
 func (l *s4LLM) URL() string { return l.srv.URL }
 
 func (l *s4LLM) Calls() int {
@@ -395,12 +426,13 @@ func s4StartVoidTool(t *testing.T, h *authHarness) {
 	h.RegisterStub(t, srv, wsURL(hs))
 	centerClient := h.DialAs(t, "e2e-voidtool", h.centerURL)
 	signer := h.signer(t, "e2e-voidtool")
+	seed := h.keySeed(t, "e2e-voidtool")
 	srv.Handle("run", func(_ context.Context, call *spv2.Call) error {
 		itemID := "void-" + spv2.NewID()
 		if call.Frame.ReportTo != nil && call.Frame.CallID != "" {
 			rt, work, cid := call.Frame.ReportTo.ID, call.Frame.Work, call.Frame.CallID
 			go func() {
-				if err := s4ReportAccepted(t, centerClient, signer, rt, work, cid, itemID); err != nil {
+				if err := s4ReportAccepted(t, centerClient, signer, seed, rt, work, cid, itemID); err != nil {
 					t.Errorf("假工具直报 accepted 失败: %v", err)
 				}
 			}()
@@ -409,9 +441,10 @@ func s4StartVoidTool(t *testing.T, h *authHarness) {
 	})
 }
 
-// s4ReportAccepted 按帧头 report_to 经名册解析地址，直报一条 accepted（之后永不补报）。
-// 名册解析走已登记的 e2e-voidtool 连接；补报连接用同一身份的签名器新建。
-func s4ReportAccepted(t *testing.T, centerClient *spv2.Client, signer spv2.HelloAuthSigner, reportTo, work, callID, itemID string) error {
+// s4ReportAccepted 按帧头 report_to 经名册解析地址，以 e2e-voidtool 真身份 + 有效签名
+// 直报一条 accepted（之后永不补报）。名册解析走已登记的 e2e-voidtool 连接；补报连接用
+// 同一身份的签名器新建，payload 用同一私钥按 PA-01 摘要口径签名（strict 硬拒缺签）。
+func s4ReportAccepted(t *testing.T, centerClient *spv2.Client, signer spv2.HelloAuthSigner, seed []byte, reportTo, work, callID, itemID string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -424,9 +457,17 @@ func s4ReportAccepted(t *testing.T, centerClient *spv2.Client, signer spv2.Hello
 		return err
 	}
 	defer c.Close()
-	f, err := spv2.NewCall(work, spv2.ServiceRef("e2e-voidtool"), spv2.ServiceRef(reportTo), "report_result",
-		protocol.AsyncResultPayload{ItemID: itemID, Phase: "accepted", Text: "已受理（永不补报）",
-			ReportID: spv2.NewID(), ReportSeq: 1})
+	p := protocol.AsyncResultPayload{ItemID: itemID, Phase: "accepted", Text: "已受理（永不补报）",
+		ReportID: spv2.NewID(), ReportSeq: 1}
+	envlp, err := reportsig.Sign(reportsig.RawFields{
+		Work: work, CallID: callID, SourceService: "e2e-voidtool", ReportID: p.ReportID,
+		ReportSeq: int64(p.ReportSeq), RemoteItemID: p.ItemID, RawPhase: p.Phase, Final: p.Final, Text: p.Text,
+	}, reportsig.RoleOwnerTool, seed)
+	if err != nil {
+		return err
+	}
+	p.SigAlg, p.SignerKeyFP, p.Sig = envlp.SigAlg, envlp.SignerKeyFP, append([]byte(nil), envlp.Sig...)
+	f, err := spv2.NewCall(work, spv2.ServiceRef("e2e-voidtool"), spv2.ServiceRef(reportTo), "report_result", p)
 	if err != nil {
 		return err
 	}
@@ -729,6 +770,79 @@ func s4WaitReceiptPhase(t *testing.T, db *sql.DB, work, phase string, timeout ti
 	}
 	t.Fatalf("等待 work=%s 的 phase=%s 补报入账超时（report_receipts 里始终没有这一条）", work, phase)
 	return ""
+}
+
+func s4WaitWorkStatus(t *testing.T, db *sql.DB, work, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	last := "（无 work 行）"
+	for time.Now().Before(deadline) {
+		var status string
+		err := db.QueryRow(`SELECT status FROM works WHERE id = ?`, work).Scan(&status)
+		if err == nil {
+			last = status
+			if status == want {
+				return
+			}
+		} else if err != sql.ErrNoRows {
+			t.Fatalf("读 works 状态失败: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("等待 work=%s 状态=%s 超时（最后观测: %s）", work, want, last)
+}
+
+func s4WaitCallRunning(t *testing.T, db *sql.DB, work string, timeout time.Duration) m1CallRow {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	last := "（还没有 calls 行）"
+	for time.Now().Before(deadline) {
+		var r m1CallRow
+		err := db.QueryRow(
+			`SELECT id, COALESCE(remote_item_id, ''), observe_state, exec_state,
+			        COALESCE(phase, ''), COALESCE(reason, '')
+			   FROM calls WHERE work = ? ORDER BY created_at DESC LIMIT 1`, work,
+		).Scan(&r.ID, &r.Remote, &r.Observe, &r.Exec, &r.Phase, &r.Reason)
+		if err == nil {
+			last = fmt.Sprintf("%+v", r)
+			if r.Exec == "running" {
+				return r
+			}
+		} else if err != sql.ErrNoRows {
+			t.Fatalf("读 calls 行失败: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("等待 work=%s 的 calls 行 exec=running 超时（最后观测: %s）", work, last)
+	return m1CallRow{}
+}
+
+type s4JudgmentRow struct {
+	id, kind, callID, basis, uncertainty, recommendedAction string
+}
+
+func s4WaitJudgment(t *testing.T, db *sql.DB, work, callID, kind string, timeout time.Duration) s4JudgmentRow {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	last := "（无判断行）"
+	for time.Now().Before(deadline) {
+		var j s4JudgmentRow
+		err := db.QueryRow(
+			`SELECT judgment_id, kind, COALESCE(call_id, ''), basis_json, uncertainty, recommended_action
+			   FROM local_judgments WHERE work = ? AND call_id = ? AND kind = ?
+			  ORDER BY created_at DESC, rowid DESC LIMIT 1`, work, callID, kind,
+		).Scan(&j.id, &j.kind, &j.callID, &j.basis, &j.uncertainty, &j.recommendedAction)
+		if err == nil {
+			return j
+		}
+		if err != sql.ErrNoRows {
+			t.Fatalf("读 local_judgments 失败: %v", err)
+		}
+		last = "（无匹配判断行）"
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("等待 work=%s call=%s 的 %s 判断超时: %s", work, callID, kind, last)
+	return s4JudgmentRow{}
 }
 
 // ---------- 用例 ----------
@@ -1059,7 +1173,11 @@ func TestS4ExactlyOneDelivery(t *testing.T) {
 	t.Logf("验收④通过：交付已送达收口前崩溃，重启重发同一 deliver_id=%s，门户处理器恰好执行 1 次", deliverID)
 }
 
-// TestS4ExecTimeoutClosesTask：验收⑤——工具永不回报时到期可见超时、任务正常收口。
+// TestS4ExecTimeoutClosesTask：验收⑤（批 B 去合成口径，§5.1/§7.3/R9）——工具永不回报时，
+// 执行期限到期只写 wait_expired 本地判断并经 judgment 触发唤醒；不合成 timeout 工具终态、
+// 不写 report_receipts 终态/工具回执、不改 calls.phase。judgment 步模型失败按 #142 Q2 围栏
+// 落 completed + work stalled 等人工（R8/R9），stalled 后周期对账不自动唤醒、不重复追加判断、
+// 不再调模型、不产生任何交付；真实工具结果链仍只有 accepted 一条。
 func TestS4ExecTimeoutClosesTask(t *testing.T) {
 	h := newAuthHarness(t)
 	s4Enroll(h, "e2e-voidtool", "reasoner")
@@ -1074,8 +1192,7 @@ func TestS4ExecTimeoutClosesTask(t *testing.T) {
 	s4StartVoidTool(t, h)
 
 	portal := s4StartPortal(t, h)
-	llm := s4StartLLM(t, "e2e-voidtool__run", `{"note":"永不回报"}`,
-		"已按终态标败", "S4 超时收口答复", false)
+	llm := s4StartFailAfterToolLLM(t, "e2e-voidtool__run", `{"note":"永不回报"}`)
 	reasonerURL, _ := s4StartReasoner(t, h, centerURL, llm.URL(), "")
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
@@ -1085,43 +1202,91 @@ func TestS4ExecTimeoutClosesTask(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-timeout"
-	s4SendMessage(t, h, reasonerURL, work, "s4-timeout-conv", "派一个永不回报的工具，验证超时收口")
+	s4SendMessage(t, h, reasonerURL, work, "s4-timeout-conv", "派一个永不回报的工具，验证超时判断边界")
 
 	db := openLedgerDB(t, dbFile)
-	// 工具受理后永不补报：账本先停在 running（accepted），执行期限到期后对账生成 timeout 终态。
+	// 工具真身份 + 有效签只报 accepted，之后永不补报：calls 推进到 running。
 	callID := s4WaitReceiptPhase(t, db, work, "accepted", 60*time.Second)
-	row := s4WaitCallPhase(t, db, work, "timeout", 45*time.Second)
-	if row.ID != callID {
-		t.Fatalf("超时终态落在另一条 call 上: %q != %q", row.ID, callID)
-	}
-	if row.Exec != "failed" || row.Observe != "closed" {
-		t.Fatalf("超时终态不符（应 exec=failed / observe=closed）: %+v", row)
+	if row := s4WaitCallRunning(t, db, work, 10*time.Second); row.ID != callID || row.Exec != "running" || row.Phase != "" || row.Observe == "closed" {
+		t.Fatalf("受理后 calls 应停在 running 且无工具终态: %+v (callID=%s)", row, callID)
 	}
 
-	// 模型看到超时后收尾 → 门户收到答复。
-	text := s4WaitDeliver(t, portal, 45*time.Second, "超时唤醒后模型收尾交付")
-	if text != "S4 超时收口答复" {
-		t.Fatalf("交付文本不符: %q", text)
+	// 执行期限到期：等待到期只写 local_judgments，并同事务登记 judgment 触发。
+	j := s4WaitJudgment(t, db, work, callID, "wait_expired", 45*time.Second)
+	for _, want := range []string{`"category":"call_state"`, `"category":"unknown_attempt"`, `"category":"session_assessment"`, "不是工具终态"} {
+		if !strings.Contains(j.basis, want) {
+			t.Fatalf("wait_expired 判断依据缺 %s: %s", want, j.basis)
+		}
+	}
+	if !strings.Contains(j.recommendedAction, "人工") || !strings.Contains(j.uncertainty, "unknown") {
+		t.Fatalf("wait_expired 建议/不确定性不明确: uncertainty=%q action=%q", j.uncertainty, j.recommendedAction)
+	}
+	var judgmentTriggers int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind = 'judgment' AND trigger_item = ?`, work, j.id).Scan(&judgmentTriggers); err != nil {
+		t.Fatalf("统计 judgment 触发失败: %v", err)
+	}
+	if judgmentTriggers != 1 {
+		t.Fatalf("judgment 触发应指向判断 ID 且同事务存在: %d", judgmentTriggers)
+	}
+	// 去合成：不写合成终态回执、不写 timeout/failed 的 calls 终态、不写合成工具消息。
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM report_receipts WHERE work = ? AND final = 1`, work); n != 0 {
+		t.Fatalf("不得出现本地合成的终态补报: %d", n)
+	}
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM report_receipts WHERE work = ?`, work); n != 1 {
+		t.Fatalf("真实回执链应只有 accepted 一条: %d", n)
+	}
+	row := s4WaitCallRunning(t, db, work, 10*time.Second)
+	if row.Exec == "failed" || row.Exec == "done" || row.Phase == "timeout" || row.Phase == "failed" || row.Observe == "closed" {
+		t.Fatalf("本地判断不得把 calls 压成工具终态: %+v", row)
+	}
+	for _, m := range m1ToolMessages(t, db, work, callID) {
+		if strings.Contains(m, "已按终态标败") || strings.Contains(m, "exec_timeout") {
+			t.Fatalf("会话记录不得出现合成的 timeout 终态工具消息: %s", m)
+		}
+	}
+
+	// judgment 触发经现有 resume 链唤醒；judgment 步模型失败 → 触发 completed、work stalled。
+	s4WaitTriggerState(t, db, work, "judgment", "completed", 45*time.Second)
+	s4WaitWorkStatus(t, db, work, "stalled", 15*time.Second)
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("该 work 应只有一条 wait_expired 判断: %d", n)
+	}
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM deliveries WHERE work = ?`, work); n != 0 {
+		t.Fatalf("判断不是工具报告，不得产生交付: %d", n)
+	}
+	// reasoner 既有 stepFail 通知（#142 Q2）：门户只收到一条「本轮推理失败、任务还开着可重试」
+	// 的失败说明，不是工具终态、不是交付意图、也不是模型终稿。
+	notice := s4WaitDeliver(t, portal, 15*time.Second, "judgment 步模型失败说明")
+	if !strings.Contains(notice, "本轮推理失败") || !strings.Contains(notice, "任务还开着") {
+		t.Fatalf("门户应只收到模型失败说明而非终稿交付: %q", notice)
 	}
 	s4AssertNoMoreDeliver(t, portal, 1500*time.Millisecond)
 
-	// 会话记录里有一条可见的超时记录（session 对账判定，明示 reconcile）。
-	msgs := m1ToolMessages(t, db, work, callID)
-	foundTimeout := false
-	for _, m := range msgs {
-		// 明示是执行期限（exec_timeout）判定，而非受理超时——钉住 call.exec_timeout_ms 这条路径。
-		if strings.Contains(m, "已按终态标败") && strings.Contains(m, "exec_timeout") {
-			foundTimeout = true
-		}
+	// R8/R9 已接受边界：stalled 后多轮对账不自动唤醒、不重复追加判断、不调模型、不产出交付。
+	callsAtStall := llm.Calls()
+	if callsAtStall < 2 {
+		t.Fatalf("应至少有一次派发模型调用与一次 judgment 步模型调用，实际 %d", callsAtStall)
 	}
-	if !foundTimeout {
-		t.Fatalf("会话记录应含可见的执行超时（exec_timeout）终态记录: %v", msgs)
+	time.Sleep(2 * time.Second)
+	if got := llm.Calls(); got != callsAtStall {
+		t.Fatalf("stalled 后对账不得自动唤醒模型: calls %d -> %d", callsAtStall, got)
 	}
-	// 终态补报恰好一条（timeout），且 work 正常收口为 done。
-	if n := m1Count(t, db, `SELECT COUNT(*) FROM report_receipts WHERE work = ? AND final = 1`, work); n != 1 {
-		t.Fatalf("该 work 应只有 1 条终态补报（timeout），实际 %d", n)
+	s4WaitWorkStatus(t, db, work, "stalled", time.Second)
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 1 {
+		t.Fatalf("stalled 后对账不得重复追加判断: %d", n)
 	}
-	s4WaitTaskDone(t, db, "s4-timeout-conv", 15*time.Second)
-	s4WaitWorkDone(t, db, work, 15*time.Second)
-	t.Logf("验收⑤通过：永不回报的工具到期生成可见 timeout 终态，任务正常收口（模型共 %d 次调用）", llm.Calls())
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM deliveries WHERE work = ?`, work); n != 0 {
+		t.Fatalf("stalled 等待人工期间不得产生交付: %d", n)
+	}
+	if n := m1Count(t, db, `SELECT COUNT(*) FROM report_receipts WHERE work = ? AND final = 1`, work); n != 0 {
+		t.Fatalf("不得补写合成终态回执: %d", n)
+	}
+	var taskStatus string
+	if err := db.QueryRow(`SELECT status FROM tasks WHERE conversation_id = ? ORDER BY updated_at DESC LIMIT 1`, "s4-timeout-conv").Scan(&taskStatus); err != nil {
+		t.Fatalf("读任务状态: %v", err)
+	}
+	if taskStatus == "done" {
+		t.Fatalf("stalled 等人工期间任务不应被自动收口为 done")
+	}
+	t.Logf("验收⑤通过（去合成）：工具永不回报只产 wait_expired 判断并唤醒；judgment 步失败后 work stalled 等人工，无合成终态/无交付/无自动重试（模型共 %d 次调用，后 %d 次为失败口径）", callsAtStall, callsAtStall-1)
 }

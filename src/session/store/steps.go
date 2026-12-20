@@ -219,6 +219,28 @@ func (s *Store) EnsureTriggerPending(ctx context.Context, work, kind, item strin
 	return state, nil
 }
 
+// ensureTriggerPendingVia 是 EnsureTriggerPending 的事务内等价形态：同一 SQL 与
+// ON CONFLICT DO NOTHING 语义（已存在原样保留，completed 不重新打开），只是改用调用方的
+// SQLite 事务，供「判断行＋judgment 触发」同事务写入；校验与返回值口径同外层函数。
+func ensureTriggerPendingVia(ctx context.Context, tx *sql.Tx, work, kind, item string, now time.Time) (string, error) {
+	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
+		return "", errors.New("EnsureTriggerPending: work / kind / item 必填")
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
+		 VALUES(?,?,?,'pending',NULL,NULL,'','',?,?)
+		 ON CONFLICT(work, trigger_kind, trigger_item) DO NOTHING`,
+		work, kind, item, stamp, stamp); err != nil {
+		return "", fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
+	}
+	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return "", err
+	}
+	return state, nil
+}
+
 // TriggerLease 读触发的认领围栏（claim_id / lease_until；无记录时全空）。只读。
 func (s *Store) TriggerLease(ctx context.Context, work, kind, item string) (claimID, leaseUntil string, err error) {
 	err = s.db.QueryRowContext(ctx,

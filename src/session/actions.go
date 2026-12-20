@@ -32,6 +32,35 @@ func (s *Server) store(body []byte, c caller) (any, error) {
 	return s.storeV2(&p, c)
 }
 
+func (s *Server) storeCall(ctx context.Context, call *spv2.Call) (any, error) {
+	if err := requireMsgPackCall(call); err != nil {
+		return nil, err
+	}
+	var p protocol.StorePayload
+	if err := protocol.DecodeRaw(call.Frame.Body, &p); err != nil {
+		return nil, spv2.ErrCode(spv2.CodeInvalidArgument, "store body 无效: "+err.Error(), false, nil)
+	}
+	if p.Report == nil {
+		if p.ReportSig != nil {
+			return nil, reportRejectError(spv2.CodeInvalidArgument, reportReasonSignatureMalformed, "store: 无 Report 的普通 store 不得携带 report_sig")
+		}
+		return s.storeV2(&p, s.callerOf(call))
+	}
+	return s.admitStoreReport(ctx, call, &p)
+}
+
+func (s *Server) admitStoreReport(ctx context.Context, call *spv2.Call, p *protocol.StorePayload) (protocol.StoreResult, error) {
+	adm, err := s.admitReport(ctx, call, reportAdmissionRequest{
+		Method:    store.InboundMethodStore,
+		Candidate: reportCandidateFromStore(p),
+		Envelope:  reportEnvelopeFromStore(p.ReportSig),
+	})
+	if err != nil {
+		return protocol.StoreResult{}, err
+	}
+	return adm.Result, nil
+}
+
 // history 把某会话最近的记录原样交还（界面回填用：不做记忆组装、不碰长期记忆、不改上下文）。
 // TaskID 为空时给"当前任务"的记录；连进行中的任务都没有时退回最近一个任务。
 func (s *Server) history(body []byte, c caller) (any, error) {

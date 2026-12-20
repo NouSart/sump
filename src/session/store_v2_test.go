@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
@@ -28,18 +29,31 @@ import (
 // storeV2 辅助会按载荷 work 自动补一条测试 work（agent=reasoner）。
 func newStoreV2TestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
+	sc := startStubCenter(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "memory.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return &Server{cfg: Config{Store: st}, logger: log.New(io.Discard, "", 0)}, st
+	srv := New(Config{
+		Name: "session", Listen: "127.0.0.1:0", Center: sc.URL(), Store: st, DBPath: "test-store-v2.db",
+		HeartbeatInterval: 200 * time.Millisecond,
+		AuthMode:          "strict", KeyFile: "-", EnrollFile: testEnrollFile(t),
+	}, log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Shutdown)
+	return srv, st
 }
 
 // seedV2Call 直接落一条「已派发前」的 call 行（observe=waiting / exec=created）。
 // P1 不搬 call_open 的 handler API，所以这里只造账本起点，不复制它的校验。
 func seedV2Call(t *testing.T, st *store.Store, work, service string) string {
 	t.Helper()
+	ensureStoreV2Work(t, st, work, "reasoner")
 	var n int
 	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM calls`).Scan(&n); err != nil {
 		t.Fatalf("计数 calls: %v", err)
@@ -109,28 +123,57 @@ func storeV2(t *testing.T, s *Server, body []byte) (protocol.StoreResult, error)
 	return res, nil
 }
 
-// ensureStoreV2Work 幂等登记测试 work（不存在才建），供授权用。
+// ensureStoreV2Work 幂等登记测试 work 与账本会话/任务，供授权与补报派生用。
 func ensureStoreV2Work(t *testing.T, st *store.Store, work, agent string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := st.GetWork(ctx, work); err == nil {
-		return
-	} else if !spv2.IsCode(err, spv2.CodeNotFound) {
-		t.Fatalf("读取 work %s: %v", work, err)
+	if _, err := st.GetWork(ctx, work); err != nil {
+		if !spv2.IsCode(err, spv2.CodeNotFound) {
+			t.Fatalf("读取 work %s: %v", work, err)
+		}
+		if _, err := st.EnsureWork(ctx, spv2.Work{
+			ID: work, Root: work, Class: spv2.ClassRequest,
+			Owner: spv2.HumanRef("owner"), Agent: spv2.AgentRef(agent),
+			Entry: spv2.ServiceRef("frontend"), Status: spv2.WorkRunning,
+		}); err != nil {
+			t.Fatalf("登记 work %s: %v", work, err)
+		}
 	}
-	if _, err := st.EnsureWork(ctx, spv2.Work{
-		ID: work, Root: work, Class: spv2.ClassRequest,
-		Owner: spv2.HumanRef("owner"), Agent: spv2.AgentRef(agent),
-		Entry: spv2.ServiceRef("frontend"), Status: spv2.WorkRunning,
-	}); err != nil {
-		t.Fatalf("登记 work %s: %v", work, err)
+	var linked int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM works WHERE id = ? AND task <> ''`, work).Scan(&linked); err != nil {
+		t.Fatalf("读取 work 任务关联: %v", err)
+	}
+	if linked > 0 {
+		return
+	}
+	if err := st.EnsureConversation("c1", "测试会话", ""); err != nil {
+		t.Fatalf("登记测试会话: %v", err)
+	}
+	task, err := st.EnsureTask("c1", "测试任务")
+	if err != nil {
+		t.Fatalf("登记测试任务: %v", err)
+	}
+	if err := st.LinkWorkTask(ctx, work, task.ID); err != nil {
+		t.Fatalf("关联 work %s → task: %v", work, err)
 	}
 }
 
-// mustStoreResult 调 s.store 并断言成功。
+// mustStoreResult 调 store 并断言成功；Report 补报走真实 strict 已签入口。
 func mustStoreResult(t *testing.T, s *Server, body []byte) protocol.StoreResult {
 	t.Helper()
-	res, err := storeV2(t, s, body)
+	var p protocol.StorePayload
+	if err := protocol.DecodeRaw(body, &p); err != nil {
+		t.Fatalf("解码 store 载荷: %v", err)
+	}
+	var (
+		res protocol.StoreResult
+		err error
+	)
+	if p.Report != nil {
+		res, err = storeV2Signed(t, s, body)
+	} else {
+		res, err = storeV2(t, s, body)
+	}
 	if err != nil {
 		t.Fatalf("store 失败: %v", err)
 	}
@@ -343,7 +386,7 @@ func TestStoreV2ReportConflictOnChangedPayload(t *testing.T) {
 	// 换 client_item_id 让 store_receipts 不去重，把冲突落到 report_receipts 的 payload_hash 上。
 	p.ClientItemID = "shell:replay-r1"
 	p.Content = "换了个结果"
-	_, err := storeV2(t, s, storeV2Body(t, p))
+	_, err := storeV2Signed(t, s, storeV2Body(t, p))
 	if !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("同 report_id 不同载荷应回 conflict，实际 %v", err)
 	}
@@ -365,7 +408,7 @@ func TestStoreV2ReportSeqReuseConflicts(t *testing.T) {
 	p.ClientItemID = "report:shell:r2"
 	p.Report.ReportID = "r2"
 	p.Content = "同一次调用的另一种说法"
-	_, err := storeV2(t, s, storeV2Body(t, p))
+	_, err := storeV2Signed(t, s, storeV2Body(t, p))
 	if !spv2.IsCode(err, spv2.CodeConflict) {
 		t.Fatalf("同 call 同 report_seq 不同 report_id 应回 conflict，实际 %v", err)
 	}
@@ -480,7 +523,7 @@ func TestStoreV2ReportRejectsOversizedRemoteItem(t *testing.T) {
 	callID := seedV2Call(t, st, "w1", "shell")
 	p := reportPayload("w1", "report:shell:r1", callID, "命令完成")
 	p.Report.RemoteItemID = strings.Repeat("x", 513)
-	if _, err := storeV2(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+	if _, err := storeV2Signed(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("超长 remote_item_id 应回 invalid_argument，实际 %v", err)
 	}
 	if n := countStoreV2Rows(t, st, `SELECT COUNT(*) FROM messages`); n != 0 {
@@ -497,17 +540,17 @@ func TestStoreV2ReportPhaseFinalMismatch(t *testing.T) {
 	callID := seedV2Call(t, st, "w1", "shell")
 	p := reportPayload("w1", "report:shell:r1", callID, "命令完成")
 	p.Report.Final = false
-	if _, err := storeV2(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+	if _, err := storeV2Signed(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("phase=done 但 final=false 应回 invalid_argument，实际 %v", err)
 	}
 	p.Report.Phase = "accepted"
 	p.Report.Final = true
-	if _, err := storeV2(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+	if _, err := storeV2Signed(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("phase=accepted 却 final=true 应回 invalid_argument，实际 %v", err)
 	}
 	p.Report.Phase = "succeeded"
 	p.Report.Final = true
-	if _, err := storeV2(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+	if _, err := storeV2Signed(t, s, storeV2Body(t, p)); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
 		t.Fatalf("词汇表外的 phase 应回 invalid_argument，实际 %v", err)
 	}
 	if n := countStoreV2Rows(t, st, `SELECT COUNT(*) FROM messages`); n != 0 {
@@ -519,7 +562,7 @@ func TestStoreV2ReportPhaseFinalMismatch(t *testing.T) {
 func TestStoreV2ReportUnknownCall(t *testing.T) {
 	s, st := newStoreV2TestServer(t)
 	p := reportPayload("w1", "report:shell:r1", "call-not-exists", "命令完成")
-	_, err := storeV2(t, s, storeV2Body(t, p))
+	_, err := storeV2Signed(t, s, storeV2Body(t, p))
 	if !spv2.IsCode(err, spv2.CodeNotFound) {
 		t.Fatalf("补报引用不存在的 call 应回 not_found，实际 %v", err)
 	}
@@ -608,7 +651,7 @@ func TestStoreV2WorkRequiredNoTaskFallback(t *testing.T) {
 
 // 崩溃窗口（§5.4 / INV-13）：消息、store 回执、补报回执、call 账本同事务提交，
 // 所以「回执有、补报面没有」这种半截状态**不可能**由一次正常的 store 产生。
-// 用直接改库模拟出来的半截状态，重放必须回既有回执，而不是再补一条消息。
+// 用直接改库模拟出来的半截状态，§4.4 规定补报层查无同键回执时 fail-closed 为 conflict，且不再写第二条消息。
 func TestStoreV2ReplayNeverDoubleWrites(t *testing.T) {
 	s, st := newStoreV2TestServer(t)
 	callID := seedV2Call(t, st, "w1", "shell")
@@ -620,15 +663,21 @@ func TestStoreV2ReplayNeverDoubleWrites(t *testing.T) {
 	if _, err := st.DB().Exec(`DELETE FROM report_receipts`); err != nil {
 		t.Fatal(err)
 	}
-	res, err := storeV2(t, s, body)
-	if err != nil {
-		t.Fatalf("重放应回既有回执而不是报错: %v", err)
+	res, err := storeV2Signed(t, s, body)
+	if !spv2.IsCode(err, spv2.CodeConflict) {
+		t.Fatalf("第一层有非空 item 而补报层无同键回执，应回 conflict 拒绝，实际 err=%v res=%+v（首次 %+v）", err, res, first)
 	}
-	if !res.Deduped || res.ItemID != first.ItemID {
-		t.Fatalf("重放应回既有回执，实际 %+v（首次 %+v）", res, first)
+	if res.Deduped || res.ItemID != "" {
+		t.Fatalf("不一致状态不得误判 Deduped 或回既有回执，实际 %+v", res)
 	}
 	if n := countStoreV2Rows(t, st, `SELECT COUNT(*) FROM messages`); n != 1 {
-		t.Fatalf("重放不得写第二条消息，实际 %d 行", n)
+		t.Fatalf("拒绝重放不得写第二条消息，实际 %d 行", n)
+	}
+	if n := countStoreV2Rows(t, st, `SELECT COUNT(*) FROM report_receipts`); n != 0 {
+		t.Fatalf("拒绝重放不得补写补报回执，实际 %d 行", n)
+	}
+	if n := countStoreV2Rows(t, st, `SELECT COUNT(*) FROM store_receipts`); n != 1 {
+		t.Fatalf("拒绝重放不得改写第一层幂等记录，实际 %d 行", n)
 	}
 }
 
