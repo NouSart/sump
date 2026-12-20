@@ -468,6 +468,10 @@ func canonicalReportStorePayload(adm *reportAdmission) (*protocol.StorePayload, 
 	if adm == nil {
 		return nil, spv2.ErrCode(spv2.CodeInternal, "补报规范载荷缺少准入结果", false, nil)
 	}
+	if strings.TrimSpace(adm.Call.ConversationID) == "" {
+		return nil, reportRejectError(spv2.CodeInvalidArgument, reportReasonReportShapeInvalid,
+			"补报 call "+adm.Call.ID+" 无会话归属（账本 conversation_id 为空），拒绝入账")
+	}
 	c := adm.Candidate
 	content, meta, err := reportPresentation(adm.Call, c)
 	if err != nil {

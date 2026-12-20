@@ -19,6 +19,7 @@ import (
 // seedV2CallWithWake 经 store 的开账入口落一条带唤醒策略的 call 行。
 func seedV2CallWithWake(t *testing.T, st *store.Store, work, service, wake string) string {
 	t.Helper()
+	ensureStoreV2Work(t, st, work, "reasoner")
 	id, err := st.CreateCallWithOptions(context.Background(), work, service, "run",
 		store.CallModeOnce, false, 0, 0, store.CallOptions{Wake: wake})
 	if err != nil {
