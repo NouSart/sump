@@ -15,6 +15,7 @@ import (
 // seedSyncCall 开一个 sync=true 的调用（agent 在本步内执行的同步工具）。
 func seedSyncCall(t *testing.T, st *store.Store, work, service, action string) string {
 	t.Helper()
+	ensureStoreV2Work(t, st, work, "reasoner")
 	id, err := st.CreateCallWithOptions(context.Background(), work, service, action,
 		store.CallModeOnce, false, 0, 0, store.CallOptions{Sync: true})
 	if err != nil {

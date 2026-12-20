@@ -21,17 +21,6 @@ type callMeta struct {
 	trace string // 链路 id（= frame.work，work 账本的主键）
 }
 
-// store 记一条会话记录：唯一路径是 storeV2 的幂等单事务（R-026 P2c 删除旧分叉）。
-// 载荷必须带 work；work / task 由 work_open 事先登记，这里不做 EnsureTask。
-// client_item_id 是幂等键（可空 = 纯追加）；帧头 work / from 与载荷 work 的授权在 storeV2 内。
-func (s *Server) store(body []byte, c caller) (any, error) {
-	var p protocol.StorePayload
-	if err := protocol.DecodeRaw(body, &p); err != nil {
-		return nil, err
-	}
-	return s.storeV2(&p, c)
-}
-
 func (s *Server) storeCall(ctx context.Context, call *spv2.Call) (any, error) {
 	if err := requireMsgPackCall(call); err != nil {
 		return nil, err

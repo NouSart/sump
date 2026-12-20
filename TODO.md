@@ -39,6 +39,7 @@
 - [ ] **自更新机制**
 - [ ] **面向编码 agent 调试**
 - [ ] **面向多模型优化**
+- [ ] **前端构建在本机 Windows 沙箱工作树里卡在 esbuild 临时文件清理** — 2026-12-20 实测：在带沙箱 ACL 的 agent 工作树（文件继承 `Low Mandatory Level (NW)`）里，`npm run build` 的 `vite build` 阶段（`[vite:esbuild-transpile]`）稳定报 `remove C:\Users\admin\AppData\Local\Temp\esbuild-<hash>: Access is denied`。根因是工作树内的 `esbuild.exe` 以低完整性级别运行，而变换输入超过 1MB 时 Node 写入系统 TEMP 的临时文件为中等完整性，低完整性进程无法删除它；与依赖版本无关（升级前的 lock 同样失败，esbuild 0.27.7 也同样失败，别用 overrides / pin 掩盖）。属本机工作树环境问题、非本批依赖升级引入；CI（Linux）前端构建是权威闸门。本机验证可在工作树内建一个目录（如 `src/frontend/node_modules/.tmp-build-polish`）并把 `TEMP` / `TMP` 指向它后跑 `npm run build`（当日实测含 typecheck / build:server / vite build / stamp 整条通过）。重议触发：工作树 ACL / 沙箱不再压低完整性级别，或 esbuild 不再经 TEMP 传递大输入。
 
 ## 技术待决（从 SPEC / DESIGN 迁入，别丢）
 
@@ -62,7 +63,7 @@
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
 - [ ] **名册最终一致的调用窗口** — 根因：`register` 回执先于 roster 广播、各服务异步写本地名册，窗口期内 `Resolve` 报「未知目标服务」（诊断见 `reports/R-027-approval-flake-diagnosis.md`，实测 2/20 复现、与 CI 错误逐字相同）。测试侧已用「等发起方自己的名册」修掉偶发；**生产侧仍是 fail-visible 且无重试**：注册后立刻跨服务调用会失败。需决定：调用方有界重试 / 注册回执携带全量名册 / 连接后先 `hello`。
 - [x] ~~**approval-integration 偶发失败**~~ — 已定位为上面的名册窗口并修测试侧（PR #117 首跑红、同提交 main push 绿、重跑绿的那次），不再靠重跑掩盖。
-- [ ] **入站超限用例在 Windows 上偶发失败** — `src/service` 的 `TestMaxMessageBytesInboundReport/oversized` 在 Windows 上偶发失败，干净代码上重复跑 10 次也会失败 1 次（记录于 2026-12-10 的 `审计\26.12.10-22.05\执行记录\close-1.md` 与 `verify-1-1.md`；2026-12-11 第三步 M1 复测再现，`git stash` 后在干净 HEAD 上同样失败，见 `s3-m1.md`）；属既有的平台相关偶发，不是近期重构引入；根因未查，尚未修复。用例（`src/service/message_limit_test.go`）只看超限帧断开时的错误呈现形态：断言要 `spv2.ErrConnClosed`，偶发拿到 `wsasend: An existing connection was forcibly closed`，不涉及业务断言。
+- [x] ~~**入站超限用例在 Windows 上偶发失败**~~ — 已完成（2026-12-20）：根因是 Windows 的 `syscall.ECONNRESET` 是 Go 虚构值，并非 Winsock 的 `WSAECONNRESET=10054`，`connGone` 未归类 `wsasend` 的 RST。修复提交 `23a863e`：`conn_windows.go` 按 Winsock 错误码归类，`connGone` 纳入 gorilla `CloseError`；`message_limit_test.go` 的 `ErrConnClosed` 断言未改，原偶发用例 `service` 的 `TestMaxMessageBytes -race -count=120` 全绿。
 - [ ] **评测 · 真模型录制/回放** — `testing/evals/` 现在用剧本化假 LLM（`-record` / `-replay` 未实现），在它落地前评测结果**不能用来比较模型**（见 [evals/README.md](testing/evals/README.md)）
 - [ ] **评测 · 沙箱** — `shell` 类任务现在在临时工作目录里跑真命令；`sandbox: true` 的任务在加载时被拒，尚未实现可丢弃环境
 - [ ] **`src/protocol/` 是否对外发布版本**（当前是仓库内本地模块 `v0.0.0` + `replace`）

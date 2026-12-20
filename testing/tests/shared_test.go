@@ -143,9 +143,10 @@ func TestSharedForgetPayloadRoundTrip(t *testing.T) {
 
 // TestSharedPayloadNamesRegistered 用命名基线表守着"名字只增不改"。
 func TestSharedPayloadNamesRegistered(t *testing.T) {
-	doc, err := os.ReadFile(filepath.Join("..", "docs", "concepts", "protocol.md"))
+	path := filepath.Join(repoRootForDocs(t), "docs", "concepts", "protocol.md")
+	doc, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("拿不到协议文档（不在仓库里跑）：%v", err)
+		t.Fatalf("读 %s 失败: %v", path, err)
 	}
 	text := string(doc)
 	for _, name := range []string{"publish_session", "shared_sessions", "shared_forget", "conversation_open", "conversation_archive"} {

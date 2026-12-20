@@ -99,10 +99,10 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 		p = canonical
 	}
 	work := strings.TrimSpace(p.Work)
-	// task_id 可由 work 派生：work_open 已把 work 挂到唯一任务（works.task），
-	// 调用方只带 work 时不必再查一次任务 id（消息仍归属同一个任务，history 不会漏）。
+	// task_id 可由 work 派生（仅普通 store）：补报（Report != nil）的 TaskID 一律取账本
+	// row.Task（规格 §3.3 H12 #9），空就是空，不得回落到 TaskIDOfWork。
 	taskID := strings.TrimSpace(p.TaskID)
-	if taskID == "" {
+	if p.Report == nil && taskID == "" {
 		id, err := s.cfg.Store.TaskIDOfWork(context.Background(), work)
 		if err != nil {
 			return protocol.StoreResult{}, storeReceiptError(work, p.ClientItemID, err)
@@ -129,7 +129,9 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 	}
 
 	cid := p.ConversationID
-	if cid == "" {
+	// 普通 store 空会话 id 回落 default；补报只认账本 row.ConversationID（H12 #1），
+	// 空值保持为空，不得回落 default。
+	if p.Report == nil && cid == "" {
 		cid = "default"
 	}
 	in := store.V2RecordInput{
