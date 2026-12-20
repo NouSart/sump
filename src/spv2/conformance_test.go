@@ -8,7 +8,7 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// 两个非 Go 服务也按同一份输入与预期检查收帧，不用各自的发帧器填默认值。
+// 直接编码样本，避免发帧器自动补齐待测的缺失字段。
 func TestInboundFrames(t *testing.T) {
 	data, err := os.ReadFile("testdata/inbound.json")
 	if err != nil {

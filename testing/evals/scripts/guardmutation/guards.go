@@ -404,11 +404,15 @@ var guards = []guard{
 	{
 		name: "客户端 Call 不先握手",
 		file: "src/spv2/client.go",
-		old: `	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
+		old: `	if err := c.prepare(ctx, &f); err != nil {
 		return Frame{}, err
 	}
-	return c.callRaw(ctx, f, f.ID)`,
-		new: `	return c.callRaw(ctx, f, f.ID)`,
+	return c.callRaw(ctx, f)`,
+		new: `	f.Normalize()
+	if err := f.Validate(); err != nil {
+		return Frame{}, err
+	}
+	return c.callRaw(ctx, f)`,
 	},
 	{
 		name: "hello 成功不标记握手完成",
@@ -423,11 +427,22 @@ var guards = []guard{
 		name: "客户端 Send 不先握手",
 		file: "src/spv2/client.go",
 		old: `	ctx := context.Background()
-	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
+	if err := c.prepare(ctx, &f); err != nil {
 		return err
 	}
-	return c.send(ctx, f)`,
-		new: `	return c.send(context.Background(), f)`,
+	return c.writeFrame(ctx, f)`,
+		new: `	f.Normalize()
+	if err := f.Validate(); err != nil {
+		return err
+	}
+	return c.writeFrame(context.Background(), f)`,
+	},
+	{
+		name: "客户端 Stream 不先握手",
+		file: "src/spv2/client_stream.go",
+		old:  `	if err := c.prepare(ctx, &f); err != nil {`,
+		new: `	f.Normalize()
+	if err := f.Validate(); err != nil {`,
 	},
 	// ---------- token 租约与 done 前置条件（src/reasoner · spec §6.4/§17.2）----------
 	{

@@ -18,11 +18,10 @@ type incomingStream struct {
 
 // Stream 发送一次调用。结束、断连、取消或本地缓冲已满时关闭通道。
 func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
-	f.Normalize()
-	if err := f.Validate(); err != nil {
-		return nil, err
+	if f.Type != TypeCall {
+		return nil, ErrCode(CodeInvalidArgument, "Stream 只接受 call", false, nil)
 	}
-	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
+	if err := c.prepare(ctx, &f); err != nil {
 		return nil, err
 	}
 	c.pendingMu.Lock()
@@ -41,7 +40,7 @@ func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
 	id := f.ID
 	s.stop = context.AfterFunc(ctx, func() { c.detachStream(id, s) })
 	c.pendingMu.Unlock()
-	if err := c.send(ctx, f); err != nil {
+	if err := c.writeFrame(ctx, f); err != nil {
 		c.detachStream(id, s)
 		return nil, err
 	}

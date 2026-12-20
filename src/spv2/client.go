@@ -141,12 +141,8 @@ func (c *Client) Handshook() bool {
 	return c.handshook
 }
 
-func (c *Client) send(ctx context.Context, f Frame) error {
+func (c *Client) writeFrame(ctx context.Context, f Frame) error {
 	if err := ctx.Err(); err != nil {
-		return err
-	}
-	f.Normalize()
-	if err := f.Validate(); err != nil {
 		return err
 	}
 	data, err := Marshal(f)
@@ -181,23 +177,33 @@ func (c *Client) send(ctx context.Context, f Frame) error {
 
 // Send 发送一帧（事件/不等待回复的 call）。首帧前自动完成 §5.1 握手。
 func (c *Client) Send(f Frame) error {
+	if f.Type != TypeEvent && f.Type != TypeCall {
+		return ErrCode(CodeInvalidArgument, "Send 只接受 event 或 call", false, nil)
+	}
 	ctx := context.Background()
-	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
+	if err := c.prepare(ctx, &f); err != nil {
 		return err
 	}
-	return c.send(ctx, f)
+	return c.writeFrame(ctx, f)
+}
+
+func (c *Client) prepare(ctx context.Context, f *Frame) error {
+	f.Normalize()
+	if err := f.Validate(); err != nil {
+		return err
+	}
+	return c.ensureHandshake(ctx, f.From, f.To)
 }
 
 // Call 发送 call 并等待 reply。首帧前自动完成 §5.1 握手。
 func (c *Client) Call(ctx context.Context, f Frame) (Frame, error) {
-	f.Normalize()
-	if err := f.Validate(); err != nil {
+	if f.Type != TypeCall {
+		return Frame{}, ErrCode(CodeInvalidArgument, "Call 只接受 call", false, nil)
+	}
+	if err := c.prepare(ctx, &f); err != nil {
 		return Frame{}, err
 	}
-	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
-		return Frame{}, err
-	}
-	return c.callRaw(ctx, f, f.ID)
+	return c.callRaw(ctx, f)
 }
 
 type pendingReply struct {
@@ -234,7 +240,8 @@ func (r replyRoute) matches(f Frame) bool {
 }
 
 // callRaw 是 Call 的发送/等待半段（不含握手），握手自己也用它。
-func (c *Client) callRaw(ctx context.Context, f Frame, id string) (Frame, error) {
+func (c *Client) callRaw(ctx context.Context, f Frame) (Frame, error) {
+	id := f.ID
 	ch := make(chan callResult, 1)
 	c.pendingMu.Lock()
 	if c.pending[id] != nil || c.streams[id] != nil {
@@ -248,7 +255,7 @@ func (c *Client) callRaw(ctx context.Context, f Frame, id string) (Frame, error)
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
 	}()
-	if err := c.send(ctx, f); err != nil {
+	if err := c.writeFrame(ctx, f); err != nil {
 		return Frame{}, err
 	}
 	select {
@@ -309,6 +316,10 @@ func (c *Client) ensureHandshake(ctx context.Context, from, to Ref) error {
 	}
 	c.hsMu.Lock()
 	if c.hsDone == nil {
+		if to.Kind != "service" || to.ID == "" {
+			c.hsMu.Unlock()
+			return ErrCode(CodeInvalidArgument, "首次握手目标必须是具名服务", false, nil)
+		}
 		// 连接共享一次握手，任何一个等待者都可以独立取消。
 		c.hsDone = make(chan struct{})
 		go func() {
@@ -341,9 +352,6 @@ func (c *Client) ensureHandshake(ctx context.Context, from, to Ref) error {
 }
 
 func (c *Client) handshake(from, to Ref) error {
-	if to.Kind != "service" || to.ID == "" {
-		return ErrCode(CodeInvalidArgument, "握手目标必须是具名 service（to.kind=service 且 to.id 非空）", false, nil)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := c.helloRequest(from)
@@ -354,7 +362,7 @@ func (c *Client) handshake(from, to Ref) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.callRaw(ctx, f, f.ID)
+	resp, err := c.callRaw(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -362,11 +370,11 @@ func (c *Client) handshake(from, to Ref) error {
 	if err := resp.DecodeBody(&hr); err != nil {
 		return ErrCode(CodeInvalidArgument, "hello 回执不是服务卡: "+err.Error(), false, nil)
 	}
-	if hr.Card.Protocol != ProtocolVersion {
-		return ErrCode(CodeInvalidArgument, "对端协议不是 "+ProtocolVersion, false, nil)
+	if err := hr.Card.Validate(); err != nil {
+		return ErrCode(CodeInvalidArgument, "hello 服务卡无效: "+err.Error(), false, nil)
 	}
-	if hr.Card.Name != to.ID {
-		return ErrCode(CodeInvalidArgument, "对端服务名 "+hr.Card.Name+" 与目标 "+to.ID+" 不符", false, nil)
+	if hr.Card.Name != to.ID || hr.Card.Actor.ID != to.ID {
+		return ErrCode(CodeInvalidArgument, "服务卡名称或身份与目标不符", false, nil)
 	}
 	c.hsReply = Frame{From: resp.From, To: resp.To, ContentType: resp.ContentType, Body: resp.Body}
 	return nil
@@ -377,7 +385,12 @@ func (c *Client) Hello(ctx context.Context, from, to Ref) (Card, error) {
 	if to.Kind != "service" || to.ID == "" {
 		return Card{}, ErrCode(CodeInvalidArgument, "握手目标必须是具名服务", false, nil)
 	}
-	if err := c.ensureHandshake(ctx, from, to); err != nil {
+	f := Frame{From: from, To: to, Type: TypeCall}
+	f.normalizeOptional()
+	if err := f.validateRefs(); err != nil {
+		return Card{}, err
+	}
+	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
 		return Card{}, err
 	}
 	if from.ID != c.hsReply.To.ID || from.Kind != c.hsReply.To.Kind {
@@ -392,6 +405,7 @@ func (c *Client) Hello(ctx context.Context, from, to Ref) (Card, error) {
 
 func (c *Client) readLoop() {
 	defer c.Close()
+	ready := false
 	for {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
@@ -407,27 +421,33 @@ func (c *Client) readLoop() {
 		}
 		switch f.Type {
 		case TypeReply, TypeStream:
-			if c.routeReply(f) {
+			handled, hello := c.routeReply(f)
+			if hello && !ready {
+				// 投递回执并释放 pendingMu 后再等验卡，避免丢失紧接着到达的事件。
+				<-c.hsDone
+				ready = c.hsErr == nil
+			}
+			if handled {
 				continue
 			}
 		case TypeEvent:
 		default:
 			continue
 		}
-		if c.onEvent != nil {
+		if ready && c.onEvent != nil {
 			c.onEvent(f)
 		}
 	}
 }
 
-func (c *Client) routeReply(f Frame) bool {
+func (c *Client) routeReply(f Frame) (handled, hello bool) {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if p := c.pending[f.ReplyTo]; p != nil {
 		var result callResult
 		if f.Type != TypeReply || !p.matches(f) {
 			if !p.hello {
-				return true
+				return true, false
 			}
 			result.err = ErrCode(CodeInvalidArgument, "握手回执与请求不符", false, nil)
 		} else {
@@ -440,16 +460,16 @@ func (c *Client) routeReply(f Frame) bool {
 		case p.ch <- result:
 		default:
 		}
-		return true
+		return true, p.hello
 	}
 	stream := c.streams[f.ReplyTo]
 	if stream == nil {
-		return false
+		return false, false
 	}
 	if stream.matches(f) {
 		c.receiveStreamLocked(stream, f)
 	}
-	return true
+	return true, false
 }
 
 // HTTPToWS 把 http:// 地址转为 ws://.../spv2（测试/示例用）。

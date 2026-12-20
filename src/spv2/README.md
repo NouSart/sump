@@ -85,9 +85,9 @@
 
 - `Dial` 建立 WS 连接；`WithClientMaxMessageBytes`、`WithClientWriteTimeout`、`WithOnEvent` 配选项。
 - `Call` 发送 call 并等对应 reply；错误 reply 直接把 `*Error` 作为 error 返回。`CallDecode` 是「调用 + 解 body」的快捷方式。
-- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭。`Send` 用于单向帧。
+- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭。`Send` 可发送 event 或无需等待回执的 call。把 event 传给 `Call` 或 `Stream` 会在本地返回 `invalid_argument`。
 - `Hello` 与首次业务请求共享一次握手。它返回本连接建立时的服务卡快照。若要检查对端当前状态，请调用 `health`。访问另一具名服务需要另建连接。
-- `OnEvent` 接收没有挂起请求的 event/stream/reply；`Close` / `Done` 处理关闭。
+- `OnEvent` 在服务卡通过校验后接收没有挂起请求的 event/stream/reply。回调在读循环内执行，应尽快返回，避免在其中等待同一连接的回复。`Close` / `Done` 处理关闭。
 
 客户端先校验入站帧。结构错误会结束连接。收到回复时，客户端用 `reply_to` 查找调用，再核对工作编号、发送服务和收件人的类型与编号。握手错配会失败，业务调用遇到地址或工作错配的合法帧时会丢弃该帧，继续等匹配的回复，直至取消、超时或断连。断连前已收到的终态仍然有效。
 
