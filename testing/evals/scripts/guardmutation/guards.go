@@ -738,8 +738,8 @@ var guards = []guard{
 	{
 		name: "work 非法状态转移不再拦",
 		file: "src/session/store/work.go",
-		old:  `	if !spv2.CanTransition(w.Status, status) {`,
-		new:  `	if false && !spv2.CanTransition(w.Status, status) {`,
+		old:  `	if !spv2.CanTransition(from, status) {`,
+		new:  `	if false && !spv2.CanTransition(from, status) {`,
 	},
 	{
 		name: "work 控制权不再校验",
@@ -756,8 +756,8 @@ var guards = []guard{
 	{
 		name: "stalled work 仍可扣租约",
 		file: "src/session/store/work.go",
-		old:  `	if w.Status == spv2.WorkStalled {`,
-		new:  `	if w.ID == "__never_stalled__" {`,
+		old:  `	if status == spv2.WorkStalled {`,
+		new:  `	if false && status == spv2.WorkStalled {`,
 	},
 	{
 		name: "Release 不再 clamp 到初始上限",
@@ -960,16 +960,16 @@ var guards = []guard{
 	{
 		name: "V2 record_v2 补报推进账本的错误被吞（非法补报照样入账）",
 		file: "src/session/store/record_v2.go",
-		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance); err != nil {
+		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, &res, reportNorm.Provenance); err != nil {
 				return V2RecordResult{}, err
 			}`,
-		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance)`,
+		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, &res, reportNorm.Provenance)`,
 	},
 	{
 		name: "V2 record_v2 不核对 call 的归属 work（可替别人的调用记账）",
 		file: "src/session/store/record_v2.go",
-		old:  `	if strings.TrimSpace(callWork) != work {`,
-		new:  `	if false && strings.TrimSpace(callWork) != work {`,
+		old:  `	if strings.TrimSpace(c.Work) != work {`,
+		new:  `	if false && strings.TrimSpace(c.Work) != work {`,
 	},
 	{
 		name: "V2 record_v2 取号只看计数器不看已落库上界（老路径写过高号后重号）",
@@ -1125,12 +1125,18 @@ var guards = []guard{
 	}`,
 	},
 
-	// ---------- V2 新增：store 的 v2 入口（src/session/actions.go · store_v2.go）----------
+	// ---------- store 的 v2 入口（src/session/store_v2.go）----------
 	{
-		name: "store 静默丢弃（不走 storeV2，调用方以为已落库）",
-		file: "src/session/actions.go",
-		old:  `		return s.storeV2(&p, s.callerOf(call))`,
-		new:  `	return map[string]any{}, nil`,
+		name: "store 静默丢弃（跳过入账却返回成功）",
+		file: "src/session/store_v2.go",
+		old:  `	res, err := s.recordStoreV2With(p, opt)`,
+		new:  `	res, err := store.V2RecordResult{NotifyAgent: opt.userWake}, error(nil)`,
+	},
+	{
+		name: "work 写入前丢失旧状态核对",
+		file: "src/session/store/work.go",
+		old:  "WHERE id = ? AND status = ?`, status, now, closed, status, closed, id, from)",
+		new:  "WHERE id = ?`, status, now, closed, status, closed, id)",
 	},
 	{
 		name: "V2 store_v2 payload_hash 不覆盖 report 字段（换补报内容不算新载荷）",

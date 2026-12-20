@@ -21,33 +21,30 @@ type callMeta struct {
 	trace string // 链路 id（= frame.work，work 账本的主键）
 }
 
-func (s *Server) storeCall(ctx context.Context, call *spv2.Call) (any, error) {
+// 有补报的 store 必须走统一准入。普通消息由会话鉴权并决定是否需要用户唤醒。
+func (s *Server) prepareStoreCall(ctx context.Context, call *spv2.Call) (protocol.StoreResult, func(), error) {
 	if err := requireMsgPackCall(call); err != nil {
-		return nil, err
+		return protocol.StoreResult{}, nil, err
 	}
 	var p protocol.StorePayload
 	if err := protocol.DecodeRaw(call.Frame.Body, &p); err != nil {
-		return nil, spv2.ErrCode(spv2.CodeInvalidArgument, "store body 无效: "+err.Error(), false, nil)
+		return protocol.StoreResult{}, nil, spv2.ErrCode(spv2.CodeInvalidArgument, "store body 无效: "+err.Error(), false, nil)
 	}
 	if p.Report == nil {
 		if p.ReportSig != nil {
-			return nil, reportRejectError(spv2.CodeInvalidArgument, reportReasonSignatureMalformed, "store: 无 Report 的普通 store 不得携带 report_sig")
+			return protocol.StoreResult{}, nil, reportRejectError(spv2.CodeInvalidArgument, reportReasonSignatureMalformed, "store: 无 Report 的普通 store 不得携带 report_sig")
 		}
-		return s.storeV2(&p, s.callerOf(call))
+		return s.prepareStore(&p, s.callerOf(call))
 	}
-	return s.admitStoreReport(ctx, call, &p)
-}
-
-func (s *Server) admitStoreReport(ctx context.Context, call *spv2.Call, p *protocol.StorePayload) (protocol.StoreResult, error) {
 	adm, err := s.admitReport(ctx, call, reportAdmissionRequest{
 		Method:    store.InboundMethodStore,
-		Candidate: reportCandidateFromStore(p),
+		Candidate: reportCandidateFromStore(&p),
 		Envelope:  reportEnvelopeFromStore(p.ReportSig),
 	})
 	if err != nil {
-		return protocol.StoreResult{}, err
+		return protocol.StoreResult{}, nil, err
 	}
-	return adm.Result, nil
+	return adm.Result, nil, nil
 }
 
 // history 把某会话最近的记录原样交还（界面回填用：不做记忆组装、不碰长期记忆、不改上下文）。

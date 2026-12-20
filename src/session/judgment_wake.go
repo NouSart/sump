@@ -29,6 +29,9 @@ const (
 func waitExpiredJudgmentInput(row store.CallRow, cause, policyKey, policyValue, deadlineAt string, now time.Time) store.JudgmentInput {
 	summary := fmt.Sprintf("调用 %s（%s__%s）等待策略到期（原因 %s），仍未有工具终态回执；执行真相未知，保持 calls 原状态。",
 		row.ID, row.Service, row.Action, cause)
+	if row.Reason == store.CallReasonReportPending {
+		summary = fmt.Sprintf("调用 %s 的执行端已回报状态 %s，但等待结果到期，尚未收到最终补报。", row.ID, row.Exec)
+	}
 	return store.JudgmentInput{
 		Work: row.Work, CallID: row.ID, Kind: store.JudgmentKindWaitExpired,
 		PolicyKey: policyKey, PolicyValue: policyValue, Cause: cause,

@@ -33,7 +33,7 @@ package session
 //
 // 幂等（f）：状态转移都带围栏（store 层单事务先判后写）；本地判断按
 // (work, call_id, kind, policy, 证据水位) 的幂等键去重（重复对账不增行、不重复唤醒）；
-// 补派发计数只在重新打开成功时 +1；continue 触发经 EnsureTriggerPending 幂等建。
+// 补派发计数只在重新打开成功时 +1；continue 触发经 QueueIdleContinuation 幂等建。
 // 连续两轮对账账本结果一致（仍待处理的触发会按 c 再通知——那是丢失唤醒的兜底语义，
 // 不是重复的账本动作）。
 //
@@ -175,9 +175,7 @@ func (s *Server) reconcileLedgerAt(ctx context.Context, now time.Time, metrics *
 // 任一存在都不算闲置——pending 归 c、completing 归 d、running 归 a 或正在进行）。
 // 判定（judgement=done）落任务状态的联动随 S2 收尾链路，这里不猜消息 meta。
 //
-// 幂等：continue 触发经 EnsureTriggerPending 建（同 item 已存在不重复建；已
-// completed 不重开不唤醒）；建出 pending 后本轮若再扫到也经 woken 去重。下一轮
-// 该 work 因存在 pending 触发不再算闲置，由 c 兜底重通知。
+// 同一条消息只创建一次 continue。已有 pending 触发由规则 c 补通知。
 func (s *Server) reconcileIdleWorks(ctx context.Context, now time.Time, woken map[string]bool, metrics *spv2.Registry) {
 	ids, err := s.cfg.Store.ListWorkIDsByStatus(ctx, spv2.WorkRunning)
 	if err != nil {
@@ -186,53 +184,19 @@ func (s *Server) reconcileIdleWorks(ctx context.Context, now time.Time, woken ma
 		}
 		return
 	}
-	if len(ids) == 0 {
-		return
-	}
-	// 重新读触发状态：a/a′ 本轮的重新打开 / 收口要反映到闲置判定里。
-	triggers, err := s.cfg.Store.ListTriggerStates(ctx)
-	if err != nil {
-		if s.logger != nil {
-			s.logger.Printf("账本对账: 重读触发状态失败（本轮跳过闲置判定）: %v", err)
-		}
-		return
-	}
-	unfinished := map[string]bool{} // 有未完成触发的 work
-	for _, tr := range triggers {
-		switch tr.State {
-		case store.TriggerStatePending, store.TriggerStateCompleting, store.TriggerStateAssembled, store.TriggerStateRunning:
-			unfinished[tr.Work] = true
-		}
-	}
 	for _, id := range ids {
-		if unfinished[id] {
-			continue
-		}
-		n, err := s.cfg.Store.CountInFlightCalls(ctx, id)
-		if err != nil || n > 0 {
-			continue
-		}
-		nd, err := s.cfg.Store.CountDeliveriesOfWork(ctx, id)
-		if err != nil || nd > 0 {
-			continue
-		}
-		msgs, err := s.cfg.Store.RecentMessagesByWork(ctx, id, 1)
-		if err != nil || len(msgs) == 0 {
-			continue // 没有任何消息：没有可组装的触发条目，等第一条输入
-		}
-		item := msgs[len(msgs)-1].ItemID
-		state, err := s.cfg.Store.EnsureTriggerPending(ctx, id, "continue", item, now)
+		item, err := s.cfg.Store.QueueIdleContinuation(ctx, id, now)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Printf("账本对账: 建 continue 触发失败（work=%s item=%s）: %v", id, item, err)
 			}
 			continue
 		}
-		if state != store.TriggerStatePending {
-			continue // completed = 同一事实已推进过；running/completing 不动既有围栏
+		if item == "" {
+			continue
 		}
 		w, ok := s.workForReconcile(ctx, id)
-		if !ok {
+		if !ok || w.Status != spv2.WorkRunning {
 			continue
 		}
 		s.notifyReconcileWake(w, store.TriggerStateRow{Work: id, TriggerKind: "continue", TriggerItem: item}, "reason", woken, metrics)
@@ -260,11 +224,11 @@ func triggerLeaseActive(tr store.TriggerStateRow, now time.Time) bool {
 // 自本地意图落库（created_at）起算：exec_deadline_ms 的既有语义就是「从开账起
 // 允许执行的时长」，兜底期限沿用同一口径，不另造第二种时间基准。
 //
-// 只看 running（已受理且在执行）：created 的生死由 a/a′ 与既有 dispatch_unconfirmed
+// 已受理 running 或已确认执行状态但结果仍在途的调用才参与此轮。created 的生死由 a/a′ 与既有 dispatch_unconfirmed
 // 规则处理；paused 不判执行超时（暂停是 owner 确认的事实），其收口走 resume / cancel
 // 或 owner 对账；unknown 由 owner 对账保守合并并在 b′ 幂等确保执行未知判断。
 func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metrics *spv2.Registry) {
-	rows, err := s.cfg.Store.ListCallsForReconcile(ctx)
+	rows, err := s.cfg.Store.ListCallsForDeadline(ctx)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Printf("账本对账: 读在途调用失败（本轮跳过超期判定）: %v", err)
@@ -273,9 +237,6 @@ func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metri
 	}
 	works := map[string]spv2.Work{} // 本轮 work 缓存（终态 / 不存在的记零值）
 	for _, row := range rows {
-		if row.Exec != store.CallExecRunning {
-			continue
-		}
 		expired, err := s.execDeadlineExpired(row, now)
 		if err != nil {
 			if s.logger != nil {
@@ -304,8 +265,13 @@ func (s *Server) reconcileOverdueCalls(ctx context.Context, now time.Time, metri
 			deadlineMS = int64(s.currentCallExecTimeoutMS())
 			policyKey = judgmentPolicyExecTimeout
 		}
-		in := waitExpiredJudgmentInput(row, "exec_timeout", policyKey, fmt.Sprintf("%d", deadlineMS),
+		cause := "exec_timeout"
+		if row.Reason == store.CallReasonReportPending {
+			cause = "result_pending"
+		}
+		in := waitExpiredJudgmentInput(row, cause, policyKey, fmt.Sprintf("%d", deadlineMS),
 			s.waitDeadlineAt(row, deadlineMS), now)
+		in.CheckDeadlineState = true
 		s.appendJudgmentAndWake(ctx, w, in, nil, metrics)
 	}
 }

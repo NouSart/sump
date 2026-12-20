@@ -51,11 +51,16 @@ const (
 	CallPhaseOrphaned  = "orphaned"
 	CallPhaseUnknown   = "unknown"
 
+	// 仅用于本地账本：执行已结束，结果仍在等待，或已到期未收到。
+	CallReasonReportPending = "report_pending"
+	// 执行端明确结束本地观察，远端执行结果未确认。
+	CallReasonOutcomeUnknown = "outcome_unknown"
+
 	CallModeOnce     = "once"
 	CallModeResident = "resident"
 
 	// 补报唤醒策略（M2 S1b）：each = 每条非重复补报即唤醒；
-	// batch = 该 work 的在途调用全部终态才唤醒。空值按 each 处理。
+	// batch = 该 work 的调用全部收齐结果或结束观察才唤醒。空值按 each 处理。
 	CallWakeEach  = "each"
 	CallWakeBatch = "batch"
 )
@@ -403,13 +408,17 @@ func (s *Store) SetCallState(ctx context.Context, id, observe, exec, phase, reas
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var curObserve, curExec string
-	err = tx.QueryRowContext(ctx, `SELECT observe_state, exec_state FROM calls WHERE id = ?`, id).Scan(&curObserve, &curExec)
+	var curObserve, curExec, curReason string
+	err = tx.QueryRowContext(ctx, `SELECT observe_state, exec_state, reason FROM calls WHERE id = ?`, id).Scan(&curObserve, &curExec, &curReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %s", ErrCallNotFound, id)
 	}
 	if err != nil {
 		return fmt.Errorf("读取 call %s 状态: %w", id, err)
+	}
+	if curObserve == CallObserveClosed && (reason == CallReasonReportPending || curReason == CallReasonOutcomeUnknown) {
+		// 迟到的查询或控制响应不能恢复等待，也不能抹掉最终观察。真实结果仍可从补报路径归档。
+		return fmt.Errorf("%w: call %s 已收口", ErrCallConflict, id)
 	}
 	if !canObserve(curObserve, observe) {
 		return fmt.Errorf("%w: call %s observe %s → %s", ErrCallConflict, id, curObserve, observe)
@@ -650,16 +659,20 @@ func (s *Store) ListCallsForReconcile(ctx context.Context) ([]CallRow, error) {
 		CallObserveClosed, CallExecDone, CallExecFailed, CallExecCancelled)
 }
 
-// CountInFlightCalls 统计某 work 的在途调用数（M2 S1b 的 batch 唤醒判据）：
+// CountInFlightCalls 统计某 work 的在途调用数：
 // 已开账、执行维未到终态（done / failed / cancelled 之外，含 created / running /
-// paused / unknown）。只读；batch 策略仅当该计数为 0 时才唤醒。
+// paused / unknown）。批量唤醒另外考虑已执行完毕但还未收到结果的调用。
 func (s *Store) CountInFlightCalls(ctx context.Context, work string) (int, error) {
 	work = strings.TrimSpace(work)
 	if work == "" {
 		return 0, errors.New("CountInFlightCalls: work 必填")
 	}
+	return countInFlightCallsVia(ctx, s.db, work)
+}
+
+func countInFlightCallsVia(ctx context.Context, ex execer, work string) (int, error) {
 	var n int
-	if err := s.db.QueryRowContext(ctx,
+	if err := ex.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM calls WHERE work = ? AND exec_state NOT IN (?, ?, ?)`,
 		work, CallExecDone, CallExecFailed, CallExecCancelled).Scan(&n); err != nil {
 		return 0, fmt.Errorf("统计 work %s 的在途调用: %w", work, err)

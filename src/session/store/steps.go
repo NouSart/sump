@@ -116,13 +116,8 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 // 重认领（deliver 阶段重发同一 deliver_id）不受阻；已 sent 的交付不阻止（只认 pending）；
 // 租约已过期不算忙（由对账重开）；work 已终态拒绝开新步。
 func workClaimBusyVia(ctx context.Context, tx *sql.Tx, work, kind, item string, now time.Time) error {
-	var workStatus string
-	err := tx.QueryRowContext(ctx, `SELECT status FROM works WHERE id = ?`, work).Scan(&workStatus)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("读 work %s 状态: %w", work, err)
-	}
-	if err == nil && spv2.IsTerminal(workStatus) {
-		return fmt.Errorf("%w: work %s 已终态（%s），不能再认领触发", ErrTriggerConflict, work, workStatus)
+	if err := checkTriggerWork(ctx, tx, work); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 
 	rows, err := tx.QueryContext(ctx,
@@ -204,19 +199,69 @@ func (s *Store) EnsureTriggerPending(ctx context.Context, work, kind, item strin
 	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
 		return "", errors.New("EnsureTriggerPending: work / kind / item 必填")
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("开始登记触发: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := checkTriggerWork(ctx, tx, work); err != nil {
+		return "", err
+	}
+	if err := insertTriggerPendingVia(ctx, tx, work, kind, item, now); err != nil {
+		return "", err
+	}
+	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return "", err
+	}
+	return state, tx.Commit()
+}
+
+func insertTriggerPendingVia(ctx context.Context, ex execer, work, kind, item string, now time.Time) error {
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := ex.ExecContext(ctx,
 		`INSERT INTO trigger_states(work, trigger_kind, trigger_item, state, snapshot_id, completed_at, claim_id, lease_until, created_at, updated_at)
 		 VALUES(?,?,?,'pending',NULL,NULL,'','',?,?)
 		 ON CONFLICT(work, trigger_kind, trigger_item) DO NOTHING`,
 		work, kind, item, stamp, stamp); err != nil {
-		return "", fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
+		return fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
 	}
-	state, _, err := s.GetTriggerState(ctx, work, kind, item)
-	if err != nil {
-		return "", err
+	return nil
+}
+
+// 入口检查和事务开始之间，work 也可能已取消或完成。
+func checkTriggerWork(ctx context.Context, tx *sql.Tx, work string) error {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM works WHERE id = ?`, work).Scan(&status); err != nil {
+		return fmt.Errorf("读取工作 %s 的唤醒状态: %w", work, err)
 	}
-	return state, nil
+	if spv2.IsTerminal(status) {
+		return fmt.Errorf("%w: work %s 已终态（%s）", ErrTriggerConflict, work, status)
+	}
+	return nil
+}
+
+// prepareWake 在写入消息的同一事务中检查工作状态和待收结果。
+// 两个不同调用并发结束时，只有写下最后一份结果的事务能观察到整批收齐。
+// 这里仅登记触发，事务提交后再由调用方发出通知。
+func prepareWake(ctx context.Context, tx *sql.Tx, work, kind, item, policy string) (bool, error) {
+	if err := checkTriggerWork(ctx, tx, work); err != nil {
+		if errors.Is(err, ErrTriggerConflict) {
+			// 迟到的补报仍可归档，但不能重新唤醒已经结束的任务。
+			return false, nil
+		}
+		return false, err
+	}
+	if policy == CallWakeBatch {
+		waiting, err := waitingForResults(ctx, tx, work)
+		if err != nil || waiting {
+			return false, err
+		}
+	}
+	if err := insertTriggerPendingVia(ctx, tx, work, kind, item, time.Now()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ensureTriggerPendingVia 是 EnsureTriggerPending 的事务内等价形态：同一 SQL 与
@@ -393,6 +438,9 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 			ErrTriggerConflict, in.Work, in.TriggerKind, in.TriggerItem, state)
 	}
 
+	if err := checkTriggerWork(ctx, tx, in.Work); err != nil {
+		return StepCommitReceipt{}, err
+	}
 	if in.OutcomeKind == "final" && !in.Silent {
 		var existing string
 		err := tx.QueryRowContext(ctx,
@@ -497,6 +545,16 @@ func (s *Store) replayStepCommit(ctx context.Context, tx *sql.Tx, in StepCommitI
 // commitCalls 落 assistant 消息 + 工具调用轨迹 + calls 行，触发置 completed。
 func (s *Store) commitCalls(ctx context.Context, tx *sql.Tx, in StepCommitInput, now string) (StepCommitReceipt, error) {
 	var out StepCommitReceipt
+	// 预检只拒绝整批已明确超额的提交。每次实际派发仍由 lease_charge 扣减。
+	rem, _, err := leaseVia(ctx, tx, in.Work)
+	if err != nil {
+		return out, err
+	}
+	if len(in.Calls) > rem.ToolCalls {
+		return out, spv2.ErrCode(spv2.CodeResourceExhausted,
+			fmt.Sprintf("本步需要 %d 次工具调用，剩余 %d 次", len(in.Calls), rem.ToolCalls),
+			true, map[string]any{"tool_calls": rem.ToolCalls})
+	}
 	if strings.TrimSpace(in.Text) != "" {
 		if _, _, _, err := insertMessageV2(ctx, tx, V2RecordInput{
 			ConversationID: in.ConversationID, Role: "assistant", Kind: "assistant",

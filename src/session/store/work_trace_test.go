@@ -50,6 +50,7 @@ func TestReadWorkTrace(t *testing.T) {
 		row := recReport("", recHashA, "service-private", id, receipt.Calls[idx].CallID, phase, seq, final)
 		row.WorkID, row.Kind, row.Role = work, "tool_result", "tool"
 		row.Report.RemoteItemID = "handle-private-" + receipt.Calls[idx].CallID
+		row.Report.WakePolicy = CallWakeBatch
 		res, err := st.RecordV2Atomic(ctx, row)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +267,7 @@ func TestWorkTracePreservesResultUncertainty(t *testing.T) {
 	if err := st.SetCallState(ctx, id, CallObserveWaiting, CallExecRunning, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetCallState(ctx, id, CallObserveClosed, CallExecDone, CallPhaseDone, ""); err != nil {
+	if err := st.SetCallState(ctx, id, CallObserveClosed, CallExecDone, CallPhaseDone, CallReasonReportPending); err != nil {
 		t.Fatal(err)
 	}
 	second, err := st.CreateCall(ctx, "w", "two", "read", CallModeOnce, false, 0, 0)
@@ -279,15 +280,23 @@ func TestWorkTracePreservesResultUncertainty(t *testing.T) {
 	if err := st.SetCallRemoteMayContinue(ctx, second, true); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadWorkTrace(ctx, path, "w")
-	if err != nil || len(got.Calls) != 2 || len(got.Reports) != 0 {
-		t.Fatalf("未知结果不应伪造工具回执: %+v %v", got, err)
+	check := func(want string) {
+		t.Helper()
+		got, err := ReadWorkTrace(ctx, path, "w")
+		if err != nil || len(got.Calls) != 2 || len(got.Reports) != 0 {
+			t.Fatalf("未知结果不应伪造工具回执: %+v %v", got, err)
+		}
+		a, b := got.Calls[0], got.Calls[1]
+		if a.Exec != CallExecDone || a.Result != "" || a.Awaiting != want || a.MayContinue ||
+			b.Awaiting != "" || !b.MayContinue || a.Service == b.Service || a.Method == b.Method || a.Remote == b.Remote {
+			t.Fatalf("未区分服务作用域或对账状态: %+v %+v", a, b)
+		}
 	}
-	a, b := got.Calls[0], got.Calls[1]
-	if a.Exec != CallExecDone || a.Result != "" || a.MayContinue || b.Result != "" ||
-		!b.MayContinue || a.Service == b.Service || a.Method == b.Method || a.Remote == b.Remote {
-		t.Fatalf("未区分服务作用域或对账状态: %+v %+v", a, b)
+	check("pending")
+	if _, err = st.AppendJudgmentWithTrigger(ctx, baseJudgmentInput("w", id, time.Now())); err != nil {
+		t.Fatal(err)
 	}
+	check("pending") // 有等待判断仍未收到实际补报。
 }
 
 func TestWorkTraceAgentSyncReport(t *testing.T) {

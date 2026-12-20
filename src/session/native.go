@@ -363,7 +363,7 @@ func (s *Server) registerNative() {
 // ---------- 原生 handler ----------
 
 func (s *Server) nativeStore(ctx context.Context, call *spv2.Call) error {
-	out, err := s.storeCall(ctx, call)
+	out, notify, err := s.prepareStoreCall(ctx, call)
 	if err != nil {
 		// v2 路径用 spv2.ErrCode 区分 conflict / not_found / invalid_argument；
 		// 旧路径的错误保持原样（一律 invalid_argument），线上行为不变。
@@ -373,7 +373,7 @@ func (s *Server) nativeStore(ctx context.Context, call *spv2.Call) error {
 		}
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
-	return call.Reply(out)
+	return replyBeforeNotify(call, out, notify)
 }
 
 func (s *Server) nativeHistory(_ context.Context, call *spv2.Call) error {

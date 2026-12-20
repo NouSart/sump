@@ -38,6 +38,7 @@ type TraceCall struct {
 	Exec        string `json:"exec"`
 	Observe     string `json:"observe"`
 	Result      string `json:"result,omitempty"`
+	Awaiting    string `json:"awaiting,omitempty"`
 	Remote      string `json:"remote,omitempty"`
 	Wake        string `json:"wake"`
 	Sync        bool   `json:"sync"`
@@ -201,7 +202,7 @@ func ReadWorkTrace(ctx context.Context, path, work string) (WorkTrace, error) {
 			WHERE work=? ORDER BY rowid`, r.trigger},
 		{`SELECT c.id,c.service,c.action,c.created_at,c.exec_state,c.observe_state,c.result_ref,
 			COALESCE(c.remote_item_id,''),c.wake,c.sync,COALESCE(s.trigger_kind,''),COALESCE(s.trigger_item,''),
-			c.remote_may_continue,s.call_index
+			c.reason,c.remote_may_continue,s.call_index
 			FROM calls c LEFT JOIN step_calls s ON s.work=c.work AND s.call_id=c.id
 			WHERE c.work=? ORDER BY c.rowid`, r.call},
 		{`SELECT source_service,call_id,report_seq,phase,final,item_id,created_at,provenance,remote_item_id FROM report_receipts
@@ -273,11 +274,11 @@ func (r *traceReader) trigger(rows *sql.Rows) error {
 }
 
 func (r *traceReader) call(rows *sql.Rows) error {
-	var id, service, method, at, exec, observe, result, handle, wake, kind, item string
+	var id, service, method, at, exec, observe, result, handle, wake, kind, item, reason string
 	var sync, mayContinue bool
 	var index *int
 	if err := rows.Scan(&id, &service, &method, &at, &exec, &observe, &result, &handle, &wake, &sync,
-		&kind, &item, &mayContinue, &index); err != nil {
+		&kind, &item, &reason, &mayContinue, &index); err != nil {
 		return err
 	}
 	if id == "" || r.calls[id] != "" || (index != nil && *index < 0) {
@@ -302,6 +303,10 @@ func (r *traceReader) call(rows *sql.Rows) error {
 		Wake:        traceEnum(wake, CallWakeBatch, CallWakeEach),
 		Sync:        sync,
 		MayContinue: mayContinue,
+	}
+	switch reason {
+	case CallReasonReportPending:
+		c.Awaiting = "pending"
 	}
 	r.out.Calls = append(r.out.Calls, c)
 	return nil

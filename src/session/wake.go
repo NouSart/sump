@@ -7,7 +7,7 @@ package session
 //   - 通知：向 works.agent 的服务发一帧 resume（经名册解析，不硬编码服务名），载荷
 //     {work, trigger, phase:"reason"}。通知是 best-effort：失败只记日志与低基数指标，
 //     **不影响触发已持久化的事实**（下一小块的对账会兜底重新唤醒）。
-//   - 回执 {pending}：pending=true 表示触发已登记为待处理（新建或既有）并已尽力通知；
+//   - 回执 {pending}：pending=true 表示触发已登记为待处理（新建或既有），通知在回执后发送；
 //     pending=false 表示触发已 completed，不重开、不通知。
 //
 // 鉴权：调用方必须是该 work 的 agent / 入口 / owner / runtime（authorizeTargetWork，
@@ -19,6 +19,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"time"
@@ -63,52 +64,62 @@ func wakeMethod() spv2.Method {
 	}
 }
 
-// nativeWake 是 /spv2 入口：解码 / 鉴权 / 持久化 / 通知都在 wake 里。
+// 回执只确认本次持久化。即使调用方断开，也必须尝试通知已经登记的触发。
+// 复用当前有并发上限的处理协程，通知失败再由账本对账恢复。
+func replyBeforeNotify(call *spv2.Call, out any, notify func()) error {
+	err := call.Reply(out)
+	if notify != nil {
+		notify()
+	}
+	return err
+}
+
 func (s *Server) nativeWake(ctx context.Context, call *spv2.Call) error {
-	out, err := s.wake(ctx, call.Frame.Body, s.callerOf(call))
+	out, notify, err := s.prepareWake(ctx, call.Frame.Body, s.callerOf(call))
 	if err != nil {
 		return replyContextBaseError(call, err)
 	}
-	return call.Reply(out)
+	return replyBeforeNotify(call, out, notify)
 }
 
-// wake 是共享实现（单测直接构造 body + caller 打这里）。
-func (s *Server) wake(ctx context.Context, body []byte, c caller) (any, error) {
+func (s *Server) prepareWake(ctx context.Context, body []byte, c caller) (protocol.WakeResult, func(), error) {
 	var req protocol.WakePayload
 	if err := protocol.DecodeRaw(body, &req); err != nil {
-		return nil, v2Error(spv2.CodeInvalidArgument, "wake body 无效: %v", err)
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeInvalidArgument, "wake body 无效: %v", err)
 	}
 	work := strings.TrimSpace(req.Work)
 	kind := strings.TrimSpace(req.Trigger.Kind)
 	item := strings.TrimSpace(req.Trigger.Item)
 	if work == "" || kind == "" || item == "" {
-		return nil, v2Error(spv2.CodeInvalidArgument, "wake: work / trigger.kind / trigger.item 必填")
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeInvalidArgument, "wake: work / trigger.kind / trigger.item 必填")
 	}
 	// 授权先于触发存在性 / 持久化：越权请求不改任何状态。
 	w, err := s.authorizeTargetWork(ctx, work, c, "wake", protocol.CapSessionWrite)
 	if err != nil {
-		return nil, err
+		return protocol.WakeResult{}, nil, err
 	}
 	if spv2.IsTerminal(w.Status) {
-		return nil, v2Error(spv2.CodeConflict, "wake: work %s 已终态（%s），不能再唤醒", work, w.Status)
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeConflict, "wake: work %s 已终态（%s），不能再唤醒", work, w.Status)
 	}
 	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "wake: %v", err)
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeInternal, "wake: %v", err)
 	}
 	if !exists {
-		return nil, v2Error(spv2.CodeInvalidArgument, "wake: trigger.item %s 未落库或不属于 work %s", item, work)
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeInvalidArgument, "wake: trigger.item %s 未落库或不属于 work %s", item, work)
 	}
 	state, err := s.cfg.Store.EnsureTriggerPending(ctx, work, kind, item, time.Now())
+	if errors.Is(err, store.ErrTriggerConflict) {
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeConflict, "wake: %v", err)
+	}
 	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "wake: %v", err)
+		return protocol.WakeResult{}, nil, v2Error(spv2.CodeInternal, "wake: %v", err)
 	}
 	if state == store.TriggerStateCompleted {
 		// 已完成的触发不重新打开、不再通知（要开始新一轮请换 trigger.item）。
-		return protocol.WakeResult{Pending: false}, nil
+		return protocol.WakeResult{Pending: false}, nil, nil
 	}
-	s.notifyAgentWake(w, work, kind, item)
-	return protocol.WakeResult{Pending: true}, nil
+	return protocol.WakeResult{Pending: true}, func() { s.notifyAgentWake(w, work, kind, item) }, nil
 }
 
 // notifyAgentWake 向 works.agent 的服务发一帧 resume（phase=reason，不带 report 摘要）。
@@ -148,24 +159,4 @@ func (s *Server) notifyAgentPhase(w spv2.Work, work, kind, item, phase string) {
 			reg.Counter(wakeNotifyFailureMetric, "wake 触发持久化后通知 agent 失败的次数", nil, 1)
 		}
 	}
-}
-
-// wakeAfterUserStore 是 store(wake:true) 落库 kind=user 消息后的唤醒：创建 user 触发
-// 并尽力通知 agent。work 已终态只入账不唤醒；通知失败不影响落库回执。
-func (s *Server) wakeAfterUserStore(work, itemID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	w, err := s.cfg.Store.GetWork(ctx, work)
-	if err != nil {
-		s.logger.Printf("store(wake): 读 work %s 失败（消息已落库，不唤醒）: %v", work, err)
-		return
-	}
-	if spv2.IsTerminal(w.Status) {
-		s.logger.Printf("store(wake): work %s 已终态（%s），用户消息只入账不唤醒", work, w.Status)
-		return
-	}
-	if _, err := s.cfg.Store.EnsureTriggerPending(ctx, work, "user", itemID, time.Now()); err != nil {
-		s.logger.Printf("store(wake): 持久化 user 触发失败（消息已落库，对账兜底）: work=%s item=%s: %v", work, itemID, err)
-	}
-	s.notifyAgentWake(w, work, "user", itemID)
 }

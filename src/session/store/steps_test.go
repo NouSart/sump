@@ -60,6 +60,59 @@ func stepCommitInput(work, item, claim, conv, task string, now time.Time) StepCo
 	}
 }
 
+func TestBatchChecksBudgetBeforeOpeningCalls(t *testing.T) {
+	const work = "batch-limit"
+	ctx, now := t.Context(), time.Now()
+	st, task, conv, item := newStepStore(t, work)
+	if err := st.Renew(ctx, work, spv2.Lease{MaxToolCalls: 1}); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := st.ClaimTrigger(ctx, work, "user", item, time.Minute, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := stepCommitInput(work, item, claim.ClaimID, conv, task, now)
+	in.OutcomeKind, in.Reasoning, in.Text = "calls", "本轮分析", "调用两个工具"
+	in.Calls = []StepCallInput{
+		{Service: "timer", Action: "sleep", Name: "timer__sleep", Arguments: "{}"},
+		{Service: "reader", Action: "read", Name: "reader__read", Arguments: "{}", Sync: true},
+	}
+	if _, err := st.CommitStepAtomic(ctx, in); !spv2.IsCode(err, spv2.CodeResourceExhausted) {
+		t.Fatalf("剩余 1 次时整批 2 次调用应被拒绝，得到 %v", err)
+	}
+	for query, want := range map[string]int{
+		"SELECT count(*) FROM messages":                             1,
+		"SELECT count(*) FROM calls":                                0,
+		"SELECT count(*) FROM step_calls":                           0,
+		"SELECT tools_left FROM works":                              1,
+		"SELECT count(*) FROM trigger_states WHERE state='running'": 1,
+	} {
+		var got int
+		if err := st.DB().QueryRowContext(ctx, query).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s 返回 %d，期望 %d，错误 %v", query, got, want, err)
+		}
+	}
+	if err := st.Renew(ctx, work, spv2.Lease{MaxToolCalls: 2}); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := st.CommitStepAtomic(ctx, in)
+	if err != nil || len(ok.Calls) != 2 || ok.Replayed {
+		t.Fatalf("额度恰好够用时应开两次调用: %+v %v", ok, err)
+	}
+	if rem, err := st.Charge(ctx, work, spv2.Charge{ToolCalls: 2}); err != nil || rem.ToolCalls != 0 {
+		t.Fatalf("预检不得代替执行前扣减: %+v %v", rem, err)
+	}
+	again, err := st.CommitStepAtomic(ctx, in)
+	if err != nil || !again.Replayed || len(again.Calls) != 2 {
+		t.Fatalf("零余额时仍应能查询既有提交: %+v %v", again, err)
+	}
+	for i, c := range again.Calls {
+		if c.State != "exists" || c.CallID != ok.Calls[i].CallID {
+			t.Fatalf("第 %d 个调用重放回执不符", i)
+		}
+	}
+}
+
 // forceClaimTrigger 直接把某触发写成「running + 持有 claim + 活租约」（绕过 ClaimTrigger
 // 的 work 级互斥）：只给提交期纵深围栏的测试构造「并发认领已越权发生 / 旧行已持 claim」
 // 的既成事实；正常认领路径仍走 ClaimTrigger。
@@ -120,6 +173,52 @@ func TestClaimTriggerFence(t *testing.T) {
 	c, err := st.ClaimTrigger(ctx, work, "user", item, 3*time.Minute, now.Add(6*time.Minute))
 	if err != nil || c.State != TriggerStateCompleting || c.ClaimID == "" {
 		t.Fatalf("completing 认领后应保持 completing: %+v err=%v", c, err)
+	}
+}
+
+// 服务入口鉴权后到开始事务之间，取消可能已经提交。用两次独立事务固定先后顺序。
+func TestStepRejectsClosedWorkInTransaction(t *testing.T) {
+	for _, phase := range []string{"pending", "claim", "commit"} {
+		t.Run(phase, func(t *testing.T) {
+			const work = "closed-step"
+			st, task, conv, item := newStepStore(t, work)
+			ctx, now := context.Background(), time.Now()
+			var claim TriggerClaim
+			if phase == "commit" {
+				var err error
+				claim, err = st.ClaimTrigger(ctx, work, "user", item, time.Minute, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.UpdateStatus(ctx, work, spv2.WorkCancelled); err != nil {
+				t.Fatal(err)
+			}
+			switch phase {
+			case "pending":
+				if _, err := st.EnsureTriggerPending(ctx, work, "user", item, now); !errors.Is(err, ErrTriggerConflict) {
+					t.Fatalf("取消已入账，不能再登记触发: %v", err)
+				}
+			case "claim":
+				if _, err := st.ClaimTrigger(ctx, work, "user", item, time.Minute, now); !errors.Is(err, ErrTriggerConflict) {
+					t.Fatalf("取消已入账，不能再认领: %v", err)
+				}
+			case "commit":
+				in := stepCommitInput(work, item, claim.ClaimID, conv, task, now.Add(time.Second))
+				in.OutcomeKind, in.Reasoning = "calls", "过期的推理"
+				in.Calls = []StepCallInput{{Service: "timer", Action: "sleep", Name: "timer__sleep", Arguments: "{}"}}
+				if _, err := st.CommitStepAtomic(ctx, in); !errors.Is(err, ErrTriggerConflict) {
+					t.Fatalf("取消已入账，旧的认领不能再提交: %v", err)
+				}
+			}
+			var messages, calls int
+			if err := st.DB().QueryRow("SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM calls)").Scan(&messages, &calls); err != nil {
+				t.Fatal(err)
+			}
+			if messages != 1 || calls != 0 {
+				t.Fatalf("取消后有额外副作用: messages=%d calls=%d", messages, calls)
+			}
+		})
 	}
 }
 

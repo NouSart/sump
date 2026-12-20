@@ -328,7 +328,7 @@ func TestAdmissionA01NoStampBothEntries(t *testing.T) {
 	st := t9CanonicalStoreReport(fx, "r-a01-st", "x")
 	st = admSignStore(t, st, "shell", reportsig.RoleOwnerTool)
 	stCall := &spv2.Call{Frame: t9StoreReportFrame(t, fx.work, fx.call, spv2.ServiceRef("shell"), st)}
-	_, err = env.srv.storeCall(context.Background(), stCall)
+	_, _, err = env.srv.prepareStoreCall(context.Background(), stCall)
 	admExpectReject(t, err, spv2.CodePermissionDenied, reportReasonInboundStampMissing, admBool(false))
 	after := t9TakeSnapshot(t, env.st)
 	t9RequireNoBusinessWrite(t, before, after)

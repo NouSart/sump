@@ -2,7 +2,7 @@ package session
 
 // store 的 v2 路径：client_item_id 幂等与补报 receipt 接收（S-001 §3.0 / §4.3 / §5.4）。
 //
-// 唯一路径（R-026 P2c 删除了旧分叉）：actions.go 的 store 解码后直接进这里；
+// 唯一路径（R-026 P2c 删除了旧分叉）：原生 store 解码后直接进这里；
 // client_item_id 可空（纯追加语义），但 work 必填——
 //
 //  1. work 必填——消息归属执行单元，task_id 不能冒充 work；
@@ -30,40 +30,28 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// storeV2 是 store 的新路径：按 client_item_id 幂等入账，并把补报元数据落 report_receipts。
-// 返回值是 protocol.StoreResult（item_id / seq / deduped），错误一律是 spv2.ErrCode 的错误。
-func (s *Server) storeV2(p *protocol.StorePayload, c caller) (protocol.StoreResult, error) {
-	// work 是消息的归属（S-001 §2.1）：task 与 work 是两个标识空间，不能用 task_id 冒充 work。
+func (s *Server) prepareStore(p *protocol.StorePayload, c caller) (protocol.StoreResult, func(), error) {
 	work := strings.TrimSpace(p.Work)
 	if work == "" {
-		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: work 必填", false, nil)
+		return protocol.StoreResult{}, nil, spv2.ErrCode(spv2.CodeInvalidArgument, "store: work 必填", false, nil)
 	}
-	// 先授权再算 hash / 落库：越权请求不产生任何写入或幂等回执。
-	// 跨会话写入要求 session.write（第四步 D3-1b）；自身 work 的写入仍按归属放行。
-	if _, err := s.authorizeTargetWork(context.Background(), work, c, "store", protocol.CapSessionWrite); err != nil {
-		return protocol.StoreResult{}, err
-	}
-	res, err := s.recordStoreV2(p)
+	w, err := s.authorizeTargetWork(context.Background(), work, c, "store", protocol.CapSessionWrite)
 	if err != nil {
-		return protocol.StoreResult{}, err
+		return protocol.StoreResult{}, nil, err
 	}
-	// 用户消息刷新 work 的帧头令牌（第四步 D3-2）：入口每次投递用户消息都带着当时
-	// 有效的那枚令牌，账本随之更新，后续步骤（step_open 的回执）转发的是最新授权。
-	// 口径与 work_open 一致：原样保存，没有令牌的调用不覆盖已有值；只在新入账时刷新
-	// （重放是同一条消息，不产生新事实）。
-	if !res.Deduped && storeKindIsUser(p) {
-		if err := s.cfg.Store.SetWorkCapToken(context.Background(), work, c.token); err != nil {
-			// 消息已提交，回执不能因此报失败（调用方会重试同一条消息）；写不进去只留日志。
-			s.logger.Printf("store: 刷新 work %s 的能力令牌失败（消息已入账，后续步骤不带 cap）: %v", work, err)
-		}
+	opt := storeV2Options{}
+	if storeKindIsUser(p) {
+		opt.userWake, opt.userCap = p.Wake, c.token
 	}
-	// 用户消息触发（M2 S1b）：kind=user 且载荷带 wake:true 时，在入账事务提交后
-	// 创建 user 触发并尽力唤醒 work.agent（入口投递用户消息用）。重放（deduped）
-	// 不再唤醒（首次入账已唤醒过）；其它 kind 带 true 不生效；wake 不参与 payload_hash。
-	if p.Wake && !res.Deduped && storeKindIsUser(p) {
-		s.wakeAfterUserStore(work, res.ItemID)
+	res, err := s.recordStoreV2With(p, opt)
+	if err != nil {
+		return protocol.StoreResult{}, nil, err
 	}
-	return res, nil
+	out := protocol.StoreResult{ItemID: res.ItemID, Seq: res.Seq, Deduped: res.Deduped}
+	if !res.NotifyAgent {
+		return out, nil, nil
+	}
+	return out, func() { s.notifyAgentWake(w, work, "user", res.ItemID) }, nil
 }
 
 // storeKindIsUser 判断入账消息的有效 kind 是否 user（kind 空时按 role 推断，
@@ -72,8 +60,13 @@ func storeKindIsUser(p *protocol.StorePayload) bool {
 	return p.Kind == "user" || (p.Kind == "" && p.Role == "user")
 }
 
-// storeV2Options 是入账时的可选开关（目前只有 report_result 直报路径会改它）。
+// 入口完成鉴权并确认消息类型后，才将用户唤醒选项和本次调用的授权交给存储层。
 type storeV2Options struct {
+	userWake   bool
+	userCap    string
+	wakePolicy string
+	// 新识别的终态按原词汇计算幂等摘要，账本使用翻译后的阶段。
+	translatedPhase string
 	// unledgeredReport：补报 phase 不在账本词汇内（如进展类 progress），或 phase/final
 	// 不自洽。入账仍写消息与 report_receipts，但不校验账本词汇、不推进 calls 行。
 	// store 入口一律为 false：reasoner 代写只带已翻译的账本词汇，别处必须在那里就拦下。
@@ -81,22 +74,19 @@ type storeV2Options struct {
 	report           *reportAdmission
 }
 
-// recordStoreV2 是 store 的入账部分（task 派生 / hash / 幂等 / 原子事务 / 派生记账）。
-// 调用方必须已完成自己的授权：store 入口按 work 归属（authorizeTargetWork），
-// report_result 入口按 call 归属（只有受理该调用的工具能补报，见 report_result.go）。
-// 两个入口共享这一份入账逻辑，不复制第二份。
-func (s *Server) recordStoreV2(p *protocol.StorePayload) (protocol.StoreResult, error) {
-	return s.recordStoreV2With(p, storeV2Options{})
-}
-
-// recordStoreV2With 同 recordStoreV2，带上「这条补报是否驱动账本」的选择。
-func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options) (protocol.StoreResult, error) {
-	if p.Report != nil && opt.report != nil {
+// store 与工具直报共用一条入账路径。调用方先核对 work 或 call 归属。
+// 消息、幂等回执和待唤醒触发一起提交，提交之后才能回执和通知。
+func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options) (store.V2RecordResult, error) {
+	if opt.report != nil {
 		canonical, err := canonicalReportStorePayload(opt.report)
 		if err != nil {
-			return protocol.StoreResult{}, err
+			return store.V2RecordResult{}, err
 		}
 		p = canonical
+		opt.report.Content, opt.report.Meta = p.Content, p.Meta
+	}
+	if p == nil {
+		return store.V2RecordResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: 缺少消息或补报", false, nil)
 	}
 	work := strings.TrimSpace(p.Work)
 	// task_id 可由 work 派生（仅普通 store）：补报（Report != nil）的 TaskID 一律取账本
@@ -105,7 +95,7 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 	if p.Report == nil && taskID == "" {
 		id, err := s.cfg.Store.TaskIDOfWork(context.Background(), work)
 		if err != nil {
-			return protocol.StoreResult{}, storeReceiptError(work, p.ClientItemID, err)
+			return store.V2RecordResult{}, storeReceiptError(work, p.ClientItemID, err)
 		}
 		taskID = id
 	}
@@ -116,16 +106,17 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 	switch visibility {
 	case "work", "thread", "task":
 	default:
-		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument,
+		return store.V2RecordResult{}, spv2.ErrCode(spv2.CodeInvalidArgument,
 			"store: visibility 只能是 work / thread / task，收到 "+visibility, false, nil)
 	}
-	payloadHash, err := storePayloadHash(p, visibility)
+	payloadHash, err := opt.payloadHash(p, visibility)
 	if err != nil {
-		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
+		return store.V2RecordResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
 	}
 
-	if err := validateStoreReport(p.Report, opt.unledgeredReport); err != nil {
-		return protocol.StoreResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
+	report := p.Report
+	if err := validateStoreReport(report, opt); err != nil {
+		return store.V2RecordResult{}, spv2.ErrCode(spv2.CodeInvalidArgument, "store: "+err.Error(), false, nil)
 	}
 
 	cid := p.ConversationID
@@ -135,6 +126,8 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 		cid = "default"
 	}
 	in := store.V2RecordInput{
+		UserWake:       opt.userWake,
+		UserCap:        opt.userCap,
 		ConversationID: cid,
 		Role:           p.Role,
 		Kind:           p.Kind,
@@ -146,17 +139,18 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 		ClientItemID:   p.ClientItemID,
 		PayloadHash:    payloadHash,
 	}
-	if p.Report != nil {
+	if report != nil {
 		in.Report = &store.V2ReportInput{
-			SourceService: p.Report.SourceService,
-			ReportID:      p.Report.ReportID,
-			ReportSeq:     p.Report.ReportSeq,
-			CallID:        p.Report.CallID,
-			Phase:         p.Report.Phase,
-			Final:         p.Report.Final,
-			Data:          p.Report.Data,
-			RemoteItemID:  p.Report.RemoteItemID,
+			SourceService: report.SourceService,
+			ReportID:      report.ReportID,
+			ReportSeq:     report.ReportSeq,
+			CallID:        report.CallID,
+			Phase:         report.Phase,
+			Final:         report.Final,
+			Data:          report.Data,
+			RemoteItemID:  report.RemoteItemID,
 			SkipLedger:    opt.unledgeredReport,
+			WakePolicy:    opt.wakePolicy,
 		}
 		if opt.report != nil {
 			in.Report.Provenance = opt.report.Provenance
@@ -172,17 +166,17 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 	}
 	res, err := s.cfg.Store.RecordV2Atomic(context.Background(), in)
 	if err != nil {
-		return protocol.StoreResult{}, storeReceiptError(work, p.ClientItemID, err)
+		return store.V2RecordResult{}, storeReceiptError(work, p.ClientItemID, err)
 	}
 	// remote_item_id 与账本已有句柄不一致：补报照常入账，但必须可见（R-030）。
 	if res.RemoteMismatch {
-		s.logger.Printf("store: 补报 call %s 携带的 remote_item_id 与账本已有句柄冲突，保留原值", p.Report.CallID)
+		s.logger.Printf("store: 补报 call %s 携带的 remote_item_id 与账本已有句柄冲突，保留原值", report.CallID)
 	}
 	// 与旧 store 路径一致的派生记账（都不在原子事务里，失败只记日志、不影响 ACK）：
 	//   - 用户消息进整理池，等 experience 分类；
 	//   - 会话入口只在第一次写时落，用来在历史里分清"从哪扇门进来"；
 	//   - 刷新任务活跃时间（历史列表按它排序）。
-	if p.Role == "user" && (p.Kind == "" || p.Kind == "user") {
+	if !res.Deduped && p.Role == "user" && (p.Kind == "" || p.Kind == "user") {
 		if _, err := s.cfg.Store.Stage(cid, p.Role, p.Content); err != nil {
 			s.logger.Printf("记忆候选入池失败（不影响落库）: %v", err)
 		}
@@ -193,14 +187,20 @@ func (s *Server) recordStoreV2With(p *protocol.StorePayload, opt storeV2Options)
 	if err := s.cfg.Store.TouchTask(taskID); err != nil {
 		s.logger.Printf("刷新任务活跃时间失败: %v", err)
 	}
-	return protocol.StoreResult{ItemID: res.ItemID, Seq: res.Seq, Deduped: res.Deduped}, nil
+	return res, nil
 }
 
-// validateStoreReport 校验补报载荷的最小语义：幂等键、执行 call 与 phase 词汇必须明确。
-// 终态报告必须 final=true；非终态 accepted/approved 只表示 owner 已受理或审批通过。
-// unledgered=true 表示这条补报不驱动账本（report_result 已判定 phase 不在词汇表内或者
-// phase/final 不自洽）：只校验幂等键与句柄长度，phase 原样进入 report_receipts。
-func validateStoreReport(r *protocol.StoreReport, unledgered bool) error {
+func (opt storeV2Options) payloadHash(p *protocol.StorePayload, visibility string) (string, error) {
+	if opt.translatedPhase == "" || opt.report == nil || p.Report == nil {
+		return storePayloadHash(p, visibility)
+	}
+	raw, report := *p, *p.Report
+	report.Phase = strings.TrimSpace(opt.report.Candidate.RawPhase)
+	raw.Report = &report
+	return storePayloadHash(&raw, visibility)
+}
+
+func validateStoreReport(r *protocol.StoreReport, opt storeV2Options) error {
 	if r == nil {
 		return nil
 	}
@@ -213,7 +213,11 @@ func validateStoreReport(r *protocol.StoreReport, unledgered bool) error {
 	if len(r.RemoteItemID) > 512 {
 		return fmt.Errorf("补报 report.remote_item_id 超长（%d > 512）", len(r.RemoteItemID))
 	}
-	if unledgered {
+	if opt.unledgeredReport {
+		return nil
+	}
+	// 只有 report_result 核过来源并明确翻译后才可用，普通 store 的词汇保持不变。
+	if r.Final && r.Phase == store.CallReasonOutcomeUnknown && opt.translatedPhase == r.Phase {
 		return nil
 	}
 	switch r.Phase {

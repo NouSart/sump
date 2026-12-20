@@ -71,18 +71,20 @@ type JudgmentRow struct {
 
 // JudgmentInput 是追加一条本地判断所需的业务事实；id 与幂等键由存储层生成。
 type JudgmentInput struct {
-	Work              string
-	CallID            string
-	Kind              string
-	PolicyKey         string
-	PolicyValue       string
-	Cause             string
-	Summary           string
-	DeadlineAt        string
-	Uncertainty       string
-	RecommendedAction string
-	RevisesID         string
-	Now               time.Time
+	// 只有周期检查执行期限时使用，避免旧快照覆盖已经收到的结果或暂停状态。
+	CheckDeadlineState bool
+	Work               string
+	CallID             string
+	Kind               string
+	PolicyKey          string
+	PolicyValue        string
+	Cause              string
+	Summary            string
+	DeadlineAt         string
+	Uncertainty        string
+	RecommendedAction  string
+	RevisesID          string
+	Now                time.Time
 }
 
 // JudgmentAppendResult 是追加结果：Created=false 表示同一幂等键已存在（返回旧行）。
@@ -513,6 +515,16 @@ func (s *Store) AppendJudgmentWithTrigger(ctx context.Context, in JudgmentInput)
 		return JudgmentAppendResult{}, fmt.Errorf("开始判断写入事务: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if in.CheckDeadlineState {
+		current, err := readJudgmentCallStateVia(ctx, tx, in.Work, in.CallID)
+		if err != nil {
+			return JudgmentAppendResult{}, err
+		}
+		if current.ResultRef != "" || (current.Reason != CallReasonReportPending &&
+			(current.Exec != CallExecRunning || current.Observe == CallObserveClosed)) {
+			return JudgmentAppendResult{}, nil
+		}
+	}
 	res, err := appendJudgmentVia(ctx, tx, in)
 	if err != nil {
 		return JudgmentAppendResult{}, err
@@ -601,7 +613,8 @@ func appendJudgmentVia(ctx context.Context, tx *sql.Tx, in JudgmentInput) (Judgm
 // 最新未取代判断：新回执水位更高才追加 revises_id 新行（不登记新触发）。
 // 写失败返回错误，由调用方整笔回滚（报告与修订同生共死）。
 func reviseJudgmentForSignedReportVia(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, provenance string, now time.Time) error {
-	if r == nil || r.SkipLedger || !r.Final || provenance != ProvenanceSignedVerified {
+	// 观察结束不证明执行结果，不能修订成“结果已核实”。
+	if r == nil || r.SkipLedger || !r.Final || r.Phase == CallReasonOutcomeUnknown || provenance != ProvenanceSignedVerified {
 		return nil
 	}
 	latest, found, err := latestJudgmentForCallVia(ctx, tx, work, r.CallID)
