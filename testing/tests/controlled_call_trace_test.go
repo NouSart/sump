@@ -12,14 +12,26 @@ import (
 const traceTool = "traceclock"
 
 type traceRequest struct {
-	callID, itemID, requestID string
-	ms                        int64
+	work, callID, itemID, requestID string
+	ms                              int64
 }
 
 // 只控制工具补报的次序。开账、入账、唤醒、交付均走真实进程。
 func (r *traceRun) controlledCalls(t *testing.T) (long, short traceRequest) {
 	t.Helper()
-	requests := make(chan traceRequest, 2)
+	requests := r.startTraceClock(t)
+	r.dispatch(t, traceTool)
+	return r.takeTraceRequests(t, requests)
+}
+
+func (r *traceRun) startTraceClock(t *testing.T) <-chan traceRequest {
+	t.Helper()
+	return r.traceClock(t, 2)
+}
+
+func (r *traceRun) traceClock(t *testing.T, capacity int) <-chan traceRequest {
+	t.Helper()
+	requests := make(chan traceRequest, capacity)
 	method := spv2.Method{
 		Name: "sleep", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
 		Idempotent: true, IdempotencyTTLMS: 3600000,
@@ -34,11 +46,11 @@ func (r *traceRun) controlledCalls(t *testing.T) (long, short traceRequest) {
 		if err := f.DecodeBody(&in); err != nil {
 			return c.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
-		if f.Work != r.work || f.From.ID != "reasoner" || f.CallID == "" ||
+		if f.Work == "" || f.From.ID != "reasoner" || f.CallID == "" ||
 			f.IdempotencyKey != f.CallID || f.ReportTo == nil || f.ReportTo.ID != "session" {
 			return c.ReplyError(spv2.CodeInvalidArgument, "计时调用归属不明", false, nil)
 		}
-		req := traceRequest{callID: f.CallID, itemID: spv2.NewID(), requestID: f.ID, ms: in.MS}
+		req := traceRequest{work: f.Work, callID: f.CallID, itemID: spv2.NewID(), requestID: f.ID, ms: in.MS}
 		select {
 		case requests <- req:
 		default:
@@ -47,7 +59,12 @@ func (r *traceRun) controlledCalls(t *testing.T) (long, short traceRequest) {
 		return c.Reply(protocol.TimerSleepResult{ItemID: req.itemID, Phase: "queued"})
 	})
 	r.h.RegisterStub(t, srv, wsURL(serveStub(t, srv)))
-	r.dispatch(t, traceTool)
+	r.h.WaitRosterHas(t, traceTool, 30*time.Second)
+	return requests
+}
+
+func (r *traceRun) takeTraceRequests(t *testing.T, requests <-chan traceRequest) (long, short traceRequest) {
+	t.Helper()
 	for i, slot := range []*traceRequest{&long, &short} {
 		select {
 		case *slot = <-requests:
@@ -55,7 +72,7 @@ func (r *traceRun) controlledCalls(t *testing.T) (long, short traceRequest) {
 			t.Fatalf("未收到第 %d 次计时派发", i+1)
 		}
 	}
-	if long.ms != traceLongMS || short.ms != traceShortMS || long.callID == short.callID || long.itemID == short.itemID {
+	if long.work != r.work || short.work != r.work || long.ms != traceLongMS || short.ms != traceShortMS || long.callID == short.callID || long.itemID == short.itemID {
 		t.Fatalf("计时器收到的请求不符: %+v / %+v", long, short)
 	}
 	for i, req := range []traceRequest{long, short} {
@@ -74,7 +91,12 @@ type traceReceipt struct {
 
 func (r *traceRun) report(t *testing.T, c *spv2.Client, req traceRequest, phase string, replay bool) {
 	t.Helper()
-	p := protocol.AsyncResultPayload{ItemID: req.itemID, ReportID: spv2.NewID(), Phase: phase, Text: phase, ReportSeq: 1}
+	r.reportText(t, c, req, phase, phase, replay)
+}
+
+func (r *traceRun) reportText(t *testing.T, c *spv2.Client, req traceRequest, phase, text string, replay bool) {
+	t.Helper()
+	p := protocol.AsyncResultPayload{ItemID: req.itemID, ReportID: spv2.NewID(), Phase: phase, Text: text, ReportSeq: 1}
 	if phase == "done" {
 		p.ReportSeq, p.Final = 2, true
 	}

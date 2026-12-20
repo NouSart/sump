@@ -32,6 +32,11 @@ type ledgerLLM struct {
 
 func startLedgerLLM(t *testing.T, tool string, args ...string) *ledgerLLM {
 	t.Helper()
+	return observeLedgerLLM(t, nil, tool, args...)
+}
+
+func observeLedgerLLM(t *testing.T, observe func(*http.Request), tool string, args ...string) *ledgerLLM {
+	t.Helper()
 	l := &ledgerLLM{}
 	var calls []any
 	for i, arg := range args {
@@ -40,7 +45,10 @@ func startLedgerLLM(t *testing.T, tool string, args ...string) *ledgerLLM {
 			"function": map[string]any{"name": tool, "arguments": arg},
 		})
 	}
-	l.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	l.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if observe != nil {
+			observe(req)
+		}
 		var msg map[string]any
 		if l.calls.Add(1) == 1 {
 			msg = map[string]any{"role": "assistant", "tool_calls": calls}

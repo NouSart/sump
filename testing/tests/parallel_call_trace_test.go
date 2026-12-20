@@ -11,6 +11,7 @@ import (
 const (
 	traceLongMS  = 1800
 	traceShortMS = 300
+	tracePrompt  = "执行工具并汇报结果"
 )
 
 type traceRun struct {
@@ -24,13 +25,28 @@ type traceRun struct {
 
 func newTraceRun(t *testing.T, work string, services ...string) *traceRun {
 	t.Helper()
+	return newTraceRunWithSettings(t, work, nil, services...)
+}
+
+func newTraceRunWithSettings(t *testing.T, work string, settings map[string]string, services ...string) *traceRun {
+	t.Helper()
 	h := newAuthHarness(t)
 	h.Enroll(append([]string{"settings-center", "session", "experience", "reasoner", "e2e-boss"}, services...)...)
+	if len(settings) > 0 {
+		h.Enroll("e2e-observer")
+	}
 	h.Bootstrap(t)
-	center := s4StrictCenter(t, h, nil)
+	center := s4StrictCenter(t, h, settings)
+	var rec *settingsRecorder
+	if len(settings) > 0 {
+		_, rec = s4StrictObserver(t, h)
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.db")
 	sess, _ := startStrictSessionStackAt(t, h, center, path, filepath.Join(dir, "experience.db"))
+	for key := range settings {
+		s4WaitSettingApplied(t, rec, "session", key, 30*time.Second)
+	}
 	return &traceRun{h: h, center: center, session: sess, work: work, path: path, db: openLedgerDB(t, path), portal: s4StartPortal(t, h)}
 }
 
@@ -46,7 +62,7 @@ func (r *traceRun) send(t *testing.T) {
 	t.Helper()
 	agent, _ := s4StartReasoner(t, r.h, r.center, r.llm.URL(), "")
 	r.h.WaitRosterHas(t, "reasoner", 30*time.Second)
-	id, replyTo := s4SendMessage(t, r.h, agent, r.work, r.work+"-conv", "执行工具并汇报结果")
+	id, replyTo := s4SendMessage(t, r.h, agent, r.work, r.work+"-conv", tracePrompt)
 	t.Logf("TRACE work=%s event=message from=e2e-boss to=reasoner id=%s reply_to=%s", r.work, id, replyTo)
 }
 
@@ -165,6 +181,11 @@ func (r *traceRun) checkLedger(t *testing.T, service, long, short string, comple
 
 func (r *traceRun) checkDelivery(t *testing.T) {
 	t.Helper()
+	r.checkDeliveryCount(t, 1)
+}
+
+func (r *traceRun) checkDeliveryCount(t *testing.T, total int) {
+	t.Helper()
 	var deliver, item string
 	err := r.db.QueryRow(`
 		SELECT d.deliver_id, d.trigger_item FROM deliveries d
@@ -181,7 +202,7 @@ func (r *traceRun) checkDelivery(t *testing.T) {
 	r.count(t, `SELECT COUNT(*) FROM deliveries WHERE work=?`, 1)
 	r.portal.mu.Lock()
 	defer r.portal.mu.Unlock()
-	if deliver == "" || deliver != r.portal.deliverID || r.portal.deliverWork != r.work || r.portal.handlerCalls != 1 || r.llm.calls.Load() != 2 {
+	if deliver == "" || deliver != r.portal.deliverID || r.portal.deliverWork != r.work || r.portal.handlerCalls != total || r.llm.calls.Load() != 2 {
 		t.Fatalf("交付不一致: 账本=%s 入口=%s/%s 次数=%d 模型调用=%d", deliver, r.portal.deliverWork, r.portal.deliverID, r.portal.handlerCalls, r.llm.calls.Load())
 	}
 	t.Logf("TRACE work=%s event=deliver trigger_item=%s deliver_id=%s portal_key=%s state=sent work_status=done "+
