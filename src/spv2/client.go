@@ -524,8 +524,12 @@ func connGone(err error) bool {
 	if err == nil {
 		return false
 	}
+	var closeErr *websocket.CloseError
 	return errors.Is(err, websocket.ErrCloseSent) ||
+		errors.As(err, &closeErr) ||
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.EPIPE)
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) ||
+		connGonePlatform(err)
 }
