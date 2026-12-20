@@ -442,6 +442,10 @@ func (s *Service) beginCenterConnection() uint64 {
 func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
 	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
 	if seq != s.centerSeq {
 		cur := s.centerSeq
 		s.mu.Unlock()

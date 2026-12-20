@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
@@ -37,12 +38,10 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		return err
 	}
 	target := spv2Addr(s.cfg.Center)
-	// 先开一代连接（清空名册版本基线）再拨号：roster 事件的回调里要带这一代的代号，
-	// 而事件可能在 Dial 返回后立刻到达，晚一步就可能被当成旧连接的快照丢掉。
-	seq := s.beginCenterConnection()
+	events := &centerEvents{s: s, seq: s.beginCenterConnection()}
 	c, err := spv2.Dial(ctx, target,
 		spv2.WithClientMaxMessageBytes(s.maxMessageBytes()),
-		spv2.WithOnEvent(func(f spv2.Frame) { s.onNativeCenterEvent(seq, f) }),
+		spv2.WithOnEvent(events.receive),
 		// 到设置中心也是骨架发起的连接：hello 带本服务签名（strict 中心据此绑定名字）。
 		spv2.WithHelloAuthSigner(s.signHello),
 	)
@@ -80,26 +79,24 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		_ = c.Close()
 		return fmt.Errorf("spv2 register: %w", err)
 	}
-	var roster protocol.RosterPayload
-	if err := protocol.DecodeRaw(resp.Body, &roster); err != nil {
+	roster, err := decodeRoster(resp)
+	if err != nil {
 		_ = c.Close()
-		return err
+		return fmt.Errorf("spv2 register: %w", err)
 	}
 
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || events.seq != s.centerSeq {
 		s.mu.Unlock()
 		_ = c.Close()
-		return fmt.Errorf("服务已关闭")
+		return fmt.Errorf("服务已关闭或注册连接已被替换")
 	}
 	s.centerNative = c
 	s.regs++
 	regs := s.regs
 	s.mu.Unlock()
 	s.recordCenterConnected(regs)
-	// 注册回执也是一份名册快照，和后来的 roster 事件走同一个版本闸门：
-	// 回执可能比同一连接上已经收到的广播更旧（写出顺序没有保证），旧的回执必须丢弃。
-	applied := s.applyRoster(seq, roster)
+	applied := events.activate(roster)
 	switch {
 	case regs == 1 && applied:
 		s.logger.Printf("%s 已接入设置中心（名册 %d 个服务, rev %d）", s.cfg.Name, len(roster.Services), roster.Revision)
@@ -246,19 +243,64 @@ func (s *Service) recordCenterDisconnected() {
 	}
 }
 
-func (s *Service) onNativeCenterEvent(seq uint64, f spv2.Frame) {
-	if f.Type != spv2.TypeEvent {
+// register 回执和名册广播可以交错。注册成功之前，每条连接只暂存一份完整快照。
+type centerEvents struct {
+	s     *Service
+	seq   uint64
+	mu    sync.Mutex
+	ready bool
+	early *protocol.RosterPayload
+}
+
+func (e *centerEvents) activate(reply protocol.RosterPayload) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if r := e.early; r != nil && (r.Revision > reply.Revision ||
+		r.Revision == reply.Revision && !coversRoster(reply, *r)) {
+		e.s.applyRoster(e.seq, *r)
+	}
+	e.early = nil
+	e.ready = true
+	return e.s.applyRoster(e.seq, reply)
+}
+
+// 同版本的完整重播可以增加服务，不能抹掉已经收到的名字。
+func coversRoster(next, previous protocol.RosterPayload) bool {
+	names := make(map[string]bool, len(next.Services))
+	for _, card := range next.Services {
+		names[card.Name] = true
+	}
+	for _, card := range previous.Services {
+		if !names[card.Name] {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *centerEvents) receive(f spv2.Frame) {
+	s := e.s
+	if f.Type != spv2.TypeEvent || f.From.Kind != "service" || f.From.ID != "settings-center" ||
+		f.To.Kind != "service" || f.To.ID != s.cfg.Name {
 		return
 	}
 	switch f.Method {
 	case "roster":
-		var r protocol.RosterPayload
-		if err := protocol.DecodeRaw(f.Body, &r); err != nil {
+		r, err := decodeRoster(f)
+		if err != nil {
 			s.logger.Printf("roster 解析失败: %v", err)
 			return
 		}
-		// 版本闸门：乱序到达的旧快照丢弃（日志在 applyRoster 里），不覆盖新名册。
-		if s.applyRoster(seq, r) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !e.ready {
+			if e.early == nil || r.Revision > e.early.Revision ||
+				r.Revision == e.early.Revision && coversRoster(r, *e.early) {
+				e.early = &r
+			}
+			return
+		}
+		if s.applyRoster(e.seq, r) {
 			s.logger.Printf("roster 更新: %d 个服务 (rev %d)", len(r.Services), r.Revision)
 		}
 	case "settings":
@@ -266,4 +308,29 @@ func (s *Service) onNativeCenterEvent(seq uint64, f spv2.Frame) {
 	default:
 		s.logger.Printf("未知事件: %s", f.Method)
 	}
+}
+
+func decodeRoster(f spv2.Frame) (protocol.RosterPayload, error) {
+	var r protocol.RosterPayload
+	if f.ContentType != "" && f.ContentType != spv2.ContentTypeMsgPack {
+		return r, fmt.Errorf("名册应使用 MessagePack")
+	}
+	var wire struct {
+		Services []protocol.ServiceCard `msgpack:"services"`
+		Revision *int64                 `msgpack:"revision"`
+	}
+	if err := f.DecodeBody(&wire); err != nil {
+		return r, err
+	}
+	if wire.Revision == nil || *wire.Revision < 0 || wire.Services == nil {
+		return r, fmt.Errorf("名册缺少有效的 revision 或 services")
+	}
+	seen := make(map[string]bool, len(wire.Services))
+	for _, card := range wire.Services {
+		if card.Name == "" || card.Addr == "" || seen[card.Name] {
+			return r, fmt.Errorf("名册中有重名或缺少名称、地址的服务")
+		}
+		seen[card.Name] = true
+	}
+	return protocol.RosterPayload{Services: wire.Services, Revision: *wire.Revision}, nil
 }

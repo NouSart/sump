@@ -109,7 +109,7 @@ func TestRemoteTLSRequiresSecretBeforeBinding(t *testing.T) {
 	certFile, keyFile, _ := httpTLSFiles(t)
 	center := newNativePeer(t, "settings-center", []string{"register", "report"}, func(call *spv2.Call) (any, error) {
 		if call.Frame.Method == "register" {
-			return protocol.RosterPayload{Revision: 1}, nil
+			return protocol.RosterPayload{Services: []protocol.ServiceCard{}, Revision: 1}, nil
 		}
 		return map[string]any{"ok": true}, nil
 	})
