@@ -202,12 +202,16 @@ func TestF04JudgmentResumeGenericAndNoAutoReplay(t *testing.T) {
 	if err != nil || out["status"] != "accepted" {
 		t.Fatalf("resume(judgment) 应只回异步受理 accepted: out=%v err=%v", out, err)
 	}
-	waitFor(t, "judgment 后台步落账并交付", func() bool {
+	waitFor(t, "judgment 后台步落账、交付并收口", func() bool {
 		snap := env.sess.snapshot()
 		delivers, _ := env.portal.snapshot()
-		return len(snap.opens) == 1 && len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil && len(delivers) == 1
+		return len(snap.opens) == 1 && len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil &&
+			len(delivers) == 1 && len(snap.completes) == 1
 	})
 	snap := env.sess.snapshot()
+	if len(snap.completes) != 1 {
+		t.Fatalf("judgment 步应只由 final 收口一次: %+v", snap.completes)
+	}
 	if snap.opens[0].Trigger.Kind != protocol.TriggerKindJudgment || snap.opens[0].Trigger.Item != view.JudgmentID {
 		t.Fatalf("step_open 应原样带 judgment 触发（item=judgment_id）: %+v", snap.opens)
 	}
@@ -302,10 +306,11 @@ func TestF13JudgmentConsumedWhileOriginalToolInFlight(t *testing.T) {
 	if err != nil || out["status"] != "accepted" {
 		t.Fatalf("在途时的 judgment resume 应 accepted: out=%v err=%v", out, err)
 	}
-	waitFor(t, "judgment 步在途消费并正常答复", func() bool {
+	waitFor(t, "judgment 步在途消费、交付并收口", func() bool {
 		snap := env.sess.snapshot()
 		delivers, _ := env.portal.snapshot()
-		return len(snap.opens) == 2 && len(snap.commits) == 2 && snap.commits[1].Outcome.Final != nil && len(delivers) == 1
+		return len(snap.opens) == 2 && len(snap.commits) == 2 && snap.commits[1].Outcome.Final != nil &&
+			len(delivers) == 1 && len(snap.completes) == 1
 	})
 	snap := env.sess.snapshot()
 	if snap.opens[1].Trigger.Kind != protocol.TriggerKindJudgment || snap.opens[1].Trigger.Item != view.JudgmentID {
@@ -496,12 +501,16 @@ func TestJudgmentWithoutProjectionFallsBackToExistingFlow(t *testing.T) {
 			if err != nil || out["status"] != "accepted" {
 				t.Fatalf("旧响应下 resume 应照常 accepted: out=%v err=%v", out, err)
 			}
-			waitFor(t, "旧响应后台步仍正常 final", func() bool {
+			waitFor(t, "旧响应后台步仍正常 final 并收口", func() bool {
 				snap := env.sess.snapshot()
 				delivers, _ := env.portal.snapshot()
-				return len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil && len(delivers) == 1
+				return len(snap.opens) == 1 && len(snap.commits) == 1 && snap.commits[0].Outcome.Final != nil &&
+					len(delivers) == 1 && len(snap.completes) == 1
 			})
 			snap := env.sess.snapshot()
+			if len(snap.completes) != 1 {
+				t.Fatalf("旧响应退化流程应只由 final 收口一次: %+v", snap.completes)
+			}
 			if snap.opens[0].Trigger.Kind != protocol.TriggerKindJudgment || snap.opens[0].Trigger.Item != item {
 				t.Fatalf("仍应走通用 step_open: %+v", snap.opens)
 			}

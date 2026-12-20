@@ -91,9 +91,9 @@ func TestResumeSaturationBounded(t *testing.T) {
 	}
 
 	close(model.release)
-	waitFor(t, "首个后台单步完成交付", func() bool {
+	waitFor(t, "首个后台单步完成交付并释放并发名额", func() bool {
 		delivers, _ := env.portal.snapshot()
-		return len(delivers) == 1
+		return len(delivers) == 1 && activeStepCount(env.s) == 0
 	})
 	out, err = fireResumeStep(t, env.s, "session", resume)
 	if err != nil || out["status"] != "accepted" {
@@ -175,7 +175,7 @@ func TestResumeAttemptBudgetStopsAtLeaseMargin(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("尝试预算没有在租约余量处取消模型调用")
 	}
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "预算到点后的后台单步已退出", func() bool { return activeStepCount(env.s) == 0 })
 	snap := env.sess.snapshot()
 	if len(snap.commits) != 0 || len(snap.statuses) != 0 {
 		t.Fatalf("预算到点后的迟到失败不得写账本: commits=%+v statuses=%v", snap.commits, snap.statuses)

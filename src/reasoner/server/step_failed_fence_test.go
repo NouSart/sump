@@ -81,7 +81,7 @@ func TestLateStalledRejectedByClaimFence(t *testing.T) {
 		snap := env.sess.snapshot()
 		return len(snap.commits) == 1 || hasStatus(snap.statuses, "stalled")
 	})
-	time.Sleep(150 * time.Millisecond)
+	waitFor(t, "失败收口后后台单步已退出", func() bool { return activeStepCount(env.s) == 0 })
 	snap := env.sess.snapshot()
 
 	if hasStatus(snap.statuses, "stalled") {
