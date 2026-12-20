@@ -386,6 +386,12 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 	cand.SourceKind = role
 	cand.SourceService = source
 	req.Candidate = cand
+	if err := validateAdmittedReportShape(cand, req.Method); err != nil {
+		return s.reportRejected(err)
+	}
+	if _, err := reportsig.DecodeDataTag(cand.Data); err != nil {
+		return s.reportRejected(reportRejectError(spv2.CodeInvalidArgument, reportReasonReportDataMalformed, err.Error()))
+	}
 	witnessJSONRaw, err := json.Marshal(store.InboundWitness{
 		AuthMode: stamp.AuthMode(), Authenticated: stamp.Authenticated(), PeerID: stamp.PeerID(), ClaimedID: stamp.ClaimedID(),
 		Method: stamp.Method(), FrameID: stamp.FrameID(), WorkID: stamp.WorkID(), CallID: stamp.CallID(),
@@ -417,12 +423,6 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 		if env.SignerKeyFP != rosterFP {
 			return s.recordUnknownReport(ctx, stamp, cand, env, role, reportReasonKeyChangedUnverifiable, rosterFP)
 		}
-		if cand.ReportSeq < 1 || cand.ReportSeq > reportsig.MaxReportSeq {
-			return s.reportRejected(reportRejectError(spv2.CodeInvalidArgument, reportReasonReportShapeInvalid, "report_seq 必须是 1..2^53-1 的 JSON 整数"))
-		}
-		if _, err := reportsig.DecodeDataTag(cand.Data); err != nil {
-			return s.reportRejected(reportRejectError(spv2.CodeInvalidArgument, reportReasonReportDataMalformed, err.Error()))
-		}
 		if err := reportsig.Verify(pub, cand.signatureFields(), role, env); err != nil {
 			return s.reportRejected(reportRejectError(spv2.CodePermissionDenied, reportReasonSignatureInvalid, err.Error()))
 		}
@@ -430,9 +430,6 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 		admission.SigAlg = env.SigAlg
 		admission.SignerKeyFP = env.SignerKeyFP
 		admission.Sig = append([]byte(nil), env.Sig...)
-	}
-	if err := validateAdmittedReportShape(cand, req.Method); err != nil {
-		return s.reportRejected(err)
 	}
 	ledgerOK := true
 	phase := cand.RawPhase
