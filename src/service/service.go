@@ -44,7 +44,7 @@ type Config struct {
 	PoolMaxIdlePerTarget   int           // 每目标最多空闲保留数（默认 2）
 	PoolIdleTimeout        time.Duration // 空闲连接保留时长，到期关闭（默认 60s）
 	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
-	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
+	PoolAcquireTimeout     time.Duration // 单目标或全局名额用尽时等待空位的上限（默认 2s）
 	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
 	// IdempotencyTTL 是 SPv2 幂等重放缓存的保留时长（默认 1h；<=0 用默认）。
 	// 只对名片上声明 idempotent:true 且帧带 idempotency_key 的 call 生效：
@@ -609,6 +609,9 @@ func (s *Service) Resolve(to string) (name, addr string, err error) {
 func (s *Service) resolveTarget(to string) (string, poolTarget, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return "", poolTarget{}, spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，不再发起调用", false, nil)
+	}
 	name, addr, err := s.resolveLocked(to)
 	if err != nil {
 		return "", poolTarget{}, err
