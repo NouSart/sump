@@ -41,7 +41,7 @@ func (s *Service) CallWithHeader(ctx context.Context, to, action string, payload
 // from 只影响帧头归属，不参与握手身份——传进来的 from.id 与验签名字不一致时，
 // strict 对端会按自己的守卫拒绝，骨架不会替调用方粉饰。
 func (s *Service) CallWithRefHeader(ctx context.Context, from spv2.Ref, to, action string, payload any, trace string, hdr CallHeader) (msgpack.RawMessage, error) {
-	name, addr, err := s.Resolve(to)
+	name, target, err := s.resolveTarget(to)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func (s *Service) CallWithRefHeader(ctx context.Context, from spv2.Ref, to, acti
 	if err != nil {
 		return nil, err
 	}
-	return s.callSPv2Framed(ctx, from, name, addr, action, raw, trace, hdr)
+	return s.callSPv2Framed(ctx, from, name, target, action, raw, trace, hdr)
 }
 
 // applyCallHeader 把账本帧头填进已构造的 call 帧并重新校验（ReportTo 的 kind/id 约束

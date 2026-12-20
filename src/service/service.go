@@ -505,10 +505,9 @@ func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
 	}
 	s.rosterRev = r.Revision
 	replaceRosterLocked(s.roster, r, addrs)
+	toClose := s.pool.rosterChanged(addrs)
 	s.mu.Unlock()
-
-	// 按新名册清掉"消失/换地址"目标的旧连接。
-	s.pool.rosterChanged(addrs)
+	s.pool.closeStale(toClose)
 	return true
 }
 
@@ -534,8 +533,9 @@ func (s *Service) storeRoster(r protocol.RosterPayload) {
 	s.mu.Lock()
 	s.rosterRev = r.Revision
 	replaceRosterLocked(s.roster, r, addrs)
+	toClose := s.pool.rosterChanged(addrs)
 	s.mu.Unlock()
-	s.pool.rosterChanged(addrs)
+	s.pool.closeStale(toClose)
 }
 
 // replaceRosterLocked 整份替换名册（调用方持 s.mu），顺手收集新名册里的地址。
@@ -566,15 +566,7 @@ func (s *Service) Call(ctx context.Context, to, action string, payload any, trac
 // CallWithRef 与 Call 相同，但帧头 from 由调用方给（spec §6.5 的 deliver/cancel/renew 需要
 // from=agent + authority=runtime；普通跳转仍用 Call，from=本服务）。
 func (s *Service) CallWithRef(ctx context.Context, from spv2.Ref, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
-	name, addr, err := s.Resolve(to)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := encodeInput(payload)
-	if err != nil {
-		return nil, err
-	}
-	return s.callSPv2From(ctx, from, name, addr, action, raw, trace)
+	return s.CallWithRefHeader(ctx, from, to, action, payload, trace, CallHeader{})
 }
 
 // Fire 后台发起一跳（发出即完；完成与否仅记日志）。
@@ -608,12 +600,27 @@ func (s *Service) Fire(to, action string, payload any, trace string) {
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册）。
 // 名册里没有就立刻返回"未知目标服务"——骨架从不等待名册（Call/CallWithRef 直接回这个错误）。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resolveLocked(to)
+}
+
+// 地址与连接代次在同一份名册下读取。锁顺序固定为服务、连接池。
+func (s *Service) resolveTarget(to string) (string, poolTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, addr, err := s.resolveLocked(to)
+	if err != nil {
+		return "", poolTarget{}, err
+	}
+	return name, s.pool.target(spv2Addr(addr)), nil
+}
+
+func (s *Service) resolveLocked(to string) (name, addr string, err error) {
 	if to == "self" {
 		return s.cfg.Name, s.selfURL, nil
 	}
-	s.mu.Lock()
 	card, ok := s.roster[to]
-	s.mu.Unlock()
 	if ok {
 		return card.Name, card.Addr, nil
 	}

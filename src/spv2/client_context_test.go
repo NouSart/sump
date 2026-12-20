@@ -87,6 +87,37 @@ func TestCancelledBeforeHandshake(t *testing.T) {
 	}
 }
 
+func TestCloseInterruptsHandshakeWaiter(t *testing.T) {
+	peer, url := startHelloPeer(t, wsTestService)
+	blocked, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	c := wsDialClient(t, url, WithHelloAuthSigner(func(req HelloRequest) (*HelloAuth, error) {
+		close(blocked)
+		<-release
+		return nil, ErrConnClosed
+	}))
+	f := helloAuthEchoCall(t, ServiceRef("caller"))
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Call(t.Context(), f)
+		result <- err
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(wsTestTimeout):
+		t.Fatal("没有开始握手")
+	}
+	_ = c.Close()
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrConnClosed) || peer.frameCount() != 0 {
+			t.Fatalf("握手期间关闭返回 %v，发出 %d 帧", err, peer.frameCount())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("关闭后仍在等待握手")
+	}
+}
+
 func TestCancelDuringSharedHandshake(t *testing.T) {
 	peer, url := startHelloPeer(t, wsTestService)
 	started, gate := make(chan struct{}), make(chan struct{})

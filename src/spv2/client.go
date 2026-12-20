@@ -389,6 +389,16 @@ func (c *Client) ensureHandshake(ctx context.Context, from, to Ref) error {
 		}
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-c.closed:
+		// 对端可能在发送 hello 错误后立即断开，优先保留握手给出的结论。
+		select {
+		case <-done:
+			if c.hsErr != nil {
+				return c.hsErr
+			}
+		default:
+		}
+		return ErrConnClosed
 	}
 }
 

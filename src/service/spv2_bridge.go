@@ -122,11 +122,6 @@ func (s *Service) buildSPv2() error {
 	return nil
 }
 
-// callSPv2 向目标 /spv2 发一跳。
-func (s *Service) callSPv2(ctx context.Context, name, addr, action string, raw msgpack.RawMessage, trace string) (msgpack.RawMessage, error) {
-	return s.callSPv2From(ctx, spv2.ServiceRef(s.cfg.Name), name, addr, action, raw, trace)
-}
-
 // dialPeer 建立一条到目标 /spv2 的新连接（连接池用）。
 // 每条骨架发起的连接都装 hello 签名器：strict 对端据此认定本服务的连接身份。
 func (s *Service) dialPeer(ctx context.Context, target string) (*spv2.Client, error) {
@@ -136,17 +131,11 @@ func (s *Service) dialPeer(ctx context.Context, target string) (*spv2.Client, er
 	)
 }
 
-// callSPv2From 向目标发一跳：连接从池里借（同一目标地址复用），只有「帧可证明未发出」
+// callSPv2Framed 向目标发一跳：连接从池里借（同一目标地址复用），只有「帧可证明未发出」
 // 的失败才自动重拨——拨号失败、hello 握手没完成；一旦握手完成，帧就可能已经送达对端，
 // 之后的失败一律如实返回（unavailable、retryable=true），绝不自动重发。
-func (s *Service) callSPv2From(ctx context.Context, from spv2.Ref, name, addr, action string, raw msgpack.RawMessage, trace string) (msgpack.RawMessage, error) {
-	return s.callSPv2Framed(ctx, from, name, addr, action, raw, trace, CallHeader{})
-}
-
-// callSPv2Framed 是 callSPv2From 的带帧头版本：同一条连接池路径，只是多填账本帧头
-// （CallWithHeader 用；零值 hdr 与旧路径完全一致）。
-func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name, addr, action string, raw msgpack.RawMessage, trace string, hdr CallHeader) (msgpack.RawMessage, error) {
-	target := spv2Addr(addr)
+func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name string, route poolTarget, action string, raw msgpack.RawMessage, trace string, hdr CallHeader) (msgpack.RawMessage, error) {
+	target := route.sub.addr
 	work := trace
 	if work == "" {
 		work = spv2.NewID()
@@ -163,7 +152,7 @@ func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name, addr,
 		attempts = 1
 	}
 	for attempt := 1; ; attempt++ {
-		pc, aerr := s.pool.acquire(ctx, target)
+		pc, aerr := s.pool.acquire(ctx, route)
 		if aerr != nil {
 			// 拨号失败没有写出任何帧，可以安全重拨；等待空位超时/服务已关闭/ctx 结束则不重拨。
 			if attempt < attempts && unsentFailure(aerr) {
@@ -206,13 +195,14 @@ func unsentFailure(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	switch {
-	case spv2.IsCode(err, spv2.CodeResourceExhausted):
-		return false
-	case spv2.IsCode(err, spv2.CodeDeadlineExceeded), spv2.IsCode(err, spv2.CodeCancelled):
+	var coded *spv2.Error
+	if !errors.As(err, &coded) {
+		return true
+	}
+	if coded == nil || !coded.Retryable {
 		return false
 	}
-	return true
+	return coded.Code != spv2.CodeResourceExhausted && coded.Code != spv2.CodeDeadlineExceeded && coded.Code != spv2.CodeCancelled
 }
 
 // outboundFailure 把一跳失败的返回语义收敛到 spec §8：
