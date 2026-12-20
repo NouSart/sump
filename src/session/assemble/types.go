@@ -60,6 +60,7 @@ type Message struct {
 // assistant.tool_calls 必须带工具名与参数；Content 是**给人看的轨迹原文**（例如 shell
 // 命令），不能当参数回灌。其余 kind 的记录这两个字段为空。
 type Record struct {
+	Current    bool // 本步输入或已领取的 A2A 消息。仍须通过可见性检查。
 	ItemID     string
 	Role       string
 	Kind       string // user / assistant / reasoning / tool_call / tool_result / spawn_return
@@ -146,16 +147,17 @@ type Trigger struct {
 //   - HistoryLimit > 0 才做历史窗口；<= 0 表示整段历史都带；
 //   - CoreLimit / RelLimit > 0 才限制条数；<= 0 表示不限条数；
 //   - CoreMaxChars / RelMaxChars > 0 才做字符预算；<= 0 表示不截断；
-//   - MaxToolOutputChars > 0 才截断工具输出；<= 0 表示原样返回；
+//   - MaxToolOutputChars 和 TotalToolOutputChars 分别限制单条和全部工具输出，<= 0 关闭对应限制；
 //   - IncludeImages 为 true 才把图片索引渲染成文本行（false = 本轮不带图）。
 type Config struct {
-	HistoryLimit       int
-	CoreLimit          int
-	CoreMaxChars       int
-	RelLimit           int
-	RelMaxChars        int
-	MaxToolOutputChars int
-	IncludeImages      bool
+	HistoryLimit         int
+	CoreLimit            int
+	CoreMaxChars         int
+	RelLimit             int
+	RelMaxChars          int
+	MaxToolOutputChars   int
+	TotalToolOutputChars int
+	IncludeImages        bool
 }
 
 // Input 是一次组装的完整输入（不可变快照）。切片顺序不参与决策，除非另有说明：
@@ -219,6 +221,8 @@ func DefaultConfig() Config {
 		RelLimit:           DefaultRelLimit,
 		RelMaxChars:        DefaultRelMaxChars,
 		MaxToolOutputChars: DefaultMaxToolOutputChars,
-		IncludeImages:      true,
+		// 补齐当前批次后仍沿用默认窗口原有的输出规模。
+		TotalToolOutputChars: DefaultHistoryLimit * DefaultMaxToolOutputChars,
+		IncludeImages:        true,
 	}
 }

@@ -33,7 +33,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -978,35 +977,7 @@ func listStepCallsVia(ctx context.Context, tx *sql.Tx, work, kind, item string) 
 // RecentMessagesByTask 取某任务最近的消息（跨该任务的全部 work，按 seq 升序返回）。
 // work_id 为空的行不属于任何 work（R-014 T4），不进来。limit<=0 用默认 50。
 func (s *Store) RecentMessagesByTask(ctx context.Context, taskID string, limit int) ([]MessageRow, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, role, kind, content, meta, work_id, visibility, seq FROM messages
-		 WHERE task_id = ? AND work_id != ''
-		 ORDER BY seq DESC, id DESC LIMIT ?`,
-		taskID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("查询任务 %s 的消息: %w", taskID, err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := make([]MessageRow, 0, limit)
-	for rows.Next() {
-		var id int64
-		var m MessageRow
-		if err := rows.Scan(&id, &m.Role, &m.Kind, &m.Content, &m.Meta, &m.WorkID, &m.Visibility, &m.Seq); err != nil {
-			return nil, err
-		}
-		m.ItemID = strconv.FormatInt(id, 10)
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
+	return s.ContextMessages(ctx, "", taskID, "", recentLimit(limit))
 }
 
 // CountWorksOfTask 统计登记到该任务的 work 数（step_open 回执的来源范围说明用）。

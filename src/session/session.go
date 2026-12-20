@@ -109,7 +109,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setMu.Unlock()
 		return nil
 	}, service.Label("每次带上多少条旧对话"),
-		service.Hint("每轮回答前，把最近这么多条对话一起交给模型；0 = 不带历史"),
+		service.Hint("每轮带入的最近对话条数。填 0 只保留当前输入和本轮工具配对。"),
 		service.As("number"),
 		service.Unit("count"))
 	s.HandleSetting("step.lease_ms", strconv.Itoa(defaultStepLeaseMS), func(v string) error {

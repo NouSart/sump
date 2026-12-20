@@ -282,6 +282,7 @@ func a2aStepRecords(work string, msgs []store.StepA2AMessage) []assemble.Record 
 	for _, m := range msgs {
 		out = append(out, assemble.Record{
 			ItemID:     strconv.FormatInt(m.BodyRef, 10),
+			Current:    true,
 			Role:       "user",
 			Kind:       "a2a",
 			Content:    m.Body,
@@ -325,31 +326,28 @@ func (s *Server) assembleStepContext(ctx context.Context, w spv2.Work, work, kin
 	if strings.TrimSpace(w.Parent) == "" {
 		scope = "task"
 	}
-	var rows []store.MessageRow
+	limit := s.currentHistoryLimit()
+	historyTask := ""
+	if scope == "task" && limit > 0 {
+		historyTask = taskID
+	}
+	rows, err := s.cfg.Store.ContextMessages(ctx, work, historyTask, currentInput(kind, item), limit)
+	if err != nil {
+		return protocol.ContextResponse{}, "", v2Error(spv2.CodeInternal, "step_open: %v", err)
+	}
 	var grants []assemble.Grant
 	scopeNote := ""
-	if limit := s.currentHistoryLimit(); limit != 0 {
-		if scope == "task" {
-			rows, err = s.cfg.Store.RecentMessagesByTask(ctx, taskID, limit)
-			if err != nil {
-				return protocol.ContextResponse{}, "", v2Error(spv2.CodeInternal, "step_open: %v", err)
-			}
-			// 任务范围的跨 work 可见性由 session（账本 owner）显式授权，
-			// 不改写消息行自己的 visibility 事实。
-			for _, r := range rows {
-				grants = append(grants, assemble.Grant{RefKind: "message", RefID: r.ItemID})
-			}
-			nWorks, err := s.cfg.Store.CountWorksOfTask(ctx, taskID)
-			if err != nil {
-				return protocol.ContextResponse{}, "", v2Error(spv2.CodeInternal, "step_open: %v", err)
-			}
-			scopeNote = fmt.Sprintf("按任务组装：本任务含 %d 个 work，上下文跨该任务的全部 work", nWorks)
-		} else {
-			rows, err = s.cfg.Store.RecentMessagesByWork(ctx, work, limit)
-			if err != nil {
-				return protocol.ContextResponse{}, "", v2Error(spv2.CodeInternal, "step_open: %v", err)
-			}
+	if historyTask != "" {
+		// 任务范围的跨 work 可见性由 session（账本 owner）显式授权，
+		// 不改写消息行自己的 visibility 事实。
+		for _, r := range rows {
+			grants = append(grants, assemble.Grant{RefKind: "message", RefID: r.ItemID})
 		}
+		nWorks, err := s.cfg.Store.CountWorksOfTask(ctx, taskID)
+		if err != nil {
+			return protocol.ContextResponse{}, "", v2Error(spv2.CodeInternal, "step_open: %v", err)
+		}
+		scopeNote = fmt.Sprintf("按任务组装：本任务含 %d 个 work，上下文跨该任务的全部 work", nWorks)
 	}
 	history, toolCalls, toolResults := recordsFromMessageRows(rows)
 	// 本次领取的 A2A 消息是本步的新输入，不受 history_limit 约束（0 = 不带历史也要带上它们）。
