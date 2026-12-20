@@ -161,13 +161,17 @@ func (c *Client) writeFrame(ctx context.Context, f Frame) error {
 		return err
 	}
 	if c.writeTimeout > 0 {
-		_ = c.conn.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+		if err := c.conn.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+			_ = c.Close()
+			return err
+		}
 	}
 	if err := c.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+		// 写入失败后 WebSocket 不再可写。先通知连接池，再把本次失败的原因交还调用方。
+		_ = c.Close()
 		// 对端已关闭的几种表现统一成 ErrConnClosed，调用方只需处理一种关闭错误：
 		// ErrCloseSent（gorilla 已知关闭）、net.ErrClosed、以及 RST/EPIPE（对端已消失）。
 		if connGone(err) {
-			_ = c.Close()
 			return ErrConnClosed
 		}
 		return err

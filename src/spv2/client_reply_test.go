@@ -72,8 +72,8 @@ func sendUnchecked(call *Call, f Frame) error {
 	if err != nil {
 		return err
 	}
-	call.conn.mu.Lock()
-	defer call.conn.mu.Unlock()
+	call.conn.writeMu.Lock()
+	defer call.conn.writeMu.Unlock()
 	return call.conn.ws.WriteMessage(websocket.BinaryMessage, b)
 }
 

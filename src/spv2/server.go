@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -30,6 +31,7 @@ const (
 type ServerOptions struct {
 	MaxMessageBytes int64
 	ActionTimeout   time.Duration
+	WriteTimeout    time.Duration
 	MaxInflight     int
 	Metrics         *Registry
 	Idempotency     *IdempotencyCache
@@ -66,6 +68,13 @@ func WithMaxMessageBytes(n int64) ServerOption {
 func WithActionTimeout(d time.Duration) ServerOption {
 	return func(o *ServerOptions) { o.ActionTimeout = d }
 }
+
+// WithWriteTimeout 限制一次 WebSocket 写入，包含注册回执之后的事件推送。
+// 未设置或非正值时采用 5 秒，与客户端默认值相同。
+func WithWriteTimeout(d time.Duration) ServerOption {
+	return func(o *ServerOptions) { o.WriteTimeout = d }
+}
+
 func WithMaxInflight(n int) ServerOption {
 	return func(o *ServerOptions) { o.MaxInflight = n }
 }
@@ -150,6 +159,9 @@ func NewServer(card Card, opts ...ServerOption) (*Server, error) {
 	if o.Logger == nil {
 		o.Logger = log.Default()
 	}
+	if o.WriteTimeout <= 0 {
+		o.WriteTimeout = 5 * time.Second
+	}
 	if o.MaxStreams <= 0 {
 		if card.Limits.MaxStream > 0 {
 			o.MaxStreams = card.Limits.MaxStream
@@ -203,7 +215,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	c := &conn{ws: ws}
+	c := &conn{ws: ws, writeTimeout: s.opts.WriteTimeout}
 	defer c.Close()
 	if s.opts.MaxMessageBytes > 0 {
 		ws.SetReadLimit(s.opts.MaxMessageBytes)
@@ -533,10 +545,12 @@ func detailsOf(err error) map[string]any {
 }
 
 type conn struct {
-	ws        *websocket.Conn
-	mu        sync.Mutex
-	closed    bool
-	helloDone bool
+	ws           *websocket.Conn
+	writeMu      sync.Mutex // 只串行化写入。关闭连接必须能打断阻塞的写入。
+	writeTimeout time.Duration
+	closed       atomic.Bool
+	mu           sync.Mutex
+	helloDone    bool
 	// peer 是本连接的连接身份：hello 认证通过后由服务端填入，未经认证为空串。
 	// 它只在这里存一份真值：Call 上的只是构造时的拷贝，处理器改自己的拷贝也改不了它。
 	peer    string
@@ -626,21 +640,26 @@ func (c *conn) send(f Frame) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
 		return ErrConnClosed
 	}
-	return c.ws.WriteMessage(websocket.BinaryMessage, data)
+	if err := c.ws.SetWriteDeadline(time.Now().Add(c.writeTimeout)); err != nil {
+		_ = c.Close()
+		return err
+	}
+	if err := c.ws.WriteMessage(websocket.BinaryMessage, data); err != nil {
+		_ = c.Close()
+		return err
+	}
+	return nil
 }
 
 func (c *conn) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed.Swap(true) {
 		return nil
 	}
-	c.closed = true
 	return c.ws.Close()
 }
 
