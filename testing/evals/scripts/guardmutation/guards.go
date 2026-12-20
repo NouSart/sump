@@ -1115,7 +1115,7 @@ var guards = []guard{
 	{
 		name: "store 静默丢弃（不走 storeV2，调用方以为已落库）",
 		file: "src/session/actions.go",
-		old:  `	return s.storeV2(&p, c)`,
+		old:  `		return s.storeV2(&p, s.callerOf(call))`,
 		new:  `	return map[string]any{}, nil`,
 	},
 	{
