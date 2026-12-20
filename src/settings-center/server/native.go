@@ -417,14 +417,16 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 	nc := &nativeConn{call: call, name: reg.Name, connKey: callConnKey(call)}
 	roster, changed := s.hub.Register(reg.Card(), nc)
 	declChanged := s.settings.Declare(reg.Name, reg.Settings)
-	if err := call.Reply(roster); err != nil {
-		return err
-	}
+	// 登记已经生效。即使回执未送达，其他服务仍需获知这一版名册。
+	replyErr := call.Reply(roster)
 	if changed {
 		s.hub.Broadcast(roster)
 		s.logger.Printf("原生注册: %s (%s)", reg.Name, reg.Addr)
 	} else {
 		s.logger.Printf("原生重连: %s（名片无变化）", reg.Name)
+	}
+	if replyErr != nil {
+		return replyErr
 	}
 	if len(reg.Settings) > 0 {
 		if items := s.settings.PushItems(reg.Name); len(items) > 0 {

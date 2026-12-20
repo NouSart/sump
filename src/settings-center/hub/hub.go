@@ -17,12 +17,20 @@ type Conn interface {
 	Close() error
 }
 
+// 每个接收端最多有一次名册写入和一份等待中的完整快照，均由 Hub.mu 保护。
+type subscriber struct {
+	conn     Conn
+	revision int64
+	pending  *protocol.RosterPayload
+	writing  bool
+}
+
 // Hub 维护已注册服务的名片、连接与心跳时间。
 type Hub struct {
 	mu       sync.Mutex
 	cards    map[string]protocol.ServiceCard
 	offline  map[string]protocol.ServiceCard // 判离线后保留的名片（墓碑：心跳晚到可复归）
-	conns    map[string]Conn
+	conns    map[string]*subscriber
 	lastSeen map[string]time.Time
 	static   map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
 	revision int64
@@ -34,7 +42,7 @@ func New(logger *log.Logger) *Hub {
 	return &Hub{
 		cards:    make(map[string]protocol.ServiceCard),
 		offline:  make(map[string]protocol.ServiceCard),
-		conns:    make(map[string]Conn),
+		conns:    make(map[string]*subscriber),
 		lastSeen: make(map[string]time.Time),
 		static:   make(map[string]bool),
 		log:      logger,
@@ -50,7 +58,7 @@ func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPay
 	old, existed := h.cards[card.Name]
 	changed := !existed || !reflect.DeepEqual(old, card)
 	h.cards[card.Name] = card
-	h.conns[card.Name] = conn
+	h.connectLocked(card.Name, conn)
 	h.lastSeen[card.Name] = time.Now()
 	delete(h.offline, card.Name)
 	if changed {
@@ -59,12 +67,22 @@ func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPay
 	return h.snapshotLocked(), changed
 }
 
+func (h *Hub) connectLocked(name string, c Conn) {
+	if c == nil {
+		delete(h.conns, name)
+	} else if prev := h.conns[name]; prev == nil || prev.conn != c {
+		h.conns[name] = &subscriber{conn: c}
+	}
+}
+
 // Conn 按服务名取当前连接。
 func (h *Hub) Conn(name string) (Conn, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c, ok := h.conns[name]
-	return c, ok
+	if sub := h.conns[name]; sub != nil {
+		return sub.conn, true
+	}
+	return nil, false
 }
 
 // Lookup 按服务名取名片（不在名册返回 false）。
@@ -90,7 +108,7 @@ func (h *Hub) PutSelf(card protocol.ServiceCard) {
 func (h *Hub) Disconnect(name string, conn Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if cur, ok := h.conns[name]; ok && cur == conn {
+	if cur := h.conns[name]; cur != nil && cur.conn == conn {
 		delete(h.conns, name)
 	}
 }
@@ -109,7 +127,7 @@ func (h *Hub) NoteSeen(name string, conn Conn) (protocol.RosterPayload, bool) {
 		return protocol.RosterPayload{}, false // 从未注册过：忽略
 	}
 	h.cards[name] = card
-	h.conns[name] = conn
+	h.connectLocked(name, conn)
 	h.lastSeen[name] = time.Now()
 	delete(h.offline, name)
 	h.revision++
@@ -121,28 +139,37 @@ func (h *Hub) NoteSeen(name string, conn Conn) (protocol.RosterPayload, bool) {
 // 用于告别（bye）与心跳超时两种离线。返回最新快照与是否真的摘除了某服务。
 func (h *Hub) MarkOffline(name string) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	card, ok := h.cards[name]
 	if !ok {
+		h.mu.Unlock()
 		return protocol.RosterPayload{}, false
 	}
-	h.offline[name] = card
-	delete(h.cards, name)
-	delete(h.lastSeen, name)
-	conn := h.conns[name]
-	delete(h.conns, name)
+	conn := h.removeLocked(name, card)
+	roster := h.snapshotLocked()
+	h.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
 	}
+	return roster, true
+}
+
+func (h *Hub) removeLocked(name string, card protocol.ServiceCard) Conn {
+	h.offline[name] = card
+	delete(h.cards, name)
+	delete(h.lastSeen, name)
 	h.revision++
-	return h.snapshotLocked(), true
+	if sub := h.conns[name]; sub != nil {
+		delete(h.conns, name)
+		return sub.conn
+	}
+	return nil
 }
 
 // Sweep 扫描心跳超时：累计未心跳超过 2 ×（名片声明的心跳间隔；未声明用 fallback）
 // 的服务判离线。返回最新快照与是否有服务被摘除。
 func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	var closing []Conn
 	changed := false
 	for name, card := range h.cards {
 		if h.static[name] {
@@ -158,20 +185,20 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 		}
 
 		h.log.Printf("判定离线: %s（心跳超时，间隔 %v）", name, hb)
-		h.offline[name] = card
-		delete(h.cards, name)
-		delete(h.lastSeen, name)
-		if conn := h.conns[name]; conn != nil {
-			_ = conn.Close()
+		if c := h.removeLocked(name, card); c != nil {
+			closing = append(closing, c)
 		}
-		delete(h.conns, name)
-		h.revision++
 		changed = true
 	}
-	if !changed {
-		return protocol.RosterPayload{}, false
+	var roster protocol.RosterPayload
+	if changed {
+		roster = h.snapshotLocked()
 	}
-	return h.snapshotLocked(), true
+	h.mu.Unlock()
+	for _, c := range closing {
+		_ = c.Close()
+	}
+	return roster, changed
 }
 
 // Snapshot 返回当前清单。
@@ -181,21 +208,61 @@ func (h *Hub) Snapshot() protocol.RosterPayload {
 	return h.snapshotLocked()
 }
 
-// Broadcast 把快照作为 roster 事件推给所有已注册连接（锁外发送，避免 IO 持锁）。
+// Broadcast 只投递当前版本。发送期间若又有变更，只需补发最新全量名册。
+// 注册和扫描不等待网络写入。调用方交出的快照必须保持只读。
 func (h *Hub) Broadcast(roster protocol.RosterPayload) {
-	h.BroadcastEvent(protocol.TypeRoster, roster)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if roster.Revision != h.revision {
+		return
+	}
+	for name, sub := range h.conns {
+		if roster.Revision <= sub.revision {
+			continue
+		}
+		sub.revision = roster.Revision
+		sub.pending = &roster
+		if !sub.writing {
+			sub.writing = true
+			go h.sendRosters(name, sub)
+		}
+	}
+}
+
+func (h *Hub) sendRosters(name string, sub *subscriber) {
+	for {
+		h.mu.Lock()
+		if h.conns[name] != sub || sub.pending == nil {
+			sub.writing = false
+			h.mu.Unlock()
+			return
+		}
+		r := sub.pending
+		sub.pending = nil
+		h.mu.Unlock()
+		if err := sub.conn.SendEvent(protocol.TypeRoster, *r); err != nil {
+			h.Disconnect(name, sub.conn)
+			_ = sub.conn.Close()
+			h.log.Printf("roster 推送失败 (%s, rev %d): %v", name, r.Revision, err)
+			return
+		}
+	}
 }
 
 // BroadcastEvent 把任意事件载荷推给所有已注册连接（锁外发送，避免 IO 持锁）。
 func (h *Hub) BroadcastEvent(typ string, payload any) {
+	if roster, ok := payload.(protocol.RosterPayload); typ == protocol.TypeRoster && ok {
+		h.Broadcast(roster)
+		return
+	}
 	type target struct {
 		name string
 		conn Conn
 	}
 	h.mu.Lock()
 	targets := make([]target, 0, len(h.conns))
-	for name, c := range h.conns {
-		targets = append(targets, target{name: name, conn: c})
+	for name, sub := range h.conns {
+		targets = append(targets, target{name: name, conn: sub.conn})
 	}
 	h.mu.Unlock()
 
