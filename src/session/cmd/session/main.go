@@ -14,6 +14,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "trace" {
+		if err := trace(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			log.New(os.Stderr, "", 0).Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	name := flag.String("name", "session", "服务名")
 	addr := flag.String("addr", "127.0.0.1:9311", "监听地址")
 	center := flag.String("center", "ws://127.0.0.1:9000/spv2", "设置中心 WS 地址")

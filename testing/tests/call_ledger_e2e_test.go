@@ -1,13 +1,10 @@
 package tests
 
 // R-030 端到端：真 settings-center + session/experience + timer + reasoner + 假 boss/假 LLM。
-// 验证一条完整链：模型调 timer.sleep → reasoner 派发前 call_open → owner 受理回执经
-// reasoner relay 成 accepted 补报（回填 calls.remote_item_id）→ timer 到点补报 relay 成
-// done（推进账本）。断言直接读会话库：calls 行有 owner 句柄且已关闭，report_receipts
-// 有 accepted + done 两条。
+// reasoner 通过 step_commit 登记调用，timer 将 accepted、done 直接补报给 session。
 //
 // 为什么直接读库：session 没有「按 work 列出 calls」的读接口（call_status 只按 call_id 读，
-// 而 call_id 是 session 在 call_open 时分配的，测试进程看不到）。这里只读终态账本，
+// 而 call_id 是 session 在提交步骤时分配的，测试进程看不到）。这里只读测试账本，
 // 不参与写入。
 
 import (
@@ -15,11 +12,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,36 +24,30 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ledgerLLM 是 OpenAI 兼容的假模型（M2 S2-2 无状态单步剧本）：第 1 步派 timer.sleep；
-// 计时器到点补报入账后被唤醒，第 2 步判定+最终答复合一交付。无 wait（结果在后续步骤送达）。
+// 第一步按参数顺序发起同一工具的调用，第二步给出最终答复。
 type ledgerLLM struct {
-	mu    sync.Mutex
-	calls int
+	calls atomic.Int32
 	srv   *httptest.Server
 }
 
-func startLedgerLLM(t *testing.T) *ledgerLLM {
+func startLedgerLLM(t *testing.T, tool string, args ...string) *ledgerLLM {
 	t.Helper()
 	l := &ledgerLLM{}
-	l.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req map[string]any
-		_ = json.Unmarshal(body, &req)
-		l.mu.Lock()
-		l.calls++
-		n := l.calls
-		l.mu.Unlock()
-
+	var calls []any
+	for i, arg := range args {
+		calls = append(calls, map[string]any{
+			"id": fmt.Sprintf("call_%d", i), "type": "function",
+			"function": map[string]any{"name": tool, "arguments": arg},
+		})
+	}
+	l.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		var msg map[string]any
-		if n == 1 {
-			msg = map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
-				"id": "call_timer", "type": "function",
-				"function": map[string]any{"name": "timer__sleep", "arguments": `{"ms":300,"note":"e2e 账本"}`},
-			}}}
+		if l.calls.Add(1) == 1 {
+			msg = map[string]any{"role": "assistant", "tool_calls": calls}
 		} else {
 			msg = map[string]any{
 				"role":    "assistant",
-				"content": "E2E 计时器已送达",
+				"content": "E2E 调用已完成",
 				"tool_calls": []any{map[string]any{
 					"id": "call_judge", "type": "function",
 					"function": map[string]any{"name": "task_status", "arguments": `{"status":"done"}`},
@@ -157,7 +147,7 @@ func TestCallLedgerE2E(t *testing.T) {
 		"-center", centerURL,
 	)...)
 
-	llm := startLedgerLLM(t)
+	llm := startLedgerLLM(t, "timer__sleep", `{"ms":300,"note":"e2e 账本"}`)
 	startProc(t, rsBin, append(h.Args("reasoner"),
 		"-addr", fmt.Sprintf("127.0.0.1:%d", rsPort),
 		"-center", centerURL,

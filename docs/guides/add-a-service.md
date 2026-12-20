@@ -128,6 +128,27 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝（例外：`sync=true` 的同步调用可由该 work 的 agent 补报，见 [protocol.md §6](../concepts/protocol.md)）；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
 - 现成实现可照着抄：`src/shell/server/server.go`（`run`）、`src/timer/server/server.go`（`sleep`）、`src/batch/server/native.go`（`run`）、`src/mcp/server/async_imports.go`；跨服务契约见 `testing/tests/tool_direct_report_contract_test.go`。
 
+**核对并行调用**　在仓库根目录运行以下用例。使用本机服务和固定模型回复，输出中的 `TRACE` 只包含测试生成的标识、状态和计数。按 `work` 查找同一工作，再按 `call_id` 分组。
+
+```sh
+go test ./testing/tests/... -run '^(TestParallelTimerTrace|TestControlledCallTrace)$' -count=1 -v
+```
+
+真实计时器用例用在途快照核实短计时先完成。受控用例分别重发完成补报、保留一条未完成调用、在取消工作后补报。`remote_item_id` 标识工具受理的任务，`message_id` 指向会话保存的消息。多次读取快照时，同一条 `report_id` 应始终指向同一个 `message_id`。最后用 `deliver_id` 与入口收到的幂等键核对交付。以上检查只读取测试进程创建的临时账本。
+
+**只读查看一项工作的账本**　在会话所在的机器上用同版本的 session 执行下列命令。将两个占位符换成本机路径和已有的工作编号。命令读取指定工作的单次快照，不启动监听、不迁移库。找不到工作、结构不符或五类明细合计超过 10,000 行时返回错误，勿使用失败命令的输出。
+
+```sh
+session trace -db "<会话库文件>" -work "<工作编号>"
+```
+
+1. 按 `calls[].id` 和 `reports[].call` 配对。`call_index` 是同一触发下从 0 开始的调用顺序，缺少步骤记录时省略。异步补报的 `remote` 是报告携带的受理句柄，按来源服务分配别名。可与调用记录中的 `remote` 交叉核对。`sync=true` 时工作所属 agent 也可以补报。
+2. 沿 `calls[].result` 找到 `reports[].message`。`exec=done` 只说明执行状态。若缺少结果引用，请单独核实最终补报。若 `remote_may_continue=true`，不能据本地结束推断远端已停止。
+3. 对由补报唤醒的答复，用 `triggers[].item` 找到对应消息，用 `deliveries[].trigger` 找到触发。`pending` 仅为交付意图，`sent` 表示账本已确认交付。工作取消后，晚到的结果可以入账而没有交付。
+4. `reports[].provenance` 是入账时记录的来源等级。`signed_verified` 表示当时已验签，追踪命令不会重新验签。`judgments` 单列会话的本地判断。`judgment` 触发指向 `J` 编号，工具结果消息使用 `M` 编号。若看到 `J2.revises = J1`，表示原判断已有后续修订。等待超时本身不能证明远端执行失败。
+
+编号为这份快照内的别名，不能跨文件合并。时间相对工作创建记录，单位毫秒，受原时间戳精度影响。回执表保留去重后的记录，无法由此反推网络重发次数或往返耗时。导出省略正文、参数、原始标识和令牌，分享前仍应检查调用关系和时间是否适合公开。
+
 ### 2.3 无状态地参与循环（agent 角色）
 
 如果你写的是**智能体**（替某个 work 推理的服务），不要自建常驻循环或进程内任务表——循环由会话服务（账本）的唤醒驱动，你只响应唤醒、一次推进一个步骤。参考实现是 `src/reasoner/server/step_run.go`（测试：同包 `step_run_test.go` / `step_resume_test.go` / `step_finish_test.go`，端到端 `testing/tests/stateless_loop_acceptance_test.go` 五条验收）。

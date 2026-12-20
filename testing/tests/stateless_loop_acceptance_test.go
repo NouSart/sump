@@ -362,6 +362,8 @@ type s4Portal struct {
 	delivered    chan string
 	mu           sync.Mutex
 	handlerCalls int
+	deliverID    string
+	deliverWork  string
 	killCmd      *exec.Cmd
 }
 
@@ -388,6 +390,7 @@ func s4StartPortal(t *testing.T, h *authHarness) *s4Portal {
 		}
 		p.mu.Lock()
 		p.handlerCalls++
+		p.deliverID, p.deliverWork = call.Frame.IdempotencyKey, call.Frame.Work
 		first := p.handlerCalls == 1
 		kc := p.killCmd
 		p.mu.Unlock()
@@ -506,7 +509,7 @@ func s4ResolveAddr(ctx context.Context, c *spv2.Client, name string) (string, er
 // s4SendMessage 以门户（e2e-boss）登记身份发起一轮对话（from 即结果归属方；帧头 work 即 work id）。
 // 第四步 D：门户随帧带自己签发的主人令牌——reasoner 把它原样转发给会话落账，
 // 后续步骤的 step_open 回执再带回，工具调用由账本裁定（cap_verify）。
-func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text string) {
+func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text string) (id, replyTo string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -517,9 +520,14 @@ func s4SendMessage(t *testing.T, h *authHarness, reasonerURL, work, conv, text s
 		t.Fatal(err)
 	}
 	f.Cap = h.OwnerCap(t, "e2e-boss")
-	if _, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, f); err != nil {
+	reply, err := h.DialAs(t, "e2e-boss", reasonerURL).Call(ctx, f)
+	if err != nil {
 		t.Fatalf("message 未被受理: %v", err)
 	}
+	if reply.Work != work || f.ID == "" || reply.ReplyTo != f.ID {
+		t.Fatalf("message 回执错配: work=%s/%s id=%s reply_to=%s", work, reply.Work, f.ID, reply.ReplyTo)
+	}
+	return f.ID, reply.ReplyTo
 }
 
 // s4SendMessageAsync 异步发起一轮对话，回执误差经通道返回。
