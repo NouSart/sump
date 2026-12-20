@@ -133,6 +133,11 @@ type Server struct {
 	sem      chan struct{}
 	upgrader websocket.Upgrader
 	started  time.Time
+	// HTTP Server.Close 不会回收已升级的连接。nil 表示已停止接入。
+	connMu    sync.Mutex
+	conns     map[*conn]struct{}
+	closeOnce sync.Once
+	closeErr  error
 	// now 是 hello 认证用的当前时间（WithHelloAuthClock 注入；nil 时取 time.Now）。
 	now func() time.Time
 	// nonces 是 hello.auth.nonce 的有界去重窗口（整个服务端共享：重放不分连接）。
@@ -186,7 +191,8 @@ func NewServer(card Card, opts ...ServerOption) (*Server, error) {
 		o.HelloAuthClock = time.Now
 	}
 	s := &Server{
-		card: card, handlers: map[string]Handler{}, opts: o, metrics: o.Metrics, idem: o.Idempotency,
+		conns: make(map[*conn]struct{}),
+		card:  card, handlers: map[string]Handler{}, opts: o, metrics: o.Metrics, idem: o.Idempotency,
 		logger: o.Logger,
 		sem:    make(chan struct{}, o.MaxInflight), started: time.Now(),
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
@@ -210,19 +216,57 @@ func (s *Server) Handle(name string, h Handler) { s.handlers[name] = h }
 // Handler 返回 HTTP handler（挂到 /spv2）。
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveWS) }
 
+// Close 停止接入并关闭所有入站 WebSocket，包括还未完成 hello 的连接。
+// 调用方仍负责关闭自己的 HTTP 监听。已经交给业务的请求不因断线而回滚。
+func (s *Server) Close() error {
+	s.closeOnce.Do(func() {
+		s.connMu.Lock()
+		active := s.conns
+		s.conns = nil
+		s.connMu.Unlock()
+		for c := range active {
+			if err := c.Close(); err != nil && s.closeErr == nil {
+				s.closeErr = err
+			}
+		}
+	})
+	return s.closeErr
+}
+
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
+	s.connMu.Lock()
+	stopped := s.conns == nil
+	s.connMu.Unlock()
+	if stopped {
+		http.Error(w, "service stopped", http.StatusServiceUnavailable)
+		return
+	}
 	ws, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	c := &conn{ws: ws, writeTimeout: s.opts.WriteTimeout, done: make(chan struct{})}
-	defer c.Close()
+	// 升级本身不能持锁。若此时刚好关停，不再启动读循环。
+	s.connMu.Lock()
+	if s.conns == nil {
+		s.connMu.Unlock()
+		_ = c.Close()
+		return
+	}
+	s.conns[c] = struct{}{}
+	s.connMu.Unlock()
+	defer func() {
+		_ = c.Close()
+		s.connMu.Lock()
+		delete(s.conns, c)
+		s.connMu.Unlock()
+	}()
 	if s.opts.MaxMessageBytes > 0 {
 		ws.SetReadLimit(s.opts.MaxMessageBytes)
 	}
 	for {
 		_, data, err := ws.ReadMessage()
-		if err != nil {
+		if err != nil || c.closed.Load() {
 			return
 		}
 		f, err := Unmarshal(data)

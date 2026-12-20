@@ -101,6 +101,8 @@
 
 - `NewServer(card, ...)` 先校验卡片；默认注册 `hello` / `health` / `metrics`，其余 method 用 `Handle` 注册。
 - `Handler()` 返回挂在 `/spv2` 上的 HTTP handler；`Mux()` 返回完整 mux：`/spv2`、`/healthz`、`/readyz`、`/metrics`（OpenMetrics 文本）。
+- 自行托管时，停止 HTTP 监听后还要调用 `Server.Close()` 关闭已升级的 WebSocket。服务骨架和设置中心会自动执行。已经受理的任务需核对执行方回报，断线不能证明任务已停止。
+- 需要在回执之后继续推送事件时，可保留 `call.EventSender()`。它只持有连接和路由信息，通过 `ConnectionDone()` 感知该连接关闭。不同连接即使属于同一服务，关闭信号也各自独立。
 - 选项有 `WithMaxMessageBytes`（默认 4 MiB）、`WithActionTimeout`（默认 30s）、`WithMaxInflight`（默认 64）、`WithMetrics`、`WithIdempotency`、`WithLogger`（默认 `log.Default()`；生产骨架传自己的 logger，见 `src/service/spv2_bridge.go`）、`WithHealthChecks`。
 - 入站帧只补可选默认值，按原始必填字段校验，再检查收件人。未知 method 回 `not_found`，并发超限回 `resource_exhausted`。每个 call 在独立 goroutine 中执行。
 - `WithWriteTimeout` 限制服务端单次 WebSocket 写入，默认 5 秒。客户端用 `WithClientWriteTimeout` 设置。写失败后关闭该连接，实际执行情况仍需核实。写超时与处理方的 `WithActionTimeout` 各自计时，注册回执之后的事件推送也有写入期限。

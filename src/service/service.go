@@ -318,7 +318,7 @@ func (s *Service) Start(ctx context.Context) error {
 
 	if err := s.connectAndRegister(ctx); err != nil {
 		lifeCancel()
-		_ = s.httpSrv.Close() // 注册失败即放弃启动：回收监听，不留“半个服务”
+		s.closeInbound()
 		return fmt.Errorf("注册失败: %w", err)
 	}
 	s.goBackground(func() { s.watchCenter(lifeCtx) })
@@ -398,10 +398,18 @@ func (s *Service) Shutdown() {
 		}
 		_ = n.Close()
 	}
+	s.closeInbound()
+	s.waitBackground()
+}
+
+// 已升级的 WebSocket 由 SPv2 负责，单独关闭 HTTP 监听不会让已连接的对端断线。
+func (s *Service) closeInbound() {
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
 	}
-	s.waitBackground()
+	if s.spv2Srv != nil {
+		_ = s.spv2Srv.Close()
+	}
 }
 
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------

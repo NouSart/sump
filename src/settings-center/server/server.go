@@ -90,6 +90,8 @@ type Server struct {
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
 
 	done      chan struct{} // Shutdown 时关闭（停止离线扫描）
+	stopOnce  sync.Once
+	stopErr   error
 	sweepWake chan struct{} // 扫描间隔变更时唤醒扫描循环（立即按新间隔重排）
 }
 
@@ -242,12 +244,11 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // Shutdown 关闭服务。
 func (s *Server) Shutdown() error {
-	select {
-	case <-s.done:
-	default:
+	s.stopOnce.Do(func() {
 		close(s.done)
-	}
-	return s.httpSrv.Close()
+		s.stopErr = errors.Join(s.httpSrv.Close(), s.spv2Srv.Close())
+	})
+	return s.stopErr
 }
 
 // applyOrPush 落地一次设置变更：设置中心自身 → 本地应用并广播结果；
