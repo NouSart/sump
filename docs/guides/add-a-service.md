@@ -125,6 +125,7 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **`report_id` 稳定、`report_seq` 单调**：同一份补报只生成一次 `report_id`、重试复用；`report_seq` 在同一 `call_id` 内从 1 递增。账本按这对值去重——重发同一条补报只会拿到 `duplicate`，不会重复入账、也不再唤醒。
 - **名片上声明 `Idempotent`**：`Idempotent: true` 与 `IdempotencyTTLMS`（同时把同样的时长交给 `service.Config.IdempotencyTTL`）。重放由骨架统一做：同一调用方用同一 `idempotency_key` 重复派发只执行一次、拿回原回执，**不要**自己再维护一份缓存。
 - **补报只发一个目标**：带 `report_to` 的调用发给它，没有才回原调用方 `from`。不双发、不按服务名猜。
+- **区分观察结束与执行完成**。一次性异步调用发出后，如果无法确认执行结果且工具已不再等待，可由原受理服务补报 `phase=outcome_unknown, final=true`。会话关联这条消息并结束本地等待，保留 `exec=unknown` 和 `remote_may_continue=true`。不要据此自动重发工具请求。仅查询到 `unknown` 不会解除等待。
 - **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝（例外：`sync=true` 的同步调用可由该 work 的 agent 补报，见 [protocol.md §6](../concepts/protocol.md)）；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
 - 现成实现可照着抄：`src/shell/server/server.go`（`run`）、`src/timer/server/server.go`（`sleep`）、`src/batch/server/native.go`（`run`）、`src/mcp/server/async_imports.go`；跨服务契约见 `testing/tests/tool_direct_report_contract_test.go`。
 
@@ -143,11 +144,17 @@ session trace -db "<会话库文件>" -work "<工作编号>"
 ```
 
 1. 按 `calls[].id` 和 `reports[].call` 配对。`call_index` 是同一触发下从 0 开始的调用顺序，缺少步骤记录时省略。异步补报的 `remote` 是报告携带的受理句柄，按来源服务分配别名。可与调用记录中的 `remote` 交叉核对。`sync=true` 时工作所属 agent 也可以补报。
-2. 沿 `calls[].result` 找到 `reports[].message`。`exec=done` 只说明执行状态。若缺少结果引用，请单独核实最终补报。若 `remote_may_continue=true`，不能据本地结束推断远端已停止。
+2. 沿 `calls[].result` 找到 `reports[].message`。`exec=done` 只说明执行状态。`awaiting=pending` 表示仍在等待结果内容，是否曾等到超时需查 `judgments`。若 `remote_may_continue=true`，不能据本地结束推断远端已停止。
 3. 对由补报唤醒的答复，用 `triggers[].item` 找到对应消息，用 `deliveries[].trigger` 找到触发。`pending` 仅为交付意图，`sent` 表示账本已确认交付。工作取消后，晚到的结果可以入账而没有交付。
 4. `reports[].provenance` 是入账时记录的来源等级。`signed_verified` 表示当时已验签，追踪命令不会重新验签。`judgments` 单列会话的本地判断。`judgment` 触发指向 `J` 编号，工具结果消息使用 `M` 编号。若看到 `J2.revises = J1`，表示原判断已有后续修订。等待超时本身不能证明远端执行失败。
 
 编号为这份快照内的别名，不能跨文件合并。时间相对工作创建记录，单位毫秒，受原时间戳精度影响。回执表保留去重后的记录，无法由此反推网络重发次数或往返耗时。导出省略正文、参数、原始标识和令牌，分享前仍应检查调用关系和时间是否适合公开。
+
+**核对模型收到的输入**　工作已交付时，仍应核对下一次模型请求里的工具调用和结果。将 `context.history_limit` 设为 0 可关闭普通历史。当前问题、本步关联的工具配对和本次领取的同伴消息会保留。连续调用工具时，按该工作内的触发关系找回原始问题，只额外补齐最后一批调用。模型看到的内容仍受工具输出预算约束。
+
+```sh
+go test ./testing/tests/... -run '^TestParallelModelInput(WithoutHistory)?$' -count=1
+```
 
 ### 2.3 无状态地参与循环（agent 角色）
 
