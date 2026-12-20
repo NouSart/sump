@@ -157,6 +157,41 @@ func TestByeRemovesImmediately(t *testing.T) {
 	waitInRoster(t, url, "svc-y", false, 2*time.Second)
 }
 
+func TestLateHeartbeatOnOriginalConnection(t *testing.T) {
+	_, url := newFastCenter(t, "svc-delay")
+	const name = "svc-delay"
+	c := registerRaw(t, url, name, 1000, "晚到的心跳")
+	start := pullRoster(t, url)
+	if !hasService(start, name) {
+		t.Fatal("未注册")
+	}
+	waitInRoster(t, url, name, false, 5*time.Second)
+	sendEventAs(t, c, name, "heartbeat", protocol.HeartbeatPayload{Status: "ok"})
+	waitInRoster(t, url, name, true, 2*time.Second)
+	if r := pullRoster(t, url); r.Revision != start.Revision+2 {
+		t.Fatalf("应只摘除和恢复各一次，版本 %d -> %d", start.Revision, r.Revision)
+	}
+	sendEventAs(t, c, name, "heartbeat", protocol.HeartbeatPayload{Status: "bye"})
+	waitInRoster(t, url, name, false, 2*time.Second)
+	select {
+	case <-c.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("复归后告别没有关闭连接")
+	}
+}
+
+func TestOldConnectionCannotUndoReregistration(t *testing.T) {
+	_, url := newFastCenter(t, "svc-moved")
+	const name = "svc-moved"
+	old := registerRaw(t, url, name, 60000, "同名重连")
+	current := registerRaw(t, url, name, 60000, "同名重连")
+	r := pullRoster(t, url)
+	expectCode(t, heartbeatByeCall(t, old, name), spv2.CodePermissionDenied, "上一条连接告别")
+	assertRosterUnchanged(t, url, r, "同一身份的上一条连接已失去下线权")
+	sendEventAs(t, current, name, "heartbeat", protocol.HeartbeatPayload{Status: "bye"})
+	waitInRoster(t, url, name, false, 2*time.Second)
+}
+
 // TestRegisterDedup 验证重连去重：名片无变化不推进 revision；名片变化才推进。
 func TestRegisterDedup(t *testing.T) {
 	_, url := newFastCenter(t, "svc-d")

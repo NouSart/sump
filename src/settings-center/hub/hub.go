@@ -16,6 +16,25 @@ import (
 type Conn interface {
 	SendEvent(typ string, payload any) error
 	Close() error
+	// 同一底层连接的所有调用返回同一个关闭信号。此方法不做 I/O。
+	ConnectionDone() <-chan struct{}
+}
+
+// 心跳与注册是同一连接上的不同调用，不能比较调用指针或只比较服务名。
+func sameConnection(a, b Conn) bool {
+	return a != nil && b != nil && a.ConnectionDone() != nil && a.ConnectionDone() == b.ConnectionDone()
+}
+
+func connected(c Conn) bool {
+	if c == nil || c.ConnectionDone() == nil {
+		return false
+	}
+	select {
+	case <-c.ConnectionDone():
+		return false
+	default:
+		return true
+	}
 }
 
 // 每个接收端最多有一次名册写入和一份等待中的完整快照，均由 Hub.mu 保护。
@@ -27,11 +46,18 @@ type subscriber struct {
 	registering bool
 }
 
+// 仅心跳超时保留一次恢复窗口。等待期间不列入名册，不接收广播。
+type timedOut struct {
+	card    protocol.ServiceCard
+	sub     *subscriber
+	expires time.Time
+}
+
 // Hub 维护已注册服务的名片、连接与心跳时间。
 type Hub struct {
 	mu       sync.Mutex
 	cards    map[string]protocol.ServiceCard
-	offline  map[string]protocol.ServiceCard // 判离线后保留的名片（墓碑：心跳晚到可复归）
+	offline  map[string]timedOut
 	conns    map[string]*subscriber
 	lastSeen map[string]time.Time
 	static   map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
@@ -43,7 +69,7 @@ type Hub struct {
 func New(logger *log.Logger) *Hub {
 	return &Hub{
 		cards:    make(map[string]protocol.ServiceCard),
-		offline:  make(map[string]protocol.ServiceCard),
+		offline:  make(map[string]timedOut),
 		conns:    make(map[string]*subscriber),
 		lastSeen: make(map[string]time.Time),
 		static:   make(map[string]bool),
@@ -56,35 +82,49 @@ func New(logger *log.Logger) *Hub {
 // 返回最新快照与“名册是否变化”。
 func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.connectLocked(card.Name, conn)
-	return h.registerLocked(card)
+	roster, changed, retired := h.registerLocked(card, conn)
+	h.mu.Unlock()
+	if retired != nil {
+		_ = retired.Close()
+	}
+	return roster, changed
 }
 
-func (h *Hub) registerLocked(card protocol.ServiceCard) (protocol.RosterPayload, bool) {
+// 重新注册取代超时记录。只退役旧连接，原连接重注册时不能把它关掉。
+func (h *Hub) registerLocked(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool, Conn) {
+	var retired Conn
+	if wait, ok := h.offline[card.Name]; ok {
+		if !sameConnection(wait.sub.conn, conn) {
+			retired = wait.sub.conn
+		}
+		delete(h.offline, card.Name)
+	}
 	old, existed := h.cards[card.Name]
 	changed := !existed || !reflect.DeepEqual(old, card)
 	h.cards[card.Name] = card
 	h.lastSeen[card.Name] = time.Now()
-	delete(h.offline, card.Name)
 	if changed {
 		h.revision++
 	}
-	return h.snapshotLocked(), changed
+	return h.snapshotLocked(), changed, retired
 }
 
 // RegisterAndReply 让已注册者立即获知变更。新连接先收到注册回执，再追上期间的新名册。
-// 写入不持有名册锁。回执失败只清理本次连接，名片仍由心跳和后续注册更新。
+// 写入不持有名册锁。回执失败只清理本次连接，名片由超时扫描或后续注册更新。
 func (h *Hub) RegisterAndReply(card protocol.ServiceCard, conn Conn, reply func(protocol.RosterPayload) error) (bool, error) {
-	if conn == nil || reply == nil {
+	if !connected(conn) || reply == nil {
 		return false, errors.New("注册需要连接和回执")
 	}
 	h.mu.Lock()
-	roster, changed := h.registerLocked(card)
+	roster, changed, retired := h.registerLocked(card, conn)
 	// 回执本身已经携带这个版本，不再排入同一连接。
 	sub := &subscriber{conn: conn, registering: true, revision: roster.Revision}
 	h.conns[card.Name] = sub
 	h.mu.Unlock()
+	if retired != nil {
+		defer retired.Close()
+	}
 	if changed {
 		h.Broadcast(roster)
 	}
@@ -153,58 +193,82 @@ func (h *Hub) Disconnect(name string, conn Conn) {
 	if cur := h.conns[name]; cur != nil && cur.conn == conn {
 		delete(h.conns, name)
 	}
+	if wait, ok := h.offline[name]; ok && wait.sub.conn == conn {
+		delete(h.offline, name)
+	}
 }
 
-// NoteSeen 记录一次心跳。若该服务已被判离线（名片已摘、留有墓碑），
-// 视为复归：恢复名片并推进 revision（返回 true 时调用方应广播）。
+// NoteSeen 只有当心跳来自本次注册的连接才续期。超时摘除后的一个心跳周期内，
+// 原连接仍可复归，此时返回新名册及 true。主动告别只能重新注册。
 func (h *Hub) NoteSeen(name string, conn Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.cards[name]; ok {
-		h.lastSeen[name] = time.Now()
+	if !connected(conn) {
 		return protocol.RosterPayload{}, false
 	}
-	card, ok := h.offline[name]
-	if !ok {
-		return protocol.RosterPayload{}, false // 从未注册过：忽略
+	now := time.Now()
+	if sub := h.conns[name]; sub != nil {
+		if sameConnection(sub.conn, conn) {
+			h.lastSeen[name] = now
+		}
+		return protocol.RosterPayload{}, false
 	}
-	h.cards[name] = card
-	h.connectLocked(name, conn)
-	h.lastSeen[name] = time.Now()
+	wait, ok := h.offline[name]
+	if !ok || !sameConnection(wait.sub.conn, conn) || !now.Before(wait.expires) {
+		return protocol.RosterPayload{}, false
+	}
+	h.cards[name] = wait.card
+	h.conns[name] = wait.sub
+	h.lastSeen[name] = now
 	delete(h.offline, name)
 	h.revision++
 	h.log.Printf("服务复归（心跳晚到）: %s", name)
 	return h.snapshotLocked(), true
 }
 
-// MarkOffline 摘除一个服务：名片移入墓碑、断开并清理连接、推进 revision。
-// 用于告别（bye）与心跳超时两种离线。返回最新快照与是否真的摘除了某服务。
+// MarkOffline 由中心主动摘除一个服务。收到网络告别时必须用 Bye 校验连接。
 func (h *Hub) MarkOffline(name string) (protocol.RosterPayload, bool) {
+	return h.leave(name, nil)
+}
+
+// Bye 只接受注册该服务的连接。归属检查和摘除在同一把锁内完成。
+// 返回值表示是否接受告别。已超时的服务告别时只终止恢复窗口，不再加版本。
+func (h *Hub) Bye(name string, source Conn) (protocol.RosterPayload, bool) {
+	if source == nil {
+		return protocol.RosterPayload{}, false
+	}
+	return h.leave(name, source)
+}
+
+func (h *Hub) leave(name string, source Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
-	card, ok := h.cards[name]
-	if !ok {
+	sub := h.conns[name]
+	_, online := h.cards[name]
+	if !online {
+		sub = h.offline[name].sub
+	}
+	if (!online && sub == nil) || (source != nil && (sub == nil || !sameConnection(sub.conn, source))) {
 		h.mu.Unlock()
 		return protocol.RosterPayload{}, false
 	}
-	conn := h.removeLocked(name, card)
+	if online {
+		h.removeLocked(name)
+	} else {
+		delete(h.offline, name)
+	}
 	roster := h.snapshotLocked()
 	h.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
+	if sub != nil {
+		_ = sub.conn.Close()
 	}
 	return roster, true
 }
 
-func (h *Hub) removeLocked(name string, card protocol.ServiceCard) Conn {
-	h.offline[name] = card
+func (h *Hub) removeLocked(name string) {
 	delete(h.cards, name)
 	delete(h.lastSeen, name)
+	delete(h.conns, name)
 	h.revision++
-	if sub := h.conns[name]; sub != nil {
-		delete(h.conns, name)
-		return sub.conn
-	}
-	return nil
 }
 
 // Sweep 扫描心跳超时：累计未心跳超过 2 ×（名片声明的心跳间隔；未声明用 fallback）
@@ -213,6 +277,12 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 	h.mu.Lock()
 	var closing []Conn
 	changed := false
+	for name, wait := range h.offline {
+		if !now.Before(wait.expires) || !connected(wait.sub.conn) {
+			closing = append(closing, wait.sub.conn)
+			delete(h.offline, name)
+		}
+	}
 	for name, card := range h.cards {
 		if h.static[name] {
 			continue
@@ -227,8 +297,16 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 		}
 
 		h.log.Printf("判定离线: %s（心跳超时，间隔 %v）", name, hb)
-		if c := h.removeLocked(name, card); c != nil {
-			closing = append(closing, c)
+		sub := h.conns[name]
+		h.removeLocked(name)
+		if sub != nil {
+			expires := seen.Add(3 * hb)
+			if !sub.registering && now.Before(expires) && connected(sub.conn) {
+				sub.pending = nil
+				h.offline[name] = timedOut{card, sub, expires}
+			} else {
+				closing = append(closing, sub.conn)
+			}
 		}
 		changed = true
 	}
@@ -293,7 +371,7 @@ func (h *Hub) sendRosters(name string, sub *subscriber) {
 				delete(h.conns, name)
 			}
 			h.mu.Unlock()
-			if cur == sub || (cur != nil && cur.conn != sub.conn) {
+			if cur == sub || (cur != nil && !sameConnection(cur.conn, sub.conn)) {
 				_ = sub.conn.Close()
 			}
 			h.log.Printf("roster 推送失败 (%s, rev %d): %v", name, r.Revision, err)

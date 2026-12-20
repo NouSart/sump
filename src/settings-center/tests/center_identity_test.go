@@ -245,7 +245,7 @@ func TestStrictCenterRejectsFrameFromMismatchedIdentity(t *testing.T) {
 		t.Fatalf("真实身份的调用应成功: %v", err)
 	}
 
-	// svc-y 正常告别下线；随后 svc-z 的连接冒充 svc-y 发心跳（NoteSeen 会从墓碑复活名字）。
+	// svc-y 正常告别下线，另一条连接的心跳不能恢复已经注销的注册。
 	sendEventAs(t, connY, "svc-y", "heartbeat", protocol.HeartbeatPayload{Status: "bye"})
 	waitInRoster(t, url, "svc-y", false, 3*time.Second)
 	before2 := pullRoster(t, url)

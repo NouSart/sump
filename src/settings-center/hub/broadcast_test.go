@@ -29,7 +29,8 @@ func (r *rosterRecorder) SendEvent(typ string, payload any) error {
 	}
 	return nil
 }
-func (r *rosterRecorder) Close() error { r.stop.Do(func() { close(r.release) }); return nil }
+func (r *rosterRecorder) Close() error                    { r.stop.Do(func() { close(r.release) }); return nil }
+func (r *rosterRecorder) ConnectionDone() <-chan struct{} { return r.release }
 
 func wantRoster(t *testing.T, r *rosterRecorder, rev int64) {
 	t.Helper()

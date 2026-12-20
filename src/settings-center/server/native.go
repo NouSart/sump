@@ -13,49 +13,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"reflect"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/settings-center/bootstrap"
 	"github.com/NouSart/sump/spv2"
 )
-
-type nativeConn struct {
-	call *spv2.Call
-	name string
-	// connKey 是注册时那条 WS 连接的标识：bye 只接受「注册了该名字的那条连接」。
-	connKey uintptr
-}
-
-func (c *nativeConn) SendEvent(typ string, payload any) error {
-	return c.call.SendEvent(typ, payload)
-}
-
-func (c *nativeConn) Close() error { return c.call.Close() }
-
-// ownsConn 判断 key 是否就是注册这条名片的连接。
-func (c *nativeConn) ownsConn(key uintptr) bool { return key != 0 && c.connKey == key }
-
-// callConnKey 返回一次调用所属的底层 WS 连接标识（同一条连接上的所有调用同一个值）。
-//
-// spv2.Call 没有导出连接句柄，这里用反射只读它的 conn 指针（只读、不改值）。
-// B 步 hello 验签会把「连接身份」交给协议层，届时这里换成协议给出的身份——
-// 现在这样做是为了让「bye 只接受注册该名字的连接」在 A 步就真正生效，而不是靠调用方自报 from。
-// 若反射取不到（spv2 改了内部结构），返回 0：所有 bye 都会被拒（fail closed），测试会立刻发现。
-func callConnKey(call *spv2.Call) uintptr {
-	if call == nil {
-		return 0
-	}
-	v := reflect.ValueOf(call)
-	if v.Kind() != reflect.Ptr || v.IsNil() {
-		return 0
-	}
-	f := v.Elem().FieldByName("conn")
-	if !f.IsValid() || f.Kind() != reflect.Ptr || f.IsNil() {
-		return 0
-	}
-	return f.Pointer()
-}
 
 // validatePubkey 校验注册载荷里的 Ed25519 公钥：空 = 未提供（格式校验放过它，
 // strict 下由 checkRegisterHelloAuth 统一拒绝）；非空时必须是 32 字节、无填充 base64url（RFC 8032）。
@@ -414,9 +376,8 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		// 这条连接已经用载荷公钥验过 hello：待验证记录用完了，清掉（不留给下一条连接）。
 		s.clearHelloAuths(reg.Name)
 	}
-	nc := &nativeConn{call: call, name: reg.Name, connKey: callConnKey(call)}
 	var declChanged bool
-	changed, replyErr := s.hub.RegisterAndReply(reg.Card(), nc, func(roster protocol.RosterPayload) error {
+	changed, replyErr := s.hub.RegisterAndReply(reg.Card(), call.EventSender(), func(roster protocol.RosterPayload) error {
 		declChanged = s.settings.Declare(reg.Name, reg.Settings)
 		return call.Reply(roster)
 	})
@@ -426,7 +387,7 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		s.logger.Printf("原生重连: %s（名片无变化）", reg.Name)
 	}
 	if replyErr != nil {
-		_ = nc.Close()
+		_ = call.Close()
 		return replyErr
 	}
 	if len(reg.Settings) > 0 {
@@ -443,39 +404,32 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 
 func (s *Server) nativeHeartbeat(_ context.Context, call *spv2.Call) error {
 	var hb protocol.HeartbeatPayload
-	_ = call.Frame.DecodeBody(&hb)
+	if err := call.Frame.DecodeBody(&hb); err != nil {
+		if call.Frame.Type == spv2.TypeCall {
+			return nativeError(call, err)
+		}
+		return err
+	}
 	from := call.Frame.From.ID
 	if hb.Status == "bye" {
 		// 告别只接受「注册了该名字的那条连接」：别的连接发 bye 不能把别人摘下线。
 		// 与鉴权模式无关，永远生效。
-		if !s.ownsName(from, call) {
+		roster, accepted := s.hub.Bye(from, call.EventSender())
+		if !accepted {
 			s.logger.Printf("拒绝下线: %q 的 bye 来自未注册该名字的连接", from)
 			if call.Frame.Type == spv2.TypeCall {
 				return call.ReplyError(spv2.CodePermissionDenied, "bye 只能由注册该名字的连接发出", false, nil)
 			}
 			return nil
 		}
-		if roster, changed := s.hub.MarkOffline(from); changed {
-			s.hub.Broadcast(roster)
-			s.logger.Printf("原生下线: %s（告别）", from)
-		}
+		s.hub.Broadcast(roster)
+		s.logger.Printf("原生下线: %s（告别）", from)
 		return nil
 	}
-	conn, _ := s.hub.Conn(from)
-	if roster, resurrected := s.hub.NoteSeen(from, conn); resurrected {
+	if roster, resurrected := s.hub.NoteSeen(from, call.EventSender()); resurrected {
 		s.hub.Broadcast(roster)
 	}
 	return nil
-}
-
-// ownsName 判断当前调用是否来自注册了 name 的那条连接（无注册连接即否）。
-func (s *Server) ownsName(name string, call *spv2.Call) bool {
-	conn, ok := s.hub.Conn(name)
-	if !ok {
-		return false
-	}
-	owner, ok := conn.(interface{ ownsConn(uintptr) bool })
-	return ok && owner.ownsConn(callConnKey(call))
 }
 
 func (s *Server) nativeReport(_ context.Context, call *spv2.Call) error {
