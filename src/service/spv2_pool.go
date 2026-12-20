@@ -126,7 +126,7 @@ type poolConn struct {
 	client   *spv2.Client
 	addr     string
 	gen      int
-	inflight int         // 借出中为 1（借出即独占），空闲为 0
+	inflight int         // 共用这条连接的在途调用数
 	timer    *time.Timer // 空闲到期定时器（仅在空闲时存在）
 	lastUsed time.Time
 	removed  bool // 已从池中摘除（不重复摘、归还时收尾关闭）
@@ -259,6 +259,9 @@ func (p *connPool) acquire(ctx context.Context, addr string) (*poolConn, error) 
 		}
 	}()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()

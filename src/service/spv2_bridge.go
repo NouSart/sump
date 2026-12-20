@@ -174,6 +174,11 @@ func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name, addr,
 			s.pool.release(pc)
 			return msgpack.RawMessage(resp.Body), nil
 		}
+		if ctx.Err() != nil && errors.Is(cerr, ctx.Err()) {
+			// 同一连接上可能还有其他调用在等握手。
+			s.pool.release(pc)
+			return nil, cerr
+		}
 		// 握手是否完成，决定这一帧有没有可能已经写出：
 		//   握手未完成 ⇒ 业务帧从未发送 ⇒ 丢弃这条（hsErr 已粘住，留着只会继续失败）后重拨；
 		//   握手已完成 ⇒ 帧可能已送达 ⇒ 如实报错，不重发。

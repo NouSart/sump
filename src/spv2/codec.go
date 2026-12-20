@@ -34,6 +34,33 @@ func EncodeBody(v any) ([]byte, error) {
 	return msgpack.Marshal(v)
 }
 
+func encodeResponse(contentType string, body any) ([]byte, string, error) {
+	switch contentType {
+	case ContentTypeJSON:
+		if raw, ok := body.([]byte); ok {
+			if !json.Valid(raw) {
+				return nil, "", ErrCode(CodeInvalidArgument, "回复的 JSON 字节无效", false, nil)
+			}
+			return raw, contentType, nil
+		}
+		raw, err := json.Marshal(body)
+		return raw, contentType, err
+	case ContentTypeText, ContentTypeBinary:
+		switch v := body.(type) {
+		case nil:
+			return nil, contentType, nil
+		case string:
+			return []byte(v), contentType, nil
+		case []byte:
+			return v, contentType, nil
+		}
+		// 文本或文件请求也可能返回结构化结果，按实际编码标注回复。
+		contentType = ContentTypeMsgPack
+	}
+	raw, err := EncodeBody(body)
+	return raw, contentType, err
+}
+
 // DecodeBody 按 content_type 解码 body 到 dst。
 func (f Frame) DecodeBody(dst any) error {
 	switch f.ContentType {

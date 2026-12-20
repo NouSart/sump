@@ -225,9 +225,9 @@ var guards = []guard{
 	},
 	{
 		name: "接收侧 seq 缺口/重复不再记账",
-		file: "src/spv2/client.go",
-		old:  `	if kind != "" && c.metrics != nil {`,
-		new:  `	if false && kind != "" && c.metrics != nil {`,
+		file: "src/spv2/client_stream.go",
+		old:  `	if c.metrics != nil && part.Seq != last+1 {`,
+		new:  `	if false && c.metrics != nil && part.Seq != last+1 {`,
 	},
 
 	// ---------- 指标契约（src/spv2 · spec §12.1/§12.2）----------
@@ -404,7 +404,7 @@ var guards = []guard{
 	{
 		name: "客户端 Call 不先握手",
 		file: "src/spv2/client.go",
-		old: `	if err := c.ensureHandshake(f.From, f.To); err != nil {
+		old: `	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
 		return Frame{}, err
 	}
 	return c.callRaw(ctx, f, f.ID)`,
@@ -422,15 +422,12 @@ var guards = []guard{
 	{
 		name: "客户端 Send 不先握手",
 		file: "src/spv2/client.go",
-		old: `func (c *Client) Send(f Frame) error {
-	if err := c.ensureHandshake(f.From, f.To); err != nil {
+		old: `	ctx := context.Background()
+	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
 		return err
 	}
-	return c.send(f)
-}`,
-		new: `func (c *Client) Send(f Frame) error {
-	return c.send(f)
-}`,
+	return c.send(ctx, f)`,
+		new: `	return c.send(context.Background(), f)`,
 	},
 	// ---------- token 租约与 done 前置条件（src/reasoner · spec §6.4/§17.2）----------
 	{
@@ -557,9 +554,8 @@ var guards = []guard{
 	{
 		name: "transport cancel 不释放流账本",
 		file: "src/spv2/server.go",
-		old:  `	n := c.cancelStream(req.Stream)`,
-		new: `	n := 0
-	_ = c.cancelStream`,
+		old:  `	n, cancelErr := c.cancelStream(f.Work, req.Stream)`,
+		new:  `	n, cancelErr := 0, (*Error)(nil)`,
 	},
 	{
 		name: "带 stream 的 cancel 不拦截",
@@ -569,15 +565,11 @@ var guards = []guard{
 	},
 	{
 		name: "客户端取消后不关本地流通道",
-		file: "src/spv2/client.go",
-		old: `	if ch := c.streams[callID]; ch != nil {
-			delete(c.streams, callID)
-			close(ch)
-		}`,
-		new: `	if ch := c.streams[callID]; ch != nil {
-			delete(c.streams, callID)
-			_ = ch
-		}`,
+		file: "src/spv2/client_stream.go",
+		old: `	if target != nil {
+		c.detachStream(id, target)
+	}`,
+		new: `	_ = id`,
 	},
 	// ---------- A2A 队列指标（src/session · spec §12.3）----------
 	{

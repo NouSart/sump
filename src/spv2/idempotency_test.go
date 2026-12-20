@@ -1,6 +1,7 @@
 package spv2
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -8,8 +9,128 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestCacheWaiterKeepsOriginalResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := NewIdempotencyCache(time.Second)
+		key := idemKeyOf(Frame{From: ServiceRef("sender"), Method: "echo", IdempotencyKey: "once"})
+		writer, first := cache.begin(key)
+		reader, second := cache.begin(key)
+		if !first || second || cache.Len() != 0 {
+			t.Fatal("同键在途调用必须只有一个执行者")
+		}
+		select {
+		case <-reader.ready:
+			t.Fatal("在途调用不可被当成已有结果")
+		default:
+		}
+		body := []byte("old")
+		cache.finish(writer, Frame{Type: TypeReply, ID: "first", Body: body})
+		body[0] = 'x'
+		hit, leader := cache.begin(key)
+		if leader || hit != reader {
+			t.Fatal("发布后仍重复执行")
+		}
+		time.Sleep(time.Second)
+		next, leader := cache.begin(key)
+		if !leader {
+			t.Fatal("缓存到期未能重新登记")
+		}
+		cache.finish(writer, Frame{})
+		cache.finish(next, Frame{Type: TypeReply, ID: "new"})
+		<-reader.ready
+		if reader.frame.ID != "first" || string(reader.frame.Body) != "old" {
+			t.Fatal("旧等待者读到了其他轮次的结果")
+		}
+		hit, leader = cache.begin(key)
+		if leader || hit.frame.ID != "new" || cache.Len() != 1 {
+			t.Fatal("旧轮清理干扰了新轮次")
+		}
+		time.Sleep(time.Second)
+		other, _ := cache.begin(idemKey{key: "other"})
+		if len(cache.entries) != 1 || cache.Len() != 0 {
+			t.Fatal("未回收过期记录或误计在途请求")
+		}
+		cache.finish(other, Frame{})
+		if len(cache.entries) != 0 {
+			t.Fatal("未产生普通回复时残留了登记")
+		}
+	})
+}
+
+func TestCacheWaitTimeoutDoesNotCancelOriginal(t *testing.T) {
+	m := wsTestMethod("probe")
+	m.Idempotent = true
+	cache := NewIdempotencyCache(time.Hour)
+	srv, url := wsStartServer(t, wsTestCard(m), WithIdempotency(cache), WithActionTimeout(time.Second))
+	var calls atomic.Int32
+	srv.Handle("probe", func(_ context.Context, c *Call) error {
+		calls.Add(1)
+		return c.Reply("unexpected")
+	})
+	c := wsDialClient(t, url)
+	req := wsCall(t, AgentRef("client"), m.Name, nil)
+	req.IdempotencyKey = "in-progress"
+	entry, _ := cache.begin(idemKeyOf(req))
+	if _, err := c.Call(wsCtx(t), req); !IsCode(err, CodeDeadlineExceeded) {
+		t.Fatalf("等待超时应返回 deadline_exceeded，实际 %v", err)
+	}
+	cache.finish(entry, Frame{V: ProtocolVersion, Type: TypeReply, ID: "initial", From: req.To, Status: StatusOK, ContentType: ContentTypeText, Body: []byte("published")})
+	req.ID = NewID()
+	var got string
+	if err := c.CallDecode(wsCtx(t), req, &got); err != nil || got != "published" || calls.Load() != 0 {
+		t.Fatalf("原结果 %q，额外执行 %d 次，错误 %v", got, calls.Load(), err)
+	}
+}
+
+func TestCachedReplyUsesRetryEnvelope(t *testing.T) {
+	for _, method := range []string{"success", "failure"} {
+		t.Run(method, func(t *testing.T) {
+			m := wsTestMethod(method)
+			m.Idempotent = true
+			srv, url := wsStartServer(t, wsTestCard(m), WithIdempotency(NewIdempotencyCache(time.Minute)))
+			var calls atomic.Int32
+			srv.Handle(method, func(_ context.Context, c *Call) error {
+				calls.Add(1)
+				if method == "failure" {
+					return c.ReplyError(CodeInvalidArgument, "缺少参数", false, nil)
+				}
+				return c.Reply(map[string]string{"value": "original"})
+			})
+			var first Frame
+			for i, work := range []string{"initial", "follow-up", "initial"} {
+				conn := wsDialRaw(t, url)
+				wsHandshake(t, conn)
+				f := wsCall(t, AgentRef("client"), method, nil)
+				f.Work, f.IdempotencyKey = work, "one-action"
+				wsWriteFrame(t, conn, f)
+				got := wsReadFrame(t, conn)
+				if err := got.Validate(); err != nil {
+					t.Fatal(err)
+				}
+				if got.ID == first.ID || got.Work != work || got.To != f.From || got.ReplyTo != f.ID {
+					t.Fatalf("第 %d 次回复 work=%q，期望 %q，回复编号或收件人也须对应本次请求", i+1, got.Work, work)
+				}
+				if i == 0 {
+					first = got
+				}
+				if method == "failure" {
+					if got.Error == nil || got.Error.Code != CodeInvalidArgument || got.Error.Message != "缺少参数" {
+						t.Fatal("重试丢失原始错误")
+					}
+				} else if got.Status != StatusOK || len(got.Body) == 0 || !bytes.Equal(got.Body, first.Body) {
+					t.Fatal("重试改变了成功结果")
+				}
+			}
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("同一动作执行了 %d 次", n)
+			}
+		})
+	}
+}
 
 func TestIdempotentCallCached(t *testing.T) {
 	card := testCard()

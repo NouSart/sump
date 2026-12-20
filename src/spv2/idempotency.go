@@ -7,13 +7,19 @@ import (
 
 // IdempotencyCache 是可选的幂等缓存。只缓存 unary reply；stream 不缓存。
 type IdempotencyCache struct {
-	mu       sync.Mutex
-	ttl      time.Duration
-	entries  map[string]idemEntry
-	inflight map[string]chan struct{}
+	mu        sync.Mutex
+	ttl       time.Duration
+	entries   map[idemKey]*idemEntry
+	nextSweep time.Time
+}
+
+type idemKey struct {
+	kind, actor, method, key string
 }
 
 type idemEntry struct {
+	key     idemKey
+	ready   chan struct{}
 	frame   Frame
 	expires time.Time
 }
@@ -23,62 +29,65 @@ func NewIdempotencyCache(ttl time.Duration) *IdempotencyCache {
 	if ttl <= 0 {
 		ttl = time.Hour
 	}
-	return &IdempotencyCache{ttl: ttl, entries: map[string]idemEntry{}, inflight: map[string]chan struct{}{}}
+	return &IdempotencyCache{ttl: ttl, entries: make(map[idemKey]*idemEntry)}
 }
 
-func idemKeyOf(f Frame) string {
-	return f.From.Kind + "\x00" + f.From.ID + "\x00" + f.Method + "\x00" + f.IdempotencyKey
+func idemKeyOf(f Frame) idemKey {
+	return idemKey{f.From.Kind, f.From.ID, f.Method, f.IdempotencyKey}
 }
 
-func (c *IdempotencyCache) get(key string) (Frame, bool) {
+// 查重和登记必须同锁。等待者持有本轮条目，唤醒后不能按键重查下一轮的结果。
+func (c *IdempotencyCache) begin(key idemKey) (*idemEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok {
-		return Frame{}, false
+	now := time.Now()
+	if !now.Before(c.nextSweep) {
+		c.sweep(now)
 	}
-	if time.Now().After(e.expires) {
-		delete(c.entries, key)
-		return Frame{}, false
+	if e := c.entries[key]; e != nil && (e.expires.IsZero() || now.Before(e.expires)) {
+		return e, false
 	}
-	return e.frame, true
+	e := &idemEntry{key: key, ready: make(chan struct{})}
+	c.entries[key] = e
+	return e, true
 }
 
-func (c *IdempotencyCache) put(key string, f Frame) {
+// 没有普通回复的流结束时只释放登记。旧调用的清理不能删除同键的新一轮。
+func (c *IdempotencyCache) finish(e *idemEntry, f Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	f.Body = append([]byte(nil), f.Body...)
-	c.entries[key] = idemEntry{frame: f, expires: time.Now().Add(c.ttl)}
+	if c.entries[e.key] != e || !e.expires.IsZero() {
+		return
+	}
+	if f.Type == TypeReply {
+		f.Body = append([]byte(nil), f.Body...)
+		e.frame = f
+		e.expires = time.Now().Add(c.ttl)
+	} else {
+		delete(c.entries, e.key)
+	}
+	close(e.ready)
 }
 
-// begin 登记一个在途幂等键：leader=true 的执行，其余等它完成再读缓存。
-func (c *IdempotencyCache) begin(key string) (wait <-chan struct{}, leader bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ch, ok := c.inflight[key]; ok {
-		return ch, false
+func (c *IdempotencyCache) sweep(now time.Time) int {
+	n := 0
+	for key, e := range c.entries {
+		if e.expires.IsZero() {
+			continue
+		}
+		if !now.Before(e.expires) {
+			delete(c.entries, key)
+			continue
+		}
+		n++
 	}
-	ch := make(chan struct{})
-	c.inflight[key] = ch
-	return ch, true
+	c.nextSweep = now.Add(c.ttl)
+	return n
 }
 
-// finish 关闭在途登记（无论成功失败都要调，否则重复请求会一直等）。
-func (c *IdempotencyCache) finish(key string) {
-	c.mu.Lock()
-	ch, ok := c.inflight[key]
-	if ok {
-		delete(c.inflight, key)
-	}
-	c.mu.Unlock()
-	if ok {
-		close(ch)
-	}
-}
-
-// Len 返回当前缓存条数（测试/观测用）。
+// Len 返回有效的普通回复条数，不计在途调用。
 func (c *IdempotencyCache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.entries)
+	return c.sweep(time.Now())
 }

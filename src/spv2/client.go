@@ -60,26 +60,20 @@ func WithHelloAuthSigner(s HelloAuthSigner) ClientOption {
 // Client 是一条 SPv2.1 WS 连接。
 type Client struct {
 	conn         *websocket.Conn
-	writeMu      sync.Mutex
+	writing      chan struct{}
 	writeTimeout time.Duration
 
 	pendingMu sync.Mutex
-	pending   map[string]chan Frame
-
-	// streams 的读/删/关闭统一由 streamMu 保护：CancelStream 与 readLoop 不能
-	// 一个在 close 一个在 send（否则 panic）。streamIDs 记 stream.id → call id。
-	streamMu  sync.Mutex
-	streams   map[string]chan Frame
-	streamIDs map[string]string
-	// streamSeq 记录每个 (reply_to, stream.id) 已收到的最大 seq，用于缺口/重复判定。
-	streamSeq map[string]int64
+	pending   map[string]*pendingReply
+	streams   map[string]*incomingStream
 
 	// §5.1：连接的第一帧必须是 hello。客户端在第一次真正收发前自动完成握手，
 	// 目标取该帧的 to（调用方本来就知道要访问哪个服务）。
-	hsMu        sync.Mutex
-	hsPerformMu sync.Mutex
-	handshook   bool
-	hsErr       error
+	hsMu      sync.Mutex
+	hsDone    chan struct{}
+	handshook bool
+	hsErr     error
+	hsReply   Frame // 随 hsDone 一次发布。保留编码后的服务卡，避免调用方共享可写的 schema。
 
 	metrics *Registry
 	onEvent func(Frame)
@@ -99,6 +93,9 @@ func Dial(ctx context.Context, url string, opts ...ClientOption) (*Client, error
 	d.HandshakeTimeout = 5 * time.Second
 	conn, _, err := d.DialContext(ctx, url, nil)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// spec §8：目标不可达是 unavailable（retryable=true），不是裸网络错误。
 		return nil, ErrCode(CodeUnavailable, "连接 "+url+" 失败: "+err.Error(), true, nil)
 	}
@@ -106,10 +103,9 @@ func Dial(ctx context.Context, url string, opts ...ClientOption) (*Client, error
 		conn.SetReadLimit(o.MaxMessageBytes)
 	}
 	c := &Client{
-		conn: conn, writeTimeout: o.WriteTimeout,
-		pending: map[string]chan Frame{}, streams: map[string]chan Frame{},
-		streamIDs: map[string]string{},
-		streamSeq: map[string]int64{}, metrics: o.Metrics,
+		conn: conn, writeTimeout: o.WriteTimeout, writing: make(chan struct{}, 1),
+		pending: map[string]*pendingReply{}, streams: map[string]*incomingStream{},
+		metrics: o.Metrics,
 		onEvent: o.OnEvent, helloAuth: o.HelloAuth, closed: make(chan struct{}),
 	}
 	go c.readLoop()
@@ -121,6 +117,11 @@ func (c *Client) Close() error {
 	c.once.Do(func() {
 		close(c.closed)
 		_ = c.conn.Close()
+		c.pendingMu.Lock()
+		for id := range c.streams {
+			c.closeStreamLocked(id)
+		}
+		c.pendingMu.Unlock()
 	})
 	return nil
 }
@@ -140,7 +141,10 @@ func (c *Client) Handshook() bool {
 	return c.handshook
 }
 
-func (c *Client) send(f Frame) error {
+func (c *Client) send(ctx context.Context, f Frame) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.Normalize()
 	if err := f.Validate(); err != nil {
 		return err
@@ -149,8 +153,17 @@ func (c *Client) send(f Frame) error {
 	if err != nil {
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	select {
+	case c.writing <- struct{}{}:
+		defer func() { <-c.writing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closed:
+		return ErrConnClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.writeTimeout > 0 {
 		_ = c.conn.SetWriteDeadline(time.Now().Add(c.writeTimeout))
 	}
@@ -168,10 +181,11 @@ func (c *Client) send(f Frame) error {
 
 // Send 发送一帧（事件/不等待回复的 call）。首帧前自动完成 §5.1 握手。
 func (c *Client) Send(f Frame) error {
-	if err := c.ensureHandshake(f.From, f.To); err != nil {
+	ctx := context.Background()
+	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
 		return err
 	}
-	return c.send(f)
+	return c.send(ctx, f)
 }
 
 // Call 发送 call 并等待 reply。首帧前自动完成 §5.1 握手。
@@ -180,71 +194,77 @@ func (c *Client) Call(ctx context.Context, f Frame) (Frame, error) {
 	if err := f.Validate(); err != nil {
 		return Frame{}, err
 	}
-	if err := c.ensureHandshake(f.From, f.To); err != nil {
+	if err := c.ensureHandshake(ctx, f.From, f.To); err != nil {
 		return Frame{}, err
 	}
 	return c.callRaw(ctx, f, f.ID)
 }
 
+type pendingReply struct {
+	replyRoute
+	hello bool
+	ch    chan callResult
+}
+
+type callResult struct {
+	frame Frame
+	err   error
+}
+
+// reply_to 用来找候选调用。工作编号和收发地址也须匹配，authority 不是地址。
+type replyRoute struct {
+	work, peer string
+	caller     Ref
+}
+
+func (c *Client) routeFor(f Frame) replyRoute {
+	peer := f.To.ID
+	if f.To.Kind != "service" {
+		// work 和 agent 是逻辑目标，回执应来自已握手的实际服务。
+		peer = c.hsReply.From.ID
+	}
+	return replyRoute{work: f.Work, caller: f.From, peer: peer}
+}
+
+func (r replyRoute) matches(f Frame) bool {
+	if f.Work != r.work || f.To.Kind != r.caller.Kind || f.To.ID != r.caller.ID {
+		return false
+	}
+	return f.From.Kind == "service" && f.From.ID == r.peer
+}
+
 // callRaw 是 Call 的发送/等待半段（不含握手），握手自己也用它。
 func (c *Client) callRaw(ctx context.Context, f Frame, id string) (Frame, error) {
-	ch := make(chan Frame, 1)
+	ch := make(chan callResult, 1)
 	c.pendingMu.Lock()
-	c.pending[id] = ch
+	if c.pending[id] != nil || c.streams[id] != nil {
+		c.pendingMu.Unlock()
+		return Frame{}, ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
+	}
+	c.pending[id] = &pendingReply{replyRoute: c.routeFor(f), hello: f.Method == "hello", ch: ch}
 	c.pendingMu.Unlock()
 	defer func() {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
 	}()
-	if err := c.send(f); err != nil {
+	if err := c.send(ctx, f); err != nil {
 		return Frame{}, err
 	}
 	select {
-	case resp := <-ch:
-		if resp.Status == StatusError {
-			if resp.Error != nil {
-				return resp, resp.Error
-			}
-			return resp, errors.New("spv2: error reply without error")
-		}
-		return resp, nil
+	case result := <-ch:
+		return result.frame, result.err
 	case <-ctx.Done():
 		return Frame{}, ctx.Err()
 	case <-c.closed:
+		// 读循环可能在投递终态后紧接着读到关闭帧。
+		select {
+		case result := <-ch:
+			return result.frame, result.err
+		default:
+		}
 		return Frame{}, ErrConnClosed
 	}
-}
-
-// CancelStream 取消一条正在接收的流（spec §10：call method=cancel 带 stream）。
-// 返回服务端释放的流数量（1 = 确实取消了；0 = 账本里已没有这条流）。
-// 取消后本地流通道会被关闭，调用方的 range 能正常退出。
-func (c *Client) CancelStream(ctx context.Context, from, to Ref, work, streamID string) (int, error) {
-	call, err := NewCall(work, from, to, "cancel", map[string]any{"stream": streamID})
-	if err != nil {
-		return 0, err
-	}
-	resp, err := c.Call(ctx, call)
-	if err != nil {
-		return 0, err
-	}
-	var out struct {
-		Cancelled int `msgpack:"cancelled"`
-	}
-	if err := resp.DecodeBody(&out); err != nil {
-		return 0, err
-	}
-	c.streamMu.Lock()
-	callID := c.streamIDs[streamID]
-	if callID != "" {
-		delete(c.streamIDs, streamID)
-		if ch := c.streams[callID]; ch != nil {
-			delete(c.streams, callID)
-			close(ch)
-		}
-	}
-	c.streamMu.Unlock()
-	return out.Cancelled, nil
 }
 
 // CallDecode 发送 call，成功时把 body 解码到 dst。
@@ -254,48 +274,6 @@ func (c *Client) CallDecode(ctx context.Context, f Frame, dst any) error {
 		return err
 	}
 	return resp.DecodeBody(dst)
-}
-
-// Stream 发送 call，返回流式帧通道。end=true 的帧到达后关闭。首帧前自动握手。
-func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
-	f.Normalize()
-	if err := f.Validate(); err != nil {
-		return nil, err
-	}
-	if err := c.ensureHandshake(f.From, f.To); err != nil {
-		return nil, err
-	}
-	ch := make(chan Frame, 16)
-	c.streamMu.Lock()
-	c.streams[f.ID] = ch
-	c.streamMu.Unlock()
-	if err := c.send(f); err != nil {
-		c.streamMu.Lock()
-		delete(c.streams, f.ID)
-		c.streamMu.Unlock()
-		return nil, err
-	}
-	out := make(chan Frame)
-	go func() {
-		defer close(out)
-		for {
-			select {
-			case fr, ok := <-ch:
-				if !ok {
-					return
-				}
-				out <- fr
-				if fr.Type == TypeReply || (fr.Stream != nil && fr.Stream.End) {
-					return
-				}
-			case <-ctx.Done():
-				return
-			case <-c.closed:
-				return
-			}
-		}
-	}()
-	return out, nil
 }
 
 // helloRequest 构造 hello 载荷；配了 signer 就把生成的 auth 填进去。
@@ -325,84 +303,88 @@ func (c *Client) helloRequest(from Ref) (HelloRequest, error) {
 
 // ensureHandshake 在第一次收发前发一条 hello（spec §5.1），并校验服务卡。
 // 目标服务名来自调用帧的 to：调用方本来就知道自己访问谁，不需要额外配置。
-func (c *Client) ensureHandshake(from, to Ref) error {
+func (c *Client) ensureHandshake(ctx context.Context, from, to Ref) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.hsMu.Lock()
-	if c.handshook {
-		c.hsMu.Unlock()
-		return nil
+	if c.hsDone == nil {
+		// 连接共享一次握手，任何一个等待者都可以独立取消。
+		c.hsDone = make(chan struct{})
+		go func() {
+			err := c.handshake(from, to)
+			c.hsMu.Lock()
+			c.handshook, c.hsErr = err == nil, err
+			close(c.hsDone)
+			c.hsMu.Unlock()
+		}()
 	}
-	if c.hsErr != nil {
-		err := c.hsErr
-		c.hsMu.Unlock()
-		return err
-	}
+	done := c.hsDone
 	c.hsMu.Unlock()
+	select {
+	case <-done:
+		if c.hsErr != nil {
+			return c.hsErr
+		}
+		if to.Kind == "service" && to.ID != c.hsReply.From.ID {
+			return ErrCode(CodeInvalidArgument, "请求目标与已握手的服务不符", false, nil)
+		}
+		select {
+		case <-c.closed:
+			return ErrConnClosed
+		default:
+			return ctx.Err()
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
-	c.hsPerformMu.Lock()
-	defer c.hsPerformMu.Unlock()
-	c.hsMu.Lock()
-	if c.handshook {
-		c.hsMu.Unlock()
-		return nil
-	}
-	if c.hsErr != nil {
-		err := c.hsErr
-		c.hsMu.Unlock()
-		return err
-	}
-	c.hsMu.Unlock()
-
-	fail := func(err error) error {
-		c.hsMu.Lock()
-		c.hsErr = err
-		c.hsMu.Unlock()
-		return err
-	}
+func (c *Client) handshake(from, to Ref) error {
 	if to.Kind != "service" || to.ID == "" {
-		return fail(ErrCode(CodeInvalidArgument, "握手目标必须是具名 service（to.kind=service 且 to.id 非空）", false, nil))
+		return ErrCode(CodeInvalidArgument, "握手目标必须是具名 service（to.kind=service 且 to.id 非空）", false, nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := c.helloRequest(from)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	f, err := NewCall(NewID(), from, to, "hello", req)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	resp, err := c.callRaw(ctx, f, f.ID)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	var hr HelloResponse
 	if err := resp.DecodeBody(&hr); err != nil {
-		return fail(ErrCode(CodeInvalidArgument, "hello 回执不是服务卡: "+err.Error(), false, nil))
+		return ErrCode(CodeInvalidArgument, "hello 回执不是服务卡: "+err.Error(), false, nil)
 	}
 	if hr.Card.Protocol != ProtocolVersion {
-		return fail(ErrCode(CodeInvalidArgument, "对端协议不是 "+ProtocolVersion, false, nil))
+		return ErrCode(CodeInvalidArgument, "对端协议不是 "+ProtocolVersion, false, nil)
 	}
 	if hr.Card.Name != to.ID {
-		return fail(ErrCode(CodeInvalidArgument, "对端服务名 "+hr.Card.Name+" 与目标 "+to.ID+" 不符", false, nil))
+		return ErrCode(CodeInvalidArgument, "对端服务名 "+hr.Card.Name+" 与目标 "+to.ID+" 不符", false, nil)
 	}
-	c.hsMu.Lock()
-	c.handshook = true
-	c.hsMu.Unlock()
+	c.hsReply = Frame{From: resp.From, To: resp.To, ContentType: resp.ContentType, Body: resp.Body}
 	return nil
 }
 
-// Hello 握手并取服务卡。
+// Hello 返回本连接握手时的服务卡快照。需要检查实时状态时使用 health。
 func (c *Client) Hello(ctx context.Context, from, to Ref) (Card, error) {
-	req, err := c.helloRequest(from)
-	if err != nil {
+	if to.Kind != "service" || to.ID == "" {
+		return Card{}, ErrCode(CodeInvalidArgument, "握手目标必须是具名服务", false, nil)
+	}
+	if err := c.ensureHandshake(ctx, from, to); err != nil {
 		return Card{}, err
 	}
-	f, err := NewCall("handshake", from, to, "hello", req)
-	if err != nil {
-		return Card{}, err
+	if from.ID != c.hsReply.To.ID || from.Kind != c.hsReply.To.Kind {
+		return Card{}, ErrCode(CodeInvalidArgument, "调用方与本连接握手时的来源不符", false, nil)
 	}
 	var resp HelloResponse
-	if err := c.CallDecode(ctx, f, &resp); err != nil {
+	if err := c.hsReply.DecodeBody(&resp); err != nil {
 		return Card{}, err
 	}
 	return resp.Card, nil
@@ -419,93 +401,55 @@ func (c *Client) readLoop() {
 		if err != nil {
 			return
 		}
+		f.normalizeOptional()
+		if err := f.Validate(); err != nil {
+			return
+		}
 		switch f.Type {
-		case TypeReply:
-			c.pendingMu.Lock()
-			ch := c.pending[f.ReplyTo]
-			c.pendingMu.Unlock()
-			if ch != nil {
-				ch <- f
+		case TypeReply, TypeStream:
+			if c.routeReply(f) {
 				continue
-			}
-			c.streamMu.Lock()
-			stream := c.streams[f.ReplyTo]
-			if stream != nil {
-				stream <- f
-				delete(c.streams, f.ReplyTo)
-				if f.Stream != nil {
-					delete(c.streamIDs, f.Stream.ID)
-				}
-				close(stream)
-				c.streamMu.Unlock()
-				continue
-			}
-			c.streamMu.Unlock()
-			if c.onEvent != nil {
-				c.onEvent(f)
-			}
-		case TypeStream:
-			c.observeStreamSeq(f)
-			c.streamMu.Lock()
-			stream := c.streams[f.ReplyTo]
-			if stream != nil {
-				if f.Stream != nil {
-					c.streamIDs[f.Stream.ID] = f.ReplyTo
-				}
-				end := f.Stream != nil && f.Stream.End
-				stream <- f
-				if end {
-					delete(c.streams, f.ReplyTo)
-					if f.Stream != nil {
-						delete(c.streamIDs, f.Stream.ID)
-					}
-					close(stream)
-				}
-				c.streamMu.Unlock()
-				continue
-			}
-			c.streamMu.Unlock()
-			if c.onEvent != nil {
-				c.onEvent(f)
 			}
 		case TypeEvent:
-			if c.onEvent != nil {
-				c.onEvent(f)
-			}
+		default:
+			continue
+		}
+		if c.onEvent != nil {
+			c.onEvent(f)
 		}
 	}
 }
 
-// observeStreamSeq 记录接收侧的流 seq 连续性：跳号记 outcome=missing，
-// 回退/重复记 outcome=duplicate（spec §10）。
-func (c *Client) observeStreamSeq(f Frame) {
-	if f.Stream == nil {
-		return
-	}
-	key := f.ReplyTo + "|" + f.Stream.ID
+func (c *Client) routeReply(f Frame) bool {
 	c.pendingMu.Lock()
-	last := c.streamSeq[key]
-	c.streamSeq[key] = f.Stream.Seq
-	c.pendingMu.Unlock()
-	kind := ""
-	switch {
-	case last == 0 && f.Stream.Seq != 1:
-		kind = "missing"
-	case last != 0 && f.Stream.Seq == last+1:
-		kind = ""
-	case last != 0 && f.Stream.Seq > last+1:
-		kind = "missing"
-	case last != 0 && f.Stream.Seq <= last:
-		kind = "duplicate"
+	defer c.pendingMu.Unlock()
+	if p := c.pending[f.ReplyTo]; p != nil {
+		var result callResult
+		if f.Type != TypeReply || !p.matches(f) {
+			if !p.hello {
+				return true
+			}
+			result.err = ErrCode(CodeInvalidArgument, "握手回执与请求不符", false, nil)
+		} else {
+			result.frame = f
+			if f.Error != nil {
+				result.err = f.Error
+			}
+		}
+		select {
+		case p.ch <- result:
+		default:
+		}
+		return true
 	}
-	if kind != "" && c.metrics != nil {
-		c.metrics.Counter("sump_stream_gap_total", "Stream sequence gaps", map[string]string{"outcome": kind}, 1)
+	stream := c.streams[f.ReplyTo]
+	if stream == nil {
+		return false
 	}
-	if f.Stream.End {
-		c.pendingMu.Lock()
-		delete(c.streamSeq, key)
-		c.pendingMu.Unlock()
+	if stream.matches(f) {
+		c.receiveStreamLocked(stream, f)
 	}
+	return true
 }
 
 // HTTPToWS 把 http:// 地址转为 ws://.../spv2（测试/示例用）。

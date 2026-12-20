@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"time"
 
@@ -222,16 +221,21 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.countDropped(Frame{}, dropUndecodable, err.Error())
 			return
 		}
+		f.normalizeOptional()
+		if err := f.Validate(); err != nil {
+			if f.V == "" || f.ID == "" || f.Type == "" || f.Work == "" ||
+				!validFromKind(f.From.Kind) || f.From.ID == "" || f.To.Kind == "" || f.To.ID == "" {
+				s.countDropped(f, dropInvalidFrame, err.Error())
+				return
+			}
+			s.reject(c, f, dropInvalidFrame, codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
+			continue
+		}
 		s.dispatch(c, f)
 	}
 }
 
 func (s *Server) dispatch(c *conn, f Frame) {
-	f.Normalize()
-	if err := f.Validate(); err != nil {
-		s.reject(c, f, dropInvalidFrame, codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
-		return
-	}
 	if err := ValidateTo(f, s.card.Actor); err != nil {
 		s.reject(c, f, dropInvalidFrame, codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
 		return
@@ -263,7 +267,12 @@ func (s *Server) dispatch(c *conn, f Frame) {
 		}
 		_ = f.DecodeBody(&req)
 		if req.Stream != "" {
-			n := c.cancelStream(req.Stream)
+			n, cancelErr := c.cancelStream(f.Work, req.Stream)
+			if cancelErr != nil {
+				s.countError(cancelErr.Code)
+				_ = c.send(NewErrorReply(f, s.card.Actor, cancelErr.Code, cancelErr.Message, false, nil))
+				return
+			}
 			reply, err := NewReply(f, s.card.Actor, map[string]any{"cancelled": n})
 			if err != nil {
 				return
@@ -407,34 +416,32 @@ func (s *Server) invoke(ctx context.Context, call *Call, h Handler) (err error, 
 
 func (s *Server) runCall(c *conn, f Frame, h Handler) {
 	start := time.Now()
-	idemKey := ""
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
+	defer cancel()
+	var entry *idemEntry
 	if s.idem != nil && f.IdempotencyKey != "" {
 		if m, ok := s.card.Method(f.Method); ok && m.Idempotent {
-			idemKey = idemKeyOf(f)
-			if cached, ok := s.idem.get(idemKey); ok {
-				s.sendCached(c, f, cached, start)
-				return
-			}
-			wait, leader := s.idem.begin(idemKey)
-			if !leader {
+			var leader bool
+			for {
+				entry, leader = s.idem.begin(idemKeyOf(f))
+				if leader {
+					defer s.idem.finish(entry, Frame{})
+					break
+				}
 				select {
-				case <-wait:
-					if cached, ok := s.idem.get(idemKey); ok {
-						s.sendCached(c, f, cached, start)
+				case <-entry.ready:
+					if entry.frame.Type == TypeReply {
+						s.sendCached(c, f, entry.frame, start)
 						return
 					}
-				case <-time.After(s.opts.ActionTimeout):
+				case <-ctx.Done():
 					_ = c.send(NewErrorReply(f, s.card.Actor, CodeDeadlineExceeded, "幂等请求仍在处理中", true, nil))
 					return
 				}
-			} else {
-				defer s.idem.finish(idemKey)
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
-	defer cancel()
-	call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID(), ctx: ctx, idemKey: idemKey}
+	call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID(), ctx: ctx, entry: entry}
 	s.metrics.AddGauge("sump_inflight_requests", "In-flight requests", map[string]string{"method": s.methodLabel(f.Method)}, 1)
 	// panic 也走这条错误路径：invoke 把它转成 internal，调用方拿到回执而不是空等到超时。
 	// handler 在独立 goroutine 里跑，到期先回 deadline_exceeded（spec §9.3「到点必须回
@@ -479,6 +486,7 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 // sendCached 重放幂等缓存里的 reply（只重写关联字段，不改结果）。
 func (s *Server) sendCached(c *conn, req Frame, cached Frame, start time.Time) {
 	cached.ID = NewID()
+	cached.Work = req.Work
 	cached.ReplyTo = req.ID
 	cached.To = req.From
 	code := StatusOK
@@ -531,10 +539,12 @@ type conn struct {
 	helloDone bool
 	// peer 是本连接的连接身份：hello 认证通过后由服务端填入，未经认证为空串。
 	// 它只在这里存一份真值：Call 上的只是构造时的拷贝，处理器改自己的拷贝也改不了它。
-	peer string
-	// streams 是「本连接上由服务端发出的流」的账本：key = reply_to|stream_id。
-	// 只用于执行 spec §3.5/§10 的并发与单流字节上限，不承载业务状态。
-	streams map[string]*outStream
+	peer    string
+	streams map[streamKey]*outStream
+}
+
+type streamKey struct {
+	work, replyTo, id string
 }
 
 type outStream struct {
@@ -544,13 +554,14 @@ type outStream struct {
 
 // trackStream 执行服务端发送侧的流契约：seq 从 1 递增、并发流不超上限、
 // 单流累计字节不超上限。end=true 时释放该流。
-func (c *conn) trackStream(replyTo, streamID string, seq int64, size int, end bool, maxStreams int, maxBuffer int64) error {
+func (c *conn) trackStream(f Frame, maxStreams int, maxBuffer int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.streams == nil {
-		c.streams = map[string]*outStream{}
+		c.streams = map[streamKey]*outStream{}
 	}
-	key := replyTo + "|" + streamID
+	key := streamKey{f.Work, f.ReplyTo, f.Stream.ID}
+	seq := f.Stream.Seq
 	st := c.streams[key]
 	if st == nil {
 		if seq != 1 {
@@ -565,34 +576,52 @@ func (c *conn) trackStream(replyTo, streamID string, seq int64, size int, end bo
 		return ErrCode(CodeInvalidArgument, "stream.seq 必须逐 1 递增", false, map[string]any{"last_seq": st.lastSeq, "seq": seq})
 	}
 	st.lastSeq = seq
-	st.bytes += int64(size)
+	st.bytes += int64(len(f.Body))
 	if maxBuffer > 0 && st.bytes > maxBuffer {
 		delete(c.streams, key)
 		return ErrCode(CodeResourceExhausted, "流超过 max_stream_buffer", true, map[string]any{"max_stream_buffer": maxBuffer})
 	}
-	if end {
+	if f.Stream.End {
 		delete(c.streams, key)
 	}
 	return nil
 }
 
-// cancelStream 取消本连接上指定 stream id 的所有账本条目，返回释放数量。
-// 这是传输层 best-effort：在飞 handler 可能还会写一帧，但账本已释放，后续 seq 不连续会被拒。
-func (c *conn) cancelStream(streamID string) int {
+// cancel 只指明工作和流编号。同一工作有多个同名流时无法唯一定位。
+func (c *conn) cancelStream(work, streamID string) (int, *Error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := 0
-	suffix := "|" + streamID
+	var match streamKey
 	for key := range c.streams {
-		if strings.HasSuffix(key, suffix) {
-			delete(c.streams, key)
-			n++
+		if key.work == work && key.id == streamID {
+			if match.replyTo != "" {
+				return 0, ErrCode(CodeConflict, "该工作有多条同名流，无法确定取消目标", false, nil)
+			}
+			match = key
 		}
 	}
-	return n
+	if match.replyTo == "" {
+		return 0, nil
+	}
+	delete(c.streams, match)
+	return 1, nil
+}
+
+func (c *conn) finishStreams(work, replyTo string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.streams {
+		if key.work == work && key.replyTo == replyTo {
+			delete(c.streams, key)
+		}
+	}
 }
 
 func (c *conn) send(f Frame) error {
+	if err := f.Validate(); err != nil {
+		_ = c.Close()
+		return err
+	}
 	data, err := Marshal(f)
 	if err != nil {
 		return err
@@ -653,8 +682,9 @@ type Call struct {
 
 	mu        sync.Mutex
 	replied   bool
+	streaming bool
 	lastError *Error
-	idemKey   string
+	entry     *idemEntry
 }
 
 // expired 表示这次调用的 action timeout 已经触发。deadline 之后 handler 的
@@ -671,6 +701,13 @@ func (c *Call) Replied() bool {
 	return c.replied
 }
 
+func (c *Call) finishLocked(err *Error) {
+	c.replied, c.lastError = true, err
+	if c.streaming {
+		c.conn.finishStreams(c.Frame.Work, c.Frame.ID)
+	}
+}
+
 // Reply 发送成功响应。
 func (c *Call) Reply(body any) error {
 	if c.expired() {
@@ -685,14 +722,13 @@ func (c *Call) Reply(body any) error {
 		c.mu.Unlock()
 		return ErrCode(CodeConflict, "call already replied", false, nil)
 	}
-	c.replied = true
+	// 超时清理也会释放在途登记，因此公布结果须先于解锁。
+	if c.entry != nil {
+		c.srv.idem.finish(c.entry, f)
+	}
+	c.finishLocked(nil)
 	c.mu.Unlock()
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
-	// 先落缓存再回包：否则调用方收到回执后立刻重试会撞进「缓存还没写」的窗口，
-	// 重复执行一次 handler（server_edge_test.go 的幂等用例就是这个竞态）。
-	if c.idemKey != "" && c.srv.idem != nil {
-		c.srv.idem.put(c.idemKey, f)
-	}
 	return c.conn.send(f)
 }
 
@@ -717,15 +753,13 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 		c.mu.Unlock()
 		return ErrCode(CodeConflict, "call already replied", false, nil)
 	}
-	c.replied = true
-	c.lastError = f.Error
+	if c.entry != nil {
+		c.srv.idem.finish(c.entry, f)
+	}
+	c.finishLocked(f.Error)
 	c.mu.Unlock()
 	c.srv.countError(code)
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
-	// 与 Reply 同一口径：缓存先于回包，避免重试窗口里重复执行。
-	if c.idemKey != "" && c.srv.idem != nil {
-		c.srv.idem.put(c.idemKey, f)
-	}
 	return c.conn.send(f)
 }
 
@@ -749,26 +783,7 @@ func (c *Call) SendStream(streamID string, seq int64, end bool, body any, status
 	if err != nil {
 		return err
 	}
-	if c.Replied() {
-		// 已回错误终态（如 deadline_exceeded）之后，流式块属于 late result，必须丢弃，
-		// 不能再往线上发第二个终态。
-		return ErrCode(CodeConflict, "call already replied", false, nil)
-	}
-	if err := c.conn.trackStream(c.Frame.ID, streamID, seq, len(f.Body), end, c.srv.opts.MaxStreams, c.srv.opts.MaxStreamBuffer); err != nil {
-		return err
-	}
-	if end {
-		// 终态错误流走 SendStreamError；NewStreamFrame 不允许 status=error 且无 error。
-		c.mu.Lock()
-		if c.replied {
-			c.mu.Unlock()
-			return ErrCode(CodeConflict, "call already replied", false, nil)
-		}
-		c.replied = true
-		c.mu.Unlock()
-	}
-	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
-	return c.conn.send(f)
+	return c.sendStreamFrame(f)
 }
 
 // SendStreamError 发送错误终态的流式块。
@@ -780,11 +795,28 @@ func (c *Call) SendStreamError(streamID string, seq int64, e *Error) error {
 	if err != nil {
 		return err
 	}
+	return c.sendStreamFrame(f)
+}
+
+func (c *Call) sendStreamFrame(f Frame) error {
 	c.mu.Lock()
-	c.replied = true
-	c.lastError = e
-	c.mu.Unlock()
-	c.srv.countError(e.Code)
+	defer c.mu.Unlock()
+	if c.expired() {
+		return ErrCode(CodeDeadlineExceeded, "流式响应已超过调用期限", true, nil)
+	}
+	if c.replied {
+		return ErrCode(CodeConflict, "call already replied", false, nil)
+	}
+	if err := c.conn.trackStream(f, c.srv.opts.MaxStreams, c.srv.opts.MaxStreamBuffer); err != nil {
+		return err
+	}
+	c.streaming = true
+	if f.Stream.End {
+		c.finishLocked(f.Error)
+	}
+	if f.Error != nil {
+		c.srv.countError(f.Error.Code)
+	}
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
 	return c.conn.send(f)
 }

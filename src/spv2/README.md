@@ -21,7 +21,7 @@
 | `work.go` | `Work` / `Lease` / `Participant`、状态与转移、默认租约 |
 | `store.go` | `WorkStore` 接口、`MemStore`、队列消息、sweep |
 | `sqlitestore.go` | `SQLiteStore` / `NewSQLiteStore`：`WorkStore` 的 SQLite 实现 |
-| `client.go` | `Client`：拨号、call、stream、hello、事件回调 |
+| `client.go`、`client_stream.go` | `Client` 拨号、握手、调用、流式响应和事件回调 |
 | `server.go` | `Server` / `Handler` / `Call`，内置 hello / health / metrics |
 | `http.go` | `Server.Mux`：`/spv2`、`/healthz`、`/readyz`、`/metrics`（OpenMetrics） |
 | `metrics.go` | `Registry`、`Metric` / `Bucket` 与快照 |
@@ -36,6 +36,7 @@
 - `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `call_id` / `report_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。`call_id`（调用账本标识）与 `report_to`（补报目标，为空 = 回给 `from`）是调用账本的帧头，与 `reply_to` 语义无关，未设置时不出现在线上。
 - `NewCall` / `NewReply` / `NewErrorReply` / `NewEvent` / `NewStreamFrame` / `NewErrorStreamFrame` 负责生成帧并填默认值；`Normalize` 补版本、id、内容类型和 authority。
 - `Marshal` / `Unmarshal` 走 MsgPack；`EncodeBody` / `DecodeBody` 处理 body。`DecodeBody` 按 `content_type` 解到目标：MsgPack/JSON 用通用解码，`text/plain` 只接受 `*string`，`application/octet-stream` 只接受 `*[]byte`。
+- `NewReply` 和 `NewStreamFrame` 按请求的内容类型编码。JSON 请求的 `[]byte` 回复须已是合法 JSON。文本或二进制请求的字符串与字节原样返回，结构化结果改用 MessagePack。调用方以收到的帧头为准。
 - **结构体必须同时带 `msgpack:` 与 `json:` 标签**：msgpack 是默认编解码器，而 msgpack/v5 在缺 `msgpack:` 时退回 Go 字段名——只写 `json:"tool_calls"` 会让线上键名变成 `ToolCalls`，与 JSON 契约不一致。`msgpack_tags_test.go` 直接断言线上键名，不测 Go 结构体之间的自反往返（那种写法漏标签也照样绿）。
 - `Frame.Validate` 检查版本、四种 type、work/from/to、`content_type` 白名单（msgpack/json/text/plain/octet-stream）、reply/stream 的目标是调用方，以及各 type 的排他字段（call 不携带 `reply_to` / `status` / `error` / `stream` 等）。
 - **authority 帧级规则**：human 只能 `owner` / `none`；agent 允许 `none` / `runtime`（`delegated` 返回 `not_supported`）；service/system 只能 `none`。因此 agent 可以携带 `runtime` 发 deliver，但能否执行仍由 work 角色校验决定。
@@ -84,8 +85,17 @@
 
 - `Dial` 建立 WS 连接；`WithClientMaxMessageBytes`、`WithClientWriteTimeout`、`WithOnEvent` 配选项。
 - `Call` 发送 call 并等对应 reply；错误 reply 直接把 `*Error` 作为 error 返回。`CallDecode` 是「调用 + 解 body」的快捷方式。
-- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭；`Send` 用于单向帧；`Hello` 发送 hello 并取回 `Card`。
+- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭。`Send` 用于单向帧。
+- `Hello` 与首次业务请求共享一次握手。它返回本连接建立时的服务卡快照。若要检查对端当前状态，请调用 `health`。访问另一具名服务需要另建连接。
 - `OnEvent` 接收没有挂起请求的 event/stream/reply；`Close` / `Done` 处理关闭。
+
+客户端先校验入站帧。结构错误会结束连接。收到回复时，客户端用 `reply_to` 查找调用，再核对工作编号、发送服务和收件人的类型与编号。握手错配会失败，业务调用遇到地址或工作错配的合法帧时会丢弃该帧，继续等匹配的回复，直至取消、超时或断连。断连前已收到的终态仍然有效。
+
+同一连接的首批请求共享握手。取消等待中的 `Call` 或 `Stream` 不影响其他等待者。已开始写入的请求仍可能到达对端，调用方超时后应先核对执行结果。同一连接内，每个在途请求使用独立的帧编号，重用仍在等待的编号会返回 `conflict`。
+
+流式调用按工作和请求编号接收数据。调用方要检查最后一块的状态，单凭通道关闭无法判断是否成功。Go 客户端为每次调用最多缓存 256 个未读中间块，另保留一个终态位置。流式正文累计上限为 1 MiB，每次调用最多跟踪 256 个流编号。超限时本地返回 `resource_exhausted` 并停止接收，这不保证远端已停。
+
+取消本地上下文会释放接收通道。如需通知对端，使用 `CancelStream` 并传入原工作和流编号。在一个工作中分配不同的流编号，避免取消目标不唯一。若同一工作同时存在多个同名流，返回 `conflict` 并保留这些流。
 
 ### Server
 
@@ -109,7 +119,7 @@
 
 - `NewIdempotencyCache(ttl)` 创建缓存（默认 1h），用 `WithIdempotency` 挂到 server。
 - 只有卡片声明 `idempotent:true` 且请求带 `idempotency_key` 的 unary call 才缓存；key 由 `from.kind` / `from.id` / `method` / key 组成。
-- 命中时复用第一次的 body/status/error，重写 `id` / `reply_to` / `to` 后发回；stream 不缓存，缓存在进程内。
+- 同键的并发调用等待本轮结果。命中时复用原回复的内容与状态，按本次请求重写 `id`、`work`、`reply_to` 和 `to`。缓存仅在当前进程内生效，重启或到期后不再去重，流式结果不缓存。
 
 
 ### 参考链路 ref/
