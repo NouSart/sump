@@ -10,6 +10,13 @@ package main
 // 每条的选法都一样：挑那种**改完代码仍能编译、仍能跑、看上去还说得通**的写法。
 // 随机改字符没意义，改出来的编译错误只会证明编译器在工作。
 var guards = []guard{
+	{
+		name:     "注册心跳间隔的线路键漂移",
+		file:     "src/protocol/control.go",
+		testFile: "testing/tests/wire/fixtures_test.go",
+		old:      "Settings    []Setting     `msgpack:\"settings,omitempty\"`\n\tHeartbeatMS int64         `msgpack:\"heartbeat_ms,omitempty\"`",
+		new:      "Settings    []Setting     `msgpack:\"settings,omitempty\"`\n\tHeartbeatMS int64         `msgpack:\"hb_ms,omitempty\"`",
+	},
 	// ---------- 共享库写入边界（src/experience/redact）----------
 	{
 		name: "复检谓词认不出 UNC 路径，存量清理自称干净",
