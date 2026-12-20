@@ -107,8 +107,6 @@ type connPool struct {
 	total    int // 现有连接 + 正在拨号的预留名额
 	closed   bool
 	capacity chan struct{} // 只在有目标等待全局名额时创建
-	// rosterAddrs 是上一次名册里的地址集合：名册变化时用它算出"消失/换地址"的目标。
-	rosterAddrs map[string]bool
 }
 
 // subPool 是单个目标地址的连接集合。
@@ -150,11 +148,10 @@ type poolConn struct {
 
 func newConnPool(opts poolOptions, dial func(context.Context, string) (*spv2.Client, error), metrics func() *spv2.Registry) *connPool {
 	return &connPool{
-		opts:        opts,
-		dial:        dial,
-		metrics:     metrics,
-		subs:        map[string]*subPool{},
-		rosterAddrs: map[string]bool{},
+		opts:    opts,
+		dial:    dial,
+		metrics: metrics,
+		subs:    map[string]*subPool{},
 	}
 }
 
@@ -512,15 +509,15 @@ func (p *connPool) trimIdleLocked(sub *subPool) (closed []*poolConn) {
 	return closed
 }
 
-// rosterChanged 与名册更新一起生效。先摘掉空闲和未握手的连接，
+// retire 与名册更新一起生效。先摘掉空闲和未握手的连接，
 // 已可发送业务的连接等最后一次归还。实际关闭和指标回调都放在锁外。
-func (p *connPool) rosterChanged(addrs map[string]bool) []*poolConn {
+func (p *connPool) retire(addresses []string) []*poolConn {
+	if len(addresses) == 0 {
+		return nil
+	}
 	var toClose []*poolConn
 	p.mu.Lock()
-	for addr := range p.rosterAddrs {
-		if addrs[addr] {
-			continue
-		}
+	for _, addr := range addresses {
 		sub := p.subs[addr]
 		if sub == nil {
 			continue
@@ -539,7 +536,6 @@ func (p *connPool) rosterChanged(addrs map[string]bool) []*poolConn {
 		}
 		p.wakeLocked(sub)
 	}
-	p.rosterAddrs = addrs
 	p.mu.Unlock()
 	return toClose
 }

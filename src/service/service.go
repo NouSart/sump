@@ -475,7 +475,6 @@ func (s *Service) beginCenterConnection() uint64 {
 // 这里只做「不拿旧数据覆盖新数据」：不等待、不重试，未知目标仍然立即报错。
 // 返回是否真的应用了（false = 丢弃，原因已记日志）。
 func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
-	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -503,9 +502,7 @@ func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
 			return false
 		}
 	}
-	s.rosterRev = r.Revision
-	replaceRosterLocked(s.roster, r, addrs)
-	toClose := s.pool.rosterChanged(addrs)
+	toClose := s.replaceRosterLocked(r)
 	s.mu.Unlock()
 	s.pool.closeStale(toClose)
 	return true
@@ -529,27 +526,32 @@ func missingServiceLocked(current map[string]protocol.ServiceCard, r protocol.Ro
 // storeRoster 无条件整份替换名册（只给包内测试直接装名册用）。
 // 生产路径（register 回执、roster 事件）必须走 applyRoster 的版本闸门，不要调这个。
 func (s *Service) storeRoster(r protocol.RosterPayload) {
-	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
-	s.rosterRev = r.Revision
-	replaceRosterLocked(s.roster, r, addrs)
-	toClose := s.pool.rosterChanged(addrs)
+	toClose := s.replaceRosterLocked(r)
 	s.mu.Unlock()
 	s.pool.closeStale(toClose)
 }
 
-// replaceRosterLocked 整份替换名册（调用方持 s.mu），顺手收集新名册里的地址。
-func replaceRosterLocked(dst map[string]protocol.ServiceCard, r protocol.RosterPayload, addrs map[string]bool) {
-	for k := range dst {
-		delete(dst, k)
-	}
+// 名册按服务名比对，连接池按规范化地址复用。快照可能合并了下线和再注册，
+// 同一地址被另一服务接管或登记的公钥改变时，不能再借出原来握手的连接。
+func (s *Service) replaceRosterLocked(r protocol.RosterPayload) []*poolConn {
+	next := make(map[string]protocol.ServiceCard, len(r.Services))
 	for _, c := range r.Services {
-		dst[c.Name] = c
-		if c.Addr != "" {
-			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
-			addrs[spv2Addr(c.Addr)] = true
+		next[c.Name] = c
+	}
+	var retire []string
+	for name, old := range s.roster {
+		if old.Addr == "" {
+			continue
+		}
+		c, present := next[name]
+		if !present || c.Pubkey != old.Pubkey || spv2Addr(c.Addr) != spv2Addr(old.Addr) {
+			retire = append(retire, spv2Addr(old.Addr))
 		}
 	}
+	s.rosterRev = r.Revision
+	s.roster = next
+	return s.pool.retire(retire)
 }
 
 // ---------- 出站：跳转调用 ----------

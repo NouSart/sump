@@ -187,3 +187,42 @@ func TestPoolDoesNotRetryExplicitRefusal(t *testing.T) {
 		t.Fatalf("拒绝接入后不应重拨，err=%v", err)
 	}
 }
+
+func TestPoolTracksServiceAtReusedAddress(t *testing.T) {
+	addr, _ := startPoolPeer(t, "peer", nil)
+	caller := newPoolCaller(t, Config{})
+	seq := caller.beginCenterConnection()
+	revision := int64(0)
+	set := func(name, addr, title, pubkey string) {
+		revision++
+		card := protocol.ServiceCard{Name: name, Addr: addr, Title: title, Pubkey: pubkey}
+		if !caller.applyRoster(seq, protocol.RosterPayload{Revision: revision, Services: []protocol.ServiceCard{card}}) {
+			t.Fatal("未接受更新的名册")
+		}
+	}
+	set("peer", addr, "旧标题", "key-1")
+	if err := poolAwait(t, poolEcho(t.Context(), caller, "peer", "initial"), "首次调用"); err != nil {
+		t.Fatal(err)
+	}
+	old := caller.pool.poolSnapshot(spv2Addr(addr))[0].client
+	set("peer", spv2Addr(addr), "新标题", "key-1")
+	if err := poolAwait(t, poolEcho(t.Context(), caller, "peer", "same"), "标题更新后复用"); err != nil {
+		t.Fatal(err)
+	}
+	if poolMetric(t, caller, metricPoolDials) != 1 {
+		t.Fatal("标题更改或地址等价写法不应导致重连")
+	}
+	set("peer", addr, "新标题", "key-2")
+	poolAwait(t, old.Done(), "公钥变化后关闭旧连接")
+	if err := poolAwait(t, poolEcho(t.Context(), caller, "peer", "fresh"), "换代后新调用"); err != nil {
+		t.Fatal(err)
+	}
+	old = caller.pool.poolSnapshot(spv2Addr(addr))[0].client
+	// 相同地址只收到一份替换后的完整快照，中间没有空名册。
+	set("other", addr, "新服务", "key-2")
+	select {
+	case <-old.Done():
+	default:
+		t.Fatal("另一服务接手地址，池中仍有旧身份握手的连接")
+	}
+}
