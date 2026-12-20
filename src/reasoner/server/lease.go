@@ -9,6 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/NouSart/sump/protocol"
 
 	"github.com/NouSart/sump/reasoner/llm"
 )
@@ -31,30 +34,61 @@ func (s *Server) chargeToolLease(ctx context.Context, trace string) error {
 	return nil
 }
 
-// chargeTokenLease 在每次 LLM 调用成功后按 usage 扣 token 租约（spec §6.4）。
-// usage 为 0 的 provider 不扣（不能凭空记账），但也不静默伪造一个值。
-func (s *Server) chargeTokenLease(ctx context.Context, trace string, usage llm.Usage) error {
+type leaseBalance struct {
+	Work struct {
+		ID string `msgpack:"id"`
+	} `msgpack:"work"`
+	Remaining struct {
+		ToolCalls *int `msgpack:"tool_calls"`
+	} `msgpack:"remaining"`
+}
+
+// 没有 usage 不扣 token。余额为零与缺少余额字段必须区分。
+func (s *Server) chargeTokenLease(ctx context.Context, trace string, usage llm.Usage) (*int, error) {
 	tokens := usage.TotalTokens
 	if tokens == 0 {
 		tokens = usage.PromptTokens + usage.CompletionTokens
 	}
 	if tokens <= 0 {
-		return nil
+		return nil, nil
 	}
 	if trace == "" {
-		return errors.New("LLM 调用缺少 trace，无法扣 token 租约")
+		return nil, errors.New("LLM 调用缺少 trace，无法扣 token 租约")
 	}
 	if s.tokenChargeHook != nil {
-		return s.tokenChargeHook(ctx, trace, tokens)
+		return nil, s.tokenChargeHook(ctx, trace, tokens)
 	}
-	_, err := s.Call(ctx, s.sessionName(), "lease_charge", map[string]any{
+	data, err := s.Call(ctx, s.sessionName(), "lease_charge", map[string]any{
 		"work":  trace,
 		"delta": map[string]any{"tokens": tokens},
 	}, trace)
 	if err != nil {
-		return fmt.Errorf("token 租约扣减失败（本轮中止）: %w", err)
+		return nil, fmt.Errorf("token 租约扣减失败（本轮中止）: %w", err)
 	}
-	return nil
+	var reply leaseBalance
+	if protocol.DecodeRaw(data, &reply) != nil {
+		return nil, nil
+	}
+	return reply.Remaining.ToolCalls, nil
+}
+
+// 快照只供预检。提交时由会话服务再次核对，每次实际派发前仍需扣减。
+func (s *Server) toolBalance(ctx context.Context, work string, previous *int) (int, bool) {
+	if previous != nil && *previous >= 0 {
+		return *previous, true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := s.Call(ctx, s.sessionName(), "work_get", map[string]any{"work": work}, work)
+	var reply leaseBalance
+	if err != nil || protocol.DecodeRaw(data, &reply) != nil || reply.Work.ID != work {
+		return 0, false
+	}
+	left := reply.Remaining.ToolCalls
+	if left == nil || *left < 0 {
+		return 0, false
+	}
+	return *left, true
 }
 
 // chargeBeforeTool 是"执行工具前必须先扣租约"的唯一入口；抽出来让同包测试能守住这条判断。

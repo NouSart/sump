@@ -456,7 +456,7 @@ var guards = []guard{
 		name: "token 租约不走真实扣减",
 		file: "src/reasoner/server/lease.go",
 		old: `	if s.tokenChargeHook != nil {
-		return s.tokenChargeHook(ctx, trace, tokens)
+		return nil, s.tokenChargeHook(ctx, trace, tokens)
 	}
 `,
 		new: "",

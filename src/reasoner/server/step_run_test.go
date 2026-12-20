@@ -192,6 +192,10 @@ type stepSessionStub struct {
 	openResp       protocol.StepOpenResponse
 	openErrCode    string // "conflict" → step_open 回 conflict
 	commitErrCode  string // "conflict" → step_commit 回 conflict
+	toolLimit      bool
+	remaining      any
+	queryWork      string
+	omitBalance    bool
 	commitOverride *protocol.StepCommitResponse
 	entry          string             // work_get 回执里的入口
 	owner          string             // work_get 回执里的归属方（空 = 同 entry）
@@ -279,7 +283,7 @@ func capsOf(frames []stepSessionFrame, method string) []string {
 
 func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSessionStub {
 	t.Helper()
-	m := &stepSessionStub{openResp: stepReasonOpen(), entry: entry}
+	m := &stepSessionStub{openResp: stepReasonOpen(), entry: entry, remaining: spv2.Remaining{ToolCalls: 49}}
 	methods := []spv2.Method{
 		{Name: "step_open", Shape: spv2.ShapeCall},
 		{Name: "step_commit", Shape: spv2.ShapeCall},
@@ -322,9 +326,13 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		m.mu.Lock()
 		m.commits = append(m.commits, req)
 		override, errCode := m.commitOverride, m.commitErrCode
+		toolLimit := m.toolLimit
 		m.mu.Unlock()
+		if toolLimit && req.Outcome.Calls != nil {
+			return call.ReplyError(spv2.CodeResourceExhausted, "预算不足", true, map[string]any{"tool_calls": 0})
+		}
 		if errCode != "" {
-			return call.ReplyError(errCode, "围栏冲突（测试注入）", false, nil)
+			return call.ReplyError(errCode, "提交失败（测试注入）", spv2.RetryableByCode(errCode), nil)
 		}
 		if override != nil {
 			return call.Reply(*override)
@@ -403,8 +411,12 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		}
 		m.mu.Lock()
 		m.charges = append(m.charges, req.Delta)
+		balance := m.remaining
+		if m.omitBalance {
+			balance = nil
+		}
 		m.mu.Unlock()
-		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
+		return call.Reply(map[string]any{"remaining": balance})
 	})
 	srv.Handle("work_update", func(_ context.Context, call *spv2.Call) error {
 		m.noteFrame("work_update", call)
@@ -428,6 +440,10 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 		_ = call.Frame.DecodeBody(&req)
 		m.mu.Lock()
 		m.workGets++
+		balance := m.remaining
+		if m.queryWork != "" {
+			req.Work = m.queryWork
+		}
 		entry, owner, status := m.entry, m.owner, m.workStatus
 		m.mu.Unlock()
 		if owner == "" {
@@ -441,7 +457,7 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 				ID: req.Work, Root: req.Work, Class: spv2.ClassRequest, Status: status,
 				Owner: spv2.ServiceRef(owner), Agent: spv2.AgentRef("reasoner"), Entry: spv2.ServiceRef(entry),
 			},
-			"remaining": spv2.Remaining{ToolCalls: 49},
+			"remaining": balance,
 		})
 	})
 	srv.Handle("work_latest", func(_ context.Context, call *spv2.Call) error {
@@ -1220,6 +1236,129 @@ func TestStepRunProgressRequiresDeclaration(t *testing.T) {
 		t.Fatalf("未声明 progress 的入口不应收到实况: %+v", prog)
 	}
 	assertNoStepState(t, env.s)
+}
+
+func TestStepRunBatchPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		balance       any
+		usage         int
+		missingCharge bool
+		wrongWork     string
+		wantGets      int
+		allow         bool
+	}{
+		{"insufficient", spv2.Remaining{ToolCalls: 1}, 0, false, "", 1, false},
+		{"zero", spv2.Remaining{ToolCalls: 0}, 0, false, "", 1, false},
+		{"exact", spv2.Remaining{ToolCalls: 2}, 0, false, "", 1, true},
+		{"token_balance", spv2.Remaining{ToolCalls: 1}, 7, false, "", 0, false},
+		{"token_exact", spv2.Remaining{ToolCalls: 2}, 7, false, "", 0, true},
+		{"charge_no_balance", spv2.Remaining{ToolCalls: 1}, 7, true, "", 1, false},
+		{"wrong_work", spv2.Remaining{ToolCalls: 2}, 0, false, "w-other", 1, false},
+		{"missing_tools", map[string]any{"tokens": 8}, 0, false, "", 1, false},
+		{"missing_balance", nil, 0, false, "", 1, false},
+		{"invalid_balance", map[string]any{"tool_calls": -1}, 0, false, "", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := startStepEnv(t, stepEnvOpts{})
+			env.sess.mu.Lock()
+			env.sess.remaining = tc.balance
+			env.sess.queryWork = tc.wrongWork
+			env.sess.omitBalance = tc.missingCharge
+			env.sess.mu.Unlock()
+			first, second := stepToolCall("worker__run", `{}`), stepToolCall("worker__run", `{}`)
+			second.ID += "-2"
+			env.fake.Usage = llm.Usage{TotalTokens: tc.usage}
+			env.fake.Replies = []llm.Message{{Role: "assistant", ToolCalls: []llm.ToolCall{first, second}}}
+			out, err := runStep(t, env.s)
+			snap := env.sess.snapshot()
+			if err != nil || len(snap.commits) != 1 || snap.workGets != tc.wantGets {
+				t.Fatalf("提交 %d 次，读取余额 %d 次，预期 %d 次，错误 %v", len(snap.commits), snap.workGets, tc.wantGets, err)
+			}
+			var tools, tokens int
+			for _, delta := range snap.charges {
+				tools += delta.ToolCalls
+				tokens += delta.Tokens
+			}
+			if tokens != tc.usage {
+				t.Fatalf("应仅计本轮模型用量，实际 %d", tokens)
+			}
+			sent := len(env.worker.framesSnapshot())
+			notices, _ := env.portal.snapshot()
+			if tc.allow {
+				if out["status"] != "calls" || snap.commits[0].Outcome.Calls == nil || tools != 2 || sent != 2 || len(notices) != 0 {
+					t.Fatalf("余额恰好够，实际 %v 扣减 %d 派发 %d", out, tools, sent)
+				}
+				return
+			}
+			if out["status"] != "stalled" || snap.commits[0].Outcome.Failed == nil || snap.commits[0].ClaimID == "" ||
+				tools != 0 || sent != 0 || len(notices) != 1 || !strings.Contains(notices[0].Payload.Text, "额度") {
+				t.Fatalf("专属余额不足或不可核实时不能开账或派发，实际 %v 扣减 %d 派发 %d 通知 %d", out, tools, sent, len(notices))
+			}
+		})
+	}
+}
+
+func TestStepRunBudgetLostClaim(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.remaining = spv2.Remaining{}
+	env.sess.commitErrCode = spv2.CodeConflict
+	env.sess.mu.Unlock()
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{}`)},
+	}}
+	out, err := runStep(t, env.s)
+	snap := env.sess.snapshot()
+	notices, _ := env.portal.snapshot()
+	if err != nil || out["status"] != "conflict" || len(snap.commits) != 1 ||
+		snap.commits[0].Outcome.Failed == nil || len(snap.charges) != 0 || len(snap.statuses) != 0 ||
+		len(env.worker.framesSnapshot()) != 0 || len(notices) != 0 {
+		t.Fatalf("认领过期后不得派发、更新工作或向入口发送失败说明: out=%v err=%v", out, err)
+	}
+}
+
+func TestStepRunBatchExhausted(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.toolLimit = true
+	env.sess.mu.Unlock()
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	out, err := runStep(t, env.s)
+	if err != nil || out["status"] != "stalled" {
+		t.Fatalf("超出预算应明确暂停: out=%v err=%v", out, err)
+	}
+	snap := env.sess.snapshot()
+	if len(snap.commits) != 2 || snap.commits[0].Outcome.Calls == nil || snap.commits[1].Outcome.Failed == nil ||
+		snap.commits[0].ClaimID == "" || snap.commits[0].ClaimID != snap.commits[1].ClaimID {
+		t.Fatalf("应沿用本次认领提交失败: %+v", snap.commits)
+	}
+	if len(env.worker.framesSnapshot()) != 0 || len(snap.charges) != 0 || len(snap.statuses) != 0 {
+		t.Fatal("预算不足不应派发、扣减工具额度或绕过认领单独更新状态")
+	}
+	notices, _ := env.portal.snapshot()
+	if len(notices) != 1 || !strings.Contains(notices[0].Payload.Text, "额度") {
+		t.Fatalf("入口应收到一次额度提示，实际通知数 %d", len(notices))
+	}
+	assertNoStepState(t, env.s)
+}
+
+func TestStepRunBackpressureIsNotToolBudget(t *testing.T) {
+	env := startStepEnv(t, stepEnvOpts{})
+	env.sess.mu.Lock()
+	env.sess.commitErrCode = spv2.CodeResourceExhausted
+	env.sess.mu.Unlock()
+	env.fake.Replies = []llm.Message{{
+		Role: "assistant", ToolCalls: []llm.ToolCall{stepToolCall("worker__run", `{"command":"echo hi"}`)},
+	}}
+	_, err := runStep(t, env.s)
+	notices, _ := env.portal.snapshot()
+	if !spv2.IsCode(err, spv2.CodeResourceExhausted) || len(env.sess.snapshot().commits) != 1 ||
+		len(env.worker.framesSnapshot()) != 0 || len(notices) != 0 {
+		t.Fatalf("传输层繁忙不应误判为工具额度耗尽，得到 %v", err)
+	}
 }
 
 // TestStepRunCommitConflictNoDispatch：提交围栏冲突 → 静默返回，不派发任何调用。

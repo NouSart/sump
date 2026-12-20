@@ -81,6 +81,7 @@ func startSignedSyncEnv(t *testing.T, fake *llm.Fake) (*Server, *rawSyncSession,
 		spv2.Method{Name: "step_open", Shape: spv2.ShapeCall},
 		spv2.Method{Name: "step_commit", Shape: spv2.ShapeCall},
 		spv2.Method{Name: "lease_charge", Shape: spv2.ShapeCall},
+		spv2.Method{Name: "work_get", Shape: spv2.ShapeCall},
 		spv2.Method{Name: "report_result", Shape: spv2.ShapeCall},
 	)
 	srv.Handle("step_open", func(_ context.Context, call *spv2.Call) error {
@@ -110,6 +111,13 @@ func startSignedSyncEnv(t *testing.T, fake *llm.Fake) (*Server, *rawSyncSession,
 	})
 	srv.Handle("lease_charge", func(_ context.Context, call *spv2.Call) error {
 		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
+	})
+	// 这些模型回执不含 token 统计。派发前通过 work_get 读取工具余额。
+	srv.Handle("work_get", func(_ context.Context, call *spv2.Call) error {
+		return call.Reply(map[string]any{
+			"work":      spv2.Work{ID: call.Frame.Work},
+			"remaining": spv2.Remaining{ToolCalls: 49},
+		})
 	})
 	srv.Handle("report_result", func(_ context.Context, call *spv2.Call) error {
 		var req protocol.AsyncResultPayload

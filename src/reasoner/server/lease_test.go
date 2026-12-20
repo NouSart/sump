@@ -78,20 +78,20 @@ func TestChargeTokenLease(t *testing.T) {
 		return nil
 	}
 	// usage 为零：不扣、不伪造。
-	if err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{}); err != nil {
-		t.Fatalf("零 usage 不应报错: %v", err)
+	if left, err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{}); err != nil || left != nil {
+		t.Fatalf("零 usage 不应报错或假定余额: left=%v err=%v", left, err)
 	}
 	if calls != 0 {
 		t.Fatalf("零 usage 不应扣租约，calls=%d", calls)
 	}
 	// usage 有值：按 total（缺省时 prompt+completion）扣。
-	if err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{PromptTokens: 10, CompletionTokens: 5}); err != nil {
+	if _, err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{PromptTokens: 10, CompletionTokens: 5}); err != nil {
 		t.Fatalf("token 扣减失败: %v", err)
 	}
 	if calls != 1 || gotTokens != 15 {
 		t.Fatalf("token 扣减 = calls %d tokens %d, want 1/15", calls, gotTokens)
 	}
-	if err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{TotalTokens: 7}); err != nil {
+	if _, err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{TotalTokens: 7}); err != nil {
 		t.Fatalf("total 路径不应报错: %v", err)
 	}
 	if gotTokens != 7 {
@@ -99,7 +99,7 @@ func TestChargeTokenLease(t *testing.T) {
 	}
 	// 扣不到：错误必须上抛（调用方会中止本轮）。
 	s.tokenChargeHook = func(context.Context, string, int) error { return errors.New("预算不足") }
-	if err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{PromptTokens: 1}); err == nil {
+	if _, err := s.chargeTokenLease(context.Background(), "w1", llm.Usage{PromptTokens: 1}); err == nil {
 		t.Fatal("token 扣减失败必须返回错误")
 	}
 }
