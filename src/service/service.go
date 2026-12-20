@@ -238,7 +238,11 @@ func (s *Service) HandleNative(m spv2.Method, h NativeHandler) {
 }
 
 // WsURL 返回自己的对外地址（Start 成功后有效）。
-func (s *Service) WsURL() string { return s.selfURL }
+func (s *Service) WsURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selfURL
+}
 
 // Metrics 返回本服务 SPv2 服务端的指标注册表（Start 之前为 nil）。
 // 服务自己的域指标（LLM / 工具 / 审批等）从这里记，才会出现在 /metrics 里。
@@ -258,15 +262,21 @@ func (s *Service) Roster() []protocol.ServiceCard {
 
 // Start 启动 SPv2 服务端并**同步**接入设置中心（首次注册失败即返回错误——
 // 引导配置错误要立刻可见）；之后由后台循环负责断线自愈（重连 + 重新注册）。
+// 启动失败可重试。并发启动、重复启动和 Shutdown 后再启动均返回错误。
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
-	s.started = true
-	s.mu.Unlock()
-
+	if s.closed {
+		s.mu.Unlock()
+		return spv2.ErrConnClosed
+	}
+	if s.lifeCtx != nil && s.lifeCtx.Err() == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("服务正在启动或已经启动")
+	}
 	// 生命周期 ctx：与启动 ctx 解耦——启动 ctx 只约束"注册这一段"，取消它
 	// 不该让已经在跑的服务停止收发；真正的退出由 Shutdown 取消。
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
-	s.mu.Lock()
+	s.started = true
 	s.lifeCtx, s.lifeCancel = lifeCtx, lifeCancel
 	s.mu.Unlock()
 
@@ -295,13 +305,21 @@ func (s *Service) Start(ctx context.Context) error {
 		lifeCancel()
 		return err
 	}
-	s.selfURL = "ws://" + ln.Addr().String() + "/spv2"
-
 	// spv2.md §12.1：每个服务必须实现 health / metrics 与 HTTP /healthz /readyz /metrics。
 	// Mux() 一次挂好这四个端点；/spv2 仍由同一个 handler 承担。
-	s.httpSrv = &http.Server{Handler: s.spv2Srv.Mux()}
+	httpSrv := &http.Server{Handler: s.spv2Srv.Mux()}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		lifeCancel()
+		return spv2.ErrConnClosed
+	}
+	s.selfURL = "ws://" + ln.Addr().String() + "/spv2"
+	s.httpSrv = httpSrv
+	s.mu.Unlock()
 	go func() {
-		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			s.logger.Printf("%s 服务端退出: %v", s.cfg.Name, err)
 		}
 	}()
@@ -316,9 +334,15 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}
 
-	if err := s.connectAndRegister(ctx); err != nil {
-		lifeCancel()
+	// 第一条注册连接在回执到达前尚未发布至 centerNative，也须能被 Shutdown 取消。
+	registerCtx, cancelRegister := context.WithCancel(ctx)
+	stop := context.AfterFunc(lifeCtx, cancelRegister)
+	err = s.connectAndRegister(registerCtx)
+	stop()
+	cancelRegister()
+	if err != nil {
 		s.closeInbound()
+		lifeCancel()
 		return fmt.Errorf("注册失败: %w", err)
 	}
 	s.goBackground(func() { s.watchCenter(lifeCtx) })
@@ -404,11 +428,14 @@ func (s *Service) Shutdown() {
 
 // 已升级的 WebSocket 由 SPv2 负责，单独关闭 HTTP 监听不会让已连接的对端断线。
 func (s *Service) closeInbound() {
-	if s.httpSrv != nil {
-		_ = s.httpSrv.Close()
+	s.mu.Lock()
+	httpSrv, native := s.httpSrv, s.spv2Srv
+	s.mu.Unlock()
+	if httpSrv != nil {
+		_ = httpSrv.Close()
 	}
-	if s.spv2Srv != nil {
-		_ = s.spv2Srv.Close()
+	if native != nil {
+		_ = native.Close()
 	}
 }
 

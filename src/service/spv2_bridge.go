@@ -116,7 +116,9 @@ func (s *Service) buildSPv2() error {
 	for _, name := range nativeNames {
 		srv.Handle(name, s.guardHandler(name, spv2.Handler(s.native[name].Handler)))
 	}
+	s.mu.Lock()
 	s.spv2Srv = srv
+	s.mu.Unlock()
 	return nil
 }
 

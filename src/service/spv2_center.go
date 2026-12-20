@@ -216,10 +216,13 @@ func (s *Service) heartbeatLoop(ctx context.Context, c *spv2.Client) {
 
 // spv2Metrics 返回本服务 SPv2 服务端的指标注册表（构建前为 nil）。
 func (s *Service) spv2Metrics() *spv2.Registry {
-	if s.spv2Srv == nil {
+	s.mu.Lock()
+	srv := s.spv2Srv
+	s.mu.Unlock()
+	if srv == nil {
 		return nil
 	}
-	return s.spv2Srv.Metrics()
+	return srv.Metrics()
 }
 
 func (s *Service) recordCenterConnected(regs int64) {
