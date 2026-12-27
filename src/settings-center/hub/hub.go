@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -37,11 +38,20 @@ func connected(c Conn) bool {
 	}
 }
 
-// 每个接收端最多有一次名册写入和一份等待中的完整快照，均由 Hub.mu 保护。
+// 名册是全量快照，可以合并。设置事件是增量，按投递次序保留并限制每条连接的积压。
+const maxPendingEvents = 64
+
+type outboundEvent struct {
+	typ  string
+	body any
+}
+
+// 每个订阅只有一个发送协程。队列和名册快照均由 Hub.mu 保护。
 type subscriber struct {
 	conn        Conn
 	revision    int64
 	pending     *protocol.RosterPayload
+	events      []outboundEvent
 	writing     bool
 	registering bool
 }
@@ -60,9 +70,8 @@ type Hub struct {
 	cards   map[string]protocol.ServiceCard
 	offline map[string]timedOut
 	conns   map[string]*subscriber
-	// 已登记连接的关闭信号，区分退役注册连接与从未注册的独立调用连接。
-	// 只保留信号，扫描时移除已关闭者，不保留连接对象。
-	registered map[<-chan struct{}]struct{}
+	// 键为登记过的连接信号，值为是否已决定关闭。只保留信号，扫描时移除已关闭者。
+	registered map[<-chan struct{}]bool
 	lastSeen   map[string]time.Time
 	static     map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
 	revision   int64
@@ -89,7 +98,7 @@ func New(logger *log.Logger) *Hub {
 		cards:      make(map[string]protocol.ServiceCard),
 		offline:    make(map[string]timedOut),
 		conns:      make(map[string]*subscriber),
-		registered: make(map[<-chan struct{}]struct{}),
+		registered: make(map[<-chan struct{}]bool),
 		lastSeen:   make(map[string]time.Time),
 		static:     make(map[string]bool),
 		log:        logger,
@@ -101,7 +110,7 @@ func New(logger *log.Logger) *Hub {
 // 返回最新快照与“名册是否变化”。
 func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
-	if h.stopped {
+	if h.stopped || (conn != nil && h.registered[conn.ConnectionDone()]) {
 		defer h.mu.Unlock()
 		return h.snapshotLocked(), false
 	}
@@ -114,15 +123,23 @@ func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPay
 	return roster, changed
 }
 
+// 在解锁前登记关停决定，避免 Close 执行期间同一底层连接再次注册。
+func (h *Hub) markClosingLocked(conn Conn) {
+	if !h.stopped && conn != nil && conn.ConnectionDone() != nil {
+		h.registered[conn.ConnectionDone()] = true
+	}
+}
+
 // 重新注册取代超时记录。只退役旧连接，原连接重注册时不能把它关掉。
 func (h *Hub) registerLocked(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool, Conn) {
 	var retired Conn
 	if conn != nil && conn.ConnectionDone() != nil {
-		h.registered[conn.ConnectionDone()] = struct{}{}
+		h.registered[conn.ConnectionDone()] = false
 	}
 	if wait, ok := h.offline[card.Name]; ok {
 		if !sameConnection(wait.sub.conn, conn) {
 			retired = wait.sub.conn
+			h.markClosingLocked(retired)
 		}
 		delete(h.offline, card.Name)
 	}
@@ -139,13 +156,17 @@ func (h *Hub) registerLocked(card protocol.ServiceCard, conn Conn) (protocol.Ros
 // RegisterAndReply 让已注册者立即获知变更。新连接先收到注册回执，再追上期间的新名册。
 // 写入不持有名册锁。回执失败只清理本次连接，名片由超时扫描或后续注册更新。
 func (h *Hub) RegisterAndReply(card protocol.ServiceCard, conn Conn, reply func(protocol.RosterPayload) error) (bool, error) {
-	if !connected(conn) || reply == nil {
+	if conn == nil || reply == nil {
 		return false, errors.New("注册需要连接和回执")
 	}
 	h.mu.Lock()
 	if h.stopped {
 		h.mu.Unlock()
 		return false, errors.New("设置中心已停止接入")
+	}
+	if !connected(conn) || h.registered[conn.ConnectionDone()] {
+		h.mu.Unlock()
+		return false, errors.New("连接正在关闭，不能注册")
 	}
 	roster, changed, retired := h.registerLocked(card, conn)
 	// 回执本身已经携带这个版本，不再排入同一连接。
@@ -173,6 +194,7 @@ func (h *Hub) finishRegistration(name string, sub *subscriber, delivered bool) {
 	}
 	if !delivered {
 		delete(h.conns, name)
+		h.markClosingLocked(sub.conn)
 		return
 	}
 	sub.registering = false
@@ -182,7 +204,7 @@ func (h *Hub) finishRegistration(name string, sub *subscriber, delivered bool) {
 func (h *Hub) connectLocked(name string, c Conn) {
 	if c == nil {
 		delete(h.conns, name)
-	} else if prev := h.conns[name]; prev == nil || prev.conn != c {
+	} else if prev := h.conns[name]; prev == nil || !sameConnection(prev.conn, c) {
 		h.conns[name] = &subscriber{conn: c}
 	}
 }
@@ -243,10 +265,10 @@ func (h *Hub) PutSelf(card protocol.ServiceCard) {
 func (h *Hub) Disconnect(name string, conn Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if cur := h.conns[name]; cur != nil && cur.conn == conn {
+	if cur := h.conns[name]; cur != nil && sameConnection(cur.conn, conn) {
 		delete(h.conns, name)
 	}
-	if wait, ok := h.offline[name]; ok && wait.sub.conn == conn {
+	if wait, ok := h.offline[name]; ok && sameConnection(wait.sub.conn, conn) {
 		delete(h.offline, name)
 	}
 }
@@ -309,6 +331,9 @@ func (h *Hub) leave(name string, source Conn) (protocol.RosterPayload, bool) {
 	} else {
 		delete(h.offline, name)
 	}
+	if sub != nil {
+		h.markClosingLocked(sub.conn)
+	}
 	roster := h.snapshotLocked()
 	h.mu.Unlock()
 	if sub != nil {
@@ -339,6 +364,7 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 	changed := false
 	for name, wait := range h.offline {
 		if !now.Before(wait.expires) || !connected(wait.sub.conn) {
+			h.markClosingLocked(wait.sub.conn)
 			closing = append(closing, wait.sub.conn)
 			delete(h.offline, name)
 		}
@@ -363,8 +389,10 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 			expires := seen.Add(3 * hb)
 			if !sub.registering && now.Before(expires) && connected(sub.conn) {
 				sub.pending = nil
+				sub.events = nil
 				h.offline[name] = timedOut{card, sub, expires}
 			} else {
+				h.markClosingLocked(sub.conn)
 				closing = append(closing, sub.conn)
 			}
 		}
@@ -407,61 +435,86 @@ func (h *Hub) Broadcast(roster protocol.RosterPayload) {
 }
 
 func (h *Hub) startWriterLocked(name string, sub *subscriber) {
-	if !sub.registering && !sub.writing && sub.pending != nil {
+	if !sub.registering && !sub.writing && (sub.pending != nil || len(sub.events) > 0) {
 		sub.writing = true
-		go h.sendRosters(name, sub)
+		go h.sendEvents(name, sub)
 	}
 }
 
-func (h *Hub) sendRosters(name string, sub *subscriber) {
+func (h *Hub) sendEvents(name string, sub *subscriber) {
+	lastRoster := false
 	for {
 		h.mu.Lock()
-		if h.conns[name] != sub || sub.registering || sub.pending == nil {
+		if h.conns[name] != sub || sub.registering || (sub.pending == nil && len(sub.events) == 0) {
 			sub.writing = false
 			h.mu.Unlock()
 			return
 		}
-		r := sub.pending
-		sub.pending = nil
+		// 两类消息都积压时轮流取，防止持续更新名册饿死设置事件，反之亦然。
+		var next outboundEvent
+		if sub.pending != nil && (!lastRoster || len(sub.events) == 0) {
+			next = outboundEvent{protocol.TypeRoster, *sub.pending}
+			sub.pending = nil
+			lastRoster = true
+		} else {
+			next = sub.events[0]
+			sub.events[0] = outboundEvent{}
+			sub.events = sub.events[1:]
+			lastRoster = false
+		}
 		h.mu.Unlock()
-		if err := sub.conn.SendEvent(protocol.TypeRoster, *r); err != nil {
+		if err := sub.conn.SendEvent(next.typ, next.body); err != nil {
 			h.mu.Lock()
 			cur := h.conns[name]
 			if cur == sub {
 				delete(h.conns, name)
 			}
+			shouldClose := cur == sub || (cur != nil && !sameConnection(cur.conn, sub.conn))
+			if shouldClose {
+				h.markClosingLocked(sub.conn)
+			}
+			sub.writing = false
+			sub.pending, sub.events = nil, nil
 			h.mu.Unlock()
-			if cur == sub || (cur != nil && !sameConnection(cur.conn, sub.conn)) {
+			if shouldClose {
 				_ = sub.conn.Close()
 			}
-			h.log.Printf("roster 推送失败 (%s, rev %d): %v", name, r.Revision, err)
+			h.log.Printf("%s 推送失败 (%s): %v", next.typ, name, err)
 			return
 		}
 	}
 }
 
-// BroadcastEvent 把任意事件载荷推给所有已注册连接（锁外发送，避免 IO 持锁）。
+// BroadcastEvent 只排队，不等待网络写入。设置结果复制一次供各订阅读取。
+// 其他自定义载荷和名册快照由调用方保证只读。
 func (h *Hub) BroadcastEvent(typ string, payload any) {
 	if roster, ok := payload.(protocol.RosterPayload); typ == protocol.TypeRoster && ok {
 		h.Broadcast(roster)
 		return
 	}
-	type target struct {
-		name string
-		conn Conn
+	if settings, ok := payload.(protocol.SettingsEventPayload); ok {
+		settings.Results = slices.Clone(settings.Results)
+		payload = settings
 	}
 	h.mu.Lock()
-	targets := make([]target, 0, len(h.conns))
+	defer h.mu.Unlock()
 	for name, sub := range h.conns {
-		targets = append(targets, target{name: name, conn: sub.conn})
-	}
-	h.mu.Unlock()
-
-	for _, t := range targets {
-		if err := t.conn.SendEvent(typ, payload); err != nil {
-			h.log.Printf("%s 推送失败 (%s): %v", typ, t.name, err)
+		if len(sub.events) >= maxPendingEvents {
+			// 增量中途丢失会产生错误视图。让该订阅断线并重新同步，其他订阅照常接收。
+			delete(h.conns, name)
+			sub.pending, sub.events = nil, nil
+			h.markClosingLocked(sub.conn)
+			go h.closeBacklog(name, sub.conn)
+			continue
 		}
+		sub.events = append(sub.events, outboundEvent{typ, payload})
+		h.startWriterLocked(name, sub)
 	}
+}
+
+func (h *Hub) closeBacklog(name string, conn Conn) {
+	_ = conn.Close()
+	h.log.Printf("事件积压达到 %d 条，已断开订阅 (%s)", maxPendingEvents, name)
 }
 
 func (h *Hub) snapshotLocked() protocol.RosterPayload {
