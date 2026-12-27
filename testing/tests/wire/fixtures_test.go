@@ -2,8 +2,10 @@ package wire_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/NouSart/sump/protocol"
@@ -44,6 +46,24 @@ func TestGoEncodesFrozenFixtures(t *testing.T) {
 	}
 	for k := range frozen {
 		t.Errorf("没有核对样本 %s", k)
+	}
+}
+
+func TestGoDecodesCompactRoster(t *testing.T) {
+	// src/embedding/tests/fixtures.py 的 GO_ROSTER_BODY 用紧凑整数表示心跳间隔和名册版本。
+	const compact = "gqhzZXJ2aWNlc5GEpG5hbWWlc3ZjLWGkYWRkcrZ3czovLzEyNy4wLjAuMTo5OTk5L3dzq2Rlc2NyaXB0aW9urOWkueWFt+acjeWK" +
+		"oaxoZWFydGJlYXRfbXPNOpiocmV2aXNpb24D"
+	body, err := base64.StdEncoding.DecodeString(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := spv2.Frame{ContentType: spv2.ContentTypeMsgPack, Body: body}
+	var got protocol.RosterPayload
+	if err := frame.DecodeBody(&got); err != nil {
+		t.Fatalf("解码紧凑名册失败: %v", err)
+	}
+	if want := sampleBodies()["roster"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("解码紧凑名册不符：得到 %+v，期望 %+v", got, want)
 	}
 }
 
