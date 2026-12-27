@@ -34,8 +34,9 @@ type Settings struct {
 // Push 是一次下发的本地快照。版本只在中心使用，不写入协议或设置文件。
 type Push struct {
 	protocol.SettingView
-	revision uint64
-	reports  uint64 // 本次发送前已接受的自报次数
+	revision  uint64
+	reports   uint64 // 本次发送前已接受的自报次数
+	attempted bool   // 一旦准备发送过，就不能按「离线未发出」补发
 }
 
 // 代报与独立连接沿用已知最高序号。注册连接的自报只与本连接对该项的历史比较。
@@ -365,7 +366,30 @@ func (s *Settings) BeginPush(service string, p *Push) bool {
 		return false
 	}
 	p.reports = s.reported[service][p.Key].reports
+	p.attempted = true
 	return true
+}
+
+// RecoveryPlan 只补仍是当前版本的普通项，沿用原动作名。按声明顺序取值，
+// 领取时更新版本，防止本次补发之后到达的旧失败覆盖补发结果。
+func (s *Settings) RecoveryPlan(service string, missed map[string]MissedSetting) map[string][]Push {
+	if len(missed) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plans := make(map[string][]Push)
+	ss, _ := s.viewLocked(service)
+	for _, v := range ss.Settings {
+		m, ok := missed[v.Key]
+		if !ok || v.Secret || v.ReadOnly || m.revision == 0 || s.revisions[service][v.Key] != m.revision {
+			continue
+		}
+		s.next++
+		s.revisions[service][v.Key] = s.next
+		plans[m.cause] = append(plans[m.cause], Push{SettingView: v, revision: s.next})
+	}
+	return plans
 }
 
 func (s *Settings) currentLocked(service string, p Push) bool {

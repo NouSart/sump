@@ -429,8 +429,11 @@ func (s *Server) nativeHeartbeat(_ context.Context, call *spv2.Call) error {
 		s.logger.Printf("原生下线: %s（告别）", from)
 		return nil
 	}
-	if roster, resurrected := s.hub.NoteSeen(from, call.EventSender()); resurrected {
+	if roster, missed, resurrected := s.hub.Heartbeat(from, call.EventSender()); resurrected {
 		s.hub.Broadcast(roster)
+		for cause, plan := range s.settings.RecoveryPlan(from, missed) {
+			go s.pushSettings(from, plan, cause)
+		}
 	}
 	return nil
 }

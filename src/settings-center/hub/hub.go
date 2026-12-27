@@ -63,6 +63,13 @@ type timedOut struct {
 	card    protocol.ServiceCard
 	sub     *subscriber
 	expires time.Time
+	missed  map[string]MissedSetting
+}
+
+// MissedSetting 只标记在心跳恢复窗口内从未发出的普通项，不保留设置值。
+type MissedSetting struct {
+	cause    string
+	revision uint64
 }
 
 // Hub 维护已注册服务的名片、连接与心跳时间。
@@ -333,6 +340,32 @@ func (h *Hub) Lookup(name string) (protocol.ServiceCard, bool) {
 	return card, ok
 }
 
+// LookupForPush 最后一次寻址与记录漏送共用名册锁。已恢复时直接发送，
+// 尚未恢复时由原连接领走标记。新注册本来就会全量下发，不继承旧标记。
+func (h *Hub) LookupForPush(name string, items []Push, remaining []int, cause string) (protocol.ServiceCard, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if card, ok := h.cards[name]; ok {
+		return card, true
+	}
+	wait, ok := h.offline[name]
+	if !ok || !time.Now().Before(wait.expires) || !connected(wait.sub.conn) {
+		return protocol.ServiceCard{}, false
+	}
+	for _, i := range remaining {
+		p := items[i]
+		if p.Secret || p.ReadOnly || p.attempted || p.revision <= wait.missed[p.Key].revision {
+			continue
+		}
+		if wait.missed == nil {
+			wait.missed = make(map[string]MissedSetting)
+		}
+		wait.missed[p.Key] = MissedSetting{cause: cause, revision: p.revision}
+	}
+	h.offline[name] = wait
+	return protocol.ServiceCard{}, false
+}
+
 // PutSelf 把设置中心自身作为一张名片放进名册（无连接、仅信息），
 // 使各服务可以访问设置中心（如 jump ping）。静态名片不参与离线扫描。
 func (h *Hub) PutSelf(card protocol.ServiceCard) {
@@ -362,21 +395,27 @@ func (h *Hub) Disconnect(name string, conn Conn) {
 // NoteSeen 只有当心跳来自本次注册的连接才续期。超时摘除后的一个心跳周期内，
 // 原连接仍可复归，此时返回新名册及 true。主动告别只能重新注册。
 func (h *Hub) NoteSeen(name string, conn Conn) (protocol.RosterPayload, bool) {
+	roster, _, resumed := h.Heartbeat(name, conn)
+	return roster, resumed
+}
+
+// Heartbeat 在原连接复归时一次性交还漏送标记。普通心跳不触发补发。
+func (h *Hub) Heartbeat(name string, conn Conn) (protocol.RosterPayload, map[string]MissedSetting, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !connected(conn) {
-		return protocol.RosterPayload{}, false
+		return protocol.RosterPayload{}, nil, false
 	}
 	now := time.Now()
 	if sub := h.conns[name]; sub != nil {
 		if sameConnection(sub.conn, conn) {
 			h.lastSeen[name] = now
 		}
-		return protocol.RosterPayload{}, false
+		return protocol.RosterPayload{}, nil, false
 	}
 	wait, ok := h.offline[name]
 	if !ok || !sameConnection(wait.sub.conn, conn) || !now.Before(wait.expires) {
-		return protocol.RosterPayload{}, false
+		return protocol.RosterPayload{}, nil, false
 	}
 	h.cards[name] = wait.card
 	h.conns[name] = wait.sub
@@ -384,7 +423,7 @@ func (h *Hub) NoteSeen(name string, conn Conn) (protocol.RosterPayload, bool) {
 	delete(h.offline, name)
 	h.revision++
 	h.log.Printf("服务复归（心跳晚到）: %s", name)
-	return h.snapshotLocked(), true
+	return h.snapshotLocked(), wait.missed, true
 }
 
 // MarkOffline 由中心主动摘除一个服务。收到网络告别时必须用 Bye 校验连接。
@@ -479,7 +518,7 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 			if !sub.registering && now.Before(expires) && connected(sub.conn) {
 				sub.pending = nil
 				sub.events = nil
-				h.offline[name] = timedOut{card, sub, expires}
+				h.offline[name] = timedOut{card: card, sub: sub, expires: expires}
 			} else {
 				h.markClosingLocked(sub.conn)
 				closing = append(closing, sub.conn)

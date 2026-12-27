@@ -302,7 +302,8 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < 3 && len(remaining) > 0; attempt++ {
+	const attempts = 3
+	for attempt := 0; attempt < attempts && len(remaining) > 0; attempt++ {
 		if attempt > 0 {
 			wait := 500 * time.Millisecond
 			if attempt == 2 {
@@ -317,7 +318,18 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 		if s.lifeCtx.Err() != nil {
 			return
 		}
-		remaining, lastErr = s.pushAttempt(service, items, remaining, results)
+		var card protocol.ServiceCard
+		var ok bool
+		if attempt == attempts-1 {
+			card, ok = s.hub.LookupForPush(service, items, remaining, cause)
+		} else {
+			card, ok = s.hub.Lookup(service)
+		}
+		if !ok {
+			lastErr = errors.New("服务不在名册（可能已离线）")
+			continue
+		}
+		remaining, lastErr = s.pushAttemptSPv2(service, card, items, remaining, results)
 	}
 	if s.lifeCtx.Err() != nil {
 		return
@@ -353,15 +365,6 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 		current = append(current, r)
 	}
 	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: current})
-}
-
-// pushAttempt 从名册取目标卡片，逐键下发；返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
-func (s *Server) pushAttempt(service string, items []hub.Push, idxs []int, results []protocol.SettingResult) ([]int, error) {
-	card, ok := s.hub.Lookup(service)
-	if !ok {
-		return idxs, fmt.Errorf("服务不在名册（可能已离线）")
-	}
-	return s.pushAttemptSPv2(service, card, items, idxs, results)
 }
 
 // broadcastSettings 广播一条设置事件（面板据此刷新与提示；其余服务忽略）。
