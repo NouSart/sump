@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,10 +18,11 @@ import (
 // 握手完成后将下一次写入交给没有读端消费的管道。无需填满系统的 TCP 缓冲区。
 type pausedWrite struct {
 	net.Conn
-	pipe    net.Conn
-	paused  atomic.Bool
-	started chan struct{}
-	once    sync.Once
+	pipe     net.Conn
+	writeErr error
+	paused   atomic.Bool
+	started  chan struct{}
+	once     sync.Once
 }
 
 func pauseable(t *testing.T, c net.Conn) *pausedWrite {
@@ -33,6 +35,9 @@ func (c *pausedWrite) Write(b []byte) (int, error) {
 		return c.Conn.Write(b)
 	}
 	c.once.Do(func() { close(c.started) })
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
 	return c.pipe.Write(b)
 }
 func (c *pausedWrite) SetWriteDeadline(d time.Time) error {
@@ -172,7 +177,8 @@ func TestServerEventWriteTimeout(t *testing.T) {
 	}
 }
 
-func TestClientWriteTimeoutRetiresConnection(t *testing.T) {
+func clientWithPausedWrite(t *testing.T, writeErr error) (*Client, Frame) {
+	t.Helper()
 	_, url := wsStartServer(t, wsTestCard())
 	var p *pausedWrite
 	d := websocket.Dialer{NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -189,18 +195,38 @@ func TestClientWriteTimeoutRetiresConnection(t *testing.T) {
 	}
 	c := &Client{conn: link, writing: make(chan struct{}, 1), writeTimeout: 25 * time.Millisecond, closed: make(chan struct{})}
 	t.Cleanup(func() { _ = c.Close() })
+	p.writeErr = writeErr
 	p.paused.Store(true)
 	f, err := NewEvent(wsTestWork, ServiceRef("app"), ServiceRef(wsTestService), "notice", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return c, f
+}
+
+func TestClientWriteTimeoutRetiresConnection(t *testing.T) {
+	c, f := clientWithPausedWrite(t, nil)
 	var timeout net.Error
-	if err = c.writeFrame(wsCtx(t), f); !errors.As(err, &timeout) || !timeout.Timeout() {
+	if err := c.writeFrame(wsCtx(t), f); !errors.As(err, &timeout) || !timeout.Timeout() || errors.Is(err, ErrConnClosed) {
 		t.Fatalf("没有保留原始写超时: %v", err)
 	}
 	select {
 	case <-c.Done():
 	default:
 		t.Fatal("写超时后连接仍留在复用池中")
+	}
+}
+
+func TestClientWriteResetPreservesCause(t *testing.T) {
+	cause := &net.OpError{Op: "write", Net: "tcp", Err: syscall.ECONNRESET}
+	c, f := clientWithPausedWrite(t, cause)
+	err := c.writeFrame(wsCtx(t), f)
+	if !errors.Is(err, ErrConnClosed) || !errors.Is(err, syscall.ECONNRESET) || !errors.Is(err, cause) {
+		t.Fatalf("写入遇到连接重置时应同时保留关闭状态和底层原因，得到 %v", err)
+	}
+	select {
+	case <-c.Done():
+	default:
+		t.Fatal("连接重置后仍可复用")
 	}
 }

@@ -3,6 +3,7 @@ package spv2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"syscall"
@@ -11,7 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// ErrConnClosed 表示连接关闭。
+// ErrConnClosed 表示连接关闭。用 errors.Is 判断，写失败时错误链还包含底层原因。
 var ErrConnClosed = errors.New("spv2: connection closed")
 
 // ClientOptions 是客户端选项。
@@ -206,10 +207,9 @@ func (c *Client) writeFrame(ctx context.Context, f Frame) error {
 	if err := c.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
 		// 写入失败后 WebSocket 不再可写。先通知连接池，再把本次失败的原因交还调用方。
 		_ = c.Close()
-		// 对端已关闭的几种表现统一成 ErrConnClosed，调用方只需处理一种关闭错误：
-		// ErrCloseSent（gorilla 已知关闭）、net.ErrClosed、以及 RST/EPIPE（对端已消失）。
+		// 关闭状态供连接池判断。保留原始错误，便于区分主动关闭、连接重置和管道断开。
 		if connGone(err) {
-			return ErrConnClosed
+			return fmt.Errorf("%w: %w", ErrConnClosed, err)
 		}
 		return err
 	}
