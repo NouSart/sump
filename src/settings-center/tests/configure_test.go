@@ -54,6 +54,9 @@ func startStubService(t *testing.T, name string, opts ...spv2.ServerOption) *stu
 		st.mu.Unlock()
 		if before != nil {
 			before(call)
+			if call.Replied() {
+				return nil
+			}
 		}
 		if st.reject.Load() {
 			return call.ReplyError(spv2.CodeInvalidArgument, "configure: 未声明的设置项 \"tool.notify_mode\"", false, nil)
@@ -243,6 +246,39 @@ func TestConfigureKeepsInFlightReport(t *testing.T) {
 	}
 	if v := findSetting(t, ss, name, "mode"); v.Value != "desired" || v.Actual != "normalized" {
 		t.Fatalf("配置成功回执不应覆盖发送期间的服务自报: %+v", v)
+	}
+}
+
+func TestSecretRejectionKeepsValuePrivate(t *testing.T) {
+	const name = "svc-secret-error"
+	const sample = "test-value-should-stay-local"
+	var logs syncBuffer
+	url := centerURL(startCenterLog(t, log.New(&logs, "", 0), name))
+	stub := startStubService(t, name)
+	stub.mu.Lock()
+	stub.beforeNextReply = func(call *spv2.Call) {
+		// 模拟服务把错误输入写进自己的诊断消息。
+		_ = call.ReplyError(spv2.CodeInvalidArgument, "无法读取 "+sample, false, nil)
+	}
+	stub.mu.Unlock()
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "credential", Secret: true}})
+	if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "credential", Value: sample}); msg != "" {
+		t.Fatal("提交秘密项失败")
+	}
+	ev := waitEventCause(t, events, "set_setting", 3*time.Second)
+	for _, e := range ev {
+		if e.Cause != "set_setting" {
+			continue
+		}
+		if len(e.Results) != 1 || e.Results[0].OK || e.Results[0].Error == "" {
+			t.Fatal("应保留秘密项下发失败的结果")
+		}
+		if e.Results[0].Value != "" || strings.Contains(e.Results[0].Error, sample) {
+			t.Error("秘密项进入了设置事件")
+		}
+	}
+	if strings.Contains(logs.String(), sample) {
+		t.Error("秘密项进入了设置中心日志")
 	}
 }
 

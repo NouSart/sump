@@ -324,7 +324,9 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 			if r.OK {
 				s.logger.Printf("configure 已推送: %s.%s（秘密，不回显）", service, r.Key)
 			} else {
-				s.logger.Printf("configure 推送未生效: %s.%s（秘密）: %s", service, r.Key, r.Error)
+				// 服务的错误文本可能包含原始输入。事件和日志都只保留处理结果。
+				r.Error = "秘密项未确认生效，请核对目标服务的设置状态"
+				s.logger.Printf("configure 推送未确认: %s.%s（秘密）", service, r.Key)
 			}
 			continue
 		}
