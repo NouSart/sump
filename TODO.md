@@ -61,7 +61,7 @@
 - [ ] **长期记忆** — 自动提炼与巩固线（sleep）、去重 / 冲突
 - [ ] **升级迁移入口** — `experience/shared.MigrateFrom` 有实现与测试（旧 `memory.db` 的长期记忆 / 经验网搬进共享库，旧表改名 `legacy_*`），但拆分后 `session/cmd/session` 与 `experience/cmd/experience` 都不调用它（原来的调用点在 `memory/main.go`）；旧库数据不会自动进 `experience.db`。先定由谁调用（启动时一次性 / 独立命令），未定前文档不承诺自动迁移。
 - [ ] **错误上报** — 前端视图 / 落盘 / 富日志挂点；更多上报点
-- [ ] **名册最终一致的调用窗口** — 中心给已有连接分别投递全量名册，注册回执也携带完整快照。回执无法证明所有接收端都已应用该版本。刚注册时，调用方可能尚未找到目标，接收方也可能尚未收到新调用方的名片。保留明确失败，不自动重放业务。后续评估哪些启动操作需要等名册更新后再执行。
+- [ ] **名册最终一致的调用窗口** — 收到对端明确的公钥未收录回执后，Go 连接池可在拨号预算内等 25 ms 再尝试一次握手。注册回执不保证全体接收端已应用快照。目标尚不可见或延迟超过这次等待时仍明确失败，不自动重放业务。后续评估哪些启动操作需要等名册更新后再执行。
 - [x] ~~**approval-integration 偶发失败**~~ — 已定位为上面的名册窗口并修测试侧（PR #117 首跑红、同提交 main push 绿、重跑绿的那次），不再靠重跑掩盖。
 - [x] ~~**入站超限用例在 Windows 上偶发失败**~~ — 已完成（2026-12-20）：根因是 Windows 的 `syscall.ECONNRESET` 是 Go 虚构值，并非 Winsock 的 `WSAECONNRESET=10054`，`connGone` 未归类 `wsasend` 的 RST。修复提交 `23a863e`：`conn_windows.go` 按 Winsock 错误码归类，`connGone` 纳入 gorilla `CloseError`；`message_limit_test.go` 的 `ErrConnClosed` 断言未改，原偶发用例 `service` 的 `TestMaxMessageBytes -race -count=120` 全绿。
 - [ ] **评测 · 真模型录制/回放** — `testing/evals/` 现在用剧本化假 LLM（`-record` / `-replay` 未实现），在它落地前评测结果**不能用来比较模型**（见 [evals/README.md](testing/evals/README.md)）
