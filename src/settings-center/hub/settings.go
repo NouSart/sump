@@ -39,9 +39,20 @@ type Push struct {
 	attempted bool   // 一旦准备发送过，就不能按「离线未发出」补发
 }
 
+// 序号用于过滤迟报，不能充当实际值已确认的标志。换实例时只撤下
+// 上一实例的确认，独立连接代报没有这一归属，保留原有语义。
+type actualSource uint8
+
+const (
+	actualUnknown  actualSource = iota
+	actualInstance              // 注册连接自报或向当前服务下发成功
+	actualExternal              // 独立连接代报
+)
+
 // 代报与独立连接沿用已知最高序号。注册连接的自报只与本连接对该项的历史比较。
 type reportedValue struct {
 	value    string
+	source   actualSource
 	seq      int64
 	owner    <-chan struct{}
 	ownerSeq int64
@@ -126,7 +137,7 @@ func (s *Settings) declareAndPlanLocked(service string, items []protocol.Setting
 		return false, nil, err
 	}
 	defer d.discard()
-	return s.commitDeclarationLocked(d)
+	return s.commitDeclarationLocked(d, false)
 }
 
 // declaration 只在 Settings.mu 内使用。准备阶段不改变当前服务、覆盖值和下发版本。
@@ -179,7 +190,7 @@ func (s *Settings) prepareDeclarationLocked(service string, items []protocol.Set
 	return d, nil
 }
 
-func (s *Settings) commitDeclarationLocked(d *declaration) (bool, []Push, error) {
+func (s *Settings) commitDeclarationLocked(d *declaration, replaced bool) (bool, []Push, error) {
 	if d.tmp != "" {
 		if err := os.Rename(d.tmp, s.path); err != nil {
 			s.logf("替换设置文件失败: %v", err)
@@ -189,6 +200,7 @@ func (s *Settings) commitDeclarationLocked(d *declaration) (bool, []Push, error)
 	}
 	service, items := d.service, d.items
 	old := s.declared[service]
+	changed := d.overrides != nil || !sameSettings(old, items)
 	if d.overrides != nil {
 		s.overrides = d.overrides
 	}
@@ -198,6 +210,15 @@ func (s *Settings) commitDeclarationLocked(d *declaration) (bool, []Push, error)
 			it, ok := d.next[previous.Key]
 			if !ok || it.Secret != previous.Secret || it.ReadOnly != previous.ReadOnly {
 				delete(rep, previous.Key)
+				continue
+			}
+			if rv, ok := rep[previous.Key]; ok && replaced {
+				rv.owner, rv.ownerSeq = nil, 0
+				if rv.source == actualInstance {
+					rv.source, rv.value = actualUnknown, ""
+					changed = changed || !it.Secret
+				}
+				rep[previous.Key] = rv
 			}
 		}
 		if len(rep) == 0 {
@@ -217,7 +238,7 @@ func (s *Settings) commitDeclarationLocked(d *declaration) (bool, []Push, error)
 			out = append(out, Push{SettingView: v, revision: s.next})
 		}
 	}
-	return d.overrides != nil || !sameSettings(old, items), out, nil
+	return changed, out, nil
 }
 
 // Items 返回某服务的生效值清单（未声明返回 nil）。
@@ -431,7 +452,7 @@ func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 		rep = map[string]reportedValue{}
 		s.reported[service] = rep
 	}
-	rv.value = p.Value
+	rv.value, rv.source = p.Value, actualInstance
 	rep[p.Key] = rv
 	return true
 }
@@ -490,8 +511,10 @@ func (s *Settings) reportLocked(service, key, value string, set bool, seq int64,
 	}
 	rv.reports++
 	rv.value = value
+	rv.source = actualExternal
 	rv.seq = max(rv.seq, seq)
 	if owner != nil {
+		rv.source = actualInstance
 		rv.ownerSeq = max(rv.ownerSeq, seq)
 	}
 	rep[key] = rv
@@ -532,10 +555,10 @@ func (s *Settings) viewLocked(service string) (protocol.ServiceSettings, bool) {
 			v.Key, v.Secret, v.Set = it.Key, true, it.Set
 			views = append(views, v)
 		case it.ReadOnly:
-			rv, ok := rep[it.Key]
+			rv := rep[it.Key]
 			v := human
 			v.Key, v.Value, v.Default, v.ReadOnly = it.Key, it.Default, it.Default, true
-			v.Actual, v.Reported = rv.value, ok
+			v.Actual, v.Reported = rv.value, rv.source != actualUnknown
 			views = append(views, v)
 		default:
 			v := human
@@ -545,9 +568,9 @@ func (s *Settings) viewLocked(service string) (protocol.ServiceSettings, bool) {
 				value = got
 				overridden = true
 			}
-			rv, ok := rep[it.Key]
+			rv := rep[it.Key]
 			v.Key, v.Value, v.Default, v.Overridden = it.Key, value, it.Default, overridden
-			v.Actual, v.Reported = rv.value, ok
+			v.Actual, v.Reported = rv.value, rv.source != actualUnknown
 			views = append(views, v)
 		}
 	}

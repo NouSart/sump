@@ -221,7 +221,12 @@ func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings 
 	}
 	if d != nil {
 		var err error
-		r.SettingsChanged, r.Plan, err = settings.commitDeclarationLocked(d)
+		prev := h.conns[card.Name]
+		if prev == nil {
+			prev = h.offline[card.Name].sub
+		}
+		replaced := prev == nil || !sameConnection(prev.conn, conn)
+		r.SettingsChanged, r.Plan, err = settings.commitDeclarationLocked(d, replaced)
 		if err != nil {
 			return registrationReceipt{}, err
 		}

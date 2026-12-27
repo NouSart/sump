@@ -70,6 +70,13 @@ func TestAnnounceAfterServiceRestart(t *testing.T) {
 	}
 	a.Shutdown()
 	b := start("instance-b")
+	res, msg := callSettings(t, url, "list_settings", protocol.SettingsListPayload{Service: name})
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	if v := findSetting(t, res, name, "runtime"); v.Value != "instance-b" || v.Reported || v.Actual != "" {
+		t.Errorf("新实例未自报时仍显示原实例的实际值 %+v", v)
+	}
 	announce(b)
 	first := actual()
 	announce(b)
