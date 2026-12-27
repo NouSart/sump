@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -87,6 +88,7 @@ type Server struct {
 	pendingMu    sync.Mutex
 	pendingHello map[string][]pendingHelloAuth
 
+	selfMu       sync.Mutex   // 串行应用中心自身的设置，版本检查和应用之间不能插入更新的应用步骤。
 	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
 
@@ -104,6 +106,9 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	}
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 5 * time.Second
+	}
+	if cfg.Sweep.Milliseconds() == 0 || cfg.Heartbeat.Milliseconds() == 0 || cfg.Heartbeat.Milliseconds() > hub.MaxHeartbeatMS {
+		return nil, errors.New("扫描及心跳间隔至少为 1ms，三个心跳周期不能超过 time.Duration 上限")
 	}
 	switch cfg.AuthMode {
 	case "":
@@ -260,6 +265,11 @@ func (s *Server) Shutdown() error {
 func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 	key := item.Key
 	if service == selfServiceName {
+		s.selfMu.Lock()
+		defer s.selfMu.Unlock()
+		if !s.settings.BeginPush(service, &item) {
+			return
+		}
 		res := protocol.SettingResult{Key: key, Value: item.Value}
 		if err := s.applySelfSetting(key, item.Value); err != nil {
 			res.Error = err.Error()
@@ -268,7 +278,9 @@ func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 			res.OK = true
 			s.logger.Printf("设置生效（本地）: %s.%s = %q", service, key, item.Value)
 		}
-		s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
+		if s.settings.FinishPush(service, item, res.OK) {
+			s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
+		}
 		return
 	}
 	go s.pushSettings(service, []hub.Push{item}, cause)
@@ -359,8 +371,8 @@ func (s *Server) applySelfSetting(key, value string) error {
 	switch key {
 	case settingSweepMS:
 		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 {
-			return fmt.Errorf("需要 ≥100 的整数（毫秒），收到 %q", value)
+		if err != nil || n < 100 || n > math.MaxInt64/int64(time.Millisecond) {
+			return fmt.Errorf("需要 ≥100 且 ≤%d 的整数（毫秒）", math.MaxInt64/int64(time.Millisecond))
 		}
 		s.sweepMS.Store(n)
 		select { // 唤醒扫描循环：立即按新间隔重排
@@ -370,8 +382,8 @@ func (s *Server) applySelfSetting(key, value string) error {
 		return nil
 	case settingHeartbeatFallbackMS:
 		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 {
-			return fmt.Errorf("需要 ≥100 的整数（毫秒），收到 %q", value)
+		if err != nil || n < 100 || n > hub.MaxHeartbeatMS {
+			return fmt.Errorf("需要 ≥100 且 ≤%d 的整数（毫秒）", hub.MaxHeartbeatMS)
 		}
 		s.hbFallbackMS.Store(n)
 		return nil

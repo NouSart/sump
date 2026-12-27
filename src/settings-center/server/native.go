@@ -345,6 +345,9 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 	if reg.Name == "" || reg.Addr == "" {
 		return call.ReplyError(spv2.CodeInvalidArgument, "register: name and addr required", false, nil)
 	}
+	if reg.HeartbeatMS < 0 || reg.HeartbeatMS > hub.MaxHeartbeatMS {
+		return call.ReplyError(spv2.CodeInvalidArgument, "register: heartbeat_ms 超出有效范围", false, nil)
+	}
 	// 名册体积上限：单 method 的 input+output ≤16KiB、整卡 methods ≤256KiB。
 	// 超限拒绝注册（零副作用，不静默截断）；details 带 method 名、实际字节数与上限。
 	if err := protocol.ValidateMethodsSize(reg.Methods); err != nil {

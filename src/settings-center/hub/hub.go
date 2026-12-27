@@ -4,6 +4,7 @@ package hub
 import (
 	"errors"
 	"log"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -349,6 +350,9 @@ func (h *Hub) removeLocked(name string) {
 	h.revision++
 }
 
+// MaxHeartbeatMS 保证摘除和恢复窗口的三个心跳周期都能表示成 time.Duration。
+const MaxHeartbeatMS = math.MaxInt64 / int64(3*time.Millisecond)
+
 // Sweep 扫描心跳超时：累计未心跳超过 2 ×（名片声明的心跳间隔；未声明用 fallback）
 // 的服务判离线。返回最新快照与是否有服务被摘除。
 func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPayload, bool) {
@@ -373,9 +377,9 @@ func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPaylo
 		if h.static[name] {
 			continue
 		}
-		hb := time.Duration(card.HeartbeatMS) * time.Millisecond
-		if hb <= 0 {
-			hb = fallback
+		hb := min(fallback, time.Duration(math.MaxInt64/3))
+		if card.HeartbeatMS > 0 && card.HeartbeatMS <= MaxHeartbeatMS {
+			hb = time.Duration(card.HeartbeatMS) * time.Millisecond
 		}
 		seen := h.lastSeen[name]
 		if seen.IsZero() || now.Sub(seen) <= 2*hb {
