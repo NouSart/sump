@@ -200,7 +200,8 @@ func TestClientUnrelatedReplyAfterCancellation(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	c := wsDialClient(t, url)
+	var callbacks atomic.Int32
+	c := wsDialClient(t, url, WithOnEvent(func(Frame) { callbacks.Add(1) }))
 	ctx, cancel := context.WithCancel(wsCtx(t))
 	defer cancel()
 	first := wsCall(t, AgentRef("client"), "echo", nil)
@@ -227,5 +228,61 @@ func TestClientUnrelatedReplyAfterCancellation(t *testing.T) {
 	var value string
 	if err := c.CallDecode(wsCtx(t), second, &value); err != nil || value != "second" {
 		t.Fatalf("迟到结果干扰了下一次调用：%q，%v", value, err)
+	}
+	if callbacks.Load() != 0 {
+		t.Fatal("取消后的回复被当成订阅事件")
+	}
+}
+
+// 排在普通回执前的消息已全部由单一读循环处理，无需靠睡眠检查是否漏投。
+func TestCallbackOnlyReceivesEventsAndMatchedSend(t *testing.T) {
+	srv, url := wsStartServer(t, wsTestCard(wsTestMethod("async"), wsTestMethod("barrier")))
+	replied := make(chan struct{})
+	srv.Handle("async", func(_ context.Context, call *Call) error {
+		defer close(replied)
+		if err := call.Reply("accepted"); err != nil {
+			return err
+		}
+		duplicate, err := NewReply(call.Frame, call.Frame.To, "duplicate")
+		if err != nil {
+			return err
+		}
+		if err := call.conn.send(duplicate); err != nil {
+			return err
+		}
+		part, err := NewStreamFrame(call.Frame, call.Frame.To, "late", 1, true, "obsolete", StatusOK)
+		if err != nil {
+			return err
+		}
+		if err := call.conn.send(part); err != nil {
+			return err
+		}
+		return call.SendEvent("progress", wsProgressEvent{Percent: 42})
+	})
+	srv.Handle("barrier", func(ctx context.Context, call *Call) error {
+		select {
+		case <-replied:
+			return call.Reply("ok")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	cb := make(chan Frame, 8)
+	c := wsDialClient(t, url, WithOnEvent(func(f Frame) { cb <- f }))
+	from := AgentRef("caller")
+	f := wsCall(t, from, "async", nil)
+	if err := c.Send(f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(wsCtx(t), wsCall(t, from, "barrier", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(cb) != 2 {
+		t.Fatalf("应当只收到匹配的 Send 终态和进度事件，实际 %d 帧", len(cb))
+	}
+	a, b := <-cb, <-cb
+	var result string
+	if a.Type != TypeReply || a.ReplyTo != f.ID || a.DecodeBody(&result) != nil || result != "accepted" || b.Type != TypeEvent || b.Method != "progress" {
+		t.Fatalf("回调内容不符: %v %q, %v %q", a.Type, result, b.Type, b.Method)
 	}
 }

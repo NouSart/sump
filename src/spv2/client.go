@@ -39,7 +39,7 @@ func WithClientWriteTimeout(d time.Duration) ClientOption {
 	return func(o *ClientOptions) { o.WriteTimeout = d }
 }
 
-// WithOnEvent 设置事件回调。
+// WithOnEvent 接收事件和匹配 Send(call) 的响应。回调在读循环中执行，不能等待本连接的下一帧。
 func WithOnEvent(fn func(Frame)) ClientOption {
 	return func(o *ClientOptions) { o.OnEvent = fn }
 }
@@ -569,7 +569,8 @@ func (c *Client) routeReply(f Frame) (handled, hello bool) {
 	}
 	stream := c.streams[f.ReplyTo]
 	if stream == nil {
-		return false, false
+		// 调用已结束或未在本连接登记。迟到、重复的回复不属于订阅事件。
+		return true, false
 	}
 	if stream.matches(f) {
 		c.receiveStreamLocked(stream, f)
