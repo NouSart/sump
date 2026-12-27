@@ -10,11 +10,12 @@ const (
 
 type incomingStream struct {
 	replyRoute
-	parts   chan Frame
-	last    map[string]int64  // 各流已连续交付的最大序号
-	waiting map[partKey]Frame // 只为尚未补齐的间隙分配，和 parts 共用容量
-	bytes   int
-	stop    func() bool
+	parts      chan Frame
+	last       map[string]int64  // 各流已连续交付的最大序号
+	waiting    map[partKey]Frame // 只为尚未补齐的间隙分配，和 parts 共用容量
+	bytes      int
+	stop       func() bool
+	cancelling int // 正在等待对端确认的本地取消请求数
 }
 
 type partKey struct {
@@ -57,10 +58,14 @@ func (c *Client) detachStream(id string, s *incomingStream) {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if c.streams[id] == s {
-		c.closeStreamLocked(id)
-		// 消费方已主动放弃这条流。先关闭再清空缓冲，读循环不会再投递。
-		for range s.parts {
-		}
+		c.discardStreamLocked(id, s)
+	}
+}
+
+func (c *Client) discardStreamLocked(id string, s *incomingStream) {
+	c.closeStreamLocked(id)
+	// 消费方已主动放弃这条流。先关闭再清空缓冲，读循环不会再投递。
+	for range s.parts {
 	}
 }
 
@@ -88,6 +93,14 @@ func (c *Client) CancelStream(ctx context.Context, from, to Ref, work, streamID 
 			id, target = key, s
 		}
 	}
+	if target != nil {
+		target.cancelling++
+		defer func() {
+			c.pendingMu.Lock()
+			target.cancelling--
+			c.pendingMu.Unlock()
+		}()
+	}
 	c.pendingMu.Unlock()
 	f, err := NewCall(work, from, to, "cancel", map[string]any{"stream": streamID})
 	if err != nil {
@@ -99,7 +112,7 @@ func (c *Client) CancelStream(ctx context.Context, from, to Ref, work, streamID 
 	if err := c.CallDecode(ctx, f, &out); err != nil {
 		return 0, err
 	}
-	if target != nil {
+	if target != nil && out.Cancelled == 1 {
 		c.detachStream(id, target)
 	}
 	return out.Cancelled, nil
@@ -107,6 +120,12 @@ func (c *Client) CancelStream(ctx context.Context, from, to Ref, work, streamID 
 
 func (c *Client) receiveStreamLocked(s *incomingStream, f Frame) {
 	if f.Type == TypeReply {
+		// 对端可能在 cancel 回执之前先结束原调用。主动放弃的流不再投递，
+		// 其他来源的取消仍作为普通错误交给调用方。
+		if s.cancelling > 0 && f.Error != nil && f.Error.Code == CodeCancelled {
+			c.discardStreamLocked(f.ReplyTo, s)
+			return
+		}
 		if len(s.waiting) != 0 && f.Status == StatusOK {
 			c.failStreamLocked(s, f, CodeInvalidArgument, "流式回复结束时仍有缺块")
 			return

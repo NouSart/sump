@@ -18,7 +18,7 @@ func TestServerStreamConcurrentLimit(t *testing.T) {
 	card := wsTestCard(wsTestMethod("stream"))
 	card.Limits.MaxStream = 1
 	srv, url := wsStartServer(t, card)
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 4)
 	srv.Handle("stream", func(_ context.Context, c *Call) error {
 		if err := c.SendStream("s1", 1, false, "a", ""); err != nil {
 			return err
@@ -27,26 +27,30 @@ func TestServerStreamConcurrentLimit(t *testing.T) {
 		if err := c.SendStream("s1", 2, true, "a", StatusOK); err != nil {
 			return err
 		}
-		// s1 结束后槽位释放：s2 从头再来应当成功。
-		if err := c.SendStream("s2", 1, false, "b", ""); err != nil {
-			return err
-		}
-		return c.SendStream("s2", 2, true, "b", StatusOK)
+		// 结束的是整次请求。名额只供下一次请求使用。
+		errCh <- c.SendStream("s2", 1, false, "b", "")
+		return nil
 	})
 	c := wsDialClient(t, url)
-	ch, err := c.Stream(wsCtx(t), wsCall(t, AgentRef("client"), "stream", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range ch {
-	}
-	select {
-	case err := <-errCh:
-		if !IsCode(err, CodeResourceExhausted) {
-			t.Fatalf("第二个流 err = %v, want resource_exhausted", err)
+	for i := 1; i <= 2; i++ {
+		ch, err := c.Stream(wsCtx(t), wsCall(t, AgentRef("client"), "stream", nil))
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("没有拿到第二个流的拒绝错误")
+		first, last := nextPart(t, ch), nextPart(t, ch)
+		if first.Stream == nil || first.Stream.Seq != 1 || last.Stream == nil || !last.Stream.End || last.Status != StatusOK {
+			t.Fatalf("第 %d 次请求的流不完整，首块 %+v，尾块 %+v", i, first, last)
+		}
+		for _, want := range []string{CodeResourceExhausted, CodeConflict} {
+			select {
+			case err := <-errCh:
+				if !IsCode(err, want) {
+					t.Fatalf("额外流错误 = %v，期望 %s", err, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("没有收到 %s", want)
+			}
+		}
 	}
 }
 

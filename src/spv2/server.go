@@ -498,7 +498,7 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 			}
 		}
 	}
-	call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID(), ctx: ctx, entry: entry}
+	call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID(), ctx: ctx, cancel: cancel, entry: entry}
 	s.metrics.AddGauge("sump_inflight_requests", "In-flight requests", map[string]string{"method": s.methodLabel(f.Method)}, 1)
 	// panic 也走这条错误路径：invoke 把它转成 internal，调用方拿到回执而不是空等到超时。
 	// handler 在独立 goroutine 里跑，到期先回 deadline_exceeded（spec §9.3「到点必须回
@@ -515,21 +515,23 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 	case res := <-done:
 		err = res.err
 	case <-ctx.Done():
+	}
+	if ctx.Err() == nil && !call.Replied() {
+		if err != nil {
+			_ = call.ReplyError(codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
+		} else {
+			_ = call.ReplyError(CodeInternal, "handler did not reply", true, nil)
+		}
+	}
+	// 处理函数返回和取消可能同时发生。普通回执在发布前复查上下文，
+	// 剩下的调用由传输层给出唯一终态，异步 Send 的调用者也能释放请求号。
+	switch ctx.Err() {
+	case context.Canceled:
+		_ = call.replyErrorNow(CodeCancelled, "流式调用已取消", false, nil)
+	case context.DeadlineExceeded:
 		_ = call.replyErrorNow(CodeDeadlineExceeded, "处理方超过 action timeout，未在期限内返回", true, map[string]any{
 			"method": f.Method, "timeout_ms": s.opts.ActionTimeout.Milliseconds(),
 		})
-	}
-	if ctx.Err() != nil {
-		// handler 可能恰好和 deadline 同时返回；这时仍以 deadline 为准，
-		// 不能让 late success 覆盖已经发出的超时回执。
-		_ = call.replyErrorNow(CodeDeadlineExceeded, "处理方超过 action timeout，未在期限内返回", true, map[string]any{
-			"method": f.Method, "timeout_ms": s.opts.ActionTimeout.Milliseconds(),
-		})
-	} else if err != nil && !call.Replied() {
-		_ = call.ReplyError(codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
-	}
-	if !call.Replied() {
-		_ = call.ReplyError(CodeInternal, "handler did not reply", true, nil)
 	}
 	s.metrics.AddGauge("sump_inflight_requests", "In-flight requests", map[string]string{"method": s.methodLabel(f.Method)}, -1)
 	code := StatusOK
@@ -610,13 +612,20 @@ type streamKey struct {
 type outStream struct {
 	bytes   int64
 	lastSeq int64
+	cancel  context.CancelFunc
 }
 
 // trackStream 执行服务端发送侧的流契约：seq 从 1 递增、并发流不超上限、
-// 单流累计字节不超上限。end=true 时释放该流。
-func (c *conn) trackStream(f Frame, maxStreams int, maxBuffer int64) error {
+// 单流累计字节不超上限。终态由 finishLocked 统一释放。
+func (c *conn) trackStream(f Frame, call *Call, maxStreams int, maxBuffer int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed.Load() {
+		return ErrConnClosed
+	}
+	if err := call.inactive(); err != nil {
+		return err
+	}
 	if c.streams == nil {
 		c.streams = map[streamKey]*outStream{}
 	}
@@ -630,7 +639,7 @@ func (c *conn) trackStream(f Frame, maxStreams int, maxBuffer int64) error {
 		if maxStreams > 0 && len(c.streams) >= maxStreams {
 			return ErrCode(CodeResourceExhausted, "同时打开的流超过 max_stream", true, map[string]any{"max_stream": maxStreams})
 		}
-		st = &outStream{lastSeq: 0}
+		st = &outStream{cancel: call.cancel}
 		c.streams[key] = st
 	} else if seq != st.lastSeq+1 {
 		return ErrCode(CodeInvalidArgument, "stream.seq 必须逐 1 递增", false, map[string]any{"last_seq": st.lastSeq, "seq": seq})
@@ -640,9 +649,6 @@ func (c *conn) trackStream(f Frame, maxStreams int, maxBuffer int64) error {
 	if maxBuffer > 0 && st.bytes > maxBuffer {
 		delete(c.streams, key)
 		return ErrCode(CodeResourceExhausted, "流超过 max_stream_buffer", true, map[string]any{"max_stream_buffer": maxBuffer})
-	}
-	if f.Stream.End {
-		delete(c.streams, key)
 	}
 	return nil
 }
@@ -663,13 +669,16 @@ func (c *conn) cancelStream(work, streamID string) (int, *Error) {
 	if match.replyTo == "" {
 		return 0, nil
 	}
-	delete(c.streams, match)
+	// 一次调用的多个流共享一个上下文和终态。持锁摘除，避免旧处理函数
+	// 在取消后用 seq=1 重新登记。不要在连接锁内获取 Call.mu。
+	if cancel := c.streams[match].cancel; cancel != nil {
+		cancel()
+	}
+	c.finishStreamsLocked(work, match.replyTo)
 	return 1, nil
 }
 
-func (c *conn) finishStreams(work, replyTo string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *conn) finishStreamsLocked(work, replyTo string) {
 	for key := range c.streams {
 		if key.work == work && key.replyTo == replyTo {
 			delete(c.streams, key)
@@ -709,6 +718,17 @@ func (c *conn) Close() error {
 	if c.done != nil {
 		close(c.done)
 	}
+	// 只通知已经开始输出的流。普通业务调用可能已经产生副作用，
+	// 仍按原有的处理期限完成。closed 阻止新流加入摘下的登记表。
+	c.mu.Lock()
+	streams := c.streams
+	c.streams = nil
+	c.mu.Unlock()
+	for _, st := range streams {
+		if st.cancel != nil {
+			st.cancel()
+		}
+	}
 	return c.ws.Close()
 }
 
@@ -741,10 +761,11 @@ func (c *conn) peerID() string {
 
 // Call 是一次入站调用。
 type Call struct {
-	Frame Frame
-	srv   *Server
-	conn  *conn
-	ctx   context.Context // 仅 call 场景有值；event 没有回执，不参与 deadline 判定
+	Frame  Frame
+	srv    *Server
+	conn   *conn
+	ctx    context.Context // 仅 call 场景有值；event 没有回执，不参与 deadline 判定
+	cancel context.CancelFunc
 	// peer 是本次调用所在连接的连接身份（构造时由服务端从 conn 拷入；未经认证为空串）。
 	peer string
 
@@ -755,11 +776,17 @@ type Call struct {
 	entry     *idemEntry
 }
 
-// expired 表示这次调用的 action timeout 已经触发。deadline 之后 handler 的
-// Reply / SendStream 属于 late result，必须丢弃，不能和服务器发出的
-// deadline_exceeded 抢同一个回执。
-func (c *Call) expired() bool {
-	return c.ctx != nil && c.ctx.Err() != nil
+func (c *Call) inactive() error {
+	if c.ctx == nil {
+		return nil
+	}
+	switch c.ctx.Err() {
+	case context.Canceled:
+		return ErrCode(CodeCancelled, "调用已取消", false, nil)
+	case context.DeadlineExceeded:
+		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout", true, nil)
+	}
+	return nil
 }
 
 // Replied 是否已经回应。
@@ -769,32 +796,45 @@ func (c *Call) Replied() bool {
 	return c.replied
 }
 
-func (c *Call) finishLocked(err *Error) {
-	c.replied, c.lastError = true, err
-	if c.streaming {
-		c.conn.finishStreams(c.Frame.Work, c.Frame.ID)
+// 与取消在同一把连接锁下决定流的终态。编码可能耗时，发布前须复查。
+func (c *Call) finishLocked(result *Error, force bool) error {
+	if c.replied {
+		return ErrCode(CodeConflict, "call already replied", false, nil)
 	}
+	if c.streaming {
+		c.conn.mu.Lock()
+		defer c.conn.mu.Unlock()
+	}
+	if !force {
+		if err := c.inactive(); err != nil {
+			return err
+		}
+	}
+	c.replied, c.lastError = true, result
+	if c.streaming {
+		c.conn.finishStreamsLocked(c.Frame.Work, c.Frame.ID)
+	}
+	return nil
 }
 
 // Reply 发送成功响应。
 func (c *Call) Reply(body any) error {
-	if c.expired() {
-		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout，late result 不发送", true, nil)
+	if err := c.inactive(); err != nil {
+		return err
 	}
 	f, err := NewReply(c.Frame, c.srv.card.Actor, body)
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
-	if c.replied {
+	if err := c.finishLocked(nil, false); err != nil {
 		c.mu.Unlock()
-		return ErrCode(CodeConflict, "call already replied", false, nil)
+		return err
 	}
 	// 超时清理也会释放在途登记，因此公布结果须先于解锁。
-	if c.entry != nil {
+	if c.entry != nil && !c.streaming {
 		c.srv.idem.finish(c.entry, f)
 	}
-	c.finishLocked(nil)
 	c.mu.Unlock()
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
 	return c.conn.send(f)
@@ -805,8 +845,7 @@ func (c *Call) ReplyError(code, msg string, retryable bool, details map[string]a
 	return c.replyError(code, msg, retryable, details, false)
 }
 
-// replyErrorNow 是服务器自己的超时回执：上下文已经取消，但它必须绕过
-// expired 检查，否则调用方只会等到连接关闭。
+// replyErrorNow 允许服务器在上下文结束后发送取消或超时终态。
 func (c *Call) replyErrorNow(code, msg string, retryable bool, details map[string]any) error {
 	return c.replyError(code, msg, retryable, details, true)
 }
@@ -829,8 +868,10 @@ func snapshotErrorDetails(details map[string]any) (map[string]any, error) {
 }
 
 func (c *Call) replyError(code, msg string, retryable bool, details map[string]any, force bool) error {
-	if !force && c.expired() {
-		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout，late result 不发送", true, nil)
+	if !force {
+		if err := c.inactive(); err != nil {
+			return err
+		}
 	}
 	frozen, encodeErr := snapshotErrorDetails(details)
 	if encodeErr != nil {
@@ -838,14 +879,13 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 	}
 	f := NewErrorReply(c.Frame, c.srv.card.Actor, code, msg, retryable, frozen)
 	c.mu.Lock()
-	if c.replied {
+	if err := c.finishLocked(f.Error, force); err != nil {
 		c.mu.Unlock()
-		return ErrCode(CodeConflict, "call already replied", false, nil)
+		return err
 	}
-	if c.entry != nil {
+	if c.entry != nil && !c.streaming {
 		c.srv.idem.finish(c.entry, f)
 	}
-	c.finishLocked(f.Error)
 	c.mu.Unlock()
 	c.srv.countError(code)
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
@@ -906,8 +946,8 @@ func (s *EventSender) ConnectionDone() <-chan struct{} {
 
 // SendStream 发送流式块；end=true 表示终态。
 func (c *Call) SendStream(streamID string, seq int64, end bool, body any, status string) error {
-	if c.expired() {
-		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout，late stream 不发送", true, nil)
+	if err := c.inactive(); err != nil {
+		return err
 	}
 	f, err := NewStreamFrame(c.Frame, c.srv.card.Actor, streamID, seq, end, body, status)
 	if err != nil {
@@ -918,8 +958,8 @@ func (c *Call) SendStream(streamID string, seq int64, end bool, body any, status
 
 // SendStreamError 发送错误终态的流式块。
 func (c *Call) SendStreamError(streamID string, seq int64, e *Error) error {
-	if c.expired() {
-		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout，late stream 不发送", true, nil)
+	if err := c.inactive(); err != nil {
+		return err
 	}
 	f, err := NewErrorStreamFrame(c.Frame, c.srv.card.Actor, streamID, seq, e)
 	if err != nil {
@@ -931,18 +971,17 @@ func (c *Call) SendStreamError(streamID string, seq int64, e *Error) error {
 func (c *Call) sendStreamFrame(f Frame) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.expired() {
-		return ErrCode(CodeDeadlineExceeded, "流式响应已超过调用期限", true, nil)
-	}
 	if c.replied {
 		return ErrCode(CodeConflict, "call already replied", false, nil)
 	}
-	if err := c.conn.trackStream(f, c.srv.opts.MaxStreams, c.srv.opts.MaxStreamBuffer); err != nil {
+	if err := c.conn.trackStream(f, c, c.srv.opts.MaxStreams, c.srv.opts.MaxStreamBuffer); err != nil {
 		return err
 	}
 	c.streaming = true
 	if f.Stream.End {
-		c.finishLocked(f.Error)
+		if err := c.finishLocked(f.Error, false); err != nil {
+			return err
+		}
 	}
 	if f.Error != nil {
 		c.srv.countError(f.Error.Code)
