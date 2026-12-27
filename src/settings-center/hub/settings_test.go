@@ -56,7 +56,7 @@ func TestSettingsSaveFailureKeepsLastCommit(t *testing.T) {
 				t.Fatal("预期写入失败")
 			}
 			check("当前快照", s.Items("svc")[0])
-			if !s.IsCurrent("svc", pending[0]) {
+			if !s.BeginPush("svc", &pending[0]) {
 				t.Fatal("写入失败不应作废上次有效推送")
 			}
 			if op == "insert" && s.Items("svc")[1].Value != "keep" {
@@ -102,7 +102,7 @@ func TestPushRevisionScope(t *testing.T) {
 	v := "temporary"
 	edit := change("mode", &v)
 	reset := change("mode", nil)
-	if reset.Value != initial[0].Value || s.IsCurrent("svc", initial[0]) || s.ConfirmPush("svc", edit) {
+	if reset.Value != initial[0].Value || s.BeginPush("svc", &initial[0]) || s.ConfirmPush("svc", edit) {
 		t.Fatal("重置回原值后旧操作仍有效")
 	}
 	if !s.ConfirmPush("svc", reset) || !s.ConfirmPush("svc", initial[1]) {
@@ -114,7 +114,47 @@ func TestPushRevisionScope(t *testing.T) {
 		t.Fatal("旧回执覆盖了秘密项的清空状态")
 	}
 	s.Declare("svc", decl)
-	if s.IsCurrent("svc", reset) || s.ConfirmPush("svc", clearSecret) {
+	if s.BeginPush("svc", &reset) || s.ConfirmPush("svc", clearSecret) {
 		t.Fatal("重新注册后仍接纳上一轮回执")
+	}
+}
+
+func TestReportDuringPush(t *testing.T) {
+	s, err := NewSettings("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Declare("svc", []protocol.Setting{{Key: "mode"}, {Key: "secret", Secret: true}})
+	report := func(key, value string, seq int64) {
+		t.Helper()
+		if _, err := s.Report("svc", key, value, false, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin := func(key string) Push {
+		t.Helper()
+		v := "submitted"
+		_, p, err := s.Change("svc", key, &v)
+		if err != nil || !s.BeginPush("svc", &p) {
+			t.Fatalf("无法下发 %s: %v", key, err)
+		}
+		return p
+	}
+	report("mode", "first", 3)
+	mode := begin("mode")
+	report("mode", "stale", 2)
+	if !s.ConfirmPush("svc", mode) || s.Items("svc")[0].Actual != "submitted" {
+		t.Fatal("被拒绝的旧自报不能阻止本次成功回执")
+	}
+	mode = begin("mode")
+	report("mode", "normalized", 0)
+	report("mode", "stale", 1)
+	if !s.ConfirmPush("svc", mode) || s.Items("svc")[0].Actual != "normalized" {
+		t.Fatal("无序号自报应保留实际值和已有水位")
+	}
+	secret := begin("secret")
+	report("secret", "discard", 1)
+	if !s.ConfirmPush("svc", secret) || s.Items("svc")[1].Set || s.reported["svc"]["secret"].value != "" {
+		t.Fatal("秘密项应保留服务自报的标记，丢弃原值")
 	}
 }

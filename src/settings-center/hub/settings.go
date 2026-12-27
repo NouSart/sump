@@ -32,12 +32,14 @@ type Settings struct {
 type Push struct {
 	protocol.SettingView
 	revision uint64
+	reports  uint64 // 本次发送前已接受的自报次数
 }
 
 // reportedValue 是服务自报的实际值 + 它的单调序号（乱序旧报据此丢弃）。
 type reportedValue struct {
-	value string
-	seq   int64
+	value   string
+	seq     int64
+	reports uint64
 }
 
 // settingsFile 是落盘结构。
@@ -101,7 +103,7 @@ func (s *Settings) DeclareAndPlan(service string, items []protocol.Setting) (boo
 		revs[v.Key] = s.next
 		// 注册不下发秘密项的空值，也不写入启动时确定的只读项。
 		if !v.Secret && !v.ReadOnly {
-			out = append(out, Push{v, s.next})
+			out = append(out, Push{SettingView: v, revision: s.next})
 		}
 	}
 	return changed, out
@@ -281,17 +283,21 @@ func (s *Settings) Change(service, key string, value *string) (protocol.ServiceS
 			if v.Secret && value != nil {
 				v.Value = *value // 只放在一次性下发副本中，不能写回受理视图。
 			}
-			return ss, Push{v, s.next}, nil
+			return ss, Push{SettingView: v, revision: s.next}, nil
 		}
 	}
 	return protocol.ServiceSettings{}, Push{}, fmt.Errorf("缺少设置视图: %s.%s", service, key)
 }
 
-// IsCurrent 在每次发送前检查该键是否已被后来提交的值或新注册替代。
-func (s *Settings) IsCurrent(service string, p Push) bool {
+// BeginPush 在握手后、发送前检查版本，并记下本次尝试开始时的自报次数。
+func (s *Settings) BeginPush(service string, p *Push) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.currentLocked(service, p)
+	if !s.currentLocked(service, *p) {
+		return false
+	}
+	p.reports = s.reported[service][p.Key].reports
+	return true
 }
 
 func (s *Settings) currentLocked(service string, p Push) bool {
@@ -316,6 +322,11 @@ func (s *Settings) ConfirmPush(service string, p Push) bool {
 	if !s.currentLocked(service, p) {
 		return false
 	}
+	// 成功回执能证明送达。服务在此期间上报的实际值（例如规范化结果）优先。
+	rv := s.reported[service][p.Key]
+	if rv.reports != p.reports {
+		return true
+	}
 	if p.Secret {
 		s.markSecretSetLocked(service, p.Key, p.Value != "")
 		return true
@@ -325,7 +336,8 @@ func (s *Settings) ConfirmPush(service string, p Push) bool {
 		rep = map[string]reportedValue{}
 		s.reported[service] = rep
 	}
-	rep[p.Key] = reportedValue{value: p.Value, seq: rep[p.Key].seq}
+	rv.value = p.Value
+	rep[p.Key] = rv
 	return true
 }
 
@@ -339,20 +351,26 @@ func (s *Settings) Report(service, key, value string, set bool, seq int64) (prot
 	if err != nil {
 		return protocol.ServiceSettings{}, err
 	}
+	rep := s.reported[service]
+	if rep == nil {
+		rep = map[string]reportedValue{}
+		s.reported[service] = rep
+	}
+	rv := rep[key]
+	if seq != 0 && seq < rv.seq {
+		ss, _ := s.viewLocked(service)
+		return ss, nil
+	}
 	if it.Secret {
 		s.markSecretSetLocked(service, key, set)
-	} else {
-		rep := s.reported[service]
-		if rep == nil {
-			rep = map[string]reportedValue{}
-			s.reported[service] = rep
-		}
-		if old, ok := rep[key]; ok && seq != 0 && seq < old.seq {
-			ss, _ := s.viewLocked(service)
-			return ss, nil
-		}
-		rep[key] = reportedValue{value: value, seq: seq}
+		value = ""
 	}
+	rv.reports++
+	rv.value = value
+	if seq != 0 {
+		rv.seq = seq
+	}
+	rep[key] = rv
 	ss, _ := s.viewLocked(service)
 	return ss, nil
 }

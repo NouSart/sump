@@ -31,13 +31,13 @@ type stubService struct {
 	beforeNextReply func(*spv2.Call)
 }
 
-func startStubService(t *testing.T, name string) *stubService {
+func startStubService(t *testing.T, name string, opts ...spv2.ServerOption) *stubService {
 	t.Helper()
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
 		Version: "stub/1", Methods: []spv2.Method{{Name: "configure", Shape: spv2.ShapeCall}},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +179,70 @@ func TestConfigurePush(t *testing.T) {
 	ev = events.wait(t, 3, 5*time.Second)
 	if ev[2].Cause != "reset_setting" || !ev[2].Results[0].OK || ev[2].Results[0].Value != "each" {
 		t.Fatalf("重置事件不符: %+v", ev[2])
+	}
+}
+
+func TestConfigureRechecksAfterHello(t *testing.T) {
+	const name = "svc-hello-order"
+	url := centerURL(startCenter(t, name))
+	first, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	var seen atomic.Bool
+	stub := startStubService(t, name, spv2.WithHelloAuth(func(req spv2.HelloRequest) (string, bool) {
+		if !seen.Swap(true) {
+			close(first)
+			<-release
+		}
+		return req.Actor.ID, true
+	}))
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "mode", Default: "old"}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到第一次握手")
+	}
+	if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "mode", Value: "new"}); msg != "" {
+		t.Fatal(msg)
+	}
+	waitEventCause(t, events, "set_setting", 3*time.Second)
+	resume()
+	waitEventCause(t, events, "register", 3*time.Second)
+	if got := configureForKey(stub, "mode"); len(got) != 1 || got[0].Value != "new" {
+		t.Fatalf("握手期间被替代的配置不应再发出: %+v", got)
+	}
+}
+
+func TestConfigureKeepsInFlightReport(t *testing.T) {
+	const name = "svc-report-order"
+	url := centerURL(startCenter(t, name))
+	stub := startStubService(t, name)
+	first, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	stub.mu.Lock()
+	stub.beforeNextReply = func(*spv2.Call) {
+		close(first)
+		<-release
+	}
+	stub.mu.Unlock()
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "mode", Default: "desired"}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到首次下发")
+	}
+	if _, msg := callSettings(t, url, "report_setting", protocol.ReportSettingPayload{Service: name, Key: "mode", Value: "normalized", Seq: 2}); msg != "" {
+		t.Fatal(msg)
+	}
+	resume()
+	waitEventCause(t, events, "register", 3*time.Second)
+	ss, msg := callSettings(t, url, "list_settings", protocol.SettingsListPayload{Service: name})
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	if v := findSetting(t, ss, name, "mode"); v.Value != "desired" || v.Actual != "normalized" {
+		t.Fatalf("配置成功回执不应覆盖发送期间的服务自报: %+v", v)
 	}
 }
 

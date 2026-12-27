@@ -30,29 +30,37 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 
+	// 连接的第一次 Call 会等待 hello。先完成握手，才检查等待期间有无新值。
+	from, to := spv2.ServiceRef(selfServiceName), spv2.ServiceRef(service)
+	if _, err := c.Hello(ctx, from, to); err != nil {
+		if retryPush(err) {
+			return idxs, err
+		}
+		for _, i := range idxs {
+			results[i].Error = err.Error()
+		}
+		return nil, nil
+	}
+
 	var remaining []int
 	var lastErr error
 	for _, i := range idxs {
 		if s.lifeCtx.Err() != nil {
 			return nil, s.lifeCtx.Err()
 		}
-		it := items[i]
-		if !s.settings.IsCurrent(service, it) {
+		it := &items[i]
+		if !s.settings.BeginPush(service, it) {
 			results[i].Error = "设置已更新，跳过旧值"
 			continue
 		}
-		call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(selfServiceName), spv2.ServiceRef(service), "configure",
+		call, err := spv2.NewCall(spv2.NewID(), from, to, "configure",
 			protocol.ConfigurePayload{Key: it.Key, Value: it.Value, Default: it.Default, Overridden: it.Overridden})
 		if err != nil {
 			results[i].Error = "编码失败: " + err.Error()
 			continue
 		}
 		if _, err := c.Call(ctx, call); err != nil {
-			if spv2.IsCode(err, spv2.CodeNotFound) {
-				results[i].Error = err.Error()
-				continue
-			}
-			if errors.Is(err, spv2.ErrConnClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			if retryPush(err) {
 				remaining = append(remaining, i)
 				lastErr = err
 				continue
@@ -66,6 +74,10 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 		}
 	}
 	return remaining, lastErr
+}
+
+func retryPush(err error) bool {
+	return errors.Is(err, spv2.ErrConnClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
 func spv2PushAddr(addr string) string {
