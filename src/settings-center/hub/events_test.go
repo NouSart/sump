@@ -194,6 +194,75 @@ func TestEventQueuesShareOneWriter(t *testing.T) {
 	})
 }
 
+func TestRefreshKeepsOneWriterAndPendingEvents(t *testing.T) {
+	for _, stage := range []string{"online", "recovering"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := New(log.New(io.Discard, "", 0))
+				c := newEventRecorder(t, true)
+				defer c.Close()
+				card := protocol.ServiceCard{Name: "watch", HeartbeatMS: 1000}
+				reply := func(protocol.RosterPayload) error { return nil }
+				if _, err := h.RegisterAndReply(card, c, reply); err != nil {
+					t.Fatal(err)
+				}
+				h.BroadcastEvent(protocol.TypeSettings, settingEvent("sending"))
+				synctest.Wait()
+				want := []string{"sending"}
+				if stage == "online" {
+					h.BroadcastEvent(protocol.TypeSettings, settingEvent("queued"))
+					want = append(want, "queued")
+				} else if _, changed := h.Sweep(time.Now().Add(2500*time.Millisecond), time.Second); !changed {
+					t.Fatal("未形成超时窗口")
+				}
+				// 第二次调用有新的发送句柄，但共享原连接的生命周期。
+				wrapped := struct{ Conn }{c}
+				_, err := h.RegisterAndReply(card, wrapped, func(protocol.RosterPayload) error {
+					h.BroadcastEvent(protocol.TypeSettings, settingEvent("during"))
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.BroadcastEvent(protocol.TypeSettings, settingEvent("after"))
+				synctest.Wait()
+				if !slices.Equal(c.seen, []string{"sending"}) {
+					t.Errorf("原发送阻塞时另开了发送者: %v", c.seen)
+				}
+				close(c.gate)
+				synctest.Wait()
+				want = append(want, "during", "after")
+				if !slices.Equal(c.seen, want) {
+					t.Errorf("重注册前后事件顺序: %v, 期望 %v", c.seen, want)
+				}
+			})
+		})
+	}
+}
+
+func TestSameConnectionLateReceiptDoesNotRetireRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := New(log.New(io.Discard, "", 0))
+		c := newEventRecorder(t, false)
+		defer c.Close()
+		card := protocol.ServiceCard{Name: "watch"}
+		_, err := h.RegisterAndReply(card, c, func(protocol.RosterPayload) error {
+			if _, err := h.RegisterAndReply(card, c, func(protocol.RosterPayload) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			return io.ErrClosedPipe
+		})
+		if err != io.ErrClosedPipe {
+			t.Fatal("未返回首次回执错误")
+		}
+		h.BroadcastEvent(protocol.TypeSettings, settingEvent("latest"))
+		synctest.Wait()
+		if !slices.Equal(c.seen, []string{"latest"}) {
+			t.Fatal("旧回执误删了同连接上的新订阅")
+		}
+	})
+}
+
 func TestPendingSettingsDoNotFollowReplacement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := New(log.New(io.Discard, "", 0))

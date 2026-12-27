@@ -390,7 +390,6 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		return nativeError(call, replyErr)
 	}
 	if replyErr != nil {
-		_ = call.Close()
 		return replyErr
 	}
 	if result.CardChanged {

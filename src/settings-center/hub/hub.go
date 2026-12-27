@@ -55,6 +55,7 @@ type subscriber struct {
 	events      []outboundEvent
 	writing     bool
 	registering bool
+	generation  uint64 // 同一连接多次注册时，只认最后一次回执
 }
 
 // 仅心跳超时保留一次恢复窗口。等待期间不列入名册，不接收广播。
@@ -180,9 +181,10 @@ func (h *Hub) canRegisterLocked(conn Conn) error {
 
 type registrationReceipt struct {
 	Registration
-	roster  protocol.RosterPayload
-	sub     *subscriber
-	retired Conn
+	roster     protocol.RosterPayload
+	sub        *subscriber
+	retired    Conn
+	generation uint64
 }
 
 // 先持设置锁准备变更，再持名册锁复查连接、替换文件并发布注册。
@@ -217,15 +219,19 @@ func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings 
 			return registrationReceipt{}, err
 		}
 	}
+	h.connectLocked(card.Name, conn)
 	r.roster, r.CardChanged, r.retired = h.registerLocked(card, conn)
-	// 回执本身已经携带这个版本，不再排入同一连接。
-	r.sub = &subscriber{conn: conn, registering: true, revision: r.roster.Revision}
-	h.conns[card.Name] = r.sub
+	// 注册回执覆盖之前的名册，但不能替代已排队的设置增量。
+	r.sub = h.conns[card.Name]
+	r.sub.registering = true
+	r.sub.revision, r.sub.pending = r.roster.Revision, nil
+	r.sub.generation++
+	r.generation = r.sub.generation
 	return r, nil
 }
 
 // RegisterService 同步提交名片与声明，网络回执不持锁。回执不确定时不回滚已发布的状态。
-func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, reply func(protocol.RosterPayload) error) (Registration, error) {
+func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, reply func(protocol.RosterPayload) error) (result Registration, err error) {
 	if conn == nil || reply == nil {
 		return Registration{}, errors.New("注册需要连接和回执")
 	}
@@ -240,44 +246,53 @@ func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Se
 		h.Broadcast(r.roster)
 	}
 	delivered := false
-	defer func() { h.finishRegistration(card.Name, r.sub, delivered) }()
+	defer func() {
+		if !h.finishRegistration(card.Name, r, delivered) {
+			// 新注册已接管或回执未送达，旧声明不再触发下发。
+			result.SettingsChanged = false
+			result.Plan = nil
+		}
+	}()
 	err = reply(r.roster)
 	delivered = err == nil
-	if !h.currentSubscription(card.Name, r.sub) {
-		// 等待回执时可能已有新注册。旧计划和声明通知不能再代表当前服务。
-		r.SettingsChanged = false
-		r.Plan = nil
-	}
 	return r.Registration, err
 }
 
-func (h *Hub) currentSubscription(name string, sub *subscriber) bool {
+func (h *Hub) finishRegistration(name string, r registrationReceipt, delivered bool) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.conns[name] == sub
-}
-
-func (h *Hub) finishRegistration(name string, sub *subscriber, delivered bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.conns[name] != sub {
-		return
+	sub := r.sub
+	if h.conns[name] != sub || sub.generation != r.generation {
+		h.mu.Unlock()
+		return false
 	}
 	if !delivered {
 		delete(h.conns, name)
 		h.markClosingLocked(sub.conn)
-		return
+		h.mu.Unlock()
+		_ = sub.conn.Close()
+		return false
 	}
 	sub.registering = false
 	h.startWriterLocked(name, sub)
+	h.mu.Unlock()
+	return true
 }
 
+// 原连接的重注册沿用同一发送者及尚未交付的增量。超时恢复时沿用在途发送者。
 func (h *Hub) connectLocked(name string, c Conn) {
 	if c == nil {
 		delete(h.conns, name)
-	} else if prev := h.conns[name]; prev == nil || !sameConnection(prev.conn, c) {
-		h.conns[name] = &subscriber{conn: c}
+		return
 	}
+	sub := h.conns[name]
+	if sub == nil {
+		sub = h.offline[name].sub
+	}
+	if sub == nil || !sameConnection(sub.conn, c) {
+		sub = &subscriber{}
+	}
+	sub.conn = c
+	h.conns[name] = sub
 }
 
 // Conn 按服务名取当前连接。
@@ -536,22 +551,23 @@ func (h *Hub) sendEvents(name string, sub *subscriber) {
 			sub.events = sub.events[1:]
 			lastRoster = false
 		}
+		sender := sub.conn
 		h.mu.Unlock()
-		if err := sub.conn.SendEvent(next.typ, next.body); err != nil {
+		if err := sender.SendEvent(next.typ, next.body); err != nil {
 			h.mu.Lock()
 			cur := h.conns[name]
 			if cur == sub {
 				delete(h.conns, name)
 			}
-			shouldClose := cur == sub || (cur != nil && !sameConnection(cur.conn, sub.conn))
+			shouldClose := cur == sub || (cur != nil && !sameConnection(cur.conn, sender))
 			if shouldClose {
-				h.markClosingLocked(sub.conn)
+				h.markClosingLocked(sender)
 			}
 			sub.writing = false
 			sub.pending, sub.events = nil, nil
 			h.mu.Unlock()
 			if shouldClose {
-				_ = sub.conn.Close()
+				_ = sender.Close()
 			}
 			h.log.Printf("%s 推送失败 (%s): %v", next.typ, name, err)
 			return
