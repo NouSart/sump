@@ -132,6 +132,84 @@ func TestCachedReplyUsesRetryEnvelope(t *testing.T) {
 	}
 }
 
+type errorDetailEncoder func() ([]byte, error)
+
+func (fn errorDetailEncoder) MarshalMsgpack() ([]byte, error) { return fn() }
+
+func TestCachedErrorDetailsSnapshot(t *testing.T) {
+	for _, mode := range []string{"nested", "empty", "unencodable"} {
+		t.Run(mode, func(t *testing.T) {
+			m := wsTestMethod("probe")
+			m.Idempotent = true
+			cache := NewIdempotencyCache(time.Minute)
+			srv, url := wsStartServer(t, wsTestCard(m), WithIdempotency(cache))
+			var calls, encodes atomic.Int32
+			changed := make(chan struct{}, 2)
+			srv.Handle(m.Name, func(_ context.Context, c *Call) error {
+				calls.Add(1)
+				nested := map[string]any{"value": "original"}
+				details := map[string]any{}
+				switch mode {
+				case "nested":
+					details["nested"] = nested
+					details["extra"] = errorDetailEncoder(func() ([]byte, error) {
+						// 编码器可读本次调用和缓存，不能在两者持锁时执行。
+						_ = c.Replied()
+						_ = cache.Len()
+						encodes.Add(1)
+						return EncodeBody("extra")
+					})
+				case "unencodable":
+					details["bad"] = make(chan int)
+				}
+				err := c.ReplyError(CodeInvalidArgument, "无效参数", false, details)
+				nested["value"] = "changed"
+				details["added"] = true
+				changed <- struct{}{}
+				return err
+			})
+
+			client := wsDialClient(t, url)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			for i := range 2 {
+				req := wsCall(t, AgentRef("client"), m.Name, nil)
+				req.IdempotencyKey = "one-action"
+				resp, err := client.Call(ctx, req)
+				want := CodeInvalidArgument
+				if mode == "unencodable" {
+					want = CodeInternal
+				}
+				if !IsCode(err, want) || resp.Error == nil || resp.ReplyTo != req.ID {
+					t.Fatalf("第 %d 次应收到 %s 错误回执，得到 %v", i+1, want, err)
+				}
+				got := resp.Error.Details
+				if mode == "nested" {
+					nested, _ := got["nested"].(map[string]any)
+					if nested["value"] != "original" || got["extra"] != "extra" || len(got) != 2 {
+						t.Fatalf("第 %d 次错误详情被修改: %v", i+1, got)
+					}
+				} else if len(got) != 0 {
+					t.Fatalf("第 %d 次不应带错误详情: %v", i+1, got)
+				}
+				if i == 0 {
+					select {
+					case <-changed:
+					case <-ctx.Done():
+						t.Fatal("未完成原始详情修改")
+					}
+				}
+			}
+			if mode == "nested" && encodes.Load() != 1 {
+				t.Fatalf("错误详情编码 %d 次，期望 1 次", encodes.Load())
+			}
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("同一幂等键执行了 %d 次", n)
+			}
+		})
+	}
+}
+
 func TestIdempotentCallCached(t *testing.T) {
 	card := testCard()
 	card.Methods = []Method{{

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 // Handler 处理一次 call/event。call 必须通过 Call.Reply / ReplyError / SendStream 回应。
@@ -810,11 +811,32 @@ func (c *Call) replyErrorNow(code, msg string, retryable bool, details map[strin
 	return c.replyError(code, msg, retryable, details, true)
 }
 
+// 在持锁和发布幂等结果前冻结详情。RawMessage 保留嵌套值的原始线格式，
+// 避免首发或重放再次调用业务编码器。
+func snapshotErrorDetails(details map[string]any) (map[string]any, error) {
+	if len(details) == 0 {
+		return nil, nil
+	}
+	frozen := make(map[string]any, len(details))
+	for k, v := range details {
+		raw, err := msgpack.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		frozen[k] = msgpack.RawMessage(raw)
+	}
+	return frozen, nil
+}
+
 func (c *Call) replyError(code, msg string, retryable bool, details map[string]any, force bool) error {
 	if !force && c.expired() {
 		return ErrCode(CodeDeadlineExceeded, "调用已超过 action timeout，late result 不发送", true, nil)
 	}
-	f := NewErrorReply(c.Frame, c.srv.card.Actor, code, msg, retryable, details)
+	frozen, encodeErr := snapshotErrorDetails(details)
+	if encodeErr != nil {
+		code, msg, retryable = CodeInternal, "错误详情编码失败", RetryableByCode(CodeInternal)
+	}
+	f := NewErrorReply(c.Frame, c.srv.card.Actor, code, msg, retryable, frozen)
 	c.mu.Lock()
 	if c.replied {
 		c.mu.Unlock()
@@ -827,7 +849,10 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 	c.mu.Unlock()
 	c.srv.countError(code)
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
-	return c.conn.send(f)
+	if err := c.conn.send(f); err != nil {
+		return err
+	}
+	return encodeErr
 }
 
 // EventSender 供长期订阅使用。只持有连接和事件路由，不保留注册请求正文。
