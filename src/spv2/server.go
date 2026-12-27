@@ -640,16 +640,17 @@ func (c *conn) trackStream(f Frame, call *Call, maxStreams int, maxBuffer int64)
 			return ErrCode(CodeResourceExhausted, "同时打开的流超过 max_stream", true, map[string]any{"max_stream": maxStreams})
 		}
 		st = &outStream{cancel: call.cancel}
-		c.streams[key] = st
 	} else if seq != st.lastSeq+1 {
 		return ErrCode(CodeInvalidArgument, "stream.seq 必须逐 1 递增", false, map[string]any{"last_seq": st.lastSeq, "seq": seq})
 	}
-	st.lastSeq = seq
-	st.bytes += int64(len(f.Body))
-	if maxBuffer > 0 && st.bytes > maxBuffer {
-		delete(c.streams, key)
+	// 拒绝的分块不推进序号，也不应释放先前已交付分块占用的名额。
+	size := int64(len(f.Body))
+	if maxBuffer > 0 && size > maxBuffer-st.bytes {
 		return ErrCode(CodeResourceExhausted, "流超过 max_stream_buffer", true, map[string]any{"max_stream_buffer": maxBuffer})
 	}
+	st.lastSeq = seq
+	st.bytes += size
+	c.streams[key] = st
 	return nil
 }
 

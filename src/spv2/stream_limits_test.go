@@ -79,6 +79,50 @@ func TestServerStreamBufferLimit(t *testing.T) {
 	}
 }
 
+func TestServerStreamRejectedChunkKeepsProgress(t *testing.T) {
+	card := wsTestCard(wsTestMethod("produce"))
+	call := wsCall(t, AgentRef("client"), "produce", nil)
+	first, err := NewStreamFrame(call, card.Actor, "s", 1, false, "abc", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 两个单块各自可以发送，合起来超限。只拒绝后一个，保留第一个的位置。
+	limit := int64(2*len(first.Body) - 1)
+	srv, url := wsStartServer(t, card, WithMaxStreamBuffer(limit), WithMaxStreams(1))
+	results := make(chan [4]error, 1)
+	srv.Handle("produce", func(_ context.Context, c *Call) error {
+		if err := c.SendStream("s", 1, false, "abc", ""); err != nil {
+			return err
+		}
+		results <- [4]error{
+			c.SendStream("s", 2, false, "abc", ""),
+			c.SendStream("other", 1, false, "x", ""),
+			c.SendStream("s", 1, false, "x", ""),
+			c.SendStream("s", 2, false, "abc", ""),
+		}
+		return c.SendStream("s", 2, true, "x", StatusOK)
+	})
+	client := wsDialClient(t, url)
+	ch, err := client.Stream(wsCtx(t), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPart(t, ch)
+	select {
+	case got := <-results:
+		for i, want := range []string{CodeResourceExhausted, CodeResourceExhausted, CodeInvalidArgument, CodeResourceExhausted} {
+			if !IsCode(got[i], want) {
+				t.Errorf("第 %d 次发送应返回 %s，得到 %v", i+1, want, got[i])
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("发送端没有返回超限结果")
+	}
+	if end := nextPart(t, ch); end.Stream == nil || !end.Stream.End || end.Stream.Seq != 2 || end.Status != StatusOK {
+		t.Fatalf("第二块缩小后应能正常结束，得到 %+v", end)
+	}
+}
+
 func TestServerStreamSeqMustIncrement(t *testing.T) {
 	card := wsTestCard(wsTestMethod("stream"))
 	srv, url := wsStartServer(t, card)
