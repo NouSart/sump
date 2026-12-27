@@ -6,6 +6,7 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -35,11 +36,13 @@ type Push struct {
 	reports  uint64 // 本次发送前已接受的自报次数
 }
 
-// reportedValue 是服务自报的实际值 + 它的单调序号（乱序旧报据此丢弃）。
+// 代报与独立连接沿用已知最高序号。注册连接的自报只与本连接对该项的历史比较。
 type reportedValue struct {
-	value   string
-	seq     int64
-	reports uint64
+	value    string
+	seq      int64
+	owner    <-chan struct{}
+	ownerSeq int64
+	reports  uint64
 }
 
 // settingsFile 是落盘结构。
@@ -350,9 +353,30 @@ func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 func (s *Settings) Report(service, key, value string, set bool, seq int64) (protocol.ServiceSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ss, _, err := s.reportLocked(service, key, value, set, seq, nil)
+	return ss, err
+}
+
+// ErrRetiredReporter 表示上报来自已关闭、已被接替或暂时离线的注册连接。
+var ErrRetiredReporter = errors.New("上报连接已失效，请通过当前连接上报")
+
+// ReportFrom 区分注册连接的自报和原有代报。先取设置锁，再短暂核对名册；
+// 这样等待设置锁时若发生接替，旧报告不能在新实例之后写入。名册锁不跨网络或磁盘操作。
+// 返回的布尔值表示是否采纳了本条报告，调用方只广播已采纳的更新。
+func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.ReportSettingPayload) (protocol.ServiceSettings, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, err := h.reportOwner(from, p.Service, source)
+	if err != nil {
+		return protocol.ServiceSettings{}, false, err
+	}
+	return s.reportLocked(p.Service, p.Key, p.Value, p.Set, p.Seq, owner)
+}
+
+func (s *Settings) reportLocked(service, key, value string, set bool, seq int64, owner <-chan struct{}) (protocol.ServiceSettings, bool, error) {
 	it, err := s.findLocked(service, key)
 	if err != nil {
-		return protocol.ServiceSettings{}, err
+		return protocol.ServiceSettings{}, false, err
 	}
 	rep := s.reported[service]
 	if rep == nil {
@@ -360,9 +384,16 @@ func (s *Settings) Report(service, key, value string, set bool, seq int64) (prot
 		s.reported[service] = rep
 	}
 	rv := rep[key]
-	if seq != 0 && seq < rv.seq {
+	watermark := rv.seq
+	if owner != nil {
+		if rv.owner != owner {
+			rv.owner, rv.ownerSeq = owner, 0
+		}
+		watermark = rv.ownerSeq
+	}
+	if seq != 0 && seq < watermark {
 		ss, _ := s.viewLocked(service)
-		return ss, nil
+		return ss, false, nil
 	}
 	if it.Secret {
 		s.markSecretSetLocked(service, key, set)
@@ -370,12 +401,13 @@ func (s *Settings) Report(service, key, value string, set bool, seq int64) (prot
 	}
 	rv.reports++
 	rv.value = value
-	if seq != 0 {
-		rv.seq = seq
+	rv.seq = max(rv.seq, seq)
+	if owner != nil {
+		rv.ownerSeq = max(rv.ownerSeq, seq)
 	}
 	rep[key] = rv
 	ss, _ := s.viewLocked(service)
-	return ss, nil
+	return ss, true, nil
 }
 
 // findLocked 校验服务已注册且该项已被声明，并返回该声明。

@@ -506,13 +506,18 @@ func (s *Server) nativeReportSetting(_ context.Context, call *spv2.Call) error {
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
 	}
-	ss, err := s.settings.Report(p.Service, p.Key, p.Value, p.Set, p.Seq)
+	ss, accepted, err := s.settings.ReportFrom(s.hub, call.Frame.From.ID, call.EventSender(), p)
+	if errors.Is(err, hub.ErrRetiredReporter) {
+		return call.ReplyError(spv2.CodePermissionDenied, err.Error(), false, nil)
+	}
 	if err != nil {
 		return nativeError(call, err)
 	}
-	s.broadcastSettings(protocol.SettingsEventPayload{
-		Cause: "report_setting", Service: p.Service,
-		Results: []protocol.SettingResult{{Key: p.Key, OK: true}},
-	})
+	if accepted {
+		s.broadcastSettings(protocol.SettingsEventPayload{
+			Cause: "report_setting", Service: p.Service,
+			Results: []protocol.SettingResult{{Key: p.Key, OK: true}},
+		})
+	}
 	return call.Reply(protocol.SettingsResult{Services: []protocol.ServiceSettings{ss}})
 }

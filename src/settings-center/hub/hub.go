@@ -55,15 +55,18 @@ type timedOut struct {
 
 // Hub 维护已注册服务的名片、连接与心跳时间。
 type Hub struct {
-	mu       sync.Mutex
-	stopped  bool
-	cards    map[string]protocol.ServiceCard
-	offline  map[string]timedOut
-	conns    map[string]*subscriber
-	lastSeen map[string]time.Time
-	static   map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
-	revision int64
-	log      *log.Logger
+	mu      sync.Mutex
+	stopped bool
+	cards   map[string]protocol.ServiceCard
+	offline map[string]timedOut
+	conns   map[string]*subscriber
+	// 已登记连接的关闭信号，区分退役注册连接与从未注册的独立调用连接。
+	// 只保留信号，扫描时移除已关闭者，不保留连接对象。
+	registered map[<-chan struct{}]struct{}
+	lastSeen   map[string]time.Time
+	static     map[string]bool // 静态名片（设置中心自身）：不参与离线扫描
+	revision   int64
+	log        *log.Logger
 }
 
 // Stop 停止接受注册，释放内存中的订阅及待恢复记录。连接统一由 SPv2 关闭。
@@ -73,6 +76,7 @@ func (h *Hub) Stop() {
 	defer h.mu.Unlock()
 	h.stopped = true
 	clear(h.conns)
+	clear(h.registered)
 	clear(h.offline)
 	clear(h.lastSeen)
 	clear(h.cards)
@@ -82,12 +86,13 @@ func (h *Hub) Stop() {
 // New 创建空的 Hub。
 func New(logger *log.Logger) *Hub {
 	return &Hub{
-		cards:    make(map[string]protocol.ServiceCard),
-		offline:  make(map[string]timedOut),
-		conns:    make(map[string]*subscriber),
-		lastSeen: make(map[string]time.Time),
-		static:   make(map[string]bool),
-		log:      logger,
+		cards:      make(map[string]protocol.ServiceCard),
+		offline:    make(map[string]timedOut),
+		conns:      make(map[string]*subscriber),
+		registered: make(map[<-chan struct{}]struct{}),
+		lastSeen:   make(map[string]time.Time),
+		static:     make(map[string]bool),
+		log:        logger,
 	}
 }
 
@@ -112,6 +117,9 @@ func (h *Hub) Register(card protocol.ServiceCard, conn Conn) (protocol.RosterPay
 // 重新注册取代超时记录。只退役旧连接，原连接重注册时不能把它关掉。
 func (h *Hub) registerLocked(card protocol.ServiceCard, conn Conn) (protocol.RosterPayload, bool, Conn) {
 	var retired Conn
+	if conn != nil && conn.ConnectionDone() != nil {
+		h.registered[conn.ConnectionDone()] = struct{}{}
+	}
 	if wait, ok := h.offline[card.Name]; ok {
 		if !sameConnection(wait.sub.conn, conn) {
 			retired = wait.sub.conn
@@ -187,6 +195,26 @@ func (h *Hub) Conn(name string) (Conn, bool) {
 		return sub.conn, true
 	}
 	return nil, false
+}
+
+// 仅当前注册连接代表服务自身。独立连接和观察者可以代报，沿用原有的序号比较。
+func (h *Hub) reportOwner(from, target string, source Conn) (<-chan struct{}, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopped || !connected(source) {
+		return nil, ErrRetiredReporter
+	}
+	done := source.ConnectionDone()
+	if _, registered := h.registered[done]; !registered {
+		return nil, nil
+	}
+	if sub := h.conns[from]; sub == nil || !sameConnection(sub.conn, source) {
+		return nil, ErrRetiredReporter
+	}
+	if from == target {
+		return done, nil
+	}
+	return nil, nil
 }
 
 // Lookup 按服务名取名片（不在名册返回 false）。
@@ -300,6 +328,13 @@ func (h *Hub) removeLocked(name string) {
 // 的服务判离线。返回最新快照与是否有服务被摘除。
 func (h *Hub) Sweep(now time.Time, fallback time.Duration) (protocol.RosterPayload, bool) {
 	h.mu.Lock()
+	for done := range h.registered {
+		select {
+		case <-done:
+			delete(h.registered, done)
+		default:
+		}
+	}
 	var closing []Conn
 	changed := false
 	for name, wait := range h.offline {

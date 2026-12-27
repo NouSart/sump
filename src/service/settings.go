@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/spv2"
 )
 
 // settingKind 是声明类别：普通项（值由设置中心保管）／秘密项（值由本服务保管）／只读项（不可改）。
@@ -199,9 +200,15 @@ func (s *Service) isSecret(key string) bool {
 
 // AnnounceSetting 把某项的当前生效值回传给设置中心——服务侧的值**自己变了**时调用它
 // （自适应 / 规范化 / 程序内部改写），中心据此更新「服务侧实际值」，面板实时可见，
-// 不必等服务下次注册。只报事实：异步发出（不阻塞本服务）、失败不排队
-// （下次注册的名片对齐会收敛）；秘密项只回「有没有值」，值本身永不上线。
+// 异步发出，连接不可用时不排队。秘密项只回「有没有值」，值本身永不上线。
 func (s *Service) AnnounceSetting(key string) {
+	// 在读取设置前固定本次注册连接。旧快照不得借重连后的新身份发出。
+	s.mu.Lock()
+	center, base, closed := s.centerNative, s.lifeCtx, s.closed
+	s.mu.Unlock()
+	if closed || base == nil || center == nil {
+		return
+	}
 	s.settingsMu.Lock()
 	idx, ok := s.settingIndex[key]
 	p := protocol.ReportSettingPayload{Service: s.cfg.Name, Key: key}
@@ -220,7 +227,17 @@ func (s *Service) AnnounceSetting(key string) {
 		s.logger.Printf("AnnounceSetting 忽略：未声明的设置项 %s", key)
 		return
 	}
-	s.Fire("settings-center", "report_setting", p, "")
+	go func() {
+		ctx, cancel := context.WithTimeout(base, 5*time.Second)
+		defer cancel()
+		f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(s.cfg.Name), spv2.ServiceRef("settings-center"), "report_setting", p)
+		if err == nil {
+			_, err = center.Call(ctx, f)
+		}
+		if err != nil && base.Err() == nil {
+			s.logger.Printf("设置自报未确认: %s", key)
+		}
+	}()
 }
 
 // declarations 返回名片用的设置声明（按声明顺序）。
