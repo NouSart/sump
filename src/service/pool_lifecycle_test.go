@@ -35,6 +35,41 @@ func poolAwait[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
+func TestPoolReplacesClosedConnectionBeforeLastRelease(t *testing.T) {
+	addr, frames := startPoolPeer(t, "peer", nil)
+	caller := newPoolCaller(t, Config{
+		PoolMaxTotal: 1, PoolMaxPerTarget: 1, PoolMaxInflightPerConn: 2,
+	})
+	callerRoster(caller, "peer", addr)
+	echo := func(work string) {
+		t.Helper()
+		if err := poolAwait(t, poolEcho(t.Context(), caller, "peer", work), work); err != nil {
+			t.Fatalf("%s: %v", work, err)
+		}
+		if f := poolAwait(t, frames, work); f.Work != work {
+			t.Fatalf("收到 %q，期望 %q", f.Work, work)
+		}
+	}
+	echo("warm")
+
+	// 连接已完成握手。固定在断线已被观测、上一次借用仍未归还的窗口。
+	old, err := caller.pool.acquire(t.Context(), caller.pool.target(spv2Addr(addr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = old.client.Close()
+	poolAwait(t, old.client.Done(), "旧连接断开")
+	echo("new")
+	caller.pool.release(old)
+	echo("after")
+	if got := poolMetric(t, caller, metricPoolDials); got != 2 {
+		t.Fatalf("应只补拨一次，实际共拨号 %v 次", got)
+	}
+	if got := poolMetric(t, caller, metricPoolStale); got != 1 || len(frames) != 0 {
+		t.Fatalf("失效计数 %v，额外业务帧 %d", got, len(frames))
+	}
+}
+
 func TestPoolShutdownFindsRetiredConnection(t *testing.T) {
 	gate := make(chan struct{})
 	defer close(gate)

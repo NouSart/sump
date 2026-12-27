@@ -267,13 +267,11 @@ func (p *connPool) reclaimIdleLocked() *poolConn {
 	return oldest
 }
 
-// reapLocked 丢弃已知关闭的空闲连接（取用前先剔除，不把死连接交给调用方）。
+// reapLocked 在借出前摘除已断开的连接。即使旧调用尚未归还，连接也不能再复用；
+// 迟到的 release 通过 removed 跳过已摘除的连接。
 func (p *connPool) reapLocked(sub *subPool) (dead []*poolConn) {
 	for _, pc := range append([]*poolConn(nil), sub.conns...) {
-		if pc.inflight != 0 || pc.removed {
-			continue // 借出中的连接由归还方收尾
-		}
-		if p.dead(pc) {
+		if !pc.removed && p.dead(pc) {
 			p.detachLocked(sub, pc)
 			dead = append(dead, pc)
 		}
