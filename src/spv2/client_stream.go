@@ -31,7 +31,7 @@ func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
 		return nil, ErrConnClosed
 	default:
 	}
-	if c.pending[f.ID] != nil || c.streams[f.ID] != nil {
+	if c.occupiedLocked(f.ID) {
 		c.pendingMu.Unlock()
 		return nil, ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
 	}

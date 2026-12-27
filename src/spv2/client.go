@@ -67,6 +67,7 @@ type Client struct {
 	pendingMu sync.Mutex
 	pending   map[string]*pendingReply
 	streams   map[string]*incomingStream
+	sent      map[string]*replyRoute // Send 不等待回执，但其编号在终态前仍被占用。
 
 	// §5.1：连接的第一帧必须是 hello。客户端在第一次真正收发前自动完成握手，
 	// 目标取该帧的 to（调用方本来就知道要访问哪个服务）。
@@ -159,6 +160,7 @@ func (c *Client) Close() error {
 		for id := range c.streams {
 			c.closeStreamLocked(id)
 		}
+		c.sent = nil
 		c.pendingMu.Unlock()
 	})
 	return nil
@@ -216,6 +218,34 @@ func (c *Client) writeFrame(ctx context.Context, f Frame) error {
 	return nil
 }
 
+// Send 没有调用方的截止时间。对端不回终态时也必须限制登记数量。
+const maxPendingSends = 1024
+
+func (c *Client) occupiedLocked(id string) bool {
+	return c.pending[id] != nil || c.streams[id] != nil || c.sent[id] != nil
+}
+
+func (c *Client) reserveSend(id string, route *replyRoute) error {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	select {
+	case <-c.closed:
+		return ErrConnClosed
+	default:
+	}
+	if c.occupiedLocked(id) {
+		return ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
+	}
+	if len(c.sent) >= maxPendingSends {
+		return ErrCode(CodeResourceExhausted, "未结束的 Send 调用已达上限", true, nil)
+	}
+	if c.sent == nil {
+		c.sent = make(map[string]*replyRoute)
+	}
+	c.sent[id] = route
+	return nil
+}
+
 // Send 发送一帧（事件/不等待回复的 call）。首帧前自动完成 §5.1 握手。
 func (c *Client) Send(f Frame) error {
 	if f.Type != TypeEvent && f.Type != TypeCall {
@@ -225,7 +255,22 @@ func (c *Client) Send(f Frame) error {
 	if err := c.prepare(ctx, &f); err != nil {
 		return err
 	}
-	return c.writeFrame(ctx, f)
+	if f.Type == TypeEvent {
+		return c.writeFrame(ctx, f)
+	}
+	route := c.routeFor(f)
+	if err := c.reserveSend(f.ID, &route); err != nil {
+		return err
+	}
+	if err := c.writeFrame(ctx, f); err != nil {
+		c.pendingMu.Lock()
+		if c.sent[f.ID] == &route {
+			delete(c.sent, f.ID)
+		}
+		c.pendingMu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (c *Client) prepare(ctx context.Context, f *Frame) error {
@@ -285,7 +330,7 @@ func (c *Client) callRaw(ctx context.Context, f Frame) (Frame, error) {
 	id := f.ID
 	ch := make(chan callResult, 1)
 	c.pendingMu.Lock()
-	if c.pending[id] != nil || c.streams[id] != nil {
+	if c.occupiedLocked(id) {
 		c.pendingMu.Unlock()
 		return Frame{}, ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
 	}
@@ -512,6 +557,15 @@ func (c *Client) routeReply(f Frame) (handled, hello bool) {
 		default:
 		}
 		return true, p.hello
+	}
+	if route := c.sent[f.ReplyTo]; route != nil {
+		if !route.matches(f) {
+			return true, false
+		}
+		if f.Type == TypeReply || (f.Stream != nil && f.Stream.End) {
+			delete(c.sent, f.ReplyTo)
+		}
+		return false, false // Send 的响应继续交给 OnEvent。
 	}
 	stream := c.streams[f.ReplyTo]
 	if stream == nil {

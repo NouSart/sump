@@ -137,6 +137,9 @@ func TestPendingRequestIDIsExclusive(t *testing.T) {
 	if _, err := c.Stream(ctx, call); !IsCode(err, CodeConflict) {
 		t.Errorf("重复编号的 Stream 返回 %v", err)
 	}
+	if err := c.Send(call); !IsCode(err, CodeConflict) {
+		t.Errorf("重复编号的 Send 返回 %v", err)
+	}
 	release()
 	select {
 	case err := <-done:
@@ -148,6 +151,96 @@ func TestPendingRequestIDIsExclusive(t *testing.T) {
 	}
 	if len(waiting) != 0 {
 		t.Fatal("同一请求仍在进行时又发送了重复请求")
+	}
+}
+
+func TestSendReservesIDUntilTerminal(t *testing.T) {
+	for _, mode := range []string{"reply", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, url := wsStartServer(t, wsTestCard(wsTestMethod("echo")))
+			ready, gate := make(chan struct{}, 1), make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			srv.Handle("echo", func(ctx context.Context, call *Call) error {
+				if mode == "stream" {
+					if err := call.SendStream("s", 1, false, "part", ""); err != nil {
+						return err
+					}
+				}
+				ready <- struct{}{}
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if mode == "stream" {
+					return call.SendStream("s", 2, true, "done", StatusOK)
+				}
+				return call.Reply("done")
+			})
+			events := make(chan Frame, 4)
+			c := wsDialClient(t, url, WithOnEvent(func(f Frame) { events <- f }))
+			ctx := wsCtx(t)
+			f := wsCall(t, AgentRef("client"), "echo", nil)
+			if err := c.Send(f); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				t.Fatal("未收到 Send 调用")
+			}
+			if mode == "stream" {
+				if first := nextPart(t, events); first.Stream == nil || first.Stream.End {
+					t.Fatal("中间块未送达 OnEvent")
+				}
+			}
+			if _, err := c.Stream(ctx, f); !IsCode(err, CodeConflict) {
+				t.Fatalf("Stream 重用了未结束的 Send 编号: %v", err)
+			}
+			if _, err := c.Call(ctx, f); !IsCode(err, CodeConflict) {
+				t.Fatalf("Call 重用了未结束的 Send 编号: %v", err)
+			}
+			if err := c.Send(f); !IsCode(err, CodeConflict) {
+				t.Fatalf("重复 Send 未被拒绝: %v", err)
+			}
+			release()
+			if last := nextPart(t, events); last.ReplyTo != f.ID || last.Status != StatusOK {
+				t.Fatal("原调用终态未送达 OnEvent")
+			}
+			c.pendingMu.Lock()
+			busy := c.occupiedLocked(f.ID)
+			c.pendingMu.Unlock()
+			if busy {
+				t.Fatal("收到终态后未释放 Send 编号")
+			}
+			if len(ready) != 0 {
+				t.Fatal("发生重复执行")
+			}
+		})
+	}
+}
+
+func TestSendCapacityAndClose(t *testing.T) {
+	srv, url := wsStartServer(t, wsTestCard(wsTestMethod("echo")))
+	srv.Handle("echo", func(_ context.Context, call *Call) error { return call.Reply("ok") })
+	c := wsDialClient(t, url)
+	from := AgentRef("client")
+	f := wsCall(t, from, "echo", nil)
+	for i := range maxPendingSends {
+		if err := c.reserveSend(fmt.Sprint(i), &replyRoute{caller: from}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Send(f); !IsCode(err, CodeResourceExhausted) {
+		t.Fatalf("缺少终态时超限返回 %v", err)
+	}
+	if _, err := c.Call(wsCtx(t), f); err != nil {
+		t.Fatalf("Send 容量影响了普通请求: %v", err)
+	}
+	_ = c.Close()
+	if len(c.sent) != 0 {
+		t.Fatal("关闭后仍占用 Send 编号")
 	}
 }
 
@@ -168,11 +261,15 @@ func TestCancelReleasesUnreadStream(t *testing.T) {
 	c := wsDialClient(t, url)
 	ctx, cancel := context.WithCancel(wsCtx(t))
 	defer cancel()
-	ch, err := c.Stream(ctx, wsCall(t, AgentRef("client"), "stream", nil))
+	req := wsCall(t, AgentRef("client"), "stream", nil)
+	ch, err := c.Stream(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	nextPart(t, ch)
+	if err := c.Send(req); !IsCode(err, CodeConflict) {
+		t.Errorf("Send 重用了正在接收的流编号: %v", err)
+	}
 	cancel()
 	deadline := time.Now().Add(time.Second)
 	for {
