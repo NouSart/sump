@@ -419,7 +419,8 @@ func (p *connPool) release(pc *poolConn) {
 	switch {
 	case !last:
 		// 还有别的调用在用这条连接：什么都不做。
-	case p.closed || pc.gen != sub.gen || p.dead(pc):
+	case p.closed || pc.gen != sub.gen || p.dead(pc) || !pc.client.Handshook():
+		// 最后一位等待者取消后，不把尚未完成的共享握手留给下一次调用。
 		p.detachLocked(sub, pc)
 		toClose = append(toClose, pc)
 		stale++

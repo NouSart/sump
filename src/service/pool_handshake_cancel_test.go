@@ -10,6 +10,44 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
+func TestPoolLastHandshakeWaiterCancels(t *testing.T) {
+	peer, received := startPoolPeer(t, "peer", nil)
+	caller := newPoolCaller(t, Config{PoolMaxTotal: 1, PoolMaxPerTarget: 1})
+	callerRoster(caller, "peer", peer)
+	started, gate := make(chan struct{}), make(chan struct{})
+	defer close(gate)
+	dial := caller.pool.dial
+	caller.pool.dial = func(ctx context.Context, addr string) (*spv2.Client, error) {
+		return spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(func(req spv2.HelloRequest) (*spv2.HelloAuth, error) {
+			close(started)
+			<-gate
+			return caller.signHello(req)
+		}))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := poolEcho(ctx, caller, "peer", "withdrawn")
+	poolAwait(t, started, "首个连接开始握手")
+	old := caller.pool.poolSnapshot(spv2Addr(peer))[0].client
+	cancel()
+	if err := poolAwait(t, first, "唯一等待者退出"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消结果 %v", err)
+	}
+
+	// 保持首次握手阻塞，后续请求必须能通过新连接完成。
+	caller.pool.dial = dial
+	if err := poolAwait(t, poolEcho(t.Context(), caller, "peer", "next"), "新请求完成"); err != nil {
+		t.Fatal(err)
+	}
+	poolAwait(t, old.Done(), "回收无人等待的连接")
+	if got := poolMetric(t, caller, metricPoolDials); got != 2 {
+		t.Fatalf("拨号 %v 次，期望 2 次", got)
+	}
+	if len(received) != 1 || (<-received).Work != "next" {
+		t.Fatal("应只派发新请求一次")
+	}
+}
+
 func TestPoolCancelWhileHandshaking(t *testing.T) {
 	peer, received := startPoolPeer(t, "peer", nil)
 	caller := newPoolCaller(t, Config{})

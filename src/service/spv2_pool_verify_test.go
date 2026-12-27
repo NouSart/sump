@@ -93,61 +93,37 @@ func TestVerifyNoResendAfterFrameWritten(t *testing.T) {
 // 需求 2（反面）：握手失败可重拨
 // =============================================================================
 
-// TestVerifyHandshakeFailureRetries：第一个对端不可达/不回应，
-// 调用最终在换对端后成功（或明确失败）。核心验证：
-// 1) 帧可证明未发出（Handshook=false）时才重拨；
-// 2) 第一个失败的对端确实没有收到业务帧。
-//
-// 做法：先路由到一个确实不可达的地址（拨号失败，肯定没发出帧），
-// 验证第一次拨号失败后，切换 roster 到正常对端再成功。
-// 拨号失败 → Handshook=false → discard + retry → 换对端成功。
 func TestVerifyHandshakeFailureRetries(t *testing.T) {
-	// 不可达地址（port 1 不会有服务监听）。
-	peer2URL, frames2 := startPoolPeer(t, "peer-hs2", nil)
+	peerURL, frames := startPoolPeer(t, "peer", nil)
+	probe := newPoolProbe(t, hostPort(peerURL))
+	caller := newPoolCaller(t, Config{PoolDialAttempts: 2})
+	callerRoster(caller, "peer", probe.url())
 
-	caller := newPoolCaller(t, Config{
-		PoolDialAttempts:   2,
-		PoolAcquireTimeout: 500 * time.Millisecond,
-	})
-	// 先路由到不可达地址。
-	callerRoster(caller, "peer-hs-verify", "ws://127.0.0.1:1")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := caller.Call(ctx, "peer-hs-verify", "echo", "hi", "w-verify-2")
-		errCh <- err
-	}()
-
-	// 等第一次拨号失败后，切换名册到正常地址。
-	time.Sleep(400 * time.Millisecond)
-	callerRoster(caller, "peer-hs-verify", peer2URL)
-
-	select {
-	case err := <-errCh:
-		if err == nil {
-			// 成功：切换后重拨到正常对端。
-		} else {
-			var coded *spv2.Error
-			if errors.As(err, &coded) && coded.Code == spv2.CodeUnavailable {
-				// 连接类失败但没有重拨成功：也是合法行为（取决于重拨时机）
-			} else {
-				t.Logf("调用返回错误: %v", err)
+	// 在 WebSocket 升级完成、首次 hello 尚未写出时切断连接，第二次仍访问同一目标。
+	var hellos atomic.Int32
+	caller.pool.dial = func(ctx context.Context, addr string) (*spv2.Client, error) {
+		return spv2.Dial(ctx, addr, spv2.WithHelloAuthSigner(func(req spv2.HelloRequest) (*spv2.HelloAuth, error) {
+			if hellos.Add(1) == 1 {
+				probe.cut()
 			}
-		}
-	case <-time.After(6 * time.Second):
-		t.Fatal("调用超时未返回")
+			return caller.signHello(req)
+		}))
 	}
-
-	// 如果成功了，确认对端 2 收到的是 echo 帧（业务帧），不是 hello 帧错误。
-	select {
-	case f := <-frames2:
-		if f.Method != "echo" {
-			t.Fatalf("peer2 收到的方法不是 echo（握手可能有问题）: %s", f.Method)
-		}
-	default:
-		// 如果没有成功，peer2 不应该收到帧。
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	raw, err := caller.Call(ctx, "peer", "echo", "hi", "w-verify-2")
+	if err != nil {
+		t.Fatalf("握手中断后重拨失败: %v", err)
+	}
+	var reply string
+	if err := protocol.DecodeRaw(raw, &reply); err != nil || reply != "echo:hi" {
+		t.Fatalf("重拨回执 %q，错误 %v", reply, err)
+	}
+	if dials := probe.dialCount(); dials != 2 || hellos.Load() != 2 {
+		t.Fatalf("拨号 %d 次，握手 %d 次，期望各 2 次", dials, hellos.Load())
+	}
+	if len(frames) != 1 || (<-frames).Work != "w-verify-2" {
+		t.Fatal("应只派发一次原业务请求")
 	}
 }
 
