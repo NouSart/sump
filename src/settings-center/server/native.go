@@ -16,6 +16,7 @@ import (
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/settings-center/bootstrap"
+	"github.com/NouSart/sump/settings-center/hub"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -377,8 +378,9 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		s.clearHelloAuths(reg.Name)
 	}
 	var declChanged bool
+	var items []hub.Push
 	changed, replyErr := s.hub.RegisterAndReply(reg.Card(), call.EventSender(), func(roster protocol.RosterPayload) error {
-		declChanged = s.settings.Declare(reg.Name, reg.Settings)
+		declChanged, items = s.settings.DeclareAndPlan(reg.Name, reg.Settings)
 		return call.Reply(roster)
 	})
 	if replyErr != nil {
@@ -390,12 +392,8 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 	} else {
 		s.logger.Printf("原生重连: %s（名片无变化）", reg.Name)
 	}
-	if len(reg.Settings) > 0 {
-		if items := s.settings.PushItems(reg.Name); len(items) > 0 {
-			go s.pushSettings(reg.Name, items, "register")
-		} else if declChanged {
-			s.broadcastSettings(protocol.SettingsEventPayload{Cause: "register", Service: reg.Name})
-		}
+	if len(items) > 0 {
+		go s.pushSettings(reg.Name, items, "register")
 	} else if declChanged {
 		s.broadcastSettings(protocol.SettingsEventPayload{Cause: "register", Service: reg.Name})
 	}
@@ -478,11 +476,11 @@ func (s *Server) nativeSetSetting(_ context.Context, call *spv2.Call) error {
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
 	}
-	ss, err := s.settings.Set(p.Service, p.Key, p.Value)
+	ss, item, err := s.settings.Change(p.Service, p.Key, &p.Value)
 	if err != nil {
 		return nativeError(call, err)
 	}
-	s.applyOrPush(p.Service, ss, p.Key, "set_setting", p.Value)
+	s.applyOrPush(p.Service, item, "set_setting")
 	return call.Reply(protocol.SettingsResult{Services: []protocol.ServiceSettings{ss}})
 }
 
@@ -495,11 +493,11 @@ func (s *Server) nativeResetSetting(_ context.Context, call *spv2.Call) error {
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
 	}
-	ss, err := s.settings.Reset(p.Service, p.Key)
+	ss, item, err := s.settings.Change(p.Service, p.Key, nil)
 	if err != nil {
 		return nativeError(call, err)
 	}
-	s.applyOrPush(p.Service, ss, p.Key, "reset_setting", "")
+	s.applyOrPush(p.Service, item, "reset_setting")
 	return call.Reply(protocol.SettingsResult{Services: []protocol.ServiceSettings{ss}})
 }
 

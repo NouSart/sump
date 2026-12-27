@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/settings-center/hub"
 	"github.com/NouSart/sump/spv2"
 )
 
 // pushAttemptSPv2 用目标卡片的 /spv2 地址逐键下发 configure；
 // 返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
-func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, items []protocol.SettingView, idxs []int, results []protocol.SettingResult) ([]int, error) {
+func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, items []hub.Push, idxs []int, results []protocol.SettingResult) ([]int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := spv2.Dial(ctx, spv2PushAddr(card.Addr),
@@ -30,6 +31,10 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 	var lastErr error
 	for _, i := range idxs {
 		it := items[i]
+		if !s.settings.IsCurrent(service, it) {
+			results[i].Error = "设置已更新，跳过旧值"
+			continue
+		}
 		call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(selfServiceName), spv2.ServiceRef(service), "configure",
 			protocol.ConfigurePayload{Key: it.Key, Value: it.Value, Default: it.Default, Overridden: it.Overridden})
 		if err != nil {

@@ -254,12 +254,8 @@ func (s *Server) Shutdown() error {
 
 // applyOrPush 落地一次设置变更：设置中心自身 → 本地应用并广播结果；
 // 其余服务 → 异步逐键下发（不阻塞调用方，结果与失败以 settings 事件回传）。
-// submitted 是调用方这次提交的原文：秘密项的值只在这里透传一下，中心不保存它。
-func (s *Server) applyOrPush(service string, ss protocol.ServiceSettings, key, cause, submitted string) {
-	item, found := viewOf(ss, key)
-	if !found {
-		return
-	}
+func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
+	key := item.Key
 	if service == selfServiceName {
 		res := protocol.SettingResult{Key: key, Value: item.Value}
 		if err := s.applySelfSetting(key, item.Value); err != nil {
@@ -272,25 +268,12 @@ func (s *Server) applyOrPush(service string, ss protocol.ServiceSettings, key, c
 		s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
 		return
 	}
-	if item.Secret {
-		item.Value = submitted
-	}
-	go s.pushSettings(service, []protocol.SettingView{item}, cause)
-}
-
-// viewOf 在设置视图里按 key 找一项。
-func viewOf(ss protocol.ServiceSettings, key string) (protocol.SettingView, bool) {
-	for _, v := range ss.Settings {
-		if v.Key == key {
-			return v, true
-		}
-	}
-	return protocol.SettingView{}, false
+	go s.pushSettings(service, []hub.Push{item}, cause)
 }
 
 // pushSettings 把某服务的设置项逐键以 configure 下发（有界重试：+0.5s、+2s），
 // 完成后广播 settings 事件（结果回传 + 面板刷新）。服务明确拒绝不重试（拒绝也是结果）。
-func (s *Server) pushSettings(service string, items []protocol.SettingView, cause string) {
+func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	results := make([]protocol.SettingResult, len(items))
 	for i, it := range items {
 		results[i] = protocol.SettingResult{Key: it.Key}
@@ -319,17 +302,13 @@ func (s *Server) pushSettings(service string, items []protocol.SettingView, caus
 		results[i].Error = deliverErr
 	}
 
-	// 秘密项：下发成功才算「服务侧有值」——中心据此显示 已设置/未设置（值本身永不上线）。
-	secret := map[string]string{}
-	for _, it := range items {
-		if it.Secret {
-			secret[it.Key] = it.Value
+	for i, item := range items {
+		r := &results[i]
+		if r.OK && !s.settings.ConfirmPush(service, item) {
+			*r = protocol.SettingResult{Key: item.Key, Error: "设置已更新，忽略旧回执"}
 		}
-	}
-	for _, r := range results {
-		if v, isSecret := secret[r.Key]; isSecret {
+		if item.Secret {
 			if r.OK {
-				s.settings.MarkSecretSet(service, r.Key, v != "")
 				s.logger.Printf("configure 已推送: %s.%s（秘密，不回显）", service, r.Key)
 			} else {
 				s.logger.Printf("configure 推送未生效: %s.%s（秘密）: %s", service, r.Key, r.Error)
@@ -337,7 +316,6 @@ func (s *Server) pushSettings(service string, items []protocol.SettingView, caus
 			continue
 		}
 		if r.OK {
-			s.settings.NotePushed(service, r.Key, r.Value)
 			s.logger.Printf("configure 已推送: %s.%s = %q", service, r.Key, r.Value)
 		} else {
 			s.logger.Printf("configure 推送未生效: %s.%s: %s", service, r.Key, r.Error)
@@ -347,7 +325,7 @@ func (s *Server) pushSettings(service string, items []protocol.SettingView, caus
 }
 
 // pushAttempt 从名册取目标卡片，逐键下发；返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
-func (s *Server) pushAttempt(service string, items []protocol.SettingView, idxs []int, results []protocol.SettingResult) ([]int, error) {
+func (s *Server) pushAttempt(service string, items []hub.Push, idxs []int, results []protocol.SettingResult) ([]int, error) {
 	card, ok := s.hub.Lookup(service)
 	if !ok {
 		return idxs, fmt.Errorf("服务不在名册（可能已离线）")

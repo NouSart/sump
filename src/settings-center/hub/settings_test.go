@@ -34,6 +34,7 @@ func TestSettingsSaveFailureKeepsLastCommit(t *testing.T) {
 				}
 			}
 			want := s.Items("svc")[0]
+			_, pending := s.DeclareAndPlan("svc", []protocol.Setting{{Key: "mode", Default: "default"}, {Key: "other"}})
 			check := func(stage string, got protocol.SettingView) {
 				t.Helper()
 				if got.Value != want.Value || got.Overridden != want.Overridden {
@@ -55,6 +56,9 @@ func TestSettingsSaveFailureKeepsLastCommit(t *testing.T) {
 				t.Fatal("预期写入失败")
 			}
 			check("当前快照", s.Items("svc")[0])
+			if !s.IsCurrent("svc", pending[0]) {
+				t.Fatal("写入失败不应作废上次有效推送")
+			}
 			if op == "insert" && s.Items("svc")[1].Value != "keep" {
 				t.Fatal("回滚新增项时丢失了已有覆盖值")
 			}
@@ -71,5 +75,46 @@ func TestSettingsSaveFailureKeepsLastCommit(t *testing.T) {
 				t.Fatal("其他键恢复保存失败")
 			}
 		})
+	}
+}
+
+func TestPushRevisionScope(t *testing.T) {
+	s, err := NewSettings("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decl := []protocol.Setting{{Key: "mode", Default: "initial"}, {Key: "keep"}, {Key: "secret", Secret: true}}
+	_, initial := s.DeclareAndPlan("svc", decl)
+	if len(initial) != 2 {
+		t.Fatal("注册只能对齐普通可写项")
+	}
+	change := func(key string, value *string) Push {
+		t.Helper()
+		ss, p, err := s.Change("svc", key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ss.Settings[2].Value != "" {
+			t.Fatal("秘密值进入受理视图")
+		}
+		return p
+	}
+	v := "temporary"
+	edit := change("mode", &v)
+	reset := change("mode", nil)
+	if reset.Value != initial[0].Value || s.IsCurrent("svc", initial[0]) || s.ConfirmPush("svc", edit) {
+		t.Fatal("重置回原值后旧操作仍有效")
+	}
+	if !s.ConfirmPush("svc", reset) || !s.ConfirmPush("svc", initial[1]) {
+		t.Fatal("当前设置或其他键被误作废")
+	}
+	secret := change("secret", &v)
+	clearSecret := change("secret", nil)
+	if !s.ConfirmPush("svc", clearSecret) || s.ConfirmPush("svc", secret) || s.Items("svc")[2].Set {
+		t.Fatal("旧回执覆盖了秘密项的清空状态")
+	}
+	s.Declare("svc", decl)
+	if s.IsCurrent("svc", reset) || s.ConfirmPush("svc", clearSecret) {
+		t.Fatal("重新注册后仍接纳上一轮回执")
 	}
 }

@@ -19,11 +19,19 @@ import (
 // Settings 保管各服务的可设置项与覆盖值。
 type Settings struct {
 	mu        sync.Mutex
+	next      uint64
+	revisions map[string]map[string]uint64        // 每次注册、成功写入或重置后作废相应旧下发
 	declared  map[string][]protocol.Setting       // 服务 → 注册时声明的设置项
 	overrides map[string]map[string]string        // 服务 → key → 覆盖值
 	reported  map[string]map[string]reportedValue // 服务 → key → 服务侧自报的实际值（运行时态，不落盘）
 	path      string                              // 覆盖值文件路径（空 = 不落盘）
 	log       *log.Logger
+}
+
+// Push 是一次下发的本地快照。版本只在中心使用，不写入协议或设置文件。
+type Push struct {
+	protocol.SettingView
+	revision uint64
 }
 
 // reportedValue 是服务自报的实际值 + 它的单调序号（乱序旧报据此丢弃）。
@@ -41,6 +49,7 @@ type settingsFile struct {
 // NewSettings 创建设置保管：path 为覆盖值文件（不存在视为空；path 为空则不落盘）。
 func NewSettings(path string, logger *log.Logger) (*Settings, error) {
 	s := &Settings{
+		revisions: map[string]map[string]uint64{},
 		declared:  map[string][]protocol.Setting{},
 		overrides: map[string]map[string]string{},
 		reported:  map[string]map[string]reportedValue{},
@@ -74,8 +83,31 @@ func NewSettings(path string, logger *log.Logger) (*Settings, error) {
 // 未再声明的项其覆盖值会被清除——保管内容始终与服务声明一致。
 // 返回声明是否发生变化（含清理覆盖；调用方据此决定是否广播 settings 事件）。
 func (s *Settings) Declare(service string, items []protocol.Setting) bool {
+	changed, _ := s.DeclareAndPlan(service, items)
+	return changed
+}
+
+// DeclareAndPlan 在同一把锁下记录声明并取注册快照，避免混入稍后提交的修改。
+func (s *Settings) DeclareAndPlan(service string, items []protocol.Setting) (bool, []Push) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	changed := s.declareLocked(service, items)
+	s.next++
+	revs := make(map[string]uint64, len(items))
+	s.revisions[service] = revs
+	ss, _ := s.viewLocked(service)
+	var out []Push
+	for _, v := range ss.Settings {
+		revs[v.Key] = s.next
+		// 注册不下发秘密项的空值，也不写入启动时确定的只读项。
+		if !v.Secret && !v.ReadOnly {
+			out = append(out, Push{v, s.next})
+		}
+	}
+	return changed, out
+}
+
+func (s *Settings) declareLocked(service string, items []protocol.Setting) bool {
 	old := s.declared[service]
 	changed := !sameSettings(old, items)
 	s.declared[service] = items
@@ -128,20 +160,6 @@ func (s *Settings) Items(service string) []protocol.SettingView {
 		return nil
 	}
 	return ss.Settings
-}
-
-// PushItems 返回注册对齐时该下发的项：只含普通项——
-// 秘密项中心手里根本没有值（推个空过去只会把服务自己保存的那份抹掉），
-// 只读项是启动参数带起来的（推过去也只会被服务拒一次，纯噪声）。
-func (s *Settings) PushItems(service string) []protocol.SettingView {
-	views := s.Items(service)
-	out := make([]protocol.SettingView, 0, len(views))
-	for _, v := range views {
-		if !v.Secret && !v.ReadOnly {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 // sameSettings 比较两份设置声明（nil 与空视为相同）。
@@ -202,22 +220,34 @@ func (s *Settings) List(service string) []protocol.ServiceSettings {
 // 秘密项**不落盘**：值只作为一次性下发参数交给服务（中心这边不留），谁消费谁持有；
 // 只读项直接拒绝——它的值来自启动参数，改它要重启。
 func (s *Settings) Set(service, key, value string) (protocol.ServiceSettings, error) {
+	ss, _, err := s.Change(service, key, &value)
+	return ss, err
+}
+
+// Reset 清除覆盖值，回落到声明的默认值。
+func (s *Settings) Reset(service, key string) (protocol.ServiceSettings, error) {
+	ss, _, err := s.Change(service, key, nil)
+	return ss, err
+}
+
+// Change 返回受理视图及唯一对应的下发快照。nil 表示重置，空串仍为显式设置。
+func (s *Settings) Change(service, key string, value *string) (protocol.ServiceSettings, Push, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	it, err := s.findLocked(service, key)
 	if err != nil {
-		return protocol.ServiceSettings{}, err
+		return protocol.ServiceSettings{}, Push{}, err
 	}
 	if it.ReadOnly {
-		return protocol.ServiceSettings{}, fmt.Errorf("%s.%s 是只读项（启动参数带起来的，改它需要重启）", service, key)
+		return protocol.ServiceSettings{}, Push{}, fmt.Errorf("%s.%s 是只读项（启动参数带起来的，改它需要重启）", service, key)
 	}
-	if !it.Secret {
+	if !it.Secret && value != nil {
 		ov := s.overrides[service]
 		old, existed := ov[key]
 		if ov == nil {
 			s.overrides[service] = map[string]string{}
 		}
-		s.overrides[service][key] = value
+		s.overrides[service][key] = *value
 		if err := s.saveLocked(); err != nil {
 			switch {
 			case ov == nil:
@@ -227,26 +257,9 @@ func (s *Settings) Set(service, key, value string) (protocol.ServiceSettings, er
 			default:
 				delete(ov, key)
 			}
-			return protocol.ServiceSettings{}, err
+			return protocol.ServiceSettings{}, Push{}, err
 		}
-	}
-	ss, _ := s.viewLocked(service)
-	return ss, nil
-}
-
-// Reset 清除覆盖值，回落服务声明的默认值，返回该服务的最新设置。
-// 秘密项没有覆盖值可清：中心什么都不做，清空动作由调用方把空值推给服务（服务自己清本地那份）。
-func (s *Settings) Reset(service, key string) (protocol.ServiceSettings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	it, err := s.findLocked(service, key)
-	if err != nil {
-		return protocol.ServiceSettings{}, err
-	}
-	if it.ReadOnly {
-		return protocol.ServiceSettings{}, fmt.Errorf("%s.%s 是只读项（启动参数带起来的，改它需要重启）", service, key)
-	}
-	if !it.Secret {
+	} else if !it.Secret {
 		ov := s.overrides[service]
 		if old, existed := ov[key]; existed {
 			delete(ov, key)
@@ -256,23 +269,36 @@ func (s *Settings) Reset(service, key string) (protocol.ServiceSettings, error) 
 			if err := s.saveLocked(); err != nil {
 				ov[key] = old
 				s.overrides[service] = ov
-				return protocol.ServiceSettings{}, err
+				return protocol.ServiceSettings{}, Push{}, err
 			}
 		}
 	}
 	ss, _ := s.viewLocked(service)
-	return ss, nil
+	for _, v := range ss.Settings {
+		if v.Key == key {
+			s.next++
+			s.revisions[service][key] = s.next
+			if v.Secret && value != nil {
+				v.Value = *value // 只放在一次性下发副本中，不能写回受理视图。
+			}
+			return ss, Push{v, s.next}, nil
+		}
+	}
+	return protocol.ServiceSettings{}, Push{}, fmt.Errorf("缺少设置视图: %s.%s", service, key)
 }
 
-// MarkSecretSet 更新某秘密项的「服务侧有没有值」标记（下发成功后由调用方调）。
-// 只改内存里的声明快照——真相在服务自己那边，服务下次注册会带着真实状态回来。
-func (s *Settings) MarkSecretSet(service, key string, set bool) {
+// IsCurrent 在每次发送前检查该键是否已被后来提交的值或新注册替代。
+func (s *Settings) IsCurrent(service string, p Push) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.markSecretSetLocked(service, key, set)
+	return s.currentLocked(service, p)
 }
 
-// markSecretSetLocked 同上，调用方已持锁。
+func (s *Settings) currentLocked(service string, p Push) bool {
+	return p.revision != 0 && s.revisions[service][p.Key] == p.revision
+}
+
+// markSecretSetLocked 只更新有无值的标记。
 func (s *Settings) markSecretSetLocked(service, key string, set bool) {
 	items := s.declared[service]
 	for i := range items {
@@ -283,21 +309,24 @@ func (s *Settings) markSecretSetLocked(service, key string, set bool) {
 	}
 }
 
-// NotePushed 记下「这一跳已经把值送达并生效」：服务侧实际值即该值，面板不必报「服务侧已变」。
-// 只改值，**保留**已经记下的报告水位（那是服务侧序号的比较基准，抹掉会让旧报被错收）。
-func (s *Settings) NotePushed(service, key, value string) {
+// ConfirmPush 在同一临界区检查版本并记录实际值，保留服务自报的序号。
+func (s *Settings) ConfirmPush(service string, p Push) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	it, err := s.findLocked(service, key)
-	if err != nil || it.Secret || it.ReadOnly {
-		return
+	if !s.currentLocked(service, p) {
+		return false
+	}
+	if p.Secret {
+		s.markSecretSetLocked(service, p.Key, p.Value != "")
+		return true
 	}
 	rep := s.reported[service]
 	if rep == nil {
 		rep = map[string]reportedValue{}
 		s.reported[service] = rep
 	}
-	rep[key] = reportedValue{value: value, seq: rep[key].seq}
+	rep[p.Key] = reportedValue{value: p.Value, seq: rep[p.Key].seq}
+	return true
 }
 
 // Report 记下一次「服务自报的实际值」（服务侧自己变了）：只更新服务侧那一列，

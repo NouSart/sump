@@ -27,6 +27,8 @@ type stubService struct {
 
 	mu  sync.Mutex
 	got []protocol.ConfigurePayload
+
+	beforeNextReply func(*spv2.Call)
 }
 
 func startStubService(t *testing.T, name string) *stubService {
@@ -47,7 +49,12 @@ func startStubService(t *testing.T, name string) *stubService {
 		}
 		st.mu.Lock()
 		st.got = append(st.got, p)
+		before := st.beforeNextReply
+		st.beforeNextReply = nil
 		st.mu.Unlock()
+		if before != nil {
+			before(call)
+		}
 		if st.reject.Load() {
 			return call.ReplyError(spv2.CodeInvalidArgument, "configure: 未声明的设置项 \"tool.notify_mode\"", false, nil)
 		}
@@ -172,6 +179,62 @@ func TestConfigurePush(t *testing.T) {
 	ev = events.wait(t, 3, 5*time.Second)
 	if ev[2].Cause != "reset_setting" || !ev[2].Results[0].OK || ev[2].Results[0].Value != "each" {
 		t.Fatalf("重置事件不符: %+v", ev[2])
+	}
+}
+
+// 先让服务收到注册默认值，等新值已确认，再让旧调用断线或交回迟到的成功回执。
+func TestConfigureKeepsNewerPush(t *testing.T) {
+	for _, scenario := range []string{"retry", "late_reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			const name = "svc-order"
+			url := centerURL(startCenter(t, name))
+			stub := startStubService(t, name)
+			first, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			stub.mu.Lock()
+			stub.beforeNextReply = func(call *spv2.Call) {
+				close(first)
+				<-release
+				if scenario == "retry" {
+					_ = call.Close()
+				}
+			}
+			stub.mu.Unlock()
+			_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{
+				{Key: "mode", Default: "old"}, {Key: "other", Default: "keep"},
+			})
+			select {
+			case <-first:
+			case <-time.After(3 * time.Second):
+				t.Fatal("未收到注册下发")
+			}
+			if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "mode", Value: "new"}); msg != "" {
+				t.Fatal(msg)
+			}
+			ev := events.wait(t, 1, 3*time.Second)[0]
+			if ev.Cause != "set_setting" || len(ev.Results) != 1 || !ev.Results[0].OK || ev.Results[0].Value != "new" {
+				t.Fatalf("新值尚未确认: %+v", ev)
+			}
+			if got := configureForKey(stub, "mode"); len(got) != 2 || got[0].Value != "old" || got[1].Value != "new" {
+				t.Fatalf("旧回执释放前的推送顺序异常: %+v", got)
+			}
+			resume()
+			waitEventCause(t, events, "register", 5*time.Second)
+			if got := configureForKey(stub, "mode"); len(got) != 2 {
+				t.Errorf("新值确认后仍下发旧值: %+v", got)
+			}
+			if got := configureForKey(stub, "other"); len(got) != 1 || got[0].Value != "keep" {
+				t.Errorf("其他键应继续下发一次: %+v", got)
+			}
+			res, msg := callSettings(t, url, "list_settings", protocol.SettingsListPayload{Service: name})
+			if msg != "" {
+				t.Fatal(msg)
+			}
+			if v := findSetting(t, res, name, "mode"); v.Value != "new" || !v.Reported || v.Actual != "new" {
+				t.Errorf("旧回执不应回退已确认的设置，目标值 %q，实际值 %q", v.Value, v.Actual)
+			}
+		})
 	}
 }
 
