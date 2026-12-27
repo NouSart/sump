@@ -98,6 +98,7 @@ type Service struct {
 	// 贸然回滚会把一个能用的值清掉。
 	appliedSecrets map[string]bool
 	announceSeq    int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
+	settingSeq     uint64     // 拉取发起、直接写入成功共用的本地顺序（settingsMu 保护）
 	applyMu        sync.Mutex // 应用串行化：多个下发不并发进回调
 
 	mu           sync.Mutex

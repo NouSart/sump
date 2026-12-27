@@ -115,7 +115,7 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		loopCtx = s.lifeCtx
 	}
 	s.mu.Unlock()
-	s.goBackground(func() { s.refreshSettings(loopCtx) })
+	s.goBackground(func() { s.refreshSettings(loopCtx, c.Done()) })
 	s.goBackground(func() { s.heartbeatLoop(loopCtx, c) })
 	return nil
 }

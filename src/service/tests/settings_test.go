@@ -179,6 +179,139 @@ func TestSettingPullOnRegister(t *testing.T) {
 	}
 }
 
+func holdNextSettingsReply(t *testing.T, sc *stubCenter) (<-chan struct{}, func()) {
+	t.Helper()
+	taken, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	sc.mu.Lock()
+	sc.beforeSettingsReply = func() {
+		close(taken)
+		<-release
+	}
+	sc.mu.Unlock()
+	return taken, resume
+}
+
+func TestSettingPullPreservesNewerUpdates(t *testing.T) {
+	sc := startStubCenter(t)
+	set := func(items ...protocol.SettingView) {
+		sc.SetSettings(protocol.SettingsResult{Services: []protocol.ServiceSettings{{
+			Service: "svc-s", Settings: items,
+		}}})
+	}
+	var old []protocol.SettingView
+	for _, key := range []string{"changed", "same", "refreshed", "reset", "rejected", "other"} {
+		old = append(old, protocol.SettingView{Key: key, Value: "old", Overridden: true})
+	}
+	set(old...)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	s := service.New(service.Config{Name: "svc-s", Listen: "127.0.0.1:0", Center: sc.URL(), KeyFile: "-", SecretFile: "-"})
+	t.Cleanup(s.Shutdown)
+	taken, resume := holdNextSettingsReply(t, sc)
+	finished := make(chan string, 1)
+	for _, item := range old {
+		s.HandleSetting(item.Key, "default", func(v string) error {
+			if v == "invalid" {
+				return fmt.Errorf("拒绝无效值")
+			}
+			if item.Key == "other" {
+				finished <- v
+			}
+			return nil
+		})
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-taken:
+	case <-ctx.Done():
+		t.Fatal("未收到注册后的设置拉取")
+	}
+	for key, value := range map[string]string{"changed": "new", "same": "default"} {
+		if err := pushConfigure(t, sc, s.WsURL(), "svc-s", protocol.ConfigurePayload{Key: key, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ApplySetting("rejected", "invalid"); err == nil {
+		t.Fatal("应拒绝无效值")
+	}
+	set(protocol.SettingView{Key: "refreshed", Value: "new", Overridden: true}, protocol.SettingView{Key: "reset"})
+	s.RefreshSettings(ctx)
+	resume()
+	select {
+	case v := <-finished:
+		if v != "old" {
+			t.Fatalf("未发生变化的其他键应正常接收旧快照，得到 %q", v)
+		}
+	case <-ctx.Done():
+		t.Fatal("旧快照未能逐键处理")
+	}
+	for key, want := range map[string]string{
+		"changed": "new", "same": "default", "refreshed": "new", "reset": "default", "rejected": "old",
+	} {
+		if got := s.SettingValue(key); got != want {
+			t.Errorf("%s 拉取后得到 %q，期望 %q", key, got, want)
+		}
+	}
+	if _, rev := s.SettingSnapshot("same"); rev != 0 {
+		t.Errorf("下发相同值不应增加生效版本，得到 %d", rev)
+	}
+}
+
+func TestSettingPullDropsReplyAfterControlDisconnect(t *testing.T) {
+	sc := startStubCenter(t)
+	set := func(value string) {
+		sc.SetSettings(protocol.SettingsResult{Services: []protocol.ServiceSettings{{
+			Service: "svc-s", Settings: []protocol.SettingView{{Key: "mode", Value: value, Overridden: true}},
+		}}})
+	}
+	set("ready")
+	lb := &logBuffer{}
+	s := service.New(service.Config{
+		Name: "svc-s", Listen: "127.0.0.1:0", Center: sc.URL(), KeyFile: "-", SecretFile: "-",
+		Logger: log.New(lb, "", 0),
+	})
+	record, values := newRecorder()
+	s.HandleSetting("mode", "initial", record)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Shutdown)
+	waitLogHas(t, lb, "mode=ready")
+
+	// list_settings 走另一条连接，注册连接断开时仍有可能收到它的应答。
+	set("stale")
+	taken, resume := holdNextSettingsReply(t, sc)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RefreshSettings(ctx)
+	}()
+	select {
+	case <-taken:
+	case <-ctx.Done():
+		t.Fatal("手动拉取未到达中心")
+	}
+	set("fresh")
+	sc.DropConnections()
+	waitLogHas(t, lb, "与设置中心连接断开")
+	resume()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("旧拉取未返回")
+	}
+	waitLogHas(t, lb, "mode=fresh")
+	if got := values(); len(got) != 2 || got[0] != "ready" || got[1] != "fresh" {
+		t.Fatalf("重新注册前后收到额外配置: %v", got)
+	}
+}
+
 // logBuffer 是并发安全的日志缓冲（读循环与测试并发写）。
 type logBuffer struct {
 	mu sync.Mutex

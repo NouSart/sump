@@ -28,6 +28,7 @@ type settingEntry struct {
 	kind    settingKind
 	apply   func(value string) error
 	version uint64 // 进程内版本；成功改变生效值时递增，不进入设置协议或日志。
+	lastSeq uint64 // 最近接受的设置操作，写回同值也能挡住更早的拉取。
 	// commit 非空时，apply 只校验；秘密保存成功后才发布运行时状态。
 	commit func(value string)
 	// 给**人**看的部分（可选）：中文名、一句话说明、控件类型、枚举候选、数字单位。
@@ -293,12 +294,22 @@ func (s *Service) applySetting(key, value string) error {
 	if kind == settingSecret {
 		return s.applySecret(key, value, apply, commit)
 	}
+	return s.applyNormalSetting(key, value, apply, 0)
+}
+
+// 调用方持有 applyMu。拉取沿用发起顺序，直接写入在校验成功后排序。
+func (s *Service) applyNormalSetting(key, value string, apply func(string) error, seq uint64) error {
 	if apply != nil {
 		if err := apply(value); err != nil {
 			return fmt.Errorf("configure: %s: %w", key, err)
 		}
 	}
 	s.settingsMu.Lock()
+	if seq == 0 {
+		s.settingSeq++
+		seq = s.settingSeq
+	}
+	s.settings[s.settingIndex[key]].lastSeq = seq
 	s.setSettingValueLocked(key, value)
 	s.settingsMu.Unlock()
 	return nil
@@ -372,14 +383,31 @@ func (s *Service) applyLoadedSecret(key, value string) error {
 	return nil
 }
 
-// RefreshSettings 主动拉取一次本服务的设置（只应用覆盖项；手动兜底用）。
-func (s *Service) RefreshSettings(ctx context.Context) { s.refreshSettings(ctx) }
+// RefreshSettings 在注册连接有效时主动拉取本服务的设置，只应用普通项的覆盖值。
+func (s *Service) RefreshSettings(ctx context.Context) {
+	s.mu.Lock()
+	c := s.centerNative
+	s.mu.Unlock()
+	if c != nil {
+		s.refreshSettings(ctx, c.Done())
+	}
+}
 
 // refreshSettings 拉取并应用本服务的覆盖项（注册成功后骨架自动调用；与下发幂等）。
-func (s *Service) refreshSettings(ctx context.Context) {
-	if !s.hasSettings() {
+func (s *Service) refreshSettings(ctx context.Context, disconnected <-chan struct{}) {
+	select {
+	case <-disconnected:
+		return
+	default:
+	}
+	s.settingsMu.Lock()
+	if len(s.settings) == 0 {
+		s.settingsMu.Unlock()
 		return
 	}
+	s.settingSeq++
+	seq := s.settingSeq
+	s.settingsMu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	data, err := s.Call(cctx, "settings-center", "list_settings", protocol.SettingsListPayload{Service: s.cfg.Name}, s.cfg.Name)
@@ -400,20 +428,41 @@ func (s *Service) refreshSettings(ctx context.Context) {
 			continue
 		}
 		for _, item := range svc.Settings {
-			if !item.Overridden {
-				continue
-			}
-			if err := s.applySetting(item.Key, item.Value); err != nil {
+			applied, err := s.applyPulledSetting(cctx, disconnected, seq, item)
+			if err != nil {
 				s.logger.Printf("设置拉取应用失败: %v", err)
-				continue
+			} else if applied {
+				s.logger.Printf("设置生效（拉取）: %s=%s", item.Key, item.Value)
 			}
-			s.logger.Printf("设置生效（拉取）: %s=%s", item.Key, item.Value)
 		}
 	}
 }
 
-func (s *Service) hasSettings() bool {
+func (s *Service) applyPulledSetting(ctx context.Context, disconnected <-chan struct{}, seq uint64, item protocol.SettingView) (bool, error) {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return false, nil
+	case <-disconnected:
+		return false, nil
+	default:
+	}
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	return len(s.settings) > 0
+	idx, ok := s.settingIndex[item.Key]
+	if !ok || s.settings[idx].kind != settingNormal || item.Secret || item.ReadOnly ||
+		s.settings[idx].lastSeq >= seq {
+		s.settingsMu.Unlock()
+		return false, nil
+	}
+	if !item.Overridden {
+		// 新快照已无覆盖值，不触发回调，也不允许迟到的旧快照恢复覆盖。
+		s.settings[idx].lastSeq = seq
+		s.settingsMu.Unlock()
+		return false, nil
+	}
+	apply := s.settings[idx].apply
+	s.settingsMu.Unlock()
+	err := s.applyNormalSetting(item.Key, item.Value, apply, seq)
+	return err == nil, err
 }
