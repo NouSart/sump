@@ -34,9 +34,10 @@ type Settings struct {
 // Push 是一次下发的本地快照。版本只在中心使用，不写入协议或设置文件。
 type Push struct {
 	protocol.SettingView
-	revision  uint64
-	reports   uint64 // 本次发送前已接受的自报次数
-	attempted bool   // 一旦准备发送过，就不能按「离线未发出」补发
+	Unconfirmed bool // 已尝试下发，无法确认是否执行
+	revision    uint64
+	reports     uint64 // 本次发送前已接受的自报次数
+	attempted   bool   // 一旦准备发送过，就不能按「离线未发出」补发
 }
 
 // 序号用于过滤迟报，不能充当实际值已确认的标志。换实例时只撤下
@@ -435,12 +436,17 @@ func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 	if !s.currentLocked(service, p) {
 		return false
 	}
-	if !delivered {
-		return true
-	}
-	// 成功回执能证明送达。服务在此期间上报的实际值（例如规范化结果）优先。
+	// 下发期间收到的自报优先，丢失回执也不能撤下这条自报。
 	rv := s.reported[service][p.Key]
 	if rv.reports != p.reports {
+		return true
+	}
+	if !delivered {
+		if p.Unconfirmed && !p.Secret && rv.source != actualUnknown {
+			// 撤下旧确认，保留自报序号以拦截迟到的报告。
+			rv.source, rv.value = actualUnknown, ""
+			s.reported[service][p.Key] = rv
+		}
 		return true
 	}
 	if p.Secret {

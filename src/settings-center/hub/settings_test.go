@@ -158,3 +158,53 @@ func TestReportDuringPush(t *testing.T) {
 		t.Fatal("秘密项应保留服务自报的标记，丢弃原值")
 	}
 }
+
+func TestUnconfirmedPushPreservesReportOrder(t *testing.T) {
+	s, err := NewSettings("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Declare("svc", []protocol.Setting{{Key: "mode", Default: "base"}, {Key: "token", Secret: true, Set: true}})
+	report := func(seq int64, value string) {
+		t.Helper()
+		if _, err := s.Report("svc", "mode", value, false, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(key, value string) Push {
+		t.Helper()
+		_, p, err := s.Change("svc", key, &value)
+		if err != nil || !s.BeginPush("svc", &p) {
+			t.Fatalf("无法开始 %s 的下发 %v", key, err)
+		}
+		p.Unconfirmed = true
+		return p
+	}
+	report(8, "before")
+	lost := start("mode", "first")
+	if !s.FinishPush("svc", lost, false) {
+		t.Fatal("当前下发被忽略")
+	}
+	report(7, "late")
+	if v := s.Items("svc")[0]; v.Reported || v.Actual != "" || v.Value != "first" {
+		t.Fatalf("迟报恢复了旧确认 %+v", v)
+	}
+	report(9, "")
+	if v := s.Items("svc")[0]; !v.Reported || v.Actual != "" {
+		t.Fatalf("明确空值应恢复确认 %+v", v)
+	}
+
+	prev := start("mode", "previous")
+	next := start("mode", "latest")
+	next.Unconfirmed = false
+	if !s.FinishPush("svc", next, true) || s.FinishPush("svc", prev, false) {
+		t.Fatal("过期的失败影响当前下发")
+	}
+	if v := s.Items("svc")[0]; !v.Reported || v.Actual != "latest" {
+		t.Fatalf("新确认被撤下 %+v", v)
+	}
+	secret := start("token", "")
+	if !s.FinishPush("svc", secret, false) || !s.Items("svc")[1].Set {
+		t.Fatal("秘密项丢失回执时无法认定已清空")
+	}
+}

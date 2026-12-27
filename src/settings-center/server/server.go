@@ -289,8 +289,7 @@ func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 	go s.pushSettings(service, []hub.Push{item}, cause)
 }
 
-// pushSettings 把某服务的设置项逐键以 configure 下发（有界重试：+0.5s、+2s），
-// 完成后广播 settings 事件（结果回传 + 面板刷新）。服务明确拒绝不重试（拒绝也是结果）。
+// pushSettings 逐键下发 configure，仅对尚未发送的项重试连接。
 func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	results := make([]protocol.SettingResult, len(items))
 	for i, it := range items {
@@ -346,6 +345,9 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	for i, item := range items {
 		r := results[i]
 		if !s.settings.FinishPush(service, item, r.OK) {
+			if r.OK || item.Unconfirmed {
+				s.logger.Printf("configure 旧请求可能已生效，顺序待核实 service=%q key=%q", service, r.Key)
+			}
 			// 面板按服务名和键显示状态，过期结果不能确认或否决下一次修改。
 			continue
 		}
@@ -359,6 +361,8 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 			}
 		} else if r.OK {
 			s.logger.Printf("configure 已推送: %s.%s = %q", service, r.Key, r.Value)
+		} else if item.Unconfirmed {
+			s.logger.Printf("configure 推送未确认: %s.%s", service, r.Key)
 		} else {
 			s.logger.Printf("configure 推送未生效: %s.%s: %s", service, r.Key, r.Error)
 		}

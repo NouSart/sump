@@ -12,8 +12,7 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// pushAttemptSPv2 用目标卡片的 /spv2 地址逐键下发 configure；
-// 返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
+// pushAttemptSPv2 只返回尚未尝试下发的键。进入 Call 后无法排除服务已执行。
 func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, items []hub.Push, idxs []int, results []protocol.SettingResult) ([]int, error) {
 	ctx, cancel := context.WithTimeout(s.lifeCtx, 5*time.Second)
 	defer cancel()
@@ -33,7 +32,7 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 	// 连接的第一次 Call 会等待 hello。先完成握手，才检查等待期间有无新值。
 	from, to := spv2.ServiceRef(selfServiceName), spv2.ServiceRef(service)
 	if _, err := c.Hello(ctx, from, to); err != nil {
-		if retryPush(err) {
+		if retryHandshake(err) {
 			return idxs, err
 		}
 		for _, i := range idxs {
@@ -42,11 +41,13 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 		return nil, nil
 	}
 
-	var remaining []int
-	var lastErr error
-	for _, i := range idxs {
-		if s.lifeCtx.Err() != nil {
-			return nil, s.lifeCtx.Err()
+	for pos, i := range idxs {
+		select {
+		case <-ctx.Done():
+			return idxs[pos:], ctx.Err()
+		case <-c.Done():
+			return idxs[pos:], spv2.ErrConnClosed
+		default:
 		}
 		it := &items[i]
 		if !s.settings.BeginPush(service, it) {
@@ -58,13 +59,16 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 			results[i].Error = "编码失败: " + err.Error()
 			continue
 		}
-		if _, err := c.Call(ctx, call); err != nil {
-			if retryPush(err) {
-				remaining = append(remaining, i)
-				lastErr = err
+		if reply, err := c.Call(ctx, call); err != nil {
+			if configureRejected(reply.Error) {
+				results[i].Error = err.Error()
 				continue
 			}
-			results[i].Error = err.Error()
+			it.Unconfirmed = true
+			results[i].Error = "设置结果未确认，可能已执行，请核对目标服务"
+			if reply.Error == nil {
+				return idxs[pos+1:], err
+			}
 			continue
 		}
 		results[i].OK = true
@@ -72,10 +76,21 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 			results[i].Value = it.Value
 		}
 	}
-	return remaining, lastErr
+	return nil, nil
 }
 
-func retryPush(err error) bool {
+func configureRejected(e *spv2.Error) bool {
+	if e == nil {
+		return false
+	}
+	switch e.Code {
+	case spv2.CodeInvalidArgument, spv2.CodePermissionDenied, spv2.CodeNotFound, spv2.CodeConflict, spv2.CodeNotSupported:
+		return true
+	}
+	return false
+}
+
+func retryHandshake(err error) bool {
 	return errors.Is(err, spv2.ErrConnClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
