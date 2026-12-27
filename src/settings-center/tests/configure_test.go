@@ -182,6 +182,39 @@ func TestConfigurePush(t *testing.T) {
 	}
 }
 
+func TestShutdownCancelsPendingConfigure(t *testing.T) {
+	const name = "svc-shutdown"
+	center := startCenter(t, name)
+	stub := startStubService(t, name)
+	connected := make(chan (<-chan struct{}), 1)
+	release := make(chan struct{})
+	defer close(release)
+	stub.mu.Lock()
+	stub.beforeNextReply = func(call *spv2.Call) {
+		connected <- call.EventSender().ConnectionDone()
+		<-release
+	}
+	stub.mu.Unlock()
+	registerService(t, centerURL(center), name, stub.URL(), []protocol.Setting{{Key: "first"}, {Key: "next"}})
+	var disconnected <-chan struct{}
+	select {
+	case disconnected = <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到下发")
+	}
+	if err := center.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("设置中心关停后对端仍在等待配置连接断开")
+	}
+	if got := configureForKey(stub, "next"); len(got) != 0 {
+		t.Fatal("关停后不应继续下发")
+	}
+}
+
 // 先让服务收到注册默认值，等新值已确认，再让旧调用断线或交回迟到的成功回执。
 func TestConfigureKeepsNewerPush(t *testing.T) {
 	for _, scenario := range []string{"retry", "late_reply"} {

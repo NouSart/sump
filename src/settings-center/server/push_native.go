@@ -15,7 +15,7 @@ import (
 // pushAttemptSPv2 用目标卡片的 /spv2 地址逐键下发 configure；
 // 返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
 func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, items []hub.Push, idxs []int, results []protocol.SettingResult) ([]int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(s.lifeCtx, 5*time.Second)
 	defer cancel()
 	c, err := spv2.Dial(ctx, spv2PushAddr(card.Addr),
 		// 中心主动发起的每一条连接（下发设置等）都给 hello 签名：strict 下的服务
@@ -26,10 +26,16 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 		return idxs, fmt.Errorf("拨号失败: %v", err)
 	}
 	defer c.Close()
+	// 取消等待的同时打断可能阻塞的写入，不依赖对端继续读写。
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
 
 	var remaining []int
 	var lastErr error
 	for _, i := range idxs {
+		if s.lifeCtx.Err() != nil {
+			return nil, s.lifeCtx.Err()
+		}
 		it := items[i]
 		if !s.settings.IsCurrent(service, it) {
 			results[i].Error = "设置已更新，跳过旧值"

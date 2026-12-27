@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -89,7 +90,8 @@ type Server struct {
 	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
 	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
 
-	done      chan struct{} // Shutdown 时关闭（停止离线扫描）
+	lifeCtx   context.Context // 离线扫描和中心主动发起的配置连接共用服务器生命周期
+	cancel    context.CancelFunc
 	stopOnce  sync.Once
 	stopErr   error
 	sweepWake chan struct{} // 扫描间隔变更时唤醒扫描循环（立即按新间隔重排）
@@ -145,7 +147,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
+	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, sweepWake: make(chan struct{}, 1),
 		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
 	// 自己的签名密钥：加载失败就启动失败（strict 下各服务要用它的公钥验中心的 hello；
 	// off 下中心出站也要签名——静默换成无密钥启动等于到用的时候才炸）。
@@ -209,6 +211,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/spv2", s.spv2Srv.Handler())
 	s.httpSrv = &http.Server{Handler: mux}
+	s.lifeCtx, s.cancel = context.WithCancel(context.Background())
 	go func() {
 		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			logger.Printf("服务退出: %v", err)
@@ -225,7 +228,7 @@ func (s *Server) sweepLoop() {
 	for {
 		timer := time.NewTimer(time.Duration(s.sweepMS.Load()) * time.Millisecond)
 		select {
-		case <-s.done:
+		case <-s.lifeCtx.Done():
 			timer.Stop()
 			return
 		case <-s.sweepWake:
@@ -245,7 +248,7 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 // Shutdown 关闭服务。
 func (s *Server) Shutdown() error {
 	s.stopOnce.Do(func() {
-		close(s.done)
+		s.cancel()
 		s.hub.Stop()
 		s.stopErr = errors.Join(s.httpSrv.Close(), s.spv2Srv.Close())
 	})
@@ -290,9 +293,19 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 			if attempt == 2 {
 				wait = 2 * time.Second
 			}
-			time.Sleep(wait)
+			select {
+			case <-s.lifeCtx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		if s.lifeCtx.Err() != nil {
+			return
 		}
 		remaining, lastErr = s.pushAttempt(service, items, remaining, results)
+	}
+	if s.lifeCtx.Err() != nil {
+		return
 	}
 	deliverErr := "未送达"
 	if lastErr != nil {
