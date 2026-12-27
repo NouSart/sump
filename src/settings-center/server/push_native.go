@@ -50,7 +50,6 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 		}
 		it := &items[i]
 		if !s.settings.BeginPush(service, it) {
-			results[i].Error = "设置已更新，跳过旧值"
 			continue
 		}
 		call, err := spv2.NewCall(spv2.NewID(), from, to, "configure",

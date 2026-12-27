@@ -353,7 +353,12 @@ func TestConfigureKeepsNewerPush(t *testing.T) {
 				t.Fatalf("旧回执释放前的推送顺序异常: %+v", got)
 			}
 			resume()
-			waitEventCause(t, events, "register", 5*time.Second)
+			history := waitEventCause(t, events, "register", 5*time.Second)
+			for _, event := range history {
+				if event.Cause == "register" && (len(event.Results) != 1 || event.Results[0].Key != "other" || !event.Results[0].OK) {
+					t.Errorf("旧批次的面板事件应只包含仍有效的键: %+v", event.Results)
+				}
+			}
 			if got := configureForKey(stub, "mode"); len(got) != 2 {
 				t.Errorf("新值确认后仍下发旧值: %+v", got)
 			}

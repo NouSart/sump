@@ -102,19 +102,19 @@ func TestPushRevisionScope(t *testing.T) {
 	v := "temporary"
 	edit := change("mode", &v)
 	reset := change("mode", nil)
-	if reset.Value != initial[0].Value || s.BeginPush("svc", &initial[0]) || s.ConfirmPush("svc", edit) {
+	if reset.Value != initial[0].Value || s.BeginPush("svc", &initial[0]) || s.FinishPush("svc", edit, true) {
 		t.Fatal("重置回原值后旧操作仍有效")
 	}
-	if !s.ConfirmPush("svc", reset) || !s.ConfirmPush("svc", initial[1]) {
+	if !s.FinishPush("svc", reset, true) || !s.FinishPush("svc", initial[1], true) {
 		t.Fatal("当前设置或其他键被误作废")
 	}
 	secret := change("secret", &v)
 	clearSecret := change("secret", nil)
-	if !s.ConfirmPush("svc", clearSecret) || s.ConfirmPush("svc", secret) || s.Items("svc")[2].Set {
+	if !s.FinishPush("svc", clearSecret, true) || s.FinishPush("svc", secret, true) || s.Items("svc")[2].Set {
 		t.Fatal("旧回执覆盖了秘密项的清空状态")
 	}
 	s.Declare("svc", decl)
-	if s.BeginPush("svc", &reset) || s.ConfirmPush("svc", clearSecret) {
+	if s.BeginPush("svc", &reset) || s.FinishPush("svc", clearSecret, true) {
 		t.Fatal("重新注册后仍接纳上一轮回执")
 	}
 }
@@ -143,18 +143,18 @@ func TestReportDuringPush(t *testing.T) {
 	report("mode", "first", 3)
 	mode := begin("mode")
 	report("mode", "stale", 2)
-	if !s.ConfirmPush("svc", mode) || s.Items("svc")[0].Actual != "submitted" {
+	if !s.FinishPush("svc", mode, true) || s.Items("svc")[0].Actual != "submitted" {
 		t.Fatal("被拒绝的旧自报不能阻止本次成功回执")
 	}
 	mode = begin("mode")
 	report("mode", "normalized", 0)
 	report("mode", "stale", 1)
-	if !s.ConfirmPush("svc", mode) || s.Items("svc")[0].Actual != "normalized" {
+	if !s.FinishPush("svc", mode, true) || s.Items("svc")[0].Actual != "normalized" {
 		t.Fatal("无序号自报应保留实际值和已有水位")
 	}
 	secret := begin("secret")
 	report("secret", "discard", 1)
-	if !s.ConfirmPush("svc", secret) || s.Items("svc")[1].Set || s.reported["svc"]["secret"].value != "" {
+	if !s.FinishPush("svc", secret, true) || s.Items("svc")[1].Set || s.reported["svc"]["secret"].value != "" {
 		t.Fatal("秘密项应保留服务自报的标记，丢弃原值")
 	}
 }

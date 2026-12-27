@@ -315,10 +315,12 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 		results[i].Error = deliverErr
 	}
 
+	current := results[:0]
 	for i, item := range items {
-		r := &results[i]
-		if r.OK && !s.settings.ConfirmPush(service, item) {
-			*r = protocol.SettingResult{Key: item.Key, Error: "设置已更新，忽略旧回执"}
+		r := results[i]
+		if !s.settings.FinishPush(service, item, r.OK) {
+			// 面板按服务名和键显示状态，过期结果不能确认或否决下一次修改。
+			continue
 		}
 		if item.Secret {
 			if r.OK {
@@ -328,15 +330,14 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 				r.Error = "秘密项未确认生效，请核对目标服务的设置状态"
 				s.logger.Printf("configure 推送未确认: %s.%s（秘密）", service, r.Key)
 			}
-			continue
-		}
-		if r.OK {
+		} else if r.OK {
 			s.logger.Printf("configure 已推送: %s.%s = %q", service, r.Key, r.Value)
 		} else {
 			s.logger.Printf("configure 推送未生效: %s.%s: %s", service, r.Key, r.Error)
 		}
+		current = append(current, r)
 	}
-	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: results})
+	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: current})
 }
 
 // pushAttempt 从名册取目标卡片，逐键下发；返回仍未送达的下标（服务明确拒绝记为结果，不重试）。

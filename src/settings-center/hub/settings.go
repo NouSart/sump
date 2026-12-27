@@ -315,12 +315,15 @@ func (s *Settings) markSecretSetLocked(service, key string, set bool) {
 	}
 }
 
-// ConfirmPush 在同一临界区检查版本并记录实际值，保留服务自报的序号。
-func (s *Settings) ConfirmPush(service string, p Push) bool {
+// FinishPush 返回该下发是否仍对应当前设置。只有当前版本的成功回执可以更新实际值。
+func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.currentLocked(service, p) {
 		return false
+	}
+	if !delivered {
+		return true
 	}
 	// 成功回执能证明送达。服务在此期间上报的实际值（例如规范化结果）优先。
 	rv := s.reported[service][p.Key]
