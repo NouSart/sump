@@ -12,8 +12,8 @@ import (
 	"github.com/NouSart/sump/spv2"
 )
 
-// 用有序结构体固定样本字节，避免同一份编解码代码同时漂移而互相掩盖。
-func TestGoEncodesFrozenFixtures(t *testing.T) {
+func readFixtures(t *testing.T) map[string][]byte {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/spv2.json")
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +22,12 @@ func TestGoEncodesFrozenFixtures(t *testing.T) {
 	if err := json.Unmarshal(raw, &frozen); err != nil {
 		t.Fatal(err)
 	}
+	return frozen
+}
+
+// 用有序结构体固定样本字节，避免同一份编解码代码同时漂移而互相掩盖。
+func TestGoEncodesFrozenFixtures(t *testing.T) {
+	frozen := readFixtures(t)
 	check := func(name string, got []byte, err error) {
 		t.Helper()
 		if err != nil {
@@ -46,6 +52,47 @@ func TestGoEncodesFrozenFixtures(t *testing.T) {
 	}
 	for k := range frozen {
 		t.Errorf("没有核对样本 %s", k)
+	}
+}
+
+// 直接读冻结字节，分别核对信封和业务载荷，避免仅凭发送端的编码断言互通。
+func TestGoDecodesFrozenFixtures(t *testing.T) {
+	frozen := readFixtures(t)
+	check := func(name string, frame spv2.Frame, want any) {
+		t.Helper()
+		got := reflect.New(reflect.TypeOf(want))
+		if err := frame.DecodeBody(got.Interface()); err != nil {
+			t.Fatalf("%s 载荷解码失败: %v", name, err)
+		}
+		if !reflect.DeepEqual(got.Elem().Interface(), want) {
+			t.Errorf("%s 载荷不符: %+v，期望 %+v", name, got.Elem().Interface(), want)
+		}
+		delete(frozen, name)
+	}
+	for name, want := range sampleBodies() {
+		check(name, spv2.Frame{ContentType: spv2.ContentTypeMsgPack, Body: frozen[name]}, want)
+	}
+	payloads := map[string]any{
+		"timer_call":  protocol.TimerSleepPayload{MS: 300},
+		"timer_ack":   protocol.TimerSleepResult{ItemID: "timer-1", Phase: "queued", FireAt: "2026-01-01T00:00:00Z"},
+		"report_call": protocol.AsyncResultPayload{ItemID: "timer-1", Phase: "done", Final: true, ReportID: "report-2", ReportSeq: 2},
+	}
+	for name, want := range sampleFrames(t) {
+		got, err := spv2.Unmarshal(frozen[name])
+		if err != nil {
+			t.Fatalf("%s 解码失败: %v", name, err)
+		}
+		if err := got.Validate(); err != nil {
+			t.Fatalf("%s 信封无效: %v", name, err)
+		}
+		check(name, got, payloads[name])
+		got.Body, want.Body = nil, nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s 信封不符: %+v，期望 %+v", name, got, want)
+		}
+	}
+	for k := range frozen {
+		t.Errorf("没有解码样本 %s", k)
 	}
 }
 
