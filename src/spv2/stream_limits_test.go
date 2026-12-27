@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,78 @@ func TestServerStreamSeqMustIncrement(t *testing.T) {
 
 // 客户端必须能从线上帧发现 seq 缺口/重复并记账（spec §10 的接收侧义务）。
 func TestClientStreamGapCounted(t *testing.T) {
+	frames, reg := receiveSequence(t, []int64{1, 3, 3, 4})
+	missing, duplicate := 0.0, 0.0
+	for _, m := range reg.Snapshot() {
+		if m.Name != "sump_stream_gap_total" {
+			continue
+		}
+		switch m.Labels["outcome"] {
+		case "missing":
+			missing += m.Value
+		case "duplicate":
+			duplicate += m.Value
+		}
+	}
+	if missing < 1 || duplicate < 1 {
+		t.Fatalf("gap 记账 missing=%v duplicate=%v, want both >=1", missing, duplicate)
+	}
+	if len(frames) != 2 || frames[0].Stream == nil || frames[0].Stream.Seq != 1 || frames[1].Status != StatusError || !IsCode(frames[1].Error, CodeInvalidArgument) || len(frames[1].Body) != 0 {
+		t.Fatalf("缺第二块时只能交付第一块和错误终态，得到 %d 帧，末帧状态 %s", len(frames), frames[len(frames)-1].Status)
+	}
+}
+
+func TestStreamOrdersWithBoundedBuffer(t *testing.T) {
+	overflow := make([]int64, maxQueuedParts+2)
+	for i := range overflow {
+		overflow[i] = int64(i + 2)
+	}
+	for _, tc := range []struct {
+		name        string
+		input, want []int64
+		code        string
+	}{
+		{"reorder", []int64{1, 3, 3, 2, 2, 4}, []int64{1, 2, 3, 4}, ""},
+		{"first-late", []int64{3, 2, 1, 4}, []int64{1, 2, 3, 4}, ""},
+		{"duplicate-end", []int64{1, 1}, []int64{1, 1}, CodeInvalidArgument},
+		{"early-end", []int64{1, 4, 2}, []int64{1, 2}, CodeInvalidArgument},
+		{"missing-before-reply", []int64{1, 3, 0}, []int64{1, 0}, CodeInvalidArgument},
+		{"capacity", overflow, []int64{int64(maxQueuedParts + 2)}, CodeResourceExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames, _ := receiveSequence(t, tc.input)
+			var got []int64
+			for _, f := range frames {
+				if f.Stream == nil {
+					got = append(got, 0)
+				} else {
+					got = append(got, f.Stream.Seq)
+					if f.Status != StatusError {
+						var value int64
+						if err := f.DecodeBody(&value); err != nil || value != f.Stream.Seq {
+							t.Fatalf("分块内容与序号不符: %d / %d，%v", value, f.Stream.Seq, err)
+						}
+					}
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("交付序号 %v，期望 %v", got, tc.want)
+			}
+			last := frames[len(frames)-1]
+			if tc.code == "" {
+				if last.Status != StatusOK || last.Error != nil {
+					t.Fatalf("合法乱序未恢复: %v", last.Error)
+				}
+			} else if last.Status != StatusError || !IsCode(last.Error, tc.code) || len(last.Body) != 0 {
+				t.Fatalf("期望空载荷错误终态 %s，实际 %+v", tc.code, last)
+			}
+		})
+	}
+}
+
+// 通过本机 WebSocket 按给定顺序发帧。最后一个序号代表终态，0 代表普通成功回复。
+func receiveSequence(t *testing.T, sequence []int64) ([]Frame, *Registry) {
+	t.Helper()
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := up.Upgrade(w, r, nil)
@@ -139,8 +212,8 @@ func TestClientStreamGapCounted(t *testing.T) {
 			return
 		}
 		from := ServiceRef("fake")
-		send := func(seq int64, end bool, status string) {
-			fr, err := NewStreamFrame(call, from, "s1", seq, end, "x", status)
+		send := func(seq int64, end bool) {
+			fr, err := NewStreamFrame(call, from, "s1", seq, end, seq, "")
 			if err != nil {
 				return
 			}
@@ -150,10 +223,17 @@ func TestClientStreamGapCounted(t *testing.T) {
 			}
 			_ = ws.WriteMessage(websocket.BinaryMessage, data)
 		}
-		send(1, false, "")
-		send(3, false, "") // 缺 seq=2
-		send(3, false, "") // 重复 seq=3
-		send(4, true, StatusOK)
+		for i, seq := range sequence {
+			if seq == 0 {
+				if reply, err := NewReply(call, from, "ok"); err == nil {
+					if raw, err := Marshal(reply); err == nil {
+						_ = ws.WriteMessage(websocket.BinaryMessage, raw)
+					}
+				}
+				return
+			}
+			send(seq, i == len(sequence)-1)
+		}
 	}))
 	defer ts.Close()
 	reg := NewRegistry()
@@ -166,25 +246,16 @@ func TestClientStreamGapCounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := c.Stream(context.Background(), f)
+	ch, err := c.Stream(wsCtx(t), f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range ch {
+	var frames []Frame
+	for frame := range ch {
+		frames = append(frames, frame)
 	}
-	missing, duplicate := 0.0, 0.0
-	for _, m := range reg.Snapshot() {
-		if m.Name != "sump_stream_gap_total" {
-			continue
-		}
-		switch m.Labels["outcome"] {
-		case "missing":
-			missing += m.Value
-		case "duplicate":
-			duplicate += m.Value
-		}
+	if len(frames) == 0 {
+		t.Fatal("没有收到任何分块")
 	}
-	if missing < 1 || duplicate < 1 {
-		t.Fatalf("gap 记账 missing=%v duplicate=%v, want both >=1", missing, duplicate)
-	}
+	return frames, reg
 }

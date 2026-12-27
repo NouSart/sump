@@ -10,10 +10,16 @@ const (
 
 type incomingStream struct {
 	replyRoute
-	parts chan Frame
-	last  map[string]int64
-	bytes int
-	stop  func() bool
+	parts   chan Frame
+	last    map[string]int64  // 各流已连续交付的最大序号
+	waiting map[partKey]Frame // 只为尚未补齐的间隙分配，和 parts 共用容量
+	bytes   int
+	stop    func() bool
+}
+
+type partKey struct {
+	id  string
+	seq int64
 }
 
 // Stream 发送一次调用。结束、断连、取消或本地缓冲已满时关闭通道。
@@ -101,6 +107,10 @@ func (c *Client) CancelStream(ctx context.Context, from, to Ref, work, streamID 
 
 func (c *Client) receiveStreamLocked(s *incomingStream, f Frame) {
 	if f.Type == TypeReply {
+		if len(s.waiting) != 0 && f.Status == StatusOK {
+			c.failStreamLocked(s, f, CodeInvalidArgument, "流式回复结束时仍有缺块")
+			return
+		}
 		s.parts <- f
 		c.closeStreamLocked(f.ReplyTo)
 		return
@@ -109,24 +119,69 @@ func (c *Client) receiveStreamLocked(s *incomingStream, f Frame) {
 		return
 	}
 	part := f.Stream
-	last := s.last[part.ID]
-	if c.metrics != nil && part.Seq != last+1 {
+	last, seen := s.last[part.ID]
+	key := partKey{part.ID, part.Seq}
+	_, pending := s.waiting[key]
+	duplicate := pending || part.Seq <= last
+	if c.metrics != nil && (duplicate || part.Seq != last+1) {
 		kind := "missing"
-		if part.Seq <= last {
+		if duplicate {
 			kind = "duplicate"
 		}
 		c.metrics.Counter("sump_stream_gap_total", "Stream sequence gaps", map[string]string{"outcome": kind}, 1)
 	}
-	s.last[part.ID] = max(last, part.Seq)
 	s.bytes += len(f.Body)
-	if s.bytes > maxStreamBytes || len(s.last) > maxQueuedParts || (!part.End && len(s.parts) >= maxQueuedParts) {
-		f.Body = nil
-		f.Stream = &Stream{ID: part.ID, Seq: part.Seq, End: true}
-		f.Status = StatusError
-		f.Error = ErrCode(CodeResourceExhausted, "本地接收流超出容量，已停止接收", false, nil)
+	if s.bytes > maxStreamBytes || (!seen && len(s.last) >= maxQueuedParts) {
+		c.failStreamLocked(s, f, CodeResourceExhausted, "本地接收流超出容量，已停止接收")
+		return
 	}
-	s.parts <- f
-	if f.Stream.End {
+	// 终态结束整个调用。此时不能再等补块，也不能把不完整的结果当成成功。
+	if part.End {
+		if f.Status == StatusOK && (part.Seq != last+1 || len(s.waiting) != 0) {
+			c.failStreamLocked(s, f, CodeInvalidArgument, "流式回复结束时序号不连续")
+			return
+		}
+		s.parts <- f
 		c.closeStreamLocked(f.ReplyTo)
+		return
 	}
+	if duplicate {
+		return
+	}
+	if len(s.parts)+len(s.waiting) >= maxQueuedParts {
+		c.failStreamLocked(s, f, CodeResourceExhausted, "本地接收流超出容量，已停止接收")
+		return
+	}
+	if part.Seq != last+1 {
+		if s.waiting == nil {
+			s.waiting = make(map[partKey]Frame)
+		}
+		s.last[part.ID] = last // 首块迟到时也要能按流编号取消
+		s.waiting[key] = f
+		return
+	}
+	// 读循环是唯一生产者。前面的总量检查为本块和所有待交付块留足空间。
+	s.parts <- f
+	for {
+		last++
+		next := partKey{part.ID, last + 1}
+		frame, ok := s.waiting[next]
+		if !ok {
+			break
+		}
+		delete(s.waiting, next)
+		s.parts <- frame
+	}
+	s.last[part.ID] = last
+}
+
+func (c *Client) failStreamLocked(s *incomingStream, f Frame, code, msg string) {
+	f.Body = nil
+	if part := f.Stream; part != nil {
+		f.Stream = &Stream{ID: part.ID, Seq: part.Seq, End: true}
+	}
+	f.Status = StatusError
+	f.Error = ErrCode(code, msg, false, nil)
+	s.parts <- f
+	c.closeStreamLocked(f.ReplyTo)
 }
