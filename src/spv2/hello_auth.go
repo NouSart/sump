@@ -119,7 +119,8 @@ type HelloAuthVerifier func(req HelloRequest) (peer string, ok bool)
 // HelloAuthReasonVerifier 是 HelloAuthVerifier 的加法版本：拒绝时把理由交回 spv2。
 //
 // 返回 (peer, nil) = 通过（peer 为空也按拒绝处理，理由用默认文案）；返回 reason != nil =
-// 拒绝，spv2 把 reason 原样作为错误回执的 code / message，并照旧关闭连接。
+// 拒绝。除 code 和 message 外，只有 Details["reason"] 中的非空字符串会公开给对端。
+// 该值应为固定的原因标识，不包含凭据或内部诊断信息。错误回执不承诺重试，连接随即关闭。
 //
 // **说多少由服务自己决定**：默认文案对「名册里还没有该身份的公钥」与「签名不匹配」一视
 // 同仁，调用方无从判断该等一等还是该查密钥；但把名册信息无条件写进回执，等于给攻击者一个

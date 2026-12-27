@@ -133,7 +133,7 @@ func (s *Service) dialPeer(ctx context.Context, target string) (*spv2.Client, er
 
 // callSPv2Framed 向目标发一跳：连接从池里借（同一目标地址复用），只有「帧可证明未发出」
 // 的失败才自动重拨——拨号失败、hello 握手没完成；一旦握手完成，帧就可能已经送达对端，
-// 之后的失败一律如实返回（unavailable、retryable=true），绝不自动重发。
+// 之后的失败一律如实返回，绝不自动重发。名册同步的短暂等待计入原拨号次数上限。
 func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name string, route poolTarget, action string, raw msgpack.RawMessage, trace string, hdr CallHeader) (msgpack.RawMessage, error) {
 	target := route.sub.addr
 	work := trace
@@ -171,11 +171,17 @@ func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name string
 			return nil, cerr
 		}
 		// 握手是否完成，决定这一帧有没有可能已经写出：
-		//   握手未完成 ⇒ 业务帧从未发送 ⇒ 丢弃这条（hsErr 已粘住，留着只会继续失败）后重拨；
+		//   握手未完成 ⇒ 业务帧从未发送 ⇒ 丢弃失败连接，再按错误原因决定能否重拨；
 		//   握手已完成 ⇒ 帧可能已送达 ⇒ 如实报错，不重发。
 		handshook := pc.client.Handshook()
 		if !handshook {
 			s.pool.discard(pc)
+			if attempt == 1 && attempt < attempts && missingPeerKey(cerr) && from.ID == s.cfg.Name {
+				if err := s.waitRosterHello(ctx, cerr); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if attempt < attempts && unsentFailure(cerr) {
 				continue
 			}
@@ -184,6 +190,40 @@ func (s *Service) callSPv2Framed(ctx context.Context, from spv2.Ref, name string
 		s.pool.release(pc)
 		return nil, outboundFailure(target, action, true, cerr)
 	}
+}
+
+func missingPeerKey(err error) bool {
+	var e *spv2.Error
+	return errors.As(err, &e) && e != nil && e.Code == spv2.CodePermissionDenied &&
+		!e.Retryable && e.Details["reason"] == reasonPeerKeyNotInRoster
+}
+
+// 只对自己已登记、对端尚未收到公钥的握手退避一次。等待时不占用连接名额。
+func (s *Service) waitRosterHello(ctx context.Context, denied error) error {
+	pub := s.PublicKey()
+	s.mu.Lock()
+	life, addr := s.lifeCtx, s.selfURL
+	self := s.roster[s.cfg.Name]
+	s.mu.Unlock()
+	if life == nil || addr == "" || pub == "" || self.Pubkey != pub || self.Addr != addr {
+		return denied
+	}
+	timer := time.NewTimer(25 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-life.Done():
+		return spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，握手未重拨", false, nil)
+	case <-timer.C:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	self = s.roster[s.cfg.Name]
+	if s.closed || s.lifeCtx != life || self.Pubkey != pub || self.Addr != addr {
+		return denied
+	}
+	return ctx.Err()
 }
 
 // unsentFailure 判断一次失败是否可以安全重试：错误必须来自"帧未写出"的那一段
@@ -199,7 +239,7 @@ func unsentFailure(err error) bool {
 	if !errors.As(err, &coded) {
 		return true
 	}
-	if coded == nil || !coded.Retryable {
+	if coded == nil || !coded.Retryable || !spv2.RetryableByCode(coded.Code) {
 		return false
 	}
 	return coded.Code != spv2.CodeResourceExhausted && coded.Code != spv2.CodeDeadlineExceeded && coded.Code != spv2.CodeCancelled

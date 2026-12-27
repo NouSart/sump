@@ -58,8 +58,10 @@ const helloNonceBytes = 16
 // 等其它拒绝仍用 spv2 的默认笼统文案。测试助手（service/authtest.DialUntilKnown）据此区分
 // 「名册还没到，等一等」与「真的被拒了」——所以这段文本只许用在这一个理由上。
 //
-// 单独导出，是为了让这句文本只有一个来源：改口径时改这里，日志、回执与测试助手跟着走。
+// 连接池只识别握手回执中的结构化原因，不匹配这段提示文字。
 const ErrPeerKeyNotInRosterText = "名册里没有"
+
+const reasonPeerKeyNotInRoster = "peer_key_not_in_roster"
 
 // keyFileName 返回本服务的签名密钥文件路径：Config.KeyFile 优先，
 // 空 = data/keys/<服务名>.key；"-" 表示只放内存（ensureSigningKey 里单独处理）。
@@ -217,7 +219,7 @@ func (s *Service) signHello(_ spv2.HelloRequest) (*spv2.HelloAuth, error) {
 // 唯一一种「等一等就会好」的拒绝（名册广播是异步的），客户端据此能判断该重试而不是去查密钥；
 // 其它拒绝（hello.auth 缺失 / 身份不符 / 公钥格式坏 / 签名验不过）一律不给理由，由 spv2 回
 // 默认的笼统文案——签名不匹配与「还没登记」在线上必须长得不一样，但也不给攻击者更多区分信息。
-// 错误码始终是 permission_denied，连接照旧被关闭；这里不等待、不重试。
+// 错误码始终是 permission_denied，接收端立即关闭连接。是否再尝试握手由调用端判断。
 func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, *spv2.Error) {
 	auth := req.Auth
 	if auth == nil || auth.Name == "" {
@@ -234,7 +236,8 @@ func (s *Service) verifyHelloAuth(req spv2.HelloRequest) (string, *spv2.Error) {
 	if !ok || card.Pubkey == "" {
 		s.logger.Printf("%s: 拒绝连接认证：%s %q 的公钥", s.cfg.Name, ErrPeerKeyNotInRosterText, auth.Name)
 		return "", spv2.ErrCode(spv2.CodePermissionDenied,
-			fmt.Sprintf("%s %q 的公钥（名册广播是异步的，稍后重试即可）", ErrPeerKeyNotInRosterText, auth.Name), false, nil)
+			fmt.Sprintf("%s %q 的公钥（名册广播是异步的，稍后重试即可）", ErrPeerKeyNotInRosterText, auth.Name),
+			false, map[string]any{"reason": reasonPeerKeyNotInRoster})
 	}
 	pub, err := base64.RawURLEncoding.DecodeString(card.Pubkey)
 	if err != nil || len(pub) != ed25519.PublicKeySize {

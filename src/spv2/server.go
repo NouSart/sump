@@ -993,7 +993,11 @@ func (s *Server) handleHello(_ context.Context, c *Call) error {
 			// 先回执再关闭连接：反过来回执写不出去，调用方只看到连接断了，看不出为什么。
 			// 回 permission_denied 是「你这条连接没拿到身份」；不回成功卡，也不把它当握手完成。
 			// 文案取自 authenticateHello 返回的错误（默认笼统，verifier 可以给更准确的理由）。
-			_ = c.ReplyError(codeOf(err), err.Error(), false, nil)
+			var details map[string]any
+			if reason, _ := detailsOf(err)["reason"].(string); reason != "" {
+				details = map[string]any{"reason": reason}
+			}
+			_ = c.ReplyError(codeOf(err), err.Error(), false, details)
 			if c.conn != nil {
 				_ = c.conn.Close()
 			}
