@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/NouSart/sump/protocol"
@@ -92,11 +94,116 @@ func (s *Settings) Declare(service string, items []protocol.Setting) bool {
 	return changed
 }
 
+// DeclareLocal 在启动时加载设置中心自己的声明，清理落盘失败须向启动方报告。
+func (s *Settings) DeclareLocal(service string, items []protocol.Setting) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, err := s.declareAndPlanLocked(service, items)
+	return err
+}
+
 // DeclareAndPlan 在同一把锁下记录声明并取注册快照，避免混入稍后提交的修改。
 func (s *Settings) DeclareAndPlan(service string, items []protocol.Setting) (bool, []Push) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := s.declareLocked(service, items)
+	changed, plan, err := s.declareAndPlanLocked(service, items)
+	if err != nil {
+		s.logf("无法更新 %s 的声明: %v", service, err)
+	}
+	return changed, plan
+}
+
+// 声明无效及清理旧覆盖失败必须在修改名册、实际值、版本号之前返回。
+var (
+	ErrInvalidSettings = errors.New("设置键为空、重复、类型冲突或秘密项携带默认值")
+	ErrSaveSettings    = errors.New("无法保存设置，已保留原配置")
+)
+
+func (s *Settings) declareAndPlanLocked(service string, items []protocol.Setting) (bool, []Push, error) {
+	d, err := s.prepareDeclarationLocked(service, items)
+	if err != nil {
+		return false, nil, err
+	}
+	defer d.discard()
+	return s.commitDeclarationLocked(d)
+}
+
+// declaration 只在 Settings.mu 内使用。准备阶段不改变当前服务、覆盖值和下发版本。
+type declaration struct {
+	service   string
+	items     []protocol.Setting
+	next      map[string]protocol.Setting
+	overrides map[string]map[string]string
+	tmp       string
+}
+
+func (d *declaration) discard() {
+	if d.tmp != "" {
+		_ = os.Remove(d.tmp)
+	}
+}
+
+func (s *Settings) prepareDeclarationLocked(service string, items []protocol.Setting) (*declaration, error) {
+	next := make(map[string]protocol.Setting, len(items))
+	for _, it := range items {
+		if _, dup := next[it.Key]; dup || strings.TrimSpace(it.Key) == "" || it.Secret && (it.ReadOnly || it.Default != "") {
+			return nil, ErrInvalidSettings
+		}
+		next[it.Key] = it
+	}
+	d := &declaration{service: service, items: items, next: next}
+	// 只有普通项允许保留覆盖值。先在副本上清理，持久化成功才替换原状态。
+	ov := s.overrides[service]
+	kept := maps.Clone(ov)
+	for k := range ov {
+		if it, ok := next[k]; !ok || it.Secret || it.ReadOnly {
+			delete(kept, k)
+		}
+	}
+	if len(kept) == len(ov) {
+		return d, nil
+	}
+	d.overrides = maps.Clone(s.overrides)
+	if len(kept) == 0 {
+		delete(d.overrides, service)
+	} else {
+		d.overrides[service] = kept
+	}
+	tmp, err := s.stageLocked(d.overrides)
+	if err != nil {
+		s.logf("清理 %s 的覆盖值失败: %v", service, err)
+		return nil, ErrSaveSettings
+	}
+	d.tmp = tmp
+	return d, nil
+}
+
+func (s *Settings) commitDeclarationLocked(d *declaration) (bool, []Push, error) {
+	if d.tmp != "" {
+		if err := os.Rename(d.tmp, s.path); err != nil {
+			s.logf("替换设置文件失败: %v", err)
+			return false, nil, ErrSaveSettings
+		}
+		d.tmp = ""
+	}
+	service, items := d.service, d.items
+	old := s.declared[service]
+	if d.overrides != nil {
+		s.overrides = d.overrides
+	}
+	// 键名未变但声明类型已变时，旧实际值和旧序号都不能沿用。
+	if rep := s.reported[service]; rep != nil {
+		for _, previous := range old {
+			it, ok := d.next[previous.Key]
+			if !ok || it.Secret != previous.Secret || it.ReadOnly != previous.ReadOnly {
+				delete(rep, previous.Key)
+			}
+		}
+		if len(rep) == 0 {
+			delete(s.reported, service)
+		}
+	}
+	s.declared[service] = items
 	s.next++
 	revs := make(map[string]uint64, len(items))
 	s.revisions[service] = revs
@@ -109,51 +216,7 @@ func (s *Settings) DeclareAndPlan(service string, items []protocol.Setting) (boo
 			out = append(out, Push{SettingView: v, revision: s.next})
 		}
 	}
-	return changed, out
-}
-
-func (s *Settings) declareLocked(service string, items []protocol.Setting) bool {
-	old := s.declared[service]
-	changed := !sameSettings(old, items)
-	s.declared[service] = items
-
-	ov := s.overrides[service]
-	valid := make(map[string]bool, len(items))
-	for _, it := range items {
-		valid[it.Key] = true
-	}
-	// 未再声明的项：服务侧自报值也一并清掉（键可能被重新定义成别的东西）
-	if rep := s.reported[service]; rep != nil {
-		for k := range rep {
-			if !valid[k] {
-				delete(rep, k)
-			}
-		}
-		if len(rep) == 0 {
-			delete(s.reported, service)
-		}
-	}
-	if ov == nil {
-		return changed
-	}
-	dropped := false
-	for k := range ov {
-		if !valid[k] {
-			delete(ov, k)
-			dropped = true
-		}
-	}
-	if len(ov) == 0 {
-		delete(s.overrides, service)
-	}
-	if dropped {
-		s.logf("服务 %s 重新注册：清除未再声明的设置覆盖", service)
-		if err := s.saveLocked(); err != nil {
-			s.logf("保存设置失败: %v", err)
-		}
-		changed = true
-	}
-	return changed
+	return d.overrides != nil || !sameSettings(old, items), out, nil
 }
 
 // Items 返回某服务的生效值清单（未声明返回 nil）。
@@ -262,7 +325,8 @@ func (s *Settings) Change(service, key string, value *string) (protocol.ServiceS
 			default:
 				delete(ov, key)
 			}
-			return protocol.ServiceSettings{}, Push{}, err
+			s.logf("写入设置失败: %v", err)
+			return protocol.ServiceSettings{}, Push{}, ErrSaveSettings
 		}
 	} else if !it.Secret {
 		ov := s.overrides[service]
@@ -274,7 +338,8 @@ func (s *Settings) Change(service, key string, value *string) (protocol.ServiceS
 			if err := s.saveLocked(); err != nil {
 				ov[key] = old
 				s.overrides[service] = ov
-				return protocol.ServiceSettings{}, Push{}, err
+				s.logf("重置设置失败: %v", err)
+				return protocol.ServiceSettings{}, Push{}, ErrSaveSettings
 			}
 		}
 	}
@@ -467,21 +532,39 @@ func (s *Settings) viewLocked(service string) (protocol.ServiceSettings, bool) {
 
 // saveLocked 原子落盘：先写临时文件再改名，避免半个文件。
 func (s *Settings) saveLocked() error {
+	tmp, err := s.stageLocked(s.overrides)
+	if err != nil || tmp == "" {
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (s *Settings) stageLocked(overrides map[string]map[string]string) (string, error) {
 	if s.path == "" {
-		return nil
+		return "", nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
+		return "", err
 	}
-	raw, err := json.MarshalIndent(settingsFile{Version: 1, Overrides: s.overrides}, "", "  ")
+	raw, err := json.MarshalIndent(settingsFile{Version: 1, Overrides: overrides}, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return "", err
 	}
-	return os.Rename(tmp, s.path)
+	_, writeErr := f.Write(raw)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
 }
 
 func (s *Settings) logf(format string, args ...any) {

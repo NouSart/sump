@@ -180,7 +180,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
 	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
-	st.Declare(selfServiceName, []protocol.Setting{
+	if err := st.DeclareLocal(selfServiceName, []protocol.Setting{
 		{
 			Key: settingSweepMS, Default: strconv.FormatInt(cfg.Sweep.Milliseconds(), 10),
 			Label: "多久扫一遍谁掉线了", Hint: "按这个间隔检查一遍名册，超过时限没心跳的服务判为离线",
@@ -193,7 +193,10 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		},
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
-	})
+	}); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
 	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。

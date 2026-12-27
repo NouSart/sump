@@ -157,34 +157,104 @@ func (h *Hub) registerLocked(card protocol.ServiceCard, conn Conn) (protocol.Ros
 // RegisterAndReply 让已注册者立即获知变更。新连接先收到注册回执，再追上期间的新名册。
 // 写入不持有名册锁。回执失败只清理本次连接，名片由超时扫描或后续注册更新。
 func (h *Hub) RegisterAndReply(card protocol.ServiceCard, conn Conn, reply func(protocol.RosterPayload) error) (bool, error) {
-	if conn == nil || reply == nil {
-		return false, errors.New("注册需要连接和回执")
-	}
-	h.mu.Lock()
+	result, err := h.RegisterService(card, conn, nil, nil, reply)
+	return result.CardChanged, err
+}
+
+// Registration 是一次已接受注册的变更及其下发计划，只在设置中心内使用。
+type Registration struct {
+	CardChanged     bool
+	SettingsChanged bool
+	Plan            []Push
+}
+
+func (h *Hub) canRegisterLocked(conn Conn) error {
 	if h.stopped {
-		h.mu.Unlock()
-		return false, errors.New("设置中心已停止接入")
+		return errors.New("设置中心已停止接入")
 	}
 	if !connected(conn) || h.registered[conn.ConnectionDone()] {
+		return errors.New("连接正在关闭，不能注册")
+	}
+	return nil
+}
+
+type registrationReceipt struct {
+	Registration
+	roster  protocol.RosterPayload
+	sub     *subscriber
+	retired Conn
+}
+
+// 先持设置锁准备变更，再持名册锁复查连接、替换文件并发布注册。
+// 编码和临时文件写入不占用名册锁。只有需清理旧覆盖值时才执行改名。
+func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting) (registrationReceipt, error) {
+	var r registrationReceipt
+	var d *declaration
+	if settings != nil {
+		settings.mu.Lock()
+		defer settings.mu.Unlock()
+		h.mu.Lock()
+		err := h.canRegisterLocked(conn)
 		h.mu.Unlock()
-		return false, errors.New("连接正在关闭，不能注册")
+		if err != nil {
+			return r, err
+		}
+		d, err = settings.prepareDeclarationLocked(card.Name, items)
+		if err != nil {
+			return r, err
+		}
+		defer d.discard()
 	}
-	roster, changed, retired := h.registerLocked(card, conn)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.canRegisterLocked(conn); err != nil {
+		return r, err
+	}
+	if d != nil {
+		var err error
+		r.SettingsChanged, r.Plan, err = settings.commitDeclarationLocked(d)
+		if err != nil {
+			return registrationReceipt{}, err
+		}
+	}
+	r.roster, r.CardChanged, r.retired = h.registerLocked(card, conn)
 	// 回执本身已经携带这个版本，不再排入同一连接。
-	sub := &subscriber{conn: conn, registering: true, revision: roster.Revision}
-	h.conns[card.Name] = sub
-	h.mu.Unlock()
-	if retired != nil {
-		defer retired.Close()
+	r.sub = &subscriber{conn: conn, registering: true, revision: r.roster.Revision}
+	h.conns[card.Name] = r.sub
+	return r, nil
+}
+
+// RegisterService 同步提交名片与声明，网络回执不持锁。回执不确定时不回滚已发布的状态。
+func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, reply func(protocol.RosterPayload) error) (Registration, error) {
+	if conn == nil || reply == nil {
+		return Registration{}, errors.New("注册需要连接和回执")
 	}
-	if changed {
-		h.Broadcast(roster)
+	r, err := h.commitRegistration(card, conn, settings, items)
+	if err != nil {
+		return Registration{}, err
+	}
+	if r.retired != nil {
+		defer r.retired.Close()
+	}
+	if r.CardChanged {
+		h.Broadcast(r.roster)
 	}
 	delivered := false
-	defer func() { h.finishRegistration(card.Name, sub, delivered) }()
-	err := reply(roster)
+	defer func() { h.finishRegistration(card.Name, r.sub, delivered) }()
+	err = reply(r.roster)
 	delivered = err == nil
-	return changed, err
+	if !h.currentSubscription(card.Name, r.sub) {
+		// 等待回执时可能已有新注册。旧计划和声明通知不能再代表当前服务。
+		r.SettingsChanged = false
+		r.Plan = nil
+	}
+	return r.Registration, err
+}
+
+func (h *Hub) currentSubscription(name string, sub *subscriber) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[name] == sub
 }
 
 func (h *Hub) finishRegistration(name string, sub *subscriber, delivered bool) {

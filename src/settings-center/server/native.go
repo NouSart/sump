@@ -334,6 +334,9 @@ func registerSchema() map[string]any {
 }
 
 func nativeError(call *spv2.Call, err error) error {
+	if errors.Is(err, hub.ErrSaveSettings) {
+		return call.ReplyError(spv2.CodeInternal, hub.ErrSaveSettings.Error(), true, nil)
+	}
 	return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 }
 
@@ -380,24 +383,24 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		// 这条连接已经用载荷公钥验过 hello：待验证记录用完了，清掉（不留给下一条连接）。
 		s.clearHelloAuths(reg.Name)
 	}
-	var declChanged bool
-	var items []hub.Push
-	changed, replyErr := s.hub.RegisterAndReply(reg.Card(), call.EventSender(), func(roster protocol.RosterPayload) error {
-		declChanged, items = s.settings.DeclareAndPlan(reg.Name, reg.Settings)
+	result, replyErr := s.hub.RegisterService(reg.Card(), call.EventSender(), s.settings, reg.Settings, func(roster protocol.RosterPayload) error {
 		return call.Reply(roster)
 	})
+	if errors.Is(replyErr, hub.ErrInvalidSettings) || errors.Is(replyErr, hub.ErrSaveSettings) {
+		return nativeError(call, replyErr)
+	}
 	if replyErr != nil {
 		_ = call.Close()
 		return replyErr
 	}
-	if changed {
+	if result.CardChanged {
 		s.logger.Printf("原生注册: %s (%s)", reg.Name, reg.Addr)
 	} else {
 		s.logger.Printf("原生重连: %s（名片无变化）", reg.Name)
 	}
-	if len(items) > 0 {
-		go s.pushSettings(reg.Name, items, "register")
-	} else if declChanged {
+	if len(result.Plan) > 0 {
+		go s.pushSettings(reg.Name, result.Plan, "register")
+	} else if result.SettingsChanged {
 		s.broadcastSettings(protocol.SettingsEventPayload{Cause: "register", Service: reg.Name})
 	}
 	return nil
