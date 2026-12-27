@@ -851,21 +851,23 @@ func (c *Call) replyErrorNow(code, msg string, retryable bool, details map[strin
 	return c.replyError(code, msg, retryable, details, true)
 }
 
-// 在持锁和发布幂等结果前冻结详情。RawMessage 保留嵌套值的原始线格式，
-// 避免首发或重放再次调用业务编码器。
-func snapshotErrorDetails(details map[string]any) (map[string]any, error) {
-	if len(details) == 0 {
-		return nil, nil
+// 在持锁和提交终态前复制错误。RawMessage 固定嵌套值的线格式，首发和
+// 幂等重放都不再调用业务编码器。编码失败时仍有可发送的错误终态。
+func snapshotError(e Error) (Error, error) {
+	if len(e.Details) == 0 {
+		e.Details = nil
+		return e, nil
 	}
-	frozen := make(map[string]any, len(details))
-	for k, v := range details {
+	frozen := make(map[string]any, len(e.Details))
+	for k, v := range e.Details {
 		raw, err := msgpack.Marshal(v)
 		if err != nil {
-			return nil, err
+			return Error{Code: CodeInternal, Message: "错误详情编码失败", Retryable: RetryableByCode(CodeInternal)}, err
 		}
 		frozen[k] = msgpack.RawMessage(raw)
 	}
-	return frozen, nil
+	e.Details = frozen
+	return e, nil
 }
 
 func (c *Call) replyError(code, msg string, retryable bool, details map[string]any, force bool) error {
@@ -874,11 +876,8 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 			return err
 		}
 	}
-	frozen, encodeErr := snapshotErrorDetails(details)
-	if encodeErr != nil {
-		code, msg, retryable = CodeInternal, "错误详情编码失败", RetryableByCode(CodeInternal)
-	}
-	f := NewErrorReply(c.Frame, c.srv.card.Actor, code, msg, retryable, frozen)
+	result, encodeErr := snapshotError(Error{Code: code, Message: msg, Retryable: retryable, Details: details})
+	f := NewErrorReply(c.Frame, c.srv.card.Actor, result.Code, result.Message, result.Retryable, result.Details)
 	c.mu.Lock()
 	if err := c.finishLocked(f.Error, force); err != nil {
 		c.mu.Unlock()
@@ -888,7 +887,7 @@ func (c *Call) replyError(code, msg string, retryable bool, details map[string]a
 		c.srv.idem.finish(c.entry, f)
 	}
 	c.mu.Unlock()
-	c.srv.countError(code)
+	c.srv.countError(result.Code)
 	c.srv.observeResponseBytes(c.Frame.Method, len(f.Body))
 	if err := c.conn.send(f); err != nil {
 		return err
@@ -966,7 +965,12 @@ func (c *Call) SendStreamError(streamID string, seq int64, e *Error) error {
 	if err != nil {
 		return err
 	}
-	return c.sendStreamFrame(f)
+	result, encodeErr := snapshotError(*f.Error)
+	f.Error = &result
+	if err := c.sendStreamFrame(f); err != nil {
+		return err
+	}
+	return encodeErr
 }
 
 func (c *Call) sendStreamFrame(f Frame) error {

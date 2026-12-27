@@ -145,3 +145,88 @@ func TestStreamErrorHonorsSequenceAndTerminal(t *testing.T) {
 		t.Fatalf("错误终态不符 %+v", got)
 	}
 }
+
+// 复用普通错误的约束，业务编码器应能读取调用状态，编码失败也必须交付一个终态。
+func TestStreamErrorSnapshot(t *testing.T) {
+	for _, mode := range []string{"details", "unencodable", "reuse"} {
+		t.Run(mode, func(t *testing.T) {
+			srv, url := wsStartServer(t, wsTestCard(wsTestMethod("stream")))
+			sent := make(chan error, 1)
+			srv.Handle("stream", func(_ context.Context, c *Call) error {
+				if err := c.SendStream("file", 1, false, "first", ""); err != nil {
+					return err
+				}
+				details := map[string]any{}
+				calls := 0
+				switch mode {
+				case "details":
+					details["value"] = errorDetailEncoder(func() ([]byte, error) {
+						calls++
+						// 不直接在持锁时调用 Replied，否则旧实现会挂住整个测试。
+						if !c.mu.TryLock() {
+							return EncodeBody("locked")
+						}
+						c.mu.Unlock()
+						return EncodeBody("ready")
+					})
+				case "unencodable":
+					details["bad"] = make(chan int)
+				}
+				reason := ErrCode(CodeInvalidArgument, "参数不符", false, details)
+				err := c.SendStreamError("file", 2, reason)
+				if mode == "reuse" {
+					reason.Code = CodeNotFound
+				}
+				if mode == "details" && calls != 1 {
+					t.Errorf("错误详情编码了 %d 次", calls)
+				}
+				sent <- err
+				return err
+			})
+			client := wsDialClient(t, url)
+			req := wsCall(t, AgentRef("client"), "stream", nil)
+			stream, err := client.Stream(wsCtx(t), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nextPart(t, stream)
+			got := nextPart(t, stream)
+			if got.Type != TypeStream || got.Status != StatusError || got.ReplyTo != req.ID || got.Stream == nil || got.Stream.ID != "file" || got.Stream.Seq != 2 || !got.Stream.End || got.Error == nil {
+				t.Fatalf("错误终态归属或序号错误 %+v", got)
+			}
+			select {
+			case err := <-sent:
+				if (err != nil) != (mode == "unencodable") {
+					t.Fatalf("调用者得到的编码结果不正确 %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("错误处理没有返回")
+			}
+			want := CodeInvalidArgument
+			if mode == "unencodable" {
+				want = CodeInternal
+				if len(got.Error.Details) != 0 || got.Error.Message != "错误详情编码失败" {
+					t.Fatalf("编码失败时应发送不带原详情的内部错误 %+v", got.Error)
+				}
+			}
+			if got.Error.Code != want || got.Error.Retryable != RetryableByCode(want) {
+				t.Fatalf("错误码或重试标记不符 %+v", got.Error)
+			}
+			if mode == "details" && got.Error.Details["value"] != "ready" {
+				t.Error("在调用锁内执行了错误详情编码器")
+			}
+			m := wsWaitMetric(t, srv, "sump_requests_total", func(m Metric) bool { return m.Labels["method"] == "stream" && m.Value >= 1 })
+			if m.Labels["code"] != want {
+				t.Fatalf("发出的错误码 %s 与服务端记录的 %s 不一致", want, m.Labels["code"])
+			}
+			select {
+			case _, ok := <-stream:
+				if ok {
+					t.Fatal("收到了第二个终态")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("流在错误终态后未关闭")
+			}
+		})
+	}
+}
