@@ -212,11 +212,21 @@ func (s *Settings) Set(service, key, value string) (protocol.ServiceSettings, er
 		return protocol.ServiceSettings{}, fmt.Errorf("%s.%s 是只读项（启动参数带起来的，改它需要重启）", service, key)
 	}
 	if !it.Secret {
-		if s.overrides[service] == nil {
+		ov := s.overrides[service]
+		old, existed := ov[key]
+		if ov == nil {
 			s.overrides[service] = map[string]string{}
 		}
 		s.overrides[service][key] = value
 		if err := s.saveLocked(); err != nil {
+			switch {
+			case ov == nil:
+				delete(s.overrides, service)
+			case existed:
+				ov[key] = old
+			default:
+				delete(ov, key)
+			}
 			return protocol.ServiceSettings{}, err
 		}
 	}
@@ -237,12 +247,15 @@ func (s *Settings) Reset(service, key string) (protocol.ServiceSettings, error) 
 		return protocol.ServiceSettings{}, fmt.Errorf("%s.%s 是只读项（启动参数带起来的，改它需要重启）", service, key)
 	}
 	if !it.Secret {
-		if ov := s.overrides[service]; ov != nil {
+		ov := s.overrides[service]
+		if old, existed := ov[key]; existed {
 			delete(ov, key)
 			if len(ov) == 0 {
 				delete(s.overrides, service)
 			}
 			if err := s.saveLocked(); err != nil {
+				ov[key] = old
+				s.overrides[service] = ov
 				return protocol.ServiceSettings{}, err
 			}
 		}
