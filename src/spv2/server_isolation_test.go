@@ -127,6 +127,55 @@ func TestServerHandlerPanicRepliesInternal(t *testing.T) {
 	}
 }
 
+// 处理器返回后，错误文本和详情仍可能执行服务提供的代码。
+func TestReturnedErrorIsolation(t *testing.T) {
+	for _, mode := range []string{"slow", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			entered := make(chan struct{})
+			srv, url := wsStartServer(t, wsTestCard(wsTestMethod("read"), wsTestMethod("echo")), WithActionTimeout(120*time.Millisecond), WithMaxInflight(1))
+			srv.Handle("read", func(_ context.Context, c *Call) error {
+				return ErrCode(CodeInvalidArgument, "请求无效", false, map[string]any{
+					"detail": errorDetailEncoder(func() ([]byte, error) {
+						close(entered)
+						if mode == "panic" {
+							panic("internal encoder detail")
+						}
+						<-release
+						return EncodeBody("迟到的详情")
+					}),
+				})
+			})
+			srv.Handle("echo", func(_ context.Context, c *Call) error { return c.Reply("ok") })
+			client := wsDialClient(t, url)
+			req := wsCall(t, AgentRef("client"), "read", nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			resp, err := client.Call(ctx, req)
+			select {
+			case <-entered:
+			default:
+				t.Fatal("未进入错误详情编码器")
+			}
+			want := CodeDeadlineExceeded
+			if mode == "panic" {
+				want = CodeInternal
+			}
+			if !IsCode(err, want) || resp.Error == nil || resp.ReplyTo != req.ID || strings.Contains(resp.Error.Message, "internal encoder detail") {
+				t.Fatalf("应收到 %s，收到 %v", want, err)
+			}
+			if mode == "panic" {
+				wsWaitMetric(t, srv, "sump_panics_total", func(m Metric) bool { return m.Labels["method"] == "read" && m.Value == 1 })
+			}
+			wsWaitMetric(t, srv, "sump_requests_total", func(m Metric) bool { return m.Labels["method"] == "read" && m.Labels["code"] == want && m.Value == 1 })
+			if _, err = client.Call(wsCtx(t), wsCall(t, AgentRef("client"), "echo", nil)); err != nil {
+				t.Fatalf("同一连接的后续调用失败 %v", err)
+			}
+		})
+	}
+}
+
 // TestServerPanicAfterReplyDoesNotDoubleSend 钉住「一次 call 只有一帧回执」在 panic 路径上同样成立：
 // 已经回过 ok 的处理方再 panic，不得补第二帧，但 panic 本身仍要计数。
 func TestServerPanicAfterReplyDoesNotDoubleSend(t *testing.T) {

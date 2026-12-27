@@ -382,14 +382,7 @@ func (s *Server) dispatch(c *conn, f Frame) {
 			ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
 			defer cancel()
 			call := &Call{Frame: f, srv: s, conn: c, peer: c.peerID()}
-			err, panicked := s.invoke(ctx, call, h)
-			if panicked {
-				return // panic 已经进 sump_panics_total；同一件事不记两处
-			}
-			if err != nil {
-				s.metrics.Counter("sump_event_errors_total", "Event handler errors", map[string]string{"method": s.methodLabel(f.Method)}, 1)
-				s.countError(codeOf(err))
-			}
+			s.invoke(ctx, call, h)
 		}()
 	default:
 		// 校验通过但这里没有分支可走（服务端不该收到 reply/stream 帧）：过去静默 return。
@@ -457,18 +450,32 @@ func (s *Server) methodLabel(method string) string {
 	return "other"
 }
 
-// invoke 跑 handler，并把 panic 关在这一次调用里：转成 internal 错误交回调用方。
-// 不 recover 的话，一个 goroutine 里的 panic 会掀掉整个进程，同一条链上别的在途请求一起没。
-// panicked 单独返回，是为了让调用方区分"处理方返回了错误"和"处理方炸了"，不重复计数。
-func (s *Server) invoke(ctx context.Context, call *Call, h Handler) (err error, panicked bool) {
+// 生成错误文本和编码错误详情也可能调用业务代码，沿用处理器的超时和 panic 隔离。
+func (s *Server) invoke(ctx context.Context, call *Call, h Handler) {
 	defer func() {
 		if r := recover(); r != nil {
-			panicked = true
 			s.countPanic(call.Frame, r)
-			err = ErrCode(CodeInternal, fmt.Sprintf("处理方 %s 发生 panic，已隔离", call.Frame.Method), true, nil)
+			if call.Frame.Type == TypeCall && ctx.Err() == nil && !call.Replied() {
+				_ = call.ReplyError(CodeInternal, fmt.Sprintf("处理方 %s 发生 panic，已隔离", call.Frame.Method), true, nil)
+			}
 		}
 	}()
-	return h(ctx, call), false
+	err := h(ctx, call)
+	if call.Frame.Type == TypeEvent {
+		if err != nil {
+			s.metrics.Counter("sump_event_errors_total", "Event handler errors", map[string]string{"method": s.methodLabel(call.Frame.Method)}, 1)
+			s.countError(codeOf(err))
+		}
+		return
+	}
+	if ctx.Err() != nil || call.Replied() {
+		return
+	}
+	if err != nil {
+		_ = call.ReplyError(codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
+	} else {
+		_ = call.ReplyError(CodeInternal, "handler did not reply", true, nil)
+	}
 }
 
 func (s *Server) runCall(c *conn, f Frame, h Handler) {
@@ -504,24 +511,14 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 	// handler 在独立 goroutine 里跑，到期先回 deadline_exceeded（spec §9.3「到点必须回
 	// deadline_exceeded；不得挂住」）。handler 之后才返回的结果按 late result 丢弃：
 	// Call.Reply / ReplyError / SendStream 已回应过一律拒绝。
-	type runResult struct{ err error }
-	done := make(chan runResult, 1)
+	done := make(chan struct{})
 	go func() {
-		err, _ := s.invoke(ctx, call, h)
-		done <- runResult{err: err}
+		defer close(done)
+		s.invoke(ctx, call, h)
 	}()
-	var err error
 	select {
-	case res := <-done:
-		err = res.err
+	case <-done:
 	case <-ctx.Done():
-	}
-	if ctx.Err() == nil && !call.Replied() {
-		if err != nil {
-			_ = call.ReplyError(codeOf(err), err.Error(), retryableOf(err), detailsOf(err))
-		} else {
-			_ = call.ReplyError(CodeInternal, "handler did not reply", true, nil)
-		}
 	}
 	// 处理函数返回和取消可能同时发生。普通回执在发布前复查上下文，
 	// 剩下的调用由传输层给出唯一终态，异步 Send 的调用者也能释放请求号。
