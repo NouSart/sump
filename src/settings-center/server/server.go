@@ -61,6 +61,12 @@ type Config struct {
 	OnReport func(from string, r protocol.ReportPayload)
 }
 
+// 同一计时项的核对和生效串行进行，扫描循环只需读取当前值。
+type localInterval struct {
+	atomic.Int64
+	mu sync.Mutex
+}
+
 // Server 是设置中心服务实例。
 type Server struct {
 	cfg      Config
@@ -88,9 +94,8 @@ type Server struct {
 	pendingMu    sync.Mutex
 	pendingHello map[string][]pendingHelloAuth
 
-	selfMu       sync.Mutex   // 串行应用中心自身的设置，版本检查和应用之间不能插入更新的应用步骤。
-	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
-	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
+	sweepMS      localInterval // 离线扫描间隔（毫秒）
+	hbFallbackMS localInterval // 心跳判定兜底（毫秒；可被设置覆盖）
 
 	lifeCtx   context.Context // 离线扫描和中心主动发起的配置连接共用服务器生命周期
 	cancel    context.CancelFunc
@@ -179,8 +184,8 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		Capabilities: selfCaps,
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
-	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
-	if err := st.DeclareLocal(selfServiceName, []protocol.Setting{
+	// 后两项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
+	initial, err := st.DeclareLocal(selfServiceName, []protocol.Setting{
 		{
 			Key: settingSweepMS, Default: strconv.FormatInt(cfg.Sweep.Milliseconds(), 10),
 			Label: "多久扫一遍谁掉线了", Hint: "按这个间隔检查一遍名册，超过时限没心跳的服务判为离线",
@@ -193,22 +198,16 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		},
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
-	}); err != nil {
+	})
+	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
-	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。
-	for _, it := range st.Items(selfServiceName) {
-		if !it.Overridden {
-			continue
-		}
-		if err := s.applySelfSetting(it.Key, it.Value); err != nil {
-			logger.Printf("设置应用失败（启动，沿用引导值）: %s.%s: %v", selfServiceName, it.Key, err)
-			continue
-		}
-		logger.Printf("设置生效（启动）: %s.%s = %q", selfServiceName, it.Key, it.Value)
+	// 先保留有效的引导值，再核对持久化的覆盖。启动时也要报告实际周期。
+	for _, item := range initial {
+		s.applyOrPush(selfServiceName, item, "startup")
 	}
 	native, err := newNativeServer(s)
 	if err != nil {
@@ -266,28 +265,43 @@ func (s *Server) Shutdown() error {
 // applyOrPush 落地一次设置变更：设置中心自身 → 本地应用并广播结果；
 // 其余服务 → 异步逐键下发（不阻塞调用方，结果与失败以 settings 事件回传）。
 func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
-	key := item.Key
-	if service == selfServiceName {
-		s.selfMu.Lock()
-		defer s.selfMu.Unlock()
-		if !s.settings.BeginPush(service, &item) {
-			return
-		}
-		res := protocol.SettingResult{Key: key, Value: item.Value, Revision: item.Revision}
-		if err := s.applySelfSetting(key, item.Value); err != nil {
-			res.Error = err.Error()
-			s.logger.Printf("设置应用失败（本地）: %s.%s: %v", service, key, err)
-		} else {
-			res.OK = true
-			s.logger.Printf("设置生效（本地）: %s.%s = %q", service, key, item.Value)
-		}
-		res.State = item.Outcome(res.OK)
-		if s.settings.FinishPush(service, item, res.OK) {
-			s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
-		}
+	if service != selfServiceName {
+		go s.pushSettings(service, []hub.Push{item}, cause)
 		return
 	}
-	go s.pushSettings(service, []hub.Push{item}, cause)
+	res, current := s.applyLocal(item)
+	if !current {
+		return
+	}
+	if !res.OK {
+		s.logger.Printf("设置应用失败（本地）: %s.%s: %s", service, item.Key, res.Error)
+	} else if cause != "startup" || item.Overridden {
+		s.logger.Printf("设置生效（本地）: %s.%s = %q", service, item.Key, item.Value)
+	}
+	if cause != "startup" {
+		s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
+	}
+}
+
+func (s *Server) applyLocal(item hub.Push) (protocol.SettingResult, bool) {
+	interval := &s.sweepMS
+	if item.Key == settingHeartbeatFallbackMS {
+		interval = &s.hbFallbackMS
+	}
+	interval.mu.Lock()
+	defer interval.mu.Unlock()
+	if !s.settings.BeginPush(selfServiceName, &item) {
+		return protocol.SettingResult{}, false
+	}
+	res := protocol.SettingResult{Key: item.Key, Value: item.Value, Revision: item.Revision}
+	err := s.applySelfSetting(item.SettingView)
+	res.OK = err == nil
+	if err != nil {
+		res.Error = err.Error()
+	}
+	res.State = item.Outcome(res.OK)
+	actual := strconv.FormatInt(interval.Load(), 10)
+	return res, s.settings.FinishLocal(selfServiceName, item, res.OK, actual)
 }
 
 func (s *Server) completeSetting(service string, item hub.Push, r *protocol.SettingResult) {
@@ -390,27 +404,31 @@ func (s *Server) broadcastSettings(p protocol.SettingsEventPayload) {
 }
 
 // applySelfSetting 应用设置中心自身的设置项（本地生效，不经网络）。
-func (s *Server) applySelfSetting(key, value string) error {
-	switch key {
+func (s *Server) applySelfSetting(v protocol.SettingView) error {
+	value, minMS := v.Value, int64(100)
+	if !v.Overridden {
+		// 重置只信任本次启动已校验的引导值，不放宽手动覆盖的下限。
+		value, minMS = v.Default, 1
+	}
+	maxMS := int64(math.MaxInt64) / int64(time.Millisecond)
+	switch v.Key {
 	case settingSweepMS:
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 || n > math.MaxInt64/int64(time.Millisecond) {
-			return fmt.Errorf("需要 ≥100 且 ≤%d 的整数（毫秒）", math.MaxInt64/int64(time.Millisecond))
-		}
-		s.sweepMS.Store(n)
+	case settingHeartbeatFallbackMS:
+		maxMS = hub.MaxHeartbeatMS
+	default:
+		return fmt.Errorf("未声明的设置项 %q", v.Key)
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < minMS || n > maxMS {
+		return fmt.Errorf("需要 ≥%d 且 ≤%d 的整数（毫秒）", minMS, maxMS)
+	}
+	if v.Key == settingHeartbeatFallbackMS {
+		s.hbFallbackMS.Store(n)
+	} else if s.sweepMS.Swap(n) != n {
 		select { // 唤醒扫描循环：立即按新间隔重排
 		case s.sweepWake <- struct{}{}:
 		default:
 		}
-		return nil
-	case settingHeartbeatFallbackMS:
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 || n > hub.MaxHeartbeatMS {
-			return fmt.Errorf("需要 ≥100 且 ≤%d 的整数（毫秒）", hub.MaxHeartbeatMS)
-		}
-		s.hbFallbackMS.Store(n)
-		return nil
-	default:
-		return fmt.Errorf("未声明的设置项 %q", key)
 	}
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -45,12 +46,12 @@ func TestSelfSettingIntervalBounds(t *testing.T) {
 				limit /= 3
 			}
 			for _, n := range []int64{100, limit} {
-				if err := s.applySelfSetting(key, strconv.FormatInt(n, 10)); err != nil {
+				if err := s.applySelfSetting(protocol.SettingView{Key: key, Value: strconv.FormatInt(n, 10), Overridden: true}); err != nil {
 					t.Fatalf("%d: %v", n, err)
 				}
 			}
 			for _, n := range []int64{-1, 0, 99, limit + 1, math.MaxInt64} {
-				if err := s.applySelfSetting(key, strconv.FormatInt(n, 10)); err == nil {
+				if err := s.applySelfSetting(protocol.SettingView{Key: key, Value: strconv.FormatInt(n, 10), Overridden: true}); err == nil {
 					t.Errorf("不应接受 %dms", n)
 				}
 			}
@@ -79,5 +80,123 @@ func TestStartupIntervalBounds(t *testing.T) {
 			_ = s.Shutdown()
 			t.Fatalf("启动参数不应通过: %v / %v", cfg.Heartbeat, cfg.Sweep)
 		}
+	}
+}
+
+func TestSelfSettingRecovery(t *testing.T) {
+	cfg := Config{Addr: "127.0.0.1:0", KeyFile: "-", AuthMode: AuthModeOff,
+		SettingsPath: filepath.Join(t.TempDir(), "settings.json"), Sweep: 25 * time.Millisecond, Heartbeat: 75 * time.Millisecond}
+	start := func() *Server {
+		t.Helper()
+		s, err := Start(cfg, log.New(io.Discard, "", 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Shutdown() })
+		return s
+	}
+	s := start()
+	read := func(key, expected, actual, state string) {
+		t.Helper()
+		for _, v := range s.settings.Items(selfServiceName) {
+			if v.Key != key {
+				continue
+			}
+			live := s.sweepMS.Load()
+			if key == settingHeartbeatFallbackMS {
+				live = s.hbFallbackMS.Load()
+			}
+			if !v.Reported || v.Value != expected || v.Actual != actual || v.State != state || strconv.FormatInt(live, 10) != actual {
+				t.Errorf("%s 目标 %s 实际 %s 状态 %s，得到目标 %q 实际 %q 已报告 %v 状态 %q 运行中 %d", key, expected, actual, state, v.Value, v.Actual, v.Reported, v.State, live)
+			}
+			return
+		}
+		t.Fatalf("缺少设置 %s", key)
+	}
+	change := func(key string, value *string) {
+		t.Helper()
+		_, item, err := s.settings.Change(selfServiceName, key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cause := "set_setting"
+		if value == nil {
+			cause = "reset_setting"
+		}
+		s.applyOrPush(selfServiceName, item, cause)
+	}
+	read(settingSweepMS, "25", "25", protocol.SettingApplied)
+	read(settingHeartbeatFallbackMS, "75", "75", protocol.SettingApplied)
+	valid, bad := "250", "25"
+	change(settingSweepMS, &valid)
+	change(settingSweepMS, &bad)
+	read(settingSweepMS, "25", "250", protocol.SettingRejected)
+	invalid := "99"
+	change(settingSweepMS, &invalid)
+	change(settingHeartbeatFallbackMS, &valid)
+	if err := s.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	s = start()
+	read(settingSweepMS, "99", "25", protocol.SettingRejected)
+	read(settingHeartbeatFallbackMS, "250", "250", protocol.SettingApplied)
+	change(settingSweepMS, &valid)
+	change(settingSweepMS, nil)
+	change(settingHeartbeatFallbackMS, nil)
+	read(settingSweepMS, "25", "25", protocol.SettingApplied)
+	read(settingHeartbeatFallbackMS, "75", "75", protocol.SettingApplied)
+}
+func TestLocalSettingSupersessionAndIndependence(t *testing.T) {
+	s, err := Start(Config{Addr: "127.0.0.1:0", KeyFile: "-", AuthMode: AuthModeOff}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown() })
+	change := func(key, value string) hub.Push {
+		t.Helper()
+		_, p, err := s.settings.Change(selfServiceName, key, &value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// A 已落地，还没记回执。B 已受理，不能由 A 完成 B，也不能在 B 被拒绝时丢掉实际值。
+	a := change(settingSweepMS, "250")
+	if !s.settings.BeginPush(selfServiceName, &a) {
+		t.Fatal("A 未开始")
+	}
+	if err := s.applySelfSetting(a.SettingView); err != nil {
+		t.Fatal(err)
+	}
+	b := change(settingSweepMS, "50")
+	if s.settings.FinishLocal(selfServiceName, a, true, "250") {
+		t.Fatal("采纳了迟到的 A")
+	}
+	s.applyOrPush(selfServiceName, b, "set_setting")
+	for _, v := range s.settings.Items(selfServiceName) {
+		if v.Key == settingSweepMS && (!v.Reported || v.Actual != "250" || v.State != protocol.SettingRejected || v.Value != "50") {
+			t.Fatalf("B 拒绝后实际值有误: %+v", v)
+		}
+	}
+
+	h := change(settingHeartbeatFallbackMS, "+0300")
+	s.sweepMS.mu.Lock()
+	defer s.sweepMS.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.applyOrPush(selfServiceName, h, "set_setting")
+	}()
+	select {
+	case <-done:
+		for _, v := range s.settings.Items(selfServiceName) {
+			if v.Key == settingHeartbeatFallbackMS && v.Reported && v.Actual == "300" && v.State == protocol.SettingApplied {
+				return
+			}
+		}
+		t.Fatal("心跳实际值没有规范为 300")
+	case <-time.After(2 * time.Second):
+		t.Fatal("独立心跳设置被扫描间隔阻塞")
 	}
 }

@@ -121,11 +121,11 @@ func (s *Settings) Declare(service string, items []protocol.Setting) bool {
 }
 
 // DeclareLocal 在启动时加载设置中心自己的声明，清理落盘失败须向启动方报告。
-func (s *Settings) DeclareLocal(service string, items []protocol.Setting) error {
+func (s *Settings) DeclareLocal(service string, items []protocol.Setting) ([]Push, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _, err := s.declareAndPlanLocked(service, items)
-	return err
+	_, plan, err := s.declareAndPlanLocked(service, items)
+	return plan, err
 }
 
 // DeclareAndPlan 在同一把锁下记录声明并取注册快照，避免混入稍后提交的修改。
@@ -532,14 +532,36 @@ func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 		s.markSecretSetLocked(service, p.Key, p.Value != "")
 		return true
 	}
+	s.recordActualLocked(service, p.Key, p.Value)
+	return true
+}
+
+// FinishLocal 从本进程读回实际值。新目标被拒绝时，运行中的值可能是上一次
+// 已执行、但因版本更新而没能写回面板的值，不能从新目标或旧面板推断。
+func (s *Settings) FinishLocal(service string, p Push, applied bool, actual string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !p.attempted || p.Registration != "" || p.ReadOnly || p.Secret || !s.currentLocked(service, p) {
+		return false
+	}
+	op := s.delivery[service][p.Key]
+	if op.decided() {
+		return false
+	}
+	op.state = p.Outcome(applied)
+	s.recordActualLocked(service, p.Key, actual)
+	return true
+}
+
+func (s *Settings) recordActualLocked(service, key, value string) {
 	rep := s.reported[service]
 	if rep == nil {
 		rep = map[string]reportedValue{}
 		s.reported[service] = rep
 	}
-	rv.value, rv.source = p.Value, actualInstance
-	rep[p.Key] = rv
-	return true
+	rv := rep[key]
+	rv.value, rv.source = value, actualInstance
+	rep[key] = rv
 }
 
 // Report 记下一次「服务自报的实际值」（服务侧自己变了）：只更新服务侧那一列，
