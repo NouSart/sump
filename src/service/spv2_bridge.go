@@ -30,10 +30,11 @@ func genericSchema() map[string]any {
 func (s *Service) buildSPv2() error {
 	// configure 是骨架保留的设置下发方法；原生 /spv2 直接解 body。
 	if _, ok := s.native["configure"]; !ok {
+		s.orderedSettings = s.cfg.AuthMode == AuthModeStrict
 		s.native["configure"] = NativeMethod{
 			Method: spv2.Method{
 				Name: "configure", Shape: spv2.ShapeCall, Version: 1,
-				Input: genericSchema(), Output: genericSchema(),
+				Input: configureSchema(), Output: configureResultSchema(),
 				Description: "应用设置中心下发的单个设置项",
 			},
 			Handler: s.nativeConfigure,

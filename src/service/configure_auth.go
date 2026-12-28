@@ -9,11 +9,10 @@ package service
 //     必须是设置中心的管理凭据或名册里名片声明了 portal 标签的服务——普通服务
 //     自签的 admin 令牌不构成 configure 能力（第四步 E3 红队验收发现的漏洞）。
 //
-// 其余来源一律 permission_denied，且发生在设置改动与 OnSetting 回调之前（零副作用）。
+// 其他来源一律在修改设置和调用回调前返回 permission_denied。
 // 「控制面收口与连接认证模式无关」：off 模式一样要过这一关。
 //
-// 识别设置中心**不硬编码名字**：骨架配置里只有中心的地址（Config.Center），
-// 所以从名册里按地址反查名字（见 centerServiceName）；查不到就按"不是中心"处理。
+// 只认注册目标 settings-center 的名片，地址还必须与本地配置一致。
 
 import (
 	"fmt"
@@ -32,17 +31,12 @@ import (
 //   - 设置中心路径：连接身份（Caller.ID 且 Authenticated）等于名册里"中心地址对应的名字"。
 //     off 模式没有连接身份（Authenticated=false），因此"自称是设置中心"不算数——
 //     要么是 strict 下验过签的连接，要么带管理令牌。
-func (s *Service) mayConfigure(c Caller) bool {
-	if c.Claims != nil && c.Claims.Has(protocol.CapAdmin) && s.adminIssuerAllowed(c.Claims.Iss) {
-		return true
+func (s *Service) mayConfigure(c Caller) (fromCenter, allowed bool) {
+	if c.Authenticated && c.ID == settingsCenterName && c.ID == s.centerServiceName() {
+		return true, true
 	}
-	if !c.Authenticated || c.ID == "" {
-		return false
-	}
-	if name := s.centerServiceName(); name != "" && c.ID == name {
-		return true
-	}
-	return false
+	admin := c.Claims != nil && c.Claims.Has(protocol.CapAdmin) && s.adminIssuerAllowed(c.Claims.Iss)
+	return false, admin
 }
 
 // adminIssuerAllowed 判断一枚 admin 令牌的签发者能否授予 configure 能力。
@@ -61,11 +55,8 @@ func (s *Service) adminIssuerAllowed(iss string) bool {
 	return s.cardHasCapability(iss, protocol.CapPortal)
 }
 
-// centerServiceName 从名册里按中心地址反查设置中心的服务名。
-//
-// 依据只有 Config.Center（地址）：名册里每张名片带自己的 /spv2 地址，地址对上的那条
-// 名片的名字就是本服务的设置中心。名册还没同步 / 地址写法不一致 / 配置为空 → 返回空，
-// 调用方按"不是中心"处理（fail closed，不会退化成"谁都能 configure"）。
+// centerServiceName 同时核对注册时使用的名称和中心地址。其他服务即使声明了
+// 相同地址也不能获得中心的配置权限。
 func (s *Service) centerServiceName() string {
 	target := centerAddrKey(s.cfg.Center)
 	if target == "" {
@@ -73,10 +64,8 @@ func (s *Service) centerServiceName() string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for name, card := range s.roster {
-		if centerAddrKey(card.Addr) == target {
-			return name
-		}
+	if centerAddrKey(s.roster[settingsCenterName].Addr) == target {
+		return settingsCenterName
 	}
 	return ""
 }

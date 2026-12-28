@@ -96,18 +96,22 @@ type Service struct {
 	// appliedSecrets 记录骨架是否成功应用过某个秘密项：落盘失败时只有这里为真才回滚。
 	// 启动参数可能在骨架之外直接应用过值（如 reasoner 的 -llm-key），骨架不知道它，
 	// 贸然回滚会把一个能用的值清掉。
-	appliedSecrets map[string]bool
-	announceSeq    int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
-	settingSeq     uint64     // 拉取发起、直接写入成功共用的本地顺序（settingsMu 保护）
-	applyMu        sync.Mutex // 应用串行化：多个下发不并发进回调
+	appliedSecrets  map[string]bool
+	announceSeq     int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
+	settingSeq      uint64     // 拉取发起、直接写入成功共用的本地顺序（settingsMu 保护）
+	secretFileMu    sync.Mutex // 不同秘密项共用一个文件，只串行化读改写
+	orderedSettings bool       // 只有内置 configure 处理器参与设置顺序协商
 
-	mu           sync.Mutex
-	roster       map[string]protocol.ServiceCard
-	centerSeq    uint64 // 到设置中心连接的代号（每拨一次号 +1，见 beginCenterConnection）
-	rosterRev    int64  // 当前连接上已应用的名册版本（见 applyRoster）
-	selfURL      string
-	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
-	spv2Srv      *spv2.Server // /spv2 服务端
+	mu                  sync.Mutex
+	roster              map[string]protocol.ServiceCard
+	centerSeq           uint64 // 到设置中心连接的代号（每拨一次号 +1，见 beginCenterConnection）
+	rosterRev           int64  // 当前连接上已应用的名册版本（见 applyRoster）
+	selfURL             string
+	centerNative        *spv2.Client  // 当前 SPv2 中心连接（nil = 未连接）
+	settingEvents       *centerEvents // 主动拉取和设置通知共用核对任务
+	settingRegistration string        // 只与当前注册连接配对，不能用作身份凭据
+	registering         chan struct{} // 另一条连接上的下发可能赶在本地装好注册回执前到达
+	spv2Srv             *spv2.Server  // /spv2 服务端
 	// pool 是出站连接池（Call/CallWithRef 的一跳从这里借连接）。
 	pool       *connPool
 	closed     bool            // Shutdown 后为真（阻止继续重连）
@@ -416,6 +420,7 @@ func (s *Service) Shutdown() {
 	s.closed = true
 	n := s.centerNative
 	s.centerNative = nil
+	s.settingEvents, s.settingRegistration = nil, ""
 	cancel := s.lifeCancel
 	s.mu.Unlock()
 

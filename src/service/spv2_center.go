@@ -49,17 +49,28 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
+	ready := make(chan struct{})
+	s.registering = ready
+	defer func() {
+		s.mu.Lock()
+		if s.registering == ready {
+			s.registering = nil
+		}
+		close(ready)
+		s.mu.Unlock()
+	}()
 	methods := append([]spv2.Method(nil), s.methods...)
 	s.mu.Unlock()
 	reg := protocol.RegisterPayload{
-		Name:        s.cfg.Name,
-		Addr:        s.selfURL,
-		Title:       s.cfg.Title,
-		Description: s.cfg.Description,
-		Methods:     methods,
-		Settings:    s.declarations(),
-		HeartbeatMS: s.cfg.HeartbeatInterval.Milliseconds(),
-		EnrollToken: enrollToken,
+		Name:         s.cfg.Name,
+		Addr:         s.selfURL,
+		Title:        s.cfg.Title,
+		Description:  s.cfg.Description,
+		Methods:      methods,
+		Settings:     s.declarations(),
+		SettingOrder: s.orderedSettings,
+		HeartbeatMS:  s.cfg.HeartbeatInterval.Milliseconds(),
+		EnrollToken:  enrollToken,
 		// 公钥随注册上报：设置中心写进名册（ServiceCard.Pubkey），
 		// 其它服务据此验本服务的 hello 签名。
 		Pubkey: s.PublicKey(),
@@ -94,6 +105,8 @@ func (s *Service) connectAndRegister(ctx context.Context) error {
 		return fmt.Errorf("服务已关闭或注册连接已被替换")
 	}
 	s.centerNative = c
+	s.settingRegistration = roster.SettingRegistration
+	s.settingEvents = events
 	s.regs++
 	regs := s.regs
 	s.mu.Unlock()
@@ -163,6 +176,7 @@ func (s *Service) watchCenter(ctx context.Context) {
 			s.mu.Lock()
 			if s.centerNative == n {
 				s.centerNative = nil
+				s.settingEvents, s.settingRegistration = nil, ""
 			}
 			closed := s.closed
 			s.mu.Unlock()
@@ -249,11 +263,12 @@ func (s *Service) recordCenterDisconnected() {
 
 // register 回执和名册广播可以交错。注册成功之前，每条连接只暂存一份完整快照。
 type centerEvents struct {
-	s     *Service
-	seq   uint64
-	mu    sync.Mutex
-	ready bool
-	early *protocol.RosterPayload
+	s      *Service
+	seq    uint64
+	mu     sync.Mutex
+	ready  bool
+	early  *protocol.RosterPayload
+	checks map[string]uint64 // 每条注册连接每键最多一个核对任务，只跟进最新版本
 }
 
 func (e *centerEvents) activate(reply protocol.RosterPayload) bool {
@@ -308,7 +323,15 @@ func (e *centerEvents) receive(f spv2.Frame) {
 			s.logger.Printf("roster 更新: %d 个服务 (rev %d)", len(r.Services), r.Revision)
 		}
 	case "settings":
-		// 设置事件是给面板等观察者的信息流；服务侧的设置变更由 configure 直达——这里静默忽略。
+		// 不从事件应用值。中心未获回执时，只核对所属键的执行结果。
+		var event protocol.SettingsEventPayload
+		if f.DecodeBody(&event) == nil && event.Service == s.cfg.Name && event.Cause != "report_setting" {
+			for _, r := range event.Results {
+				if r.State == protocol.SettingUnconfirmed {
+					e.checkSetting(r)
+				}
+			}
+		}
 	default:
 		s.logger.Printf("未知事件: %s", f.Method)
 	}
@@ -320,8 +343,9 @@ func decodeRoster(f spv2.Frame) (protocol.RosterPayload, error) {
 		return r, fmt.Errorf("名册应使用 MessagePack")
 	}
 	var wire struct {
-		Services []protocol.ServiceCard `msgpack:"services"`
-		Revision *int64                 `msgpack:"revision"`
+		Services     []protocol.ServiceCard `msgpack:"services"`
+		Revision     *int64                 `msgpack:"revision"`
+		Registration string                 `msgpack:"setting_registration"`
 	}
 	if err := f.DecodeBody(&wire); err != nil {
 		return r, err
@@ -336,5 +360,5 @@ func decodeRoster(f spv2.Frame) (protocol.RosterPayload, error) {
 		}
 		seen[card.Name] = true
 	}
-	return protocol.RosterPayload{Services: wire.Services, Revision: *wire.Revision}, nil
+	return protocol.RosterPayload{Services: wire.Services, Revision: *wire.Revision, SettingRegistration: wire.Registration}, nil
 }

@@ -63,7 +63,7 @@ func (s *Service) loadSecrets() {
 			continue
 		}
 		if err := s.applyLoadedSecret(key, value); err != nil {
-			s.logger.Printf("秘密 %s 加载失败: %v", key, err)
+			s.logger.Printf("秘密 %s 加载失败: %v", key, publicSecretError(err))
 			continue
 		}
 		s.logger.Printf("秘密 %s 已从本地文件加载", key)
@@ -73,8 +73,10 @@ func (s *Service) loadSecrets() {
 // saveSecret 记下一个秘密项并落盘；空值 = 清除该项（reset_setting 走这条）。
 // 先写候选快照、成功后再提交内存表：写盘失败时内存里不能留下这次失败的值，
 // 否则它会跟着下一次任意成功写盘被"顺带"持久化。
-// 调用方由 applySecret / applyLoadedSecret 串行化（applyMu）。
+// 各键的回调独立执行，共用文件的快照、写入和发布必须在同一临界区。
 func (s *Service) saveSecret(key, value string) error {
+	s.secretFileMu.Lock()
+	defer s.secretFileMu.Unlock()
 	s.settingsMu.Lock()
 	next := make(map[string]string, len(s.secrets)+1)
 	for k, v := range s.secrets {
