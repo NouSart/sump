@@ -61,7 +61,7 @@ func TestOrderedConfigureDecisions(t *testing.T) {
 			t.Fatalf("rev=%d value=%q result=%+v error=%v", rev, value, r, err)
 		}
 		if wantOK && (r.Status != protocol.SettingApplied || r.Report == nil || r.Report.Registration != "first" ||
-			r.Report.Revision != rev || r.Report.Value != wantValue || r.Report.Seq <= 0) {
+			r.Report.Revision != rev || r.Report.Value == nil || *r.Report.Value != wantValue || r.Report.Seq <= 0) {
 			t.Fatalf("缺少当前操作回执 %+v", r)
 		}
 		if got := s.SettingValue("mode"); got != wantValue || len(values()) != calls {
@@ -201,7 +201,7 @@ func TestOrderedSecretAcknowledgement(t *testing.T) {
 	p := protocol.ConfigurePayload{Registration: "test", Revision: 1, Key: "token", Value: "synthetic"}
 	for range 2 {
 		r, err := sendConfigure(t, c, "settings-center", name, "", p)
-		if err != nil || r.Report == nil || !r.Report.Set || r.Report.Value != "" {
+		if err != nil || r.Report == nil || r.Report.Set == nil || !*r.Report.Set || r.Report.Value != nil {
 			t.Fatal("秘密项回执不符合要求")
 		}
 	}
@@ -214,7 +214,7 @@ func TestOrderedSecretAcknowledgement(t *testing.T) {
 	}
 	p.Revision, p.Value = 3, ""
 	r, err := sendConfigure(t, c, "settings-center", name, "", p)
-	if err != nil || r.Report == nil || r.Report.Set || r.Report.Value != "" || calls.Load() != 3 {
+	if err != nil || r.Report == nil || r.Report.Set == nil || *r.Report.Set || r.Report.Value != nil || calls.Load() != 3 {
 		t.Fatalf("清空秘密项或回调次数错误 %d", calls.Load())
 	}
 }
@@ -239,7 +239,7 @@ func TestOrderedEventChecksNeverReplay(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got := sc.Announcements()[0].P
-	if got.State != protocol.SettingNotApplied || got.Value != "each" || got.Revision != 5 || got.Registration != "current" {
+	if got.State != protocol.SettingNotApplied || got.Value == nil || *got.Value != "each" || got.Revision != 5 || got.Registration != "current" {
 		t.Fatalf("不应执行从未收到的设置 %+v", got)
 	}
 	p := protocol.ConfigurePayload{Registration: "current", Revision: 5, Key: "demo.mode", Value: "late", Default: "each", Overridden: true}
@@ -343,7 +343,7 @@ func TestOrderedRefreshChecksMissedEvent(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	got := sc.Announcements()[0].P
-	if got.State != protocol.SettingApplied || got.Registration != p.Registration || got.Revision != p.Revision || got.Value != p.Value || !reflect.DeepEqual(applied(), []string{"once"}) {
+	if got.State != protocol.SettingApplied || got.Registration != p.Registration || got.Revision != p.Revision || got.Value == nil || *got.Value != p.Value || !reflect.DeepEqual(applied(), []string{"once"}) {
 		t.Fatalf("核对不应重放业务 %+v %v", got, applied())
 	}
 }

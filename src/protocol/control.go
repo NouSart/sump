@@ -286,8 +286,8 @@ type ConfigurePayload struct {
 // ConfigureResult 成功时附上本次操作的实际值快照。业务拒绝沿用错误响应，
 // 确定的快照放在错误详情的 report 中。秘密项只说明有没有值。
 type ConfigureResult struct {
-	Status string                `msgpack:"status"`
-	Report *ReportSettingPayload `msgpack:"report,omitempty"`
+	Status string         `msgpack:"status"`
+	Report *SettingReport `msgpack:"report,omitempty"`
 }
 
 // ReportSettingPayload 是「服务 → 设置中心」的设置回传（动作 report_setting）：
@@ -301,11 +301,30 @@ type ReportSettingPayload struct {
 	Value   string `msgpack:"value,omitempty"`
 	Set     bool   `msgpack:"set,omitempty"`
 	Seq     int64  `msgpack:"seq,omitempty"`
+}
+
+// SettingReport 是已协商的直连回执和 report_setting 共用的实际值快照。
+// 普通项必须明确给 value（包括空串），秘密项只给 set（包括 false）。
+// 接收未协商的 ReportSettingPayload 时，仍按原约定解释省略的零值。
+type SettingReport struct {
+	Service string  `msgpack:"service"`
+	Key     string  `msgpack:"key"`
+	Value   *string `msgpack:"value,omitempty"`
+	Set     *bool   `msgpack:"set,omitempty"`
+	Seq     int64   `msgpack:"seq,omitempty"`
 
 	// 只有本次注册连接可证明具体操作的结果。普通自报仍仅说明实际值。
 	Registration string `msgpack:"registration,omitempty"`
 	Revision     uint64 `msgpack:"revision,omitempty"`
 	State        string `msgpack:"state,omitempty"`
+}
+
+// HasSnapshot 检查本次报告是否包含对应类型的实际值。
+func (r SettingReport) HasSnapshot(secret bool) bool {
+	if secret {
+		return r.Set != nil && r.Value == nil
+	}
+	return r.Value != nil && r.Set == nil
 }
 
 // NormalizeJSONNumbers 把 JSON 解出来的数字归一化：整数值的 float64 → int64，其余原样（递归）。

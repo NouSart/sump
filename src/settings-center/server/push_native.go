@@ -144,8 +144,8 @@ func readConfigureReply(service string, it *hub.Push, result *protocol.SettingRe
 }
 
 // 成功与业务拒绝都能携带当前值。SPv2 已关联调用，仍须核对业务上的注册、键和版本。
-func configureReport(service string, item *hub.Push, reply spv2.Frame) *protocol.ReportSettingPayload {
-	var r *protocol.ReportSettingPayload
+func configureReport(service string, item *hub.Push, reply spv2.Frame) *protocol.SettingReport {
+	var r *protocol.SettingReport
 	state := protocol.SettingApplied
 	if reply.Error == nil {
 		var result protocol.ConfigureResult

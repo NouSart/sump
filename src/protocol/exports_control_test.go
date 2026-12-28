@@ -34,6 +34,7 @@ var exportsControl = map[string]bool{
 	"ConfigurePayload":     true,
 	"ConfigureResult":      true,
 	"ReportSettingPayload": true,
+	"SettingReport":        true,
 	"SettingResult":        true,
 	"SettingsEventPayload": true,
 	"ReportPayload":        true,

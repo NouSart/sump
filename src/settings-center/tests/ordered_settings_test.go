@@ -391,3 +391,46 @@ func TestOrderedConcurrentSetAndReset(t *testing.T) {
 		t.Fatalf("并发设置时最终值不一致或同键回调重叠: %+v，最新受理 %+v", row, newest)
 	}
 }
+
+// 直接向实际中心发送省略字段和显式零值，检查解码、注册归属与序号是否一致。
+func TestOrderedReportPresence(t *testing.T) {
+	const name = "report-presence"
+	h := startCenter(t, name)
+	c := dialCenter(t, centerURL(h))
+	reg := protocol.RegisterPayload{Name: name, Addr: "ws://127.0.0.1:1/spv2", SettingOrder: true,
+		Settings: []protocol.Setting{{Key: "mode", ReadOnly: true}, {Key: "token", Secret: true, Set: true}}}
+	fillRegister(t, c, &reg)
+	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(name), spv2.ServiceRef("settings-center"), "register", reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster protocol.RosterPayload
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.CallDecode(ctx, f, &roster); err != nil || roster.SettingRegistration == "" {
+		t.Fatalf("未协商设置版本: %v", err)
+	}
+	for _, tc := range []struct {
+		key, field string
+		zero       any
+	}{{"mode", "value", ""}, {"token", "set", false}} {
+		p := map[string]any{"service": name, "key": tc.key, "registration": roster.SettingRegistration, "seq": int64(2)}
+		for range 2 {
+			if err := callCenter(t, c, "report_setting", p, nil); err == nil {
+				t.Errorf("%s 采纳了缺失或空的快照字段", tc.key)
+			}
+			p[tc.field] = nil
+		}
+		if v := readOrdered(t, c, name, tc.key); v.Reported || v.Set != v.Secret {
+			t.Fatalf("缺少快照改变了实际值 %+v", v)
+		}
+		// 无效上报也不能占用序号。
+		p["seq"], p[tc.field] = int64(1), tc.zero
+		if err := callCenter(t, c, "report_setting", p, nil); err != nil {
+			t.Fatal(err)
+		}
+		if v := readOrdered(t, c, name, tc.key); v.Reported == v.Secret || v.Actual != "" || v.Set {
+			t.Fatalf("明确零值没有生效 %+v", v)
+		}
+	}
+}

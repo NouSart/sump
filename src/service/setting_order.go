@@ -101,7 +101,7 @@ func (s *Service) trackSetting(lane *settingLane, registration string, revision 
 
 // applyOrdered 在同键锁内执行。拉取和下发使用同一判断，包括重置、重复、业务拒绝。
 // 返回是否进入回调、当时的实际值和决定。版本只在一次注册内比较。
-func (s *Service) applyOrdered(entry settingEntry, p protocol.ConfigurePayload) (bool, *protocol.ReportSettingPayload, error) {
+func (s *Service) applyOrdered(entry settingEntry, p protocol.ConfigurePayload) (bool, *protocol.SettingReport, error) {
 	raw, err := protocol.EncodePayload(p)
 	if err != nil {
 		return false, nil, err
@@ -150,7 +150,7 @@ func (s *Service) applyOrdered(entry settingEntry, p protocol.ConfigurePayload) 
 	return true, s.settingReport(entry, *last), err
 }
 
-func (s *Service) settingReport(entry settingEntry, last settingDecision) *protocol.ReportSettingPayload {
+func (s *Service) settingReport(entry settingEntry, last settingDecision) *protocol.SettingReport {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	p := s.snapshotReportLocked(entry)
@@ -159,13 +159,13 @@ func (s *Service) settingReport(entry settingEntry, last settingDecision) *proto
 }
 
 // 同一套本地序号涵盖直连回执、主动自报和核对，取值与分配序号不可分开。
-func (s *Service) snapshotReportLocked(entry settingEntry) protocol.ReportSettingPayload {
+func (s *Service) snapshotReportLocked(entry settingEntry) protocol.SettingReport {
 	s.announceSeq++
-	p := protocol.ReportSettingPayload{Service: s.cfg.Name, Key: entry.key, Seq: s.announceSeq}
+	p := protocol.SettingReport{Service: s.cfg.Name, Key: entry.key, Seq: s.announceSeq}
 	if entry.kind == settingSecret {
-		p.Set = s.secrets[entry.key] != ""
+		p.Set = new(s.secrets[entry.key] != "")
 	} else {
-		p.Value = s.settingValues[entry.key]
+		p.Value = new(s.settingValues[entry.key])
 	}
 	return p
 }

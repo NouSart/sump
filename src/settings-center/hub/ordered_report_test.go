@@ -44,12 +44,12 @@ func TestOrderedRecoverySeparatesVerdictAndActual(t *testing.T) {
 			if !s.FinishPush("svc", p, false) {
 				t.Fatal("未记录超时")
 			}
-			r := protocol.ReportSettingPayload{Registration: p.Registration, Key: p.Key, Service: "svc", Seq: 10, Value: "live"}
+			r := protocol.SettingReport{Registration: p.Registration, Key: p.Key, Service: "svc", Seq: 10, Value: new("live")}
 			if _, ok, err := s.ReportFrom(h, "svc", c, r); !ok || err != nil || s.Items("svc")[0].State != protocol.SettingUnconfirmed {
 				t.Fatalf("普通自报不得确认下发 %v", err)
 			}
 			// 核对结果的快照较旧，但它对这次操作给出的判断仍有效。
-			r.Revision, r.State, r.Seq, r.Value = p.Revision, state, 9, "old"
+			r.Revision, r.State, r.Seq, r.Value = p.Revision, state, 9, new("old")
 			if _, ok, err := s.ReportFrom(h, "svc", c, r); !ok || err != nil {
 				t.Fatalf("应接收独立判定 %v", err)
 			}
@@ -76,7 +76,7 @@ func TestOrderedRecoverySeparatesVerdictAndActual(t *testing.T) {
 
 func TestOrderedReceiptCannotAdvanceProxySequence(t *testing.T) {
 	h, s, c, p := orderedReports(t)
-	r := protocol.ReportSettingPayload{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 150, Value: "base"}
+	r := protocol.SettingReport{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 150, Value: new("base")}
 	p.Report = &r
 	if !s.FinishPush("svc", p, true) {
 		t.Fatal("未接受直连回执")
@@ -84,7 +84,7 @@ func TestOrderedReceiptCannotAdvanceProxySequence(t *testing.T) {
 	proxy := newRecorder(t)
 	report := func(seq int64, value string, want bool) {
 		t.Helper()
-		_, ok, err := s.ReportFrom(h, "observer", proxy, protocol.ReportSettingPayload{Key: p.Key, Service: "svc", Seq: seq, Value: value})
+		_, ok, err := s.ReportFrom(h, "observer", proxy, protocol.SettingReport{Key: p.Key, Service: "svc", Seq: seq, Value: new(value)})
 		if ok != want || err != nil {
 			t.Fatalf("代报序号 %d 接受=%t 错误=%v", seq, ok, err)
 		}
@@ -94,7 +94,7 @@ func TestOrderedReceiptCannotAdvanceProxySequence(t *testing.T) {
 	if row := s.Items("svc")[0]; row.Actual != "external" || row.State != protocol.SettingApplied {
 		t.Fatalf("代报只更新实际值 %+v", row)
 	}
-	r.Seq, r.Revision, r.State, r.Value = 151, 0, "", "current"
+	r.Seq, r.Revision, r.State, r.Value = 151, 0, "", new("current")
 	if _, ok, err := s.ReportFrom(h, "svc", c, r); !ok || err != nil {
 		t.Fatalf("普通自报未采纳 %v", err)
 	}
@@ -111,16 +111,19 @@ func TestOrderedReportRejectsPartialOrUnrelatedDecision(t *testing.T) {
 	h, s, c, p := orderedReports(t)
 	p.Unconfirmed = true
 	s.FinishPush("svc", p, false)
-	good := protocol.ReportSettingPayload{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 1, Value: "base"}
-	for _, wrong := range []func(*protocol.ReportSettingPayload){
-		func(r *protocol.ReportSettingPayload) { r.Registration = "previous" },
-		func(r *protocol.ReportSettingPayload) { r.Revision = 0 },
-		func(r *protocol.ReportSettingPayload) { r.Revision++ },
-		func(r *protocol.ReportSettingPayload) { r.State = "" },
-		func(r *protocol.ReportSettingPayload) { r.State = protocol.SettingPending },
-		func(r *protocol.ReportSettingPayload) { r.Seq = 0 },
-		func(r *protocol.ReportSettingPayload) { r.Key = "addr" },
-		func(r *protocol.ReportSettingPayload) { r.Key = "token"; r.Revision = 0; r.State = ""; r.Set = true },
+	good := protocol.SettingReport{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 1, Value: new("base")}
+	for _, wrong := range []func(*protocol.SettingReport){
+		func(r *protocol.SettingReport) { r.Registration = "previous" },
+		func(r *protocol.SettingReport) { r.Revision = 0 },
+		func(r *protocol.SettingReport) { r.Revision++ },
+		func(r *protocol.SettingReport) { r.State = "" },
+		func(r *protocol.SettingReport) { r.State = protocol.SettingPending },
+		func(r *protocol.SettingReport) { r.Seq = 0 },
+		func(r *protocol.SettingReport) { r.Key = "addr" },
+		func(r *protocol.SettingReport) { r.Value = nil },
+		func(r *protocol.SettingReport) { r.Set = new(false) },
+		func(r *protocol.SettingReport) { r.Key = "token"; r.Revision = 0; r.State = ""; r.Value = nil },
+		func(r *protocol.SettingReport) { r.Key = "token"; r.Revision = 0; r.State = ""; r.Set = new(true) },
 	} {
 		r := good
 		wrong(&r)
@@ -159,7 +162,7 @@ func TestOrderedRecoveryKeepsOperation(t *testing.T) {
 	if !s.BeginPush("svc", &retry[0]) {
 		t.Fatal("恢复未能正常下发")
 	}
-	r := protocol.ReportSettingPayload{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 1, Value: val}
+	r := protocol.SettingReport{Registration: p.Registration, Revision: p.Revision, State: protocol.SettingApplied, Key: p.Key, Service: "svc", Seq: 1, Value: new(val)}
 	retry[0].Report = &r
 	if !s.FinishPush("svc", retry[0], true) || s.Items("svc")[0].Actual != val {
 		t.Fatal("同一版本的回执未采纳")
@@ -170,7 +173,7 @@ func TestOrderedRecoveryKeepsOperation(t *testing.T) {
 func TestOrderedNoConnectionDoesNotCertifyOldValue(t *testing.T) {
 	for _, announced := range []bool{false, true} {
 		h, s, c, first := orderedReports(t)
-		first.Report = &protocol.ReportSettingPayload{Registration: first.Registration, Revision: first.Revision, State: protocol.SettingApplied, Key: first.Key, Service: "svc", Seq: 1, Value: "base"}
+		first.Report = &protocol.SettingReport{Registration: first.Registration, Revision: first.Revision, State: protocol.SettingApplied, Key: first.Key, Service: "svc", Seq: 1, Value: new("base")}
 		if !s.FinishPush("svc", first, true) {
 			t.Fatal("注册对齐失败")
 		}
@@ -180,7 +183,7 @@ func TestOrderedNoConnectionDoesNotCertifyOldValue(t *testing.T) {
 			t.Fatal(err)
 		}
 		if announced {
-			r := protocol.ReportSettingPayload{Service: "svc", Key: "mode", Registration: p.Registration, Seq: 2, Value: "observed"}
+			r := protocol.SettingReport{Service: "svc", Key: "mode", Registration: p.Registration, Seq: 2, Value: new("observed")}
 			if _, ok, err := s.ReportFrom(h, "svc", c, r); err != nil || !ok {
 				t.Fatal("自报未接收")
 			}

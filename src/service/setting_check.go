@@ -85,7 +85,7 @@ func waitSettingCheck(ctx context.Context, c *spv2.Client, delay time.Duration) 
 
 // checkDecision 在同键锁内区分三种情况。已执行则复用决定；未见过则先封住该版本，
 // 再报告未执行；执行异常没有结论时保持未知。不比较值来猜测结果。
-func (s *Service) checkDecision(entry settingEntry, registration string, revision uint64) *protocol.ReportSettingPayload {
+func (s *Service) checkDecision(entry settingEntry, registration string, revision uint64) *protocol.SettingReport {
 	if s.trackSetting(entry.lane, registration, revision) != nil {
 		return nil
 	}
@@ -99,7 +99,7 @@ func (s *Service) checkDecision(entry settingEntry, registration string, revisio
 	return s.settingReport(entry, *last)
 }
 
-func sendSettingReport(ctx context.Context, c *spv2.Client, p protocol.ReportSettingPayload) error {
+func sendSettingReport(ctx context.Context, c *spv2.Client, p protocol.SettingReport) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(p.Service), spv2.ServiceRef(settingsCenterName), "report_setting", p)

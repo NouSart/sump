@@ -56,7 +56,7 @@ func TestSettingsCenterSchemasMatchPayloads(t *testing.T) {
 		{"list_settings", protocol.SettingsListPayload{}, protocol.SettingsResult{}},
 		{"set_setting", protocol.SetSettingPayload{}, protocol.SettingsResult{}},
 		{"reset_setting", protocol.ResetSettingPayload{}, protocol.SettingsResult{}},
-		{"report_setting", protocol.ReportSettingPayload{}, protocol.SettingsResult{}},
+		{"report_setting", protocol.SettingReport{}, protocol.SettingsResult{}},
 		{"report", protocol.ReportPayload{}, nil}, // 回执是内联 map {status}
 		{"ping", nil, nil}, // handler 不读请求体；回执是内联 map {pong, who}
 	}

@@ -46,9 +46,9 @@ func (op *delivery) decided() bool {
 // Push 是一次下发的本地快照。注册标识和序号不写入设置文件。
 type Push struct {
 	protocol.SettingView
-	Unconfirmed bool                           // 已尝试下发，无法确认是否执行
-	Report      *protocol.ReportSettingPayload // 本次直连回执附带的服务快照
-	reports     uint64                         // 计划下发或实际发送前已接收的自报次数
+	Unconfirmed bool                    // 已尝试下发，无法确认是否执行
+	Report      *protocol.SettingReport // 本次直连回执附带的服务快照
+	reports     uint64                  // 计划下发或实际发送前已接收的自报次数
 	attempt     uint64
 	attempted   bool // 一旦准备发送过，就不能按「离线未发出」补发
 }
@@ -483,10 +483,10 @@ func (p Push) Outcome(delivered bool) string {
 }
 
 // Matches 核实回执的业务归属，连接层的请求编号不能代替设置版本。
-func (p Push) Matches(service, state string, r *protocol.ReportSettingPayload) bool {
+func (p Push) Matches(service, state string, r *protocol.SettingReport) bool {
 	return r != nil && p.Registration != "" && r.Service == service && r.Key == p.Key &&
 		r.Registration == p.Registration && r.Revision == p.Revision && r.State == state &&
-		r.Seq > 0 && (!p.Secret || r.Value == "") && (p.Secret || !r.Set)
+		r.Seq > 0 && r.HasSnapshot(p.Secret)
 }
 
 // FinishPush 仅采纳当前下发的结果。回执中携带的实际值与该次操作的成败分开判断。
@@ -580,7 +580,7 @@ var ErrRetiredReporter = errors.New("上报连接已失效，请通过当前连�
 // ReportFrom 区分注册连接的自报和原有代报。先取设置锁，再短暂核对名册；
 // 这样等待设置锁时若发生接替，旧报告不能在新实例之后写入。名册锁不跨网络或磁盘操作。
 // 返回的布尔值表示是否采纳了本条报告，调用方只广播已采纳的更新。
-func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.ReportSettingPayload) (protocol.ServiceSettings, bool, error) {
+func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.SettingReport) (protocol.ServiceSettings, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner, err := h.reportOwner(from, p.Service, source)
@@ -594,7 +594,7 @@ func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.Repor
 		}
 		it, _ := s.findLocked(p.Service, p.Key)
 		if (p.Revision == 0) != (p.State == "") || it.ReadOnly && p.State != "" ||
-			it.Secret && p.Value != "" || !it.Secret && p.Set {
+			!p.HasSnapshot(it.Secret) {
 			return protocol.ServiceSettings{}, false, ErrInvalidSettings
 		}
 		if p.Revision != 0 && p.Revision != op.revision {
@@ -614,12 +614,17 @@ func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.Repor
 	if owner != nil && op != nil && op.registration != "" {
 		return protocol.ServiceSettings{}, false, ErrRetiredReporter
 	}
-	return s.reportLocked(p.Service, p.Key, p.Value, p.Set, p.Seq, owner)
+	// 未协商的报告可以省略空串和 false。
+	var value string
+	if p.Value != nil {
+		value = *p.Value
+	}
+	return s.reportLocked(p.Service, p.Key, value, p.Set != nil && *p.Set, p.Seq, owner)
 }
 
 // observeLocked 仅接收已核实归属的服务快照。回执、核对及普通自报可以乱序到达。
 // 有实际值不表示操作成功，只有与当前操作匹配的明确决定才可结束“待核实”。
-func (s *Settings) observeLocked(op *delivery, p protocol.ReportSettingPayload) bool {
+func (s *Settings) observeLocked(op *delivery, p protocol.SettingReport) bool {
 	// 新的自报可能比核对结果先到。只补上这次操作的结论，不回滚实际值。
 	decided := p.State != "" && p.State != op.state
 	if decided {
@@ -634,13 +639,14 @@ func (s *Settings) observeLocked(op *delivery, p protocol.ReportSettingPayload) 
 		rep = make(map[string]reportedValue)
 		s.reported[p.Service] = rep
 	}
-	it, _ := s.findLocked(p.Service, p.Key)
-	if it.Secret {
-		s.markSecretSetLocked(p.Service, p.Key, p.Set)
-		p.Value = ""
-	}
 	rv := rep[p.Key]
-	rv.source, rv.value = actualInstance, p.Value
+	rv.source = actualInstance
+	if p.Set != nil { // 调用方已经按声明校验两个字段有且只有一个。
+		s.markSecretSetLocked(p.Service, p.Key, *p.Set)
+		rv.value = ""
+	} else {
+		rv.value = *p.Value
+	}
 	// 只有普通自报沿用代报可见的水位。注册对齐和直连回执不能消耗代报序号。
 	if p.State == "" {
 		rv.seq = max(rv.seq, p.Seq)

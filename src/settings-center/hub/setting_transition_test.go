@@ -54,7 +54,7 @@ func TestReplacementResetsOnlyInstanceConfirmations(t *testing.T) {
 	}
 	report := func(c Conn, key, value string, seq int64, accepted bool) {
 		t.Helper()
-		p := protocol.ReportSettingPayload{Service: card.Name, Key: key, Value: value, Seq: seq}
+		p := protocol.SettingReport{Service: card.Name, Key: key, Value: new(value), Seq: seq}
 		_, ok, err := s.ReportFrom(h, card.Name, c, p)
 		if err != nil || ok != accepted {
 			t.Fatalf("自报 %s seq=%d，接纳 %t，错误 %v", key, seq, ok, err)

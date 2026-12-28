@@ -206,7 +206,7 @@ func (s *Service) AnnounceSetting(key string) {
 	}
 	s.settingsMu.Lock()
 	idx, ok := s.settingIndex[key]
-	var p protocol.ReportSettingPayload
+	var p protocol.SettingReport
 	if ok {
 		p = s.snapshotReportLocked(s.settings[idx])
 		p.Registration = registration

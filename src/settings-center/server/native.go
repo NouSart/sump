@@ -194,8 +194,8 @@ func selfMethods() []spv2.Method {
 			Input: schemaObject(map[string]any{
 				"service":      schemaString("服务名"),
 				"key":          schemaString("设置键"),
-				"value":        schemaString("服务侧实际值（可省）"),
-				"set":          schemaBoolean("秘密项是否已有值"),
+				"value":        schemaString("普通项实际值（协商后须传，允许空串）"),
+				"set":          schemaBoolean("秘密项是否已有值（协商后须传，允许 false）"),
 				"seq":          schemaInteger("服务侧单调序号"),
 				"registration": schemaString("本次注册的设置标识"),
 				"revision":     schemaInteger("对应的设置受理序号"),
@@ -538,7 +538,7 @@ func (s *Server) nativeResetSetting(_ context.Context, call *spv2.Call) error {
 }
 
 func (s *Server) nativeReportSetting(_ context.Context, call *spv2.Call) error {
-	var p protocol.ReportSettingPayload
+	var p protocol.SettingReport
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return nativeError(call, err)
 	}

@@ -415,7 +415,7 @@ func TestAuxPayloadsRoundTrip(t *testing.T) {
 		{"setSetting", SetSettingPayload{Service: "svc-a", Key: "k", Value: "v"}, &SetSettingPayload{}},
 		{"resetSetting", ResetSettingPayload{Service: "svc-a", Key: "k"}, &ResetSettingPayload{}},
 		{"configure-ordered", ConfigurePayload{Registration: "epoch", Revision: 42, Key: "mode", Value: "", Default: "normal", Overridden: true}, &ConfigurePayload{}},
-		{"configure-result", ConfigureResult{Status: SettingApplied, Report: &ReportSettingPayload{Registration: "epoch", Revision: 42, Service: "svc", Key: "mode", State: SettingApplied, Seq: 3}}, &ConfigureResult{}},
+		{"configure-result", ConfigureResult{Status: SettingApplied, Report: &SettingReport{Registration: "epoch", Revision: 42, Service: "svc", Key: "mode", State: SettingApplied, Seq: 3, Value: new("")}}, &ConfigureResult{}},
 		{"configure", ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, &ConfigurePayload{}},
 		{"settingsEvent", SettingsEventPayload{Cause: "set_setting", Service: "svc-a", Results: []SettingResult{
 			{Key: "k", Value: "v", OK: true},
@@ -454,10 +454,10 @@ func TestSettingOrderWireFields(t *testing.T) {
 		{RegisterPayload{}, RegisterPayload{SettingOrder: true}, []string{"setting_order"}},
 		{RosterPayload{}, RosterPayload{SettingRegistration: "scope"}, []string{"setting_registration"}},
 		{ConfigurePayload{}, ConfigurePayload{Registration: "scope", Revision: 7}, []string{"registration", "revision"}},
-		{ConfigureResult{Status: SettingApplied}, ConfigureResult{Status: SettingApplied, Report: &ReportSettingPayload{}}, []string{"report"}},
+		{ConfigureResult{Status: SettingApplied}, ConfigureResult{Status: SettingApplied, Report: &SettingReport{}}, []string{"report"}},
 		{SettingView{}, SettingView{Registration: "scope", Revision: 7, State: SettingPending}, []string{"registration", "revision", "state"}},
 		{SettingResult{}, SettingResult{Registration: "scope", Revision: 7, State: SettingUnconfirmed}, []string{"registration", "revision", "state"}},
-		{ReportSettingPayload{}, ReportSettingPayload{Registration: "scope", Revision: 7, State: SettingNotApplied}, []string{"registration", "revision", "state"}},
+		{SettingReport{}, SettingReport{Registration: "scope", Revision: 7, State: SettingNotApplied}, []string{"registration", "revision", "state"}},
 	} {
 		for i, payload := range []any{tc.plain, tc.ordered} {
 			raw, err := EncodePayload(payload)
@@ -471,5 +471,39 @@ func TestSettingOrderWireFields(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSettingReportPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		secret bool
+		report SettingReport
+	}{
+		{"empty", false, SettingReport{Value: new("")}},
+		{"cleared", true, SettingReport{Set: new(false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.report
+			p.Service, p.Key, p.Seq, p.Registration = "svc", "key", 1, "owner"
+			raw, err := EncodePayload(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := decodeMap(t, raw)
+			_, v := m["value"]
+			_, s := m["set"]
+			if v == tc.secret || s != tc.secret {
+				t.Fatalf("字段不符: %v", m)
+			}
+			var got SettingReport
+			if err := DecodeRaw(raw, &got); err != nil || !reflect.DeepEqual(got, p) || !got.HasSnapshot(tc.secret) {
+				t.Fatalf("零值丢失: %+v, %v", got, err)
+			}
+			var legacy ReportSettingPayload
+			if err := DecodeRaw(raw, &legacy); err != nil || legacy.Value != "" || legacy.Set || legacy.Seq != 1 {
+				t.Fatalf("原格式无法接收: %+v, %v", legacy, err)
+			}
+		})
 	}
 }

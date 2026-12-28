@@ -55,7 +55,7 @@ func (s *Service) nativeConfigure(ctx context.Context, call *spv2.Call) error {
 		return call.ReplyError(spv2.CodeConflict, errSettingScope.Error(), false, nil)
 	}
 
-	report, err := func() (*protocol.ReportSettingPayload, error) {
+	report, err := func() (*protocol.SettingReport, error) {
 		if registration != "" {
 			if err := s.trackSetting(entry.lane, registration, *wire.Revision); err != nil {
 				return nil, err

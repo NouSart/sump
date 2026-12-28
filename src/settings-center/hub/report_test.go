@@ -22,7 +22,7 @@ func TestSettingReportFollowsHeartbeatLifecycle(t *testing.T) {
 		s.Declare(card.Name, []protocol.Setting{{Key: "mode", ReadOnly: true}})
 		report := func(c Conn, seq int64, value string, wantErr error, actual string) {
 			t.Helper()
-			p := protocol.ReportSettingPayload{Service: card.Name, Key: "mode", Value: value, Seq: seq}
+			p := protocol.SettingReport{Service: card.Name, Key: "mode", Value: new(value), Seq: seq}
 			_, accepted, err := s.ReportFrom(h, card.Name, c, p)
 			if accepted != (err == nil && value == actual) {
 				t.Fatalf("seq=%d: accepted=%t", seq, accepted)

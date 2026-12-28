@@ -59,7 +59,7 @@ type stubCenter struct {
 // announceRecord 是中心收到的一条设置回传。
 type announceRecord struct {
 	From string
-	P    protocol.ReportSettingPayload
+	P    protocol.SettingReport
 }
 
 // reportRecord 是中心收到的一条错误上报。
@@ -237,7 +237,7 @@ func (sc *stubCenter) handleReport(_ context.Context, call *spv2.Call) error {
 }
 
 func (sc *stubCenter) handleReportSetting(_ context.Context, call *spv2.Call) error {
-	var p protocol.ReportSettingPayload
+	var p protocol.SettingReport
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
