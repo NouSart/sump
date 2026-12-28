@@ -414,6 +414,8 @@ func TestAuxPayloadsRoundTrip(t *testing.T) {
 		{"settingsList", SettingsListPayload{Service: "svc-a"}, &SettingsListPayload{}},
 		{"setSetting", SetSettingPayload{Service: "svc-a", Key: "k", Value: "v"}, &SetSettingPayload{}},
 		{"resetSetting", ResetSettingPayload{Service: "svc-a", Key: "k"}, &ResetSettingPayload{}},
+		{"configure-ordered", ConfigurePayload{Registration: "epoch", Revision: 42, Key: "mode", Value: "", Default: "normal", Overridden: true}, &ConfigurePayload{}},
+		{"configure-result", ConfigureResult{Status: SettingApplied, Report: &ReportSettingPayload{Registration: "epoch", Revision: 42, Service: "svc", Key: "mode", State: SettingApplied, Seq: 3}}, &ConfigureResult{}},
 		{"configure", ConfigurePayload{Key: "tool.notify_mode", Value: "batch", Default: "each", Overridden: true}, &ConfigurePayload{}},
 		{"settingsEvent", SettingsEventPayload{Cause: "set_setting", Service: "svc-a", Results: []SettingResult{
 			{Key: "k", Value: "v", OK: true},
@@ -439,6 +441,35 @@ func TestAuxPayloadsRoundTrip(t *testing.T) {
 		}
 		if !reflect.DeepEqual(tc.in, reflect.ValueOf(tc.out).Elem().Interface()) {
 			t.Fatalf("%s 不符: %+v != %+v", tc.name, tc.in, tc.out)
+		}
+	}
+}
+
+// 旧接收方不需要猜测零值是否表示已协商，空的扩展字段不得出现在旧载荷里。
+func TestSettingOrderWireFields(t *testing.T) {
+	for _, tc := range []struct {
+		plain, ordered any
+		keys           []string
+	}{
+		{RegisterPayload{}, RegisterPayload{SettingOrder: true}, []string{"setting_order"}},
+		{RosterPayload{}, RosterPayload{SettingRegistration: "scope"}, []string{"setting_registration"}},
+		{ConfigurePayload{}, ConfigurePayload{Registration: "scope", Revision: 7}, []string{"registration", "revision"}},
+		{ConfigureResult{Status: SettingApplied}, ConfigureResult{Status: SettingApplied, Report: &ReportSettingPayload{}}, []string{"report"}},
+		{SettingView{}, SettingView{Registration: "scope", Revision: 7, State: SettingPending}, []string{"registration", "revision", "state"}},
+		{SettingResult{}, SettingResult{Registration: "scope", Revision: 7, State: SettingUnconfirmed}, []string{"registration", "revision", "state"}},
+		{ReportSettingPayload{}, ReportSettingPayload{Registration: "scope", Revision: 7, State: SettingNotApplied}, []string{"registration", "revision", "state"}},
+	} {
+		for i, payload := range []any{tc.plain, tc.ordered} {
+			raw, err := EncodePayload(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := decodeMap(t, raw)
+			for _, key := range tc.keys {
+				if _, ok := m[key]; ok != (i == 1) {
+					t.Errorf("%T 字段 %s 出现=%v", payload, key, ok)
+				}
+			}
 		}
 	}
 }

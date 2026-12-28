@@ -64,6 +64,9 @@ type RegisterPayload struct {
 	// 不带 work 的直调（例如网页终端直调 shell）只认这种服务自签的令牌，
 	// 普通服务自签的令牌不构成能力（见 service.RequireCap）。
 	Capabilities []string `msgpack:"capabilities,omitempty"`
+
+	// 支持按注册和设置键识别下发版本。仅由内置 configure 处理器声明。
+	SettingOrder bool `msgpack:"setting_order,omitempty"`
 }
 
 // ServiceCard 是 roster 中一个服务的公开部分。
@@ -182,6 +185,9 @@ func methodSchemaBytes(m spv2.Method) (int, error) {
 type RosterPayload struct {
 	Services []ServiceCard `msgpack:"services"`
 	Revision int64         `msgpack:"revision"`
+
+	// 注册回执专用。标识本次设置下发范围，不随名册广播，也不授予权限。
+	SettingRegistration string `msgpack:"setting_registration,omitempty"`
 }
 
 // HeartbeatPayload 是报活 payload。
@@ -199,6 +205,16 @@ type HeartbeatPayload struct {
 // Status：active = 可在用；archived = 收起了（默认列表不显示；不拦写入，不是只读）。
 
 // ---------- 设置中心：设置存取 ----------
+
+// 设置操作的进度与实际值是两个独立事实。未协商顺序的服务也可展示下发进度。
+const (
+	SettingPending     = "pending"     // 已受理，等待下发结果
+	SettingApplied     = "applied"     // 服务确认执行成功
+	SettingRejected    = "rejected"    // 服务明确拒绝
+	SettingUnconfirmed = "unconfirmed" // 可能已执行，等待服务核对
+	SettingUndelivered = "undelivered" // 在发送调用前失败
+	SettingNotApplied  = "not_applied" // 服务确认未执行，并且以后也不执行这次操作
+)
 
 // SettingView 是一个设置项的当前状态（设置中心对外呈现）。
 // Secret 项的 Value 恒为空串（中心根本没有值可回：秘密由服务自己持有）；
@@ -219,6 +235,10 @@ type SettingView struct {
 	Kind    string   `msgpack:"kind,omitempty"`
 	Options []string `msgpack:"options,omitempty"`
 	Unit    string   `msgpack:"unit,omitempty"`
+
+	Registration string `msgpack:"registration,omitempty"`
+	Revision     uint64 `msgpack:"revision,omitempty"`
+	State        string `msgpack:"state,omitempty"`
 }
 
 // ServiceSettings 是一个服务的设置清单（按声明顺序）。
@@ -258,6 +278,16 @@ type ConfigurePayload struct {
 	Value      string `msgpack:"value"`      // 生效值 = 覆盖值 ?? 声明默认值
 	Default    string `msgpack:"default"`    // 服务声明的默认值
 	Overridden bool   `msgpack:"overridden"` // 是否处于覆盖状态
+
+	Registration string `msgpack:"registration,omitempty"`
+	Revision     uint64 `msgpack:"revision,omitempty"`
+}
+
+// ConfigureResult 成功时附上本次操作的实际值快照。业务拒绝沿用错误响应，
+// 确定的快照放在错误详情的 report 中。秘密项只说明有没有值。
+type ConfigureResult struct {
+	Status string                `msgpack:"status"`
+	Report *ReportSettingPayload `msgpack:"report,omitempty"`
 }
 
 // ReportSettingPayload 是「服务 → 设置中心」的设置回传（动作 report_setting）：
@@ -271,6 +301,11 @@ type ReportSettingPayload struct {
 	Value   string `msgpack:"value,omitempty"`
 	Set     bool   `msgpack:"set,omitempty"`
 	Seq     int64  `msgpack:"seq,omitempty"`
+
+	// 只有本次注册连接可证明具体操作的结果。普通自报仍仅说明实际值。
+	Registration string `msgpack:"registration,omitempty"`
+	Revision     uint64 `msgpack:"revision,omitempty"`
+	State        string `msgpack:"state,omitempty"`
 }
 
 // NormalizeJSONNumbers 把 JSON 解出来的数字归一化：整数值的 float64 → int64，其余原样（递归）。
@@ -307,10 +342,15 @@ type SettingResult struct {
 	Value string `msgpack:"value,omitempty"` // 成功应用后的生效值
 	OK    bool   `msgpack:"ok"`
 	Error string `msgpack:"error,omitempty"`
+
+	Registration string `msgpack:"registration,omitempty"`
+	Revision     uint64 `msgpack:"revision,omitempty"`
+	State        string `msgpack:"state,omitempty"`
 }
 
 // SettingsEventPayload 是 settings 事件的载荷：中心广播某服务的设置变更与下发结果。
-// Cause 复用触发的动作名（register / set_setting / reset_setting）。
+// Cause 复用触发的动作名（register / set_setting / reset_setting / report_setting）。
+// heartbeat 仅通知复归的原连接核对结果，不携带设置值。
 type SettingsEventPayload struct {
 	Cause   string          `msgpack:"cause"`
 	Service string          `msgpack:"service"`
