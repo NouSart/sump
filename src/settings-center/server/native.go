@@ -192,11 +192,14 @@ func selfMethods() []spv2.Method {
 		{
 			Name: "report_setting", Shape: spv2.ShapeCall, Version: 1,
 			Input: schemaObject(map[string]any{
-				"service": schemaString("服务名"),
-				"key":     schemaString("设置键"),
-				"value":   schemaString("服务侧实际值（可省）"),
-				"set":     schemaBoolean("秘密项是否已有值"),
-				"seq":     schemaInteger("服务侧单调序号"),
+				"service":      schemaString("服务名"),
+				"key":          schemaString("设置键"),
+				"value":        schemaString("服务侧实际值（可省）"),
+				"set":          schemaBoolean("秘密项是否已有值"),
+				"seq":          schemaInteger("服务侧单调序号"),
+				"registration": schemaString("本次注册的设置标识"),
+				"revision":     schemaInteger("对应的设置受理序号"),
+				"state":        schemaString("对该次操作的确认结果"),
 			}, "service", "key"),
 			Output: settingsResultSchema(), Description: "服务回传设置的实际值（不改覆盖值）",
 		},
@@ -273,20 +276,23 @@ func settingSchema() map[string]any {
 
 func settingViewSchema() map[string]any {
 	return schemaObject(map[string]any{
-		"key":        schemaString("设置键"),
-		"value":      schemaString("当前生效值"),
-		"default":    schemaString("声明的默认值"),
-		"overridden": schemaBoolean("是否处于覆盖状态"),
-		"secret":     schemaBoolean("值由服务自己持有"),
-		"readonly":   schemaBoolean("不可改"),
-		"set":        schemaBoolean("秘密项是否已有值"),
-		"actual":     schemaString("服务侧自报的实际值"),
-		"reported":   schemaBoolean("服务是否回传过实际值"),
-		"label":      schemaString("中文名"),
-		"hint":       schemaString("说明"),
-		"kind":       schemaString("控件类型"),
-		"options":    schemaArrayOf(schemaString("候选值")),
-		"unit":       schemaString("单位符号"),
+		"key":          schemaString("设置键"),
+		"value":        schemaString("中心受理的目标值"),
+		"registration": schemaString("本次注册的设置标识"),
+		"revision":     schemaInteger("设置受理序号"),
+		"state":        schemaString("下发状态，与实际值分开"),
+		"default":      schemaString("声明的默认值"),
+		"overridden":   schemaBoolean("是否处于覆盖状态"),
+		"secret":       schemaBoolean("值由服务自己持有"),
+		"readonly":     schemaBoolean("不可改"),
+		"set":          schemaBoolean("秘密项是否已有值"),
+		"actual":       schemaString("服务侧自报的实际值"),
+		"reported":     schemaBoolean("服务是否回传过实际值"),
+		"label":        schemaString("中文名"),
+		"hint":         schemaString("说明"),
+		"kind":         schemaString("控件类型"),
+		"options":      schemaArrayOf(schemaString("候选值")),
+		"unit":         schemaString("单位符号"),
 	}, "key", "value", "default", "overridden", "actual")
 }
 
@@ -313,23 +319,25 @@ func serviceCardSchema() map[string]any {
 
 func rosterSchema() map[string]any {
 	return schemaObject(map[string]any{
-		"services": schemaArrayOf(serviceCardSchema()),
-		"revision": schemaInteger("名册修订号"),
+		"services":             schemaArrayOf(serviceCardSchema()),
+		"revision":             schemaInteger("名册修订号"),
+		"setting_registration": schemaString("本次注册的设置标识，仅在注册回执中返回"),
 	}, "services", "revision")
 }
 
 func registerSchema() map[string]any {
 	return schemaObject(map[string]any{
-		"name":         schemaString("服务名"),
-		"addr":         schemaString("服务 /spv2 地址"),
-		"title":        schemaString("中文短名"),
-		"description":  schemaString("功能简介"),
-		"methods":      schemaArrayOf(methodSchema()),
-		"settings":     schemaArrayOf(settingSchema()),
-		"heartbeat_ms": schemaInteger("心跳间隔（毫秒）"),
-		"enroll_token": schemaString("注册令牌明文（鉴权严格时必填；中心只保存它的哈希）"),
-		"pubkey":       schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
-		"capabilities": schemaArrayOf(schemaString("能力标签，例如 portal（可以替自己的主体签发能力令牌）")),
+		"name":          schemaString("服务名"),
+		"addr":          schemaString("服务 /spv2 地址"),
+		"title":         schemaString("中文短名"),
+		"description":   schemaString("功能简介"),
+		"methods":       schemaArrayOf(methodSchema()),
+		"settings":      schemaArrayOf(settingSchema()),
+		"heartbeat_ms":  schemaInteger("心跳间隔（毫秒）"),
+		"setting_order": schemaBoolean("支持按注册关系和键识别设置版本"),
+		"enroll_token":  schemaString("注册令牌明文（鉴权严格时必填；中心只保存它的哈希）"),
+		"pubkey":        schemaString("Ed25519 验签公钥（32 字节无填充 base64url）"),
+		"capabilities":  schemaArrayOf(schemaString("能力标签，例如 portal（可以替自己的主体签发能力令牌）")),
 	}, "name", "addr")
 }
 
@@ -383,7 +391,11 @@ func (s *Server) nativeRegister(_ context.Context, call *spv2.Call) error {
 		// 这条连接已经用载荷公钥验过 hello：待验证记录用完了，清掉（不留给下一条连接）。
 		s.clearHelloAuths(reg.Name)
 	}
-	result, replyErr := s.hub.RegisterService(reg.Card(), call.EventSender(), s.settings, reg.Settings, func(roster protocol.RosterPayload) error {
+	registration := ""
+	if reg.SettingOrder && len(reg.Settings) > 0 {
+		registration = spv2.NewID()
+	}
+	result, replyErr := s.hub.RegisterWithSettings(reg.Card(), call.EventSender(), s.settings, reg.Settings, registration, func(roster protocol.RosterPayload) error {
 		return call.Reply(roster)
 	})
 	if errors.Is(replyErr, hub.ErrInvalidSettings) || errors.Is(replyErr, hub.ErrSaveSettings) {
@@ -431,7 +443,18 @@ func (s *Server) nativeHeartbeat(_ context.Context, call *spv2.Call) error {
 	}
 	if roster, missed, resurrected := s.hub.Heartbeat(from, call.EventSender()); resurrected {
 		s.hub.Broadcast(roster)
-		for cause, plan := range s.settings.RecoveryPlan(from, missed) {
+		plans := s.settings.RecoveryPlan(from, missed)
+		// 先取走明确未发送的普通项。其余结果未知的项只读回，不再下发。
+		var unresolved []protocol.SettingResult
+		for _, v := range s.settings.Items(from) {
+			if v.Registration != "" && v.State == protocol.SettingUnconfirmed {
+				unresolved = append(unresolved, protocol.SettingResult{Key: v.Key, Registration: v.Registration, Revision: v.Revision, State: v.State})
+			}
+		}
+		if len(unresolved) > 0 {
+			s.hub.RecheckSettings(from, call.EventSender(), unresolved)
+		}
+		for cause, plan := range plans {
 			go s.pushSettings(from, plan, cause)
 		}
 	}
@@ -480,11 +503,16 @@ func (s *Server) nativeSetSetting(_ context.Context, call *spv2.Call) error {
 	if err := s.requireCapability(call, "set_setting", protocol.CapAdmin); err != nil {
 		return err
 	}
-	var p protocol.SetSettingPayload
-	if err := call.Frame.DecodeBody(&p); err != nil {
-		return nativeError(call, err)
+	// 必填字段不存在或为 null 时不能按用户主动清空处理。
+	var p struct {
+		Service string  `msgpack:"service"`
+		Key     string  `msgpack:"key"`
+		Value   *string `msgpack:"value"`
 	}
-	ss, item, err := s.settings.Change(p.Service, p.Key, &p.Value)
+	if err := call.Frame.DecodeBody(&p); err != nil || p.Value == nil {
+		return call.ReplyError(spv2.CodeInvalidArgument, "set_setting 需要字符串 value，清空请传空串", false, nil)
+	}
+	ss, item, err := s.settings.Change(p.Service, p.Key, p.Value)
 	if err != nil {
 		return nativeError(call, err)
 	}
@@ -524,7 +552,7 @@ func (s *Server) nativeReportSetting(_ context.Context, call *spv2.Call) error {
 	if accepted {
 		s.broadcastSettings(protocol.SettingsEventPayload{
 			Cause: "report_setting", Service: p.Service,
-			Results: []protocol.SettingResult{{Key: p.Key, OK: true}},
+			Results: []protocol.SettingResult{{Key: p.Key, OK: p.State == "" || p.State == protocol.SettingApplied, Registration: p.Registration, Revision: p.Revision, State: p.State}},
 		})
 	}
 	return call.Reply(protocol.SettingsResult{Services: []protocol.ServiceSettings{ss}})

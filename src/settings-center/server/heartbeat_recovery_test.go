@@ -6,10 +6,12 @@ import (
 	"log"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/service"
 	"github.com/NouSart/sump/settings-center/hub"
 	"github.com/NouSart/sump/spv2"
 )
@@ -136,5 +138,81 @@ func TestLateHeartbeatRecoversUnsentSetting(t *testing.T) {
 	check("set_setting", "new")
 	if v := s.settings.Items(name)[0]; v.Actual != "new" || v.Value != "new" {
 		t.Fatalf("目标值与服务实际值未对齐: %+v", v)
+	}
+}
+
+// 直连已经执行，而注册连接在结果通知期间被暂时摘牌。恢复时应核对
+// 当时的执行结果，不能再次发送 configure，也不能只靠名册刷新。
+func TestLateHeartbeatChecksMissedDecision(t *testing.T) {
+	const name = "worker"
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	logger := log.New(io.Discard, "", 0)
+	center, err := Start(Config{Addr: "127.0.0.1:0", KeyFile: "-", AuthMode: AuthModeOff, Sweep: time.Hour}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer center.Shutdown()
+	peer := service.New(service.Config{Name: name, Center: "ws://" + center.Addr() + "/spv2", Listen: "127.0.0.1:0", KeyFile: "-", SecretFile: "-", Logger: logger, HeartbeatInterval: time.Second})
+	var calls atomic.Int32
+	peer.HandleSetting("mode", "base", func(v string) error {
+		if v == "new" {
+			calls.Add(1)
+		}
+		return nil
+	})
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Shutdown()
+	wait := func(state string) protocol.SettingView {
+		t.Helper()
+		for until := time.Now().Add(3 * time.Second); ; {
+			items := center.settings.Items(name)
+			if len(items) == 1 && items[0].State == state && items[0].Registration != "" {
+				return items[0]
+			}
+			if time.Now().After(until) {
+				t.Fatalf("未恢复到 %s，当前 %+v", state, items)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait(protocol.SettingApplied)
+	c, err := spv2.Dial(ctx, peer.WsURL(), spv2.WithHelloAuthSigner(center.signHello))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	value := "new"
+	_, p, err := center.settings.Change(name, "mode", &value)
+	if err != nil || !center.settings.BeginPush(name, &p) {
+		t.Fatalf("受理失败: %v", err)
+	}
+	f, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(selfServiceName), spv2.ServiceRef(name), "configure",
+		protocol.ConfigurePayload{Registration: p.Registration, Revision: p.Revision, Key: p.Key, Value: p.Value, Default: p.Default, Overridden: p.Overridden})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Call(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("原下发未执行")
+	}
+	// 丢弃已收到的直连回执。只在对端暂时离线期间发布结果未知的通知。
+	if _, offline := center.hub.Sweep(time.Now().Add(2100*time.Millisecond), time.Second); !offline {
+		t.Fatal("未暂时摘牌")
+	}
+	p.Unconfirmed = true
+	r := protocol.SettingResult{Key: p.Key, Registration: p.Registration, Revision: p.Revision}
+	center.completeSetting(name, p, &r)
+	center.broadcastSettings(protocol.SettingsEventPayload{Cause: "set_setting", Service: name, Results: []protocol.SettingResult{r}})
+	if r.State != protocol.SettingUnconfirmed {
+		t.Fatal("未模拟回执丢失")
+	}
+	row := wait(protocol.SettingApplied)
+	if row.Registration != p.Registration || row.Revision != p.Revision || row.Actual != "new" || !row.Reported || calls.Load() != 1 {
+		t.Fatalf("核对结果有误: %+v, 回调次数 %d", row, calls.Load())
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
@@ -41,42 +42,128 @@ func (s *Server) pushAttemptSPv2(service string, card protocol.ServiceCard, item
 		return nil, nil
 	}
 
-	for pos, i := range idxs {
+	// 旧实现没有声明并行应用能力，继续按声明顺序调用。新骨架复用一次握手，
+	// 让不同键各自等待回执。每个任务只写自己的索引，不在等待网络时持有设置锁。
+	parallel := len(idxs) > 1 && items[idxs[0]].Registration != ""
+	unsent := make([]error, len(idxs))
+	send := func(pos int) {
+		i := idxs[pos]
 		select {
 		case <-ctx.Done():
-			return idxs[pos:], ctx.Err()
+			unsent[pos] = ctx.Err()
+			return
 		case <-c.Done():
-			return idxs[pos:], spv2.ErrConnClosed
+			unsent[pos] = spv2.ErrConnClosed
+			return
 		default:
 		}
-		it := &items[i]
-		if !s.settings.BeginPush(service, it) {
-			continue
-		}
-		call, err := spv2.NewCall(spv2.NewID(), from, to, "configure",
-			protocol.ConfigurePayload{Key: it.Key, Value: it.Value, Default: it.Default, Overridden: it.Overridden})
-		if err != nil {
-			results[i].Error = "编码失败: " + err.Error()
-			continue
-		}
-		if reply, err := c.Call(ctx, call); err != nil {
-			if configureRejected(reply.Error) {
-				results[i].Error = err.Error()
-				continue
-			}
-			it.Unconfirmed = true
-			results[i].Error = "设置结果未确认，可能已执行，请核对目标服务"
-			if reply.Error == nil {
-				return idxs[pos+1:], err
-			}
-			continue
-		}
-		results[i].OK = true
-		if !it.Secret {
-			results[i].Value = it.Value
+		s.configureOne(ctx, c, service, &items[i], &results[i])
+		if parallel {
+			// 慢项不能阻塞其他键的 list_settings；汇总事件仍按原声明顺序生成。
+			s.completeSetting(service, items[i], &results[i])
 		}
 	}
-	return nil, nil
+	if parallel {
+		const width = 8
+		var wg sync.WaitGroup
+		work := make(chan int)
+		for range min(width, len(idxs)) {
+			wg.Go(func() {
+				for pos := range work {
+					send(pos)
+				}
+			})
+		}
+		for pos := range idxs {
+			work <- pos
+		}
+		close(work)
+		wg.Wait()
+	} else {
+		for pos := range idxs {
+			send(pos)
+			if unsent[pos] != nil {
+				return idxs[pos:], unsent[pos]
+			}
+			if items[idxs[pos]].Unconfirmed {
+				return idxs[pos+1:], spv2.ErrConnClosed
+			}
+		}
+	}
+	var remaining []int
+	var lastErr error
+	for pos, err := range unsent {
+		if err != nil {
+			remaining, lastErr = append(remaining, idxs[pos]), err
+		}
+	}
+	return remaining, lastErr
+}
+
+func (s *Server) configureOne(ctx context.Context, c *spv2.Client, service string, it *hub.Push, result *protocol.SettingResult) {
+	payload := protocol.ConfigurePayload{Key: it.Key, Value: it.Value, Default: it.Default, Overridden: it.Overridden}
+	if it.Registration != "" {
+		payload.Registration, payload.Revision = it.Registration, it.Revision
+	}
+	call, err := spv2.NewCall(spv2.NewID(), spv2.ServiceRef(selfServiceName), spv2.ServiceRef(service), "configure", payload)
+	if err != nil {
+		result.Error = "编码失败: " + err.Error()
+		return
+	}
+	if !s.settings.BeginPush(service, it) {
+		return
+	}
+	reply, err := c.Call(ctx, call)
+	readConfigureReply(service, it, result, reply, err)
+}
+
+func readConfigureReply(service string, it *hub.Push, result *protocol.SettingResult, reply spv2.Frame, err error) {
+	if it.Registration != "" {
+		it.Report = configureReport(service, it, reply)
+		// 协商后只有匹配的执行快照才能证明本次操作的最终结果。
+		// 即使反向调用在准入时被拒，注册后的主动拉取仍可能先执行。
+		if it.Report == nil {
+			it.Unconfirmed = true
+			result.Error = "回执缺少匹配的设置结果，执行情况未确认"
+			return
+		}
+	}
+	if err != nil {
+		if configureRejected(reply.Error) {
+			result.Error = err.Error()
+			return
+		}
+		it.Unconfirmed = true
+		result.Error = "设置结果未确认，可能已执行，请核对目标服务"
+		return
+	}
+	result.OK = true
+	if !it.Secret {
+		result.Value = it.Value
+	}
+}
+
+// 成功与业务拒绝都能携带当前值。SPv2 已关联调用，仍须核对业务上的注册、键和版本。
+func configureReport(service string, item *hub.Push, reply spv2.Frame) *protocol.ReportSettingPayload {
+	var r *protocol.ReportSettingPayload
+	state := protocol.SettingApplied
+	if reply.Error == nil {
+		var result protocol.ConfigureResult
+		if err := reply.DecodeBody(&result); err != nil || result.Status != state {
+			return nil
+		}
+		r = result.Report
+	} else if configureRejected(reply.Error) {
+		state = protocol.SettingRejected
+		raw, err := protocol.EncodePayload(reply.Error.Details["report"])
+		if err != nil || protocol.DecodeRaw(raw, &r) != nil {
+			return nil
+		}
+	}
+	if !item.Matches(service, state, r) {
+		return nil
+	}
+	return r
 }
 
 func configureRejected(e *spv2.Error) bool {

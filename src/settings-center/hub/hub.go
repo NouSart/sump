@@ -70,6 +70,7 @@ type timedOut struct {
 type MissedSetting struct {
 	cause    string
 	revision uint64
+	attempt  uint64
 }
 
 // Hub 维护已注册服务的名片、连接与心跳时间。
@@ -196,7 +197,7 @@ type registrationReceipt struct {
 
 // 先持设置锁准备变更，再持名册锁复查连接、替换文件并发布注册。
 // 编码和临时文件写入不占用名册锁。只有需清理旧覆盖值时才执行改名。
-func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting) (registrationReceipt, error) {
+func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, registration string) (registrationReceipt, error) {
 	var r registrationReceipt
 	var d *declaration
 	if settings != nil {
@@ -212,6 +213,7 @@ func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings 
 		if err != nil {
 			return r, err
 		}
+		d.registration = registration
 		defer d.discard()
 	}
 	h.mu.Lock()
@@ -244,10 +246,15 @@ func (h *Hub) commitRegistration(card protocol.ServiceCard, conn Conn, settings 
 
 // RegisterService 同步提交名片与声明，网络回执不持锁。回执不确定时不回滚已发布的状态。
 func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, reply func(protocol.RosterPayload) error) (result Registration, err error) {
+	return h.RegisterWithSettings(card, conn, settings, items, "", reply)
+}
+
+// RegisterWithSettings 在提交声明时同时绑定这次注册的设置作用域。未协商时 registration 为空。
+func (h *Hub) RegisterWithSettings(card protocol.ServiceCard, conn Conn, settings *Settings, items []protocol.Setting, registration string, reply func(protocol.RosterPayload) error) (result Registration, err error) {
 	if conn == nil || reply == nil {
 		return Registration{}, errors.New("注册需要连接和回执")
 	}
-	r, err := h.commitRegistration(card, conn, settings, items)
+	r, err := h.commitRegistration(card, conn, settings, items, registration)
 	if err != nil {
 		return Registration{}, err
 	}
@@ -265,6 +272,7 @@ func (h *Hub) RegisterService(card protocol.ServiceCard, conn Conn, settings *Se
 			result.Plan = nil
 		}
 	}()
+	r.roster.SettingRegistration = registration
 	err = reply(r.roster)
 	delivered = err == nil
 	return r.Registration, err
@@ -359,13 +367,14 @@ func (h *Hub) LookupForPush(name string, items []Push, remaining []int, cause st
 	}
 	for _, i := range remaining {
 		p := items[i]
-		if p.Secret || p.ReadOnly || p.attempted || p.revision <= wait.missed[p.Key].revision {
+		old := wait.missed[p.Key]
+		if p.Secret || p.ReadOnly || p.attempted || p.Revision < old.revision || p.Revision == old.revision && p.attempt <= old.attempt {
 			continue
 		}
 		if wait.missed == nil {
 			wait.missed = make(map[string]MissedSetting)
 		}
-		wait.missed[p.Key] = MissedSetting{cause: cause, revision: p.revision}
+		wait.missed[p.Key] = MissedSetting{cause: cause, revision: p.Revision, attempt: p.attempt}
 	}
 	h.offline[name] = wait
 	return protocol.ServiceCard{}, false
@@ -633,17 +642,32 @@ func (h *Hub) BroadcastEvent(typ string, payload any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for name, sub := range h.conns {
-		if len(sub.events) >= maxPendingEvents {
-			// 增量中途丢失会产生错误视图。让该订阅断线并重新同步，其他订阅照常接收。
-			delete(h.conns, name)
-			sub.pending, sub.events = nil, nil
-			h.markClosingLocked(sub.conn)
-			go h.closeBacklog(name, sub.conn)
-			continue
-		}
-		sub.events = append(sub.events, outboundEvent{typ, payload})
-		h.startWriterLocked(name, sub)
+		h.enqueueLocked(name, sub, outboundEvent{typ, payload})
 	}
+}
+
+// RecheckSettings 只提醒刚恢复的原连接核对在摘牌期间可能错过的结果。
+// 与普通事件共用有界队列，不能另起写入者或阻塞心跳。
+func (h *Hub) RecheckSettings(name string, source Conn, results []protocol.SettingResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if sub := h.conns[name]; sub != nil && sameConnection(sub.conn, source) {
+		event := protocol.SettingsEventPayload{Cause: "heartbeat", Service: name, Results: slices.Clone(results)}
+		h.enqueueLocked(name, sub, outboundEvent{protocol.TypeSettings, event})
+	}
+}
+
+func (h *Hub) enqueueLocked(name string, sub *subscriber, event outboundEvent) {
+	if len(sub.events) >= maxPendingEvents {
+		// 增量中途丢失会产生错误视图。让该订阅断线并重新同步，其他订阅照常接收。
+		delete(h.conns, name)
+		sub.pending, sub.events = nil, nil
+		h.markClosingLocked(sub.conn)
+		go h.closeBacklog(name, sub.conn)
+		return
+	}
+	sub.events = append(sub.events, event)
+	h.startWriterLocked(name, sub)
 }
 
 func (h *Hub) closeBacklog(name string, conn Conn) {

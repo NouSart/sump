@@ -273,7 +273,7 @@ func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 		if !s.settings.BeginPush(service, &item) {
 			return
 		}
-		res := protocol.SettingResult{Key: key, Value: item.Value}
+		res := protocol.SettingResult{Key: key, Value: item.Value, Revision: item.Revision}
 		if err := s.applySelfSetting(key, item.Value); err != nil {
 			res.Error = err.Error()
 			s.logger.Printf("设置应用失败（本地）: %s.%s: %v", service, key, err)
@@ -281,6 +281,7 @@ func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 			res.OK = true
 			s.logger.Printf("设置生效（本地）: %s.%s = %q", service, key, item.Value)
 		}
+		res.State = item.Outcome(res.OK)
 		if s.settings.FinishPush(service, item, res.OK) {
 			s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
 		}
@@ -289,11 +290,24 @@ func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
 	go s.pushSettings(service, []hub.Push{item}, cause)
 }
 
+func (s *Server) completeSetting(service string, item hub.Push, r *protocol.SettingResult) {
+	r.State = item.Outcome(r.OK)
+	if r.State == protocol.SettingUnconfirmed && !item.Unconfirmed {
+		r.Error = "未能直接下发，服务可能已主动拉取，执行结果待核实"
+	}
+	if !s.settings.FinishPush(service, item, r.OK) {
+		if item.Registration == "" && (r.OK || item.Unconfirmed) {
+			s.logger.Printf("configure 旧请求可能已生效，顺序待核实 service=%q key=%q", service, r.Key)
+		}
+		r.Key = "" // 旧结果不参与本批事件
+	}
+}
+
 // pushSettings 逐键下发 configure，仅对尚未发送的项重试连接。
 func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	results := make([]protocol.SettingResult, len(items))
 	for i, it := range items {
-		results[i] = protocol.SettingResult{Key: it.Key}
+		results[i] = protocol.SettingResult{Key: it.Key, Registration: it.Registration, Revision: it.Revision}
 	}
 	remaining := make([]int, 0, len(items))
 	for i := range items {
@@ -344,11 +358,10 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	current := results[:0]
 	for i, item := range items {
 		r := results[i]
-		if !s.settings.FinishPush(service, item, r.OK) {
-			if r.OK || item.Unconfirmed {
-				s.logger.Printf("configure 旧请求可能已生效，顺序待核实 service=%q key=%q", service, r.Key)
-			}
-			// 面板按服务名和键显示状态，过期结果不能确认或否决下一次修改。
+		if r.State == "" {
+			s.completeSetting(service, item, &r)
+		}
+		if r.Key == "" || !s.settings.Current(service, item) {
 			continue
 		}
 		if item.Secret {
@@ -361,7 +374,7 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 			}
 		} else if r.OK {
 			s.logger.Printf("configure 已推送: %s.%s = %q", service, r.Key, r.Value)
-		} else if item.Unconfirmed {
+		} else if r.State == protocol.SettingUnconfirmed {
 			s.logger.Printf("configure 推送未确认: %s.%s", service, r.Key)
 		} else {
 			s.logger.Printf("configure 推送未生效: %s.%s: %s", service, r.Key, r.Error)
@@ -371,7 +384,7 @@ func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: current})
 }
 
-// broadcastSettings 广播一条设置事件（面板据此刷新与提示；其余服务忽略）。
+// broadcastSettings 广播设置事件。面板据此刷新，目标服务可核对结果未知的那一项。
 func (s *Server) broadcastSettings(p protocol.SettingsEventPayload) {
 	s.hub.BroadcastEvent(protocol.TypeSettings, p)
 }

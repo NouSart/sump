@@ -23,7 +23,7 @@ import (
 type Settings struct {
 	mu        sync.Mutex
 	next      uint64
-	revisions map[string]map[string]uint64        // 每次注册、成功写入或重置后作废相应旧下发
+	delivery  map[string]map[string]*delivery     // 只保存各项当前操作，重注册时整体替换
 	declared  map[string][]protocol.Setting       // 服务 → 注册时声明的设置项
 	overrides map[string]map[string]string        // 服务 → key → 覆盖值
 	reported  map[string]map[string]reportedValue // 服务 → key → 服务侧自报的实际值（运行时态，不落盘）
@@ -31,13 +31,26 @@ type Settings struct {
 	log       *log.Logger
 }
 
-// Push 是一次下发的本地快照。版本只在中心使用，不写入协议或设置文件。
+type delivery struct {
+	registration string // 空表示对端未协商顺序
+	revision     uint64
+	attempt      uint64 // 同一受理版本在心跳恢复窗口内可重新领取未发送的尝试
+	state        string
+	seq          int64 // 此注册下最后一次已接受的服务快照序号，跨本键多次提交保留
+}
+
+func (op *delivery) decided() bool {
+	return op.state == protocol.SettingApplied || op.state == protocol.SettingRejected || op.state == protocol.SettingNotApplied
+}
+
+// Push 是一次下发的本地快照。注册标识和序号不写入设置文件。
 type Push struct {
 	protocol.SettingView
-	Unconfirmed bool // 已尝试下发，无法确认是否执行
-	revision    uint64
-	reports     uint64 // 本次发送前已接受的自报次数
-	attempted   bool   // 一旦准备发送过，就不能按「离线未发出」补发
+	Unconfirmed bool                           // 已尝试下发，无法确认是否执行
+	Report      *protocol.ReportSettingPayload // 本次直连回执附带的服务快照
+	reports     uint64                         // 计划下发或实际发送前已接收的自报次数
+	attempt     uint64
+	attempted   bool // 一旦准备发送过，就不能按「离线未发出」补发
 }
 
 // 序号用于过滤迟报，不能充当实际值已确认的标志。换实例时只撤下
@@ -69,7 +82,7 @@ type settingsFile struct {
 // NewSettings 创建设置保管：path 为覆盖值文件（不存在视为空；path 为空则不落盘）。
 func NewSettings(path string, logger *log.Logger) (*Settings, error) {
 	s := &Settings{
-		revisions: map[string]map[string]uint64{},
+		delivery:  map[string]map[string]*delivery{},
 		declared:  map[string][]protocol.Setting{},
 		overrides: map[string]map[string]string{},
 		reported:  map[string]map[string]reportedValue{},
@@ -143,11 +156,12 @@ func (s *Settings) declareAndPlanLocked(service string, items []protocol.Setting
 
 // declaration 只在 Settings.mu 内使用。准备阶段不改变当前服务、覆盖值和下发版本。
 type declaration struct {
-	service   string
-	items     []protocol.Setting
-	next      map[string]protocol.Setting
-	overrides map[string]map[string]string
-	tmp       string
+	registration string
+	service      string
+	items        []protocol.Setting
+	next         map[string]protocol.Setting
+	overrides    map[string]map[string]string
+	tmp          string
 }
 
 func (d *declaration) discard() {
@@ -228,15 +242,20 @@ func (s *Settings) commitDeclarationLocked(d *declaration, replaced bool) (bool,
 	}
 	s.declared[service] = items
 	s.next++
-	revs := make(map[string]uint64, len(items))
-	s.revisions[service] = revs
+	s.delivery[service] = make(map[string]*delivery, len(items))
+	for _, it := range items {
+		delivery := &delivery{registration: d.registration, revision: s.next}
+		if d.registration != "" && !it.Secret && !it.ReadOnly {
+			delivery.state = protocol.SettingPending
+		}
+		s.delivery[service][it.Key] = delivery
+	}
 	ss, _ := s.viewLocked(service)
 	var out []Push
 	for _, v := range ss.Settings {
-		revs[v.Key] = s.next
 		// 注册不下发秘密项的空值，也不写入启动时确定的只读项。
 		if !v.Secret && !v.ReadOnly {
-			out = append(out, Push{SettingView: v, revision: s.next})
+			out = append(out, s.planLocked(service, v))
 		}
 	}
 	return changed, out, nil
@@ -366,18 +385,25 @@ func (s *Settings) Change(service, key string, value *string) (protocol.ServiceS
 			}
 		}
 	}
+	s.next++
+	op := s.delivery[service][key]
+	op.revision, op.attempt, op.state = s.next, 0, protocol.SettingPending
 	ss, _ := s.viewLocked(service)
 	for _, v := range ss.Settings {
 		if v.Key == key {
-			s.next++
-			s.revisions[service][key] = s.next
 			if v.Secret && value != nil {
 				v.Value = *value // 只放在一次性下发副本中，不能写回受理视图。
 			}
-			return ss, Push{SettingView: v, revision: s.next}, nil
+			return ss, s.planLocked(service, v), nil
 		}
 	}
 	return protocol.ServiceSettings{}, Push{}, fmt.Errorf("缺少设置视图: %s.%s", service, key)
+}
+
+// 建立下发连接之前，服务也可能主动拉取。记录此时的自报次数，
+// 以便拨号失败时区分旧值与更新的实际值。
+func (s *Settings) planLocked(service string, v protocol.SettingView) Push {
+	return Push{SettingView: v, reports: s.reported[service][v.Key].reports, attempt: s.delivery[service][v.Key].attempt}
 }
 
 // BeginPush 在握手后、发送前检查版本，并记下本次尝试开始时的自报次数。
@@ -393,7 +419,7 @@ func (s *Settings) BeginPush(service string, p *Push) bool {
 }
 
 // RecoveryPlan 只补仍是当前版本的普通项，沿用原动作名。按声明顺序取值，
-// 领取时更新版本，防止本次补发之后到达的旧失败覆盖补发结果。
+// 只更换本地尝试编号，服务可能已从拉取拿到这次操作，必须沿用原受理版本。
 func (s *Settings) RecoveryPlan(service string, missed map[string]MissedSetting) map[string][]Push {
 	if len(missed) == 0 {
 		return nil
@@ -404,18 +430,30 @@ func (s *Settings) RecoveryPlan(service string, missed map[string]MissedSetting)
 	ss, _ := s.viewLocked(service)
 	for _, v := range ss.Settings {
 		m, ok := missed[v.Key]
-		if !ok || v.Secret || v.ReadOnly || m.revision == 0 || s.revisions[service][v.Key] != m.revision {
+		op := s.delivery[service][v.Key]
+		if !ok || v.Secret || v.ReadOnly || m.revision == 0 || op.revision != m.revision || op.attempt != m.attempt {
 			continue
 		}
-		s.next++
-		s.revisions[service][v.Key] = s.next
-		plans[m.cause] = append(plans[m.cause], Push{SettingView: v, revision: s.next})
+		if op.decided() {
+			continue
+		}
+		op.attempt++
+		op.state, v.State = protocol.SettingPending, protocol.SettingPending
+		plans[m.cause] = append(plans[m.cause], s.planLocked(service, v))
 	}
 	return plans
 }
 
+// Current 在批量结果汇总时筛掉等待其他键期间已过期的结果。
+func (s *Settings) Current(service string, p Push) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.currentLocked(service, p)
+}
+
 func (s *Settings) currentLocked(service string, p Push) bool {
-	return p.revision != 0 && s.revisions[service][p.Key] == p.revision
+	op := s.delivery[service][p.Key]
+	return op != nil && p.Revision != 0 && op.revision == p.Revision && op.registration == p.Registration && op.attempt == p.attempt
 }
 
 // markSecretSetLocked 只更新有无值的标记。
@@ -429,20 +467,61 @@ func (s *Settings) markSecretSetLocked(service, key string, set bool) {
 	}
 }
 
-// FinishPush 返回该下发是否仍对应当前设置。只有当前版本的成功回执可以更新实际值。
+// Outcome 只描述本次调用的结果，实际值还可能被更新的自报修正。
+func (p Push) Outcome(delivered bool) string {
+	switch {
+	case delivered:
+		return protocol.SettingApplied
+	case p.Unconfirmed || (p.Registration != "" && !p.Secret && !p.attempted):
+		// 反向连接没有建立时，普通项仍可能经注册后的主动拉取生效。
+		return protocol.SettingUnconfirmed
+	case p.attempted:
+		return protocol.SettingRejected
+	default:
+		return protocol.SettingUndelivered
+	}
+}
+
+// Matches 核实回执的业务归属，连接层的请求编号不能代替设置版本。
+func (p Push) Matches(service, state string, r *protocol.ReportSettingPayload) bool {
+	return r != nil && p.Registration != "" && r.Service == service && r.Key == p.Key &&
+		r.Registration == p.Registration && r.Revision == p.Revision && r.State == state &&
+		r.Seq > 0 && (!p.Secret || r.Value == "") && (p.Secret || !r.Set)
+}
+
+// FinishPush 仅采纳当前下发的结果。回执中携带的实际值与该次操作的成败分开判断。
 func (s *Settings) FinishPush(service string, p Push, delivered bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.currentLocked(service, p) {
 		return false
 	}
-	// 下发期间收到的自报优先，丢失回执也不能撤下这条自报。
+	op := s.delivery[service][p.Key]
+	// 同一操作的核对结果可能比直连回执先到。迟到的超时不能推翻已确认的结果。
+	if op.decided() {
+		return false
+	}
+	state := p.Outcome(delivered)
 	rv := s.reported[service][p.Key]
+	if r := p.Report; r != nil {
+		if !p.Matches(service, state, r) {
+			return false
+		}
+		// 独立代报与本次注册使用不同的序号。保留在途代报，仍记下回执的水位。
+		if rv.source == actualExternal && rv.reports != p.reports {
+			op.state, op.seq = state, max(op.seq, r.Seq)
+		} else {
+			s.observeLocked(op, *r)
+		}
+		return true
+	}
+	op.state = state
+	// 下发期间收到的自报优先，丢失回执也不能撤下这条自报。
 	if rv.reports != p.reports {
 		return true
 	}
 	if !delivered {
-		if p.Unconfirmed && !p.Secret && rv.source != actualUnknown {
+		if state == protocol.SettingUnconfirmed && !p.Secret && rv.source != actualUnknown {
 			// 撤下旧确认，保留自报序号以拦截迟到的报告。
 			rv.source, rv.value = actualUnknown, ""
 			s.reported[service][p.Key] = rv
@@ -486,7 +565,67 @@ func (s *Settings) ReportFrom(h *Hub, from string, source Conn, p protocol.Repor
 	if err != nil {
 		return protocol.ServiceSettings{}, false, err
 	}
+	op := s.delivery[p.Service][p.Key]
+	if p.Registration != "" || p.Revision != 0 || p.State != "" {
+		if owner == nil || op == nil || op.registration == "" || p.Registration != op.registration || p.Seq <= 0 {
+			return protocol.ServiceSettings{}, false, ErrRetiredReporter
+		}
+		it, _ := s.findLocked(p.Service, p.Key)
+		if (p.Revision == 0) != (p.State == "") || it.ReadOnly && p.State != "" ||
+			it.Secret && p.Value != "" || !it.Secret && p.Set {
+			return protocol.ServiceSettings{}, false, ErrInvalidSettings
+		}
+		if p.Revision != 0 && p.Revision != op.revision {
+			ss, _ := s.viewLocked(p.Service)
+			return ss, false, nil
+		}
+		if p.State != "" && p.State != protocol.SettingApplied && p.State != protocol.SettingRejected && p.State != protocol.SettingNotApplied {
+			return protocol.ServiceSettings{}, false, ErrInvalidSettings
+		}
+		if p.State != "" && op.state != protocol.SettingUnconfirmed && op.state != p.State {
+			return protocol.ServiceSettings{}, false, ErrInvalidSettings
+		}
+		accepted := s.observeLocked(op, p)
+		ss, _ := s.viewLocked(p.Service)
+		return ss, accepted, nil
+	}
+	if owner != nil && op != nil && op.registration != "" {
+		return protocol.ServiceSettings{}, false, ErrRetiredReporter
+	}
 	return s.reportLocked(p.Service, p.Key, p.Value, p.Set, p.Seq, owner)
+}
+
+// observeLocked 仅接收已核实归属的服务快照。回执、核对及普通自报可以乱序到达。
+// 有实际值不表示操作成功，只有与当前操作匹配的明确决定才可结束“待核实”。
+func (s *Settings) observeLocked(op *delivery, p protocol.ReportSettingPayload) bool {
+	// 新的自报可能比核对结果先到。只补上这次操作的结论，不回滚实际值。
+	decided := p.State != "" && p.State != op.state
+	if decided {
+		op.state = p.State
+	}
+	if p.Seq <= op.seq {
+		return decided
+	}
+	op.seq = p.Seq
+	rep := s.reported[p.Service]
+	if rep == nil {
+		rep = make(map[string]reportedValue)
+		s.reported[p.Service] = rep
+	}
+	it, _ := s.findLocked(p.Service, p.Key)
+	if it.Secret {
+		s.markSecretSetLocked(p.Service, p.Key, p.Set)
+		p.Value = ""
+	}
+	rv := rep[p.Key]
+	rv.source, rv.value = actualInstance, p.Value
+	// 只有普通自报沿用代报可见的水位。注册对齐和直连回执不能消耗代报序号。
+	if p.State == "" {
+		rv.seq = max(rv.seq, p.Seq)
+	}
+	rv.reports++
+	rep[p.Key] = rv
+	return true
 }
 
 func (s *Settings) reportLocked(service, key, value string, set bool, seq int64, owner <-chan struct{}) (protocol.ServiceSettings, bool, error) {
@@ -555,6 +694,9 @@ func (s *Settings) viewLocked(service string) (protocol.ServiceSettings, bool) {
 	for _, it := range items {
 		// 人话元数据跟着声明走（服务说它叫什么、怎么解释、用什么控件）。
 		human := protocol.SettingView{Label: it.Label, Hint: it.Hint, Kind: it.Kind, Options: it.Options, Unit: it.Unit}
+		if op := s.delivery[service][it.Key]; op != nil && !it.ReadOnly {
+			human.Registration, human.Revision, human.State = op.registration, op.revision, op.state
+		}
 		switch {
 		case it.Secret:
 			v := human

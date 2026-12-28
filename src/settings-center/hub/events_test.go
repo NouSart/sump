@@ -240,6 +240,26 @@ func TestRefreshKeepsOneWriterAndPendingEvents(t *testing.T) {
 	}
 }
 
+// 摘牌后的核对通知只能排给刚恢复的那个连接，不广播，也不能转交给接替者。
+func TestRecheckTargetsOriginalSubscriber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := New(log.New(io.Discard, "", 0))
+		defer h.Stop()
+		old, current, other := newEventRecorder(t, false), newEventRecorder(t, false), newEventRecorder(t, false)
+		h.Register(protocol.ServiceCard{Name: "worker"}, old)
+		h.Register(protocol.ServiceCard{Name: "observer"}, other)
+		h.Register(protocol.ServiceCard{Name: "worker"}, current)
+		h.RecheckSettings("worker", old, []protocol.SettingResult{{Key: "stale"}})
+		results := []protocol.SettingResult{{Key: "current"}}
+		h.RecheckSettings("worker", current, results)
+		results[0].Key = "changed"
+		synctest.Wait()
+		if !slices.Equal(current.seen, []string{"current"}) || len(old.seen)+len(other.seen) != 0 {
+			t.Fatalf("通知归属有误: %v %v %v", old.seen, current.seen, other.seen)
+		}
+	})
+}
+
 func TestSameConnectionLateReceiptDoesNotRetireRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := New(log.New(io.Discard, "", 0))
