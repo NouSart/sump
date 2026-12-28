@@ -198,11 +198,13 @@ var guards = []guard{
 		new:  `	_ = msg`,
 	},
 	{
-		name: "panic 的回执没算回执：event 那一半被记两次",
+		name: "事件处理器 panic 被当作普通错误重复记账",
 		file: "src/spv2/server.go",
-		old: `			panicked = true
+		old:  `			s.countPanic(call.Frame, r)`,
+		new: `			if call.Frame.Type == TypeEvent {
+				s.metrics.Counter("sump_event_errors_total", "Event handler errors", map[string]string{"method": s.methodLabel(call.Frame.Method)}, 1)
+			}
 			s.countPanic(call.Frame, r)`,
-		new: `			s.countPanic(call.Frame, r)`,
 	},
 	{
 		name: "校验失败的 call 不再补错误回执（账记了，调用方却还在空等）",
@@ -221,8 +223,8 @@ var guards = []guard{
 	{
 		name: "单流字节不再受 max_stream_buffer 限制",
 		file: "src/spv2/server.go",
-		old:  "	if maxBuffer > 0 && st.bytes > maxBuffer {",
-		new:  "	if false && maxBuffer > 0 && st.bytes > maxBuffer {",
+		old:  "	if maxBuffer > 0 && size > maxBuffer-st.bytes {",
+		new:  "	if false && maxBuffer > 0 && size > maxBuffer-st.bytes {",
 	},
 	{
 		name: "发送侧 stream.seq 不再要求逐 1 递增",
@@ -233,8 +235,8 @@ var guards = []guard{
 	{
 		name: "接收侧 seq 缺口/重复不再记账",
 		file: "src/spv2/client_stream.go",
-		old:  `	if c.metrics != nil && part.Seq != last+1 {`,
-		new:  `	if false && c.metrics != nil && part.Seq != last+1 {`,
+		old:  `	if c.metrics != nil && (duplicate || part.Seq != last+1) {`,
+		new:  `	if false && c.metrics != nil && (duplicate || part.Seq != last+1) {`,
 	},
 
 	// ---------- 指标契约（src/spv2 · spec §12.1/§12.2）----------
@@ -434,15 +436,10 @@ var guards = []guard{
 		name: "客户端 Send 不先握手",
 		file: "src/spv2/client.go",
 		old: `	ctx := context.Background()
-	if err := c.prepare(ctx, &f); err != nil {
-		return err
-	}
-	return c.writeFrame(ctx, f)`,
-		new: `	f.Normalize()
-	if err := f.Validate(); err != nil {
-		return err
-	}
-	return c.writeFrame(context.Background(), f)`,
+	if err := c.prepare(ctx, &f); err != nil {`,
+		new: `	ctx := context.Background()
+	f.Normalize()
+	if err := f.Validate(); err != nil {`,
 	},
 	{
 		name: "客户端 Stream 不先握手",
@@ -588,7 +585,7 @@ var guards = []guard{
 	{
 		name: "客户端取消后不关本地流通道",
 		file: "src/spv2/client_stream.go",
-		old: `	if target != nil {
+		old: `	if target != nil && out.Cancelled == 1 {
 		c.detachStream(id, target)
 	}`,
 		new: `	_ = id`,
