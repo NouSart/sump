@@ -171,18 +171,18 @@
         },
         {
           "file": "src/session/report_admission.go",
-          "old": "\tres, err := s.recordStoreV2With(&protocol.StorePayload{Report: &protocol.StoreReport{}}, storeV2Options{\n\t\tunledgeredReport: !ledgerOK, report: admission,\n\t})",
-          "new": "\touter := &protocol.StorePayload{Report: &protocol.StoreReport{}}\n\tif req.Outer != nil {\n\t\touter = req.Outer\n\t}\n\tres, err := s.recordStoreV2With(outer, storeV2Options{\n\t\tunledgeredReport: !ledgerOK, report: admission,\n\t})"
+          "old": "\tres, err := s.recordStoreV2With(nil, opt)",
+          "new": "\touter := req.Outer\n\tres, err := s.recordStoreV2With(outer, opt)"
         },
         {
           "file": "src/session/store_v2.go",
-          "old": "\tif p.Report != nil && opt.report != nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)",
-          "new": "\tif p.Report != nil && opt.report != nil && opt.report.Outer == nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)"
+          "old": "\tif opt.report != nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)",
+          "new": "\tif opt.report != nil && opt.report.Outer == nil {\n\t\tcanonical, err := canonicalReportStorePayload(opt.report)"
         },
         {
           "file": "src/session/actions.go",
-          "old": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t})",
-          "new": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t\tOuter:     p,\n\t})"
+          "old": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(&p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t})",
+          "new": "\tadm, err := s.admitReport(ctx, call, reportAdmissionRequest{\n\t\tMethod:    store.InboundMethodStore,\n\t\tCandidate: reportCandidateFromStore(&p),\n\t\tEnvelope:  reportEnvelopeFromStore(p.ReportSig),\n\t\tOuter:     &p,\n\t})"
         }
       ],
       "note": "store+Report 改为把原始网络 StorePayload 透传到入账并跳过 canonicalReportStorePayload：外层篡改的 conversation_id/boss/role/kind/meta/task_id/client_item_id/visibility 子用例写入错值，t9RequireCanonicalStoreReport 变红；规范真签正对照仍绿。"
@@ -200,7 +200,7 @@
         {
           "file": "src/session/report_admission.go",
           "old": "\tstamp, err := validateReportStamp(ctx, call, req)\n\tif err != nil {\n\t\treturn s.reportRejected(err)\n\t}",
-          "new": "\tstamp, err := validateReportStamp(ctx, call, req)\n\tif err != nil {\n\t\tif req.Method == store.InboundMethodReportResult && req.Candidate.RawPhase == \"timeout\" && strings.HasPrefix(req.Candidate.ReportID, \"reconcile-timeout:\") {\n\t\t\tif w, werr := s.cfg.Store.GetWork(ctx, req.Candidate.Work); werr == nil {\n\t\t\t\tif row, rerr := s.cfg.Store.GetCall(ctx, req.Candidate.CallID); rerr == nil {\n\t\t\t\t\tmeta, _ := json.Marshal(map[string]any{\"tool\": row.Service, \"call_id\": row.ID, \"phase\": \"timeout\", \"reconcile\": true})\n\t\t\t\t\tsp := &protocol.StorePayload{\n\t\t\t\t\t\tConversationID: row.ConversationID, Work: row.Work, TaskID: row.Task, Boss: w.Entry.ID,\n\t\t\t\t\t\tRole: \"tool\", Kind: \"tool_result\", Content: req.Candidate.RawText, Meta: string(meta),\n\t\t\t\t\t\tClientItemID: \"report:\" + row.Service + \":\" + req.Candidate.ReportID,\n\t\t\t\t\t\tReport: &protocol.StoreReport{SourceService: row.Service, ReportID: req.Candidate.ReportID, ReportSeq: req.Candidate.ReportSeq, CallID: row.ID, Phase: \"timeout\", Final: true, RemoteItemID: req.Candidate.RemoteItemID},\n\t\t\t\t\t}\n\t\t\t\t\tif res, lerr := s.recordStoreV2With(sp, storeV2Options{}); lerr == nil {\n\t\t\t\t\t\treturn reportAdmissionResult{Result: res, Admission: &reportAdmission{Candidate: req.Candidate, Work: w, Call: row, LedgerOK: true, Phase: \"timeout\", Content: req.Candidate.RawText, Meta: string(meta), Provenance: store.ProvenanceUnsignedSelfReport}}, nil\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn s.reportRejected(err)\n\t}"
+          "new": "\tstamp, err := validateReportStamp(ctx, call, req)\n\tif err != nil {\n\t\tif req.Method == store.InboundMethodReportResult && req.Candidate.RawPhase == \"timeout\" && strings.HasPrefix(req.Candidate.ReportID, \"reconcile-timeout:\") {\n\t\t\tif w, werr := s.cfg.Store.GetWork(ctx, req.Candidate.Work); werr == nil {\n\t\t\t\tif row, rerr := s.cfg.Store.GetCall(ctx, req.Candidate.CallID); rerr == nil {\n\t\t\t\t\tmeta, _ := json.Marshal(map[string]any{\"tool\": row.Service, \"call_id\": row.ID, \"phase\": \"timeout\", \"reconcile\": true})\n\t\t\t\t\tsp := &protocol.StorePayload{\n\t\t\t\t\t\tConversationID: row.ConversationID, Work: row.Work, TaskID: row.Task, Boss: w.Entry.ID,\n\t\t\t\t\t\tRole: \"tool\", Kind: \"tool_result\", Content: req.Candidate.RawText, Meta: string(meta),\n\t\t\t\t\t\tClientItemID: \"report:\" + row.Service + \":\" + req.Candidate.ReportID,\n\t\t\t\t\t\tReport: &protocol.StoreReport{SourceService: row.Service, ReportID: req.Candidate.ReportID, ReportSeq: req.Candidate.ReportSeq, CallID: row.ID, Phase: \"timeout\", Final: true, RemoteItemID: req.Candidate.RemoteItemID},\n\t\t\t\t\t}\n\t\t\t\t\tif res, lerr := s.recordStoreV2With(sp, storeV2Options{}); lerr == nil {\n\t\t\t\t\t\treturn reportAdmissionResult{Result: protocol.StoreResult{ItemID: res.ItemID, Seq: res.Seq, Deduped: res.Deduped}, Admission: &reportAdmission{Candidate: req.Candidate, Work: w, Call: row, LedgerOK: true, Phase: \"timeout\", Content: req.Candidate.RawText, Meta: string(meta), Provenance: store.ProvenanceUnsignedSelfReport}}, nil\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn s.reportRejected(err)\n\t}"
         }
       ],
       "note": "在无章 timeout 候选上恢复旧 recordCallTimeout 式本地合成：直接用 row/w 拼 StorePayload 调 recordStoreV2With 写工具回执与消息、推进 calls；样本 1a 的无章直调意外成功且业务零写入被破坏，T9-01 变红。"
