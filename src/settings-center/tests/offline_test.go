@@ -4,6 +4,7 @@ package tests
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,32 @@ import (
 	"github.com/NouSart/sump/settings-center/server"
 	"github.com/NouSart/sump/spv2"
 )
+
+func TestHeartbeatRangeBeforeRegistration(t *testing.T) {
+	const name = "svc-interval"
+	url := centerURL(startCenter(t, name))
+	current, _ := registerService(t, url, name, "ws://127.0.0.1:1/spv2", []protocol.Setting{{Key: "mode", ReadOnly: true}})
+	before := pullRoster(t, url)
+	limit := int64(math.MaxInt64) / int64(3*time.Millisecond)
+	for _, ms := range []int64{-1, limit + 1, math.MaxInt64} {
+		c := dialCenter(t, url)
+		p := protocol.RegisterPayload{Name: name, Addr: "ws://127.0.0.1:1/spv2", HeartbeatMS: ms, Description: "new"}
+		fillRegister(t, c, &p)
+		_, err := registerIdentity(t, c, p)
+		expectCode(t, err, spv2.CodeInvalidArgument, "无效心跳")
+		if got := pullRoster(t, url); got.Revision != before.Revision {
+			t.Fatalf("无效周期 %dms 修改了名册版本", ms)
+		}
+	}
+	// 不仅版本应保持，原注册连接还必须继续持有发布权。
+	if err := callCenter(t, current, "report_setting", protocol.ReportSettingPayload{Service: name, Key: "mode", Value: "ok", Seq: 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	registerRaw(t, url, name, limit, "long")
+	if got := pullRoster(t, url); got.Revision != before.Revision+1 {
+		t.Fatal("合法心跳上界未被接受")
+	}
+}
 
 // registerRaw 用原生客户端注册一个服务并保持连接（不跑心跳循环）。
 // hbMS 为声明的心跳间隔（毫秒）；desc 为简介（用于“名片变化”用例）。
@@ -155,6 +182,41 @@ func TestByeRemovesImmediately(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitInRoster(t, url, "svc-y", false, 2*time.Second)
+}
+
+func TestLateHeartbeatOnOriginalConnection(t *testing.T) {
+	_, url := newFastCenter(t, "svc-delay")
+	const name = "svc-delay"
+	c := registerRaw(t, url, name, 1000, "晚到的心跳")
+	start := pullRoster(t, url)
+	if !hasService(start, name) {
+		t.Fatal("未注册")
+	}
+	waitInRoster(t, url, name, false, 5*time.Second)
+	sendEventAs(t, c, name, "heartbeat", protocol.HeartbeatPayload{Status: "ok"})
+	waitInRoster(t, url, name, true, 2*time.Second)
+	if r := pullRoster(t, url); r.Revision != start.Revision+2 {
+		t.Fatalf("应只摘除和恢复各一次，版本 %d -> %d", start.Revision, r.Revision)
+	}
+	sendEventAs(t, c, name, "heartbeat", protocol.HeartbeatPayload{Status: "bye"})
+	waitInRoster(t, url, name, false, 2*time.Second)
+	select {
+	case <-c.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("复归后告别没有关闭连接")
+	}
+}
+
+func TestOldConnectionCannotUndoReregistration(t *testing.T) {
+	_, url := newFastCenter(t, "svc-moved")
+	const name = "svc-moved"
+	old := registerRaw(t, url, name, 60000, "同名重连")
+	current := registerRaw(t, url, name, 60000, "同名重连")
+	r := pullRoster(t, url)
+	expectCode(t, heartbeatByeCall(t, old, name), spv2.CodePermissionDenied, "上一条连接告别")
+	assertRosterUnchanged(t, url, r, "同一身份的上一条连接已失去下线权")
+	sendEventAs(t, current, name, "heartbeat", protocol.HeartbeatPayload{Status: "bye"})
+	waitInRoster(t, url, name, false, 2*time.Second)
 }
 
 // TestRegisterDedup 验证重连去重：名片无变化不推进 revision；名片变化才推进。

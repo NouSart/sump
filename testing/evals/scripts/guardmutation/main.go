@@ -25,10 +25,22 @@ import (
 
 // guard 是一次异变：把仓库相对路径 file 里的 old 换成 new，然后跑该文件所在包的测试。
 type guard struct {
-	name string
-	file string // 相对仓库根，如 src/experience/redact/redact.go
-	old  string
-	new  string
+	name     string
+	file     string // 相对仓库根，如 src/experience/redact/redact.go
+	testFile string // 跨包验证时指定实际守护该行为的测试文件
+	old      string
+	new      string
+}
+
+func (g guard) target(root string) (string, string, error) {
+	path := resolve(root, g.file)
+	if g.testFile != "" {
+		path = resolve(root, g.testFile)
+		if _, err := os.Stat(path); err != nil {
+			return "", "", err
+		}
+	}
+	return testTarget(root, path)
 }
 
 func main() {
@@ -90,7 +102,7 @@ func run(list []guard, opts runOptions) (int, runStats) {
 		}
 		mutated := strings.Replace(string(orig), g.old, g.new, 1)
 
-		dir, pkg, err := testTarget(opts.root, path)
+		dir, pkg, err := g.target(opts.root)
 		if err != nil {
 			fatal(fmt.Errorf("异变 %q: %w", g.name, err))
 		}

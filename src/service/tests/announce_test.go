@@ -65,7 +65,7 @@ func TestAnnounceSetting(t *testing.T) {
 	}
 	s.AnnounceSetting("demo.mode")
 	got := waitAnnounce(t, sc, 1, 5*time.Second)
-	if got[0].From != "svc-a" || got[0].P.Service != "svc-a" || got[0].P.Key != "demo.mode" || got[0].P.Value != "batch" {
+	if got[0].From != "svc-a" || got[0].P.Service != "svc-a" || got[0].P.Key != "demo.mode" || got[0].P.Value == nil || *got[0].P.Value != "batch" {
 		t.Fatalf("普通项回传不符: %+v", got[0])
 	}
 	if got[0].P.Seq == 0 {
@@ -79,7 +79,7 @@ func TestAnnounceSetting(t *testing.T) {
 	s.AnnounceSetting("llm.key")
 	got = waitAnnounce(t, sc, 2, 5*time.Second)
 	last := got[len(got)-1]
-	if last.P.Key != "llm.key" || !last.P.Set || last.P.Value != "" {
+	if last.P.Key != "llm.key" || last.P.Set == nil || !*last.P.Set || last.P.Value != nil {
 		t.Fatalf("秘密项回传不该带值（只回有没有值）: %+v", last.P)
 	}
 	if last.P.Seq <= got[0].P.Seq {

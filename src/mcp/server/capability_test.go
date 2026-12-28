@@ -46,7 +46,7 @@ func startCapGateway(t *testing.T) (*Server, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := startGateway(t, Config{CallTimeout: 5 * time.Second}, []protocol.ServiceCard{{Name: "files"}}, string(policy))
+	s := startGateway(t, Config{CallTimeout: 5 * time.Second}, []protocol.ServiceCard{{Name: "files", Addr: testIdentityPlaceholderAddr}}, string(policy))
 	return s, &calls
 }
 

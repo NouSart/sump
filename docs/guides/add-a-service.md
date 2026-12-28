@@ -125,8 +125,36 @@ _, err := s.CallWithHeader(ctx, j.reportTo.ID, "report_result", p, j.trace,
 - **`report_id` 稳定、`report_seq` 单调**：同一份补报只生成一次 `report_id`、重试复用；`report_seq` 在同一 `call_id` 内从 1 递增。账本按这对值去重——重发同一条补报只会拿到 `duplicate`，不会重复入账、也不再唤醒。
 - **名片上声明 `Idempotent`**：`Idempotent: true` 与 `IdempotencyTTLMS`（同时把同样的时长交给 `service.Config.IdempotencyTTL`）。重放由骨架统一做：同一调用方用同一 `idempotency_key` 重复派发只执行一次、拿回原回执，**不要**自己再维护一份缓存。
 - **补报只发一个目标**：带 `report_to` 的调用发给它，没有才回原调用方 `from`。不双发、不按服务名猜。
+- **区分观察结束与执行完成**。一次性异步调用发出后，如果无法确认执行结果且工具已不再等待，可由原受理服务补报 `phase=outcome_unknown, final=true`。会话关联这条消息并结束本地等待，保留 `exec=unknown` 和 `remote_may_continue=true`。不要据此自动重发工具请求。仅查询到 `unknown` 不会解除等待。
 - **只补报自己的调用**：账本服务（session）按 `calls.service` 与帧头 `from` 比对，替别人补报会被拒绝（例外：`sync=true` 的同步调用可由该 work 的 agent 补报，见 [protocol.md §6](../concepts/protocol.md)）；补报的帧头 `work` 必须与 `call_id` 所属 work 一致。
 - 现成实现可照着抄：`src/shell/server/server.go`（`run`）、`src/timer/server/server.go`（`sleep`）、`src/batch/server/native.go`（`run`）、`src/mcp/server/async_imports.go`；跨服务契约见 `testing/tests/tool_direct_report_contract_test.go`。
+
+**核对并行调用**　在仓库根目录运行以下用例。使用本机服务和固定模型回复，输出中的 `TRACE` 只包含测试生成的标识、状态和计数。按 `work` 查找同一工作，再按 `call_id` 分组。
+
+```sh
+go test ./testing/tests/... -run '^(TestParallelTimerTrace|TestControlledCallTrace)$' -count=1 -v
+```
+
+真实计时器用例用在途快照核实短计时先完成。受控用例分别重发完成补报、保留一条未完成调用、在取消工作后补报。`remote_item_id` 标识工具受理的任务，`message_id` 指向会话保存的消息。多次读取快照时，同一条 `report_id` 应始终指向同一个 `message_id`。最后用 `deliver_id` 与入口收到的幂等键核对交付。以上检查只读取测试进程创建的临时账本。
+
+**只读查看一项工作的账本**　在会话所在的机器上用同版本的 session 执行下列命令。将两个占位符换成本机路径和已有的工作编号。命令读取指定工作的单次快照，不启动监听、不迁移库。找不到工作、结构不符或五类明细合计超过 10,000 行时返回错误，勿使用失败命令的输出。
+
+```sh
+session trace -db "<会话库文件>" -work "<工作编号>"
+```
+
+1. 按 `calls[].id` 和 `reports[].call` 配对。`call_index` 是同一触发下从 0 开始的调用顺序，缺少步骤记录时省略。异步补报的 `remote` 是报告携带的受理句柄，按来源服务分配别名。可与调用记录中的 `remote` 交叉核对。`sync=true` 时工作所属 agent 也可以补报。
+2. 沿 `calls[].result` 找到 `reports[].message`。`exec=done` 只说明执行状态。`awaiting=pending` 表示仍在等待结果内容，是否曾等到超时需查 `judgments`。若 `remote_may_continue=true`，不能据本地结束推断远端已停止。
+3. 对由补报唤醒的答复，用 `triggers[].item` 找到对应消息，用 `deliveries[].trigger` 找到触发。`pending` 仅为交付意图，`sent` 表示账本已确认交付。工作取消后，晚到的结果可以入账而没有交付。
+4. `reports[].provenance` 是入账时记录的来源等级。`signed_verified` 表示当时已验签，追踪命令不会重新验签。`judgments` 单列会话的本地判断。`judgment` 触发指向 `J` 编号，工具结果消息使用 `M` 编号。若看到 `J2.revises = J1`，表示原判断已有后续修订。等待超时本身不能证明远端执行失败。
+
+编号为这份快照内的别名，不能跨文件合并。时间相对工作创建记录，单位毫秒，受原时间戳精度影响。回执表保留去重后的记录，无法由此反推网络重发次数或往返耗时。导出省略正文、参数、原始标识和令牌，分享前仍应检查调用关系和时间是否适合公开。
+
+**核对模型收到的输入**　工作已交付时，仍应核对下一次模型请求里的工具调用和结果。将 `context.history_limit` 设为 0 可关闭普通历史。当前问题、本步关联的工具配对和本次领取的同伴消息会保留。连续调用工具时，按该工作内的触发关系找回原始问题，只额外补齐最后一批调用。模型看到的内容仍受工具输出预算约束。
+
+```sh
+go test ./testing/tests/... -run '^TestParallelModelInput(WithoutHistory)?$' -count=1
+```
 
 ### 2.3 无状态地参与循环（agent 角色）
 
@@ -191,16 +219,44 @@ func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
 
 | method（call 到 `settings-center`） | body | reply body |
 | --- | --- | --- |
-| `list_settings` | `{service?}`（可选过滤） | `{services:[{service, settings:[{key,value,default,overridden,secret?,readonly?,set?}]}]}` |
+| `list_settings` | `{service?}`（可选过滤） | `{services:[{service, settings:[{key,value,default,overridden,secret?,readonly?,set?,registration?,revision?,state?,reported?,actual}]}]}` |
 | `set_setting` | `{service, key, value}` | 被改动服务的设置（同上结构） |
 | `reset_setting` | `{service, key}` | 同上（回落预设值；秘密项 = 让服务清空） |
 | `report` | `{kind?, message}` | `{status:"ok"}`（中心记日志并交给消费挂点） |
 
-- 生效值 = **覆盖值 ?? 服务声明的预设值**；覆盖值落盘于设置中心（`data/settings.json`）。
-- 校验两级：中心只校验「服务已注册、设置项已被声明」；**值是否合法由服务自己校验**——`configure` 被服务拒绝即保持旧值（中心把拒绝理由记入结果事件）。
-- **下发（注册即对齐 + 变更单键）**：中心在 `register` 的 reply 发出后**异步**（不阻塞注册、不等待送达）把该服务的普通项生效值逐键以 `configure` 下发（有界重试 +0.5s、+2s；服务明确拒绝不重试）；`set_setting` / `reset_setting` 成功后单键下发。**受理回执只表示「已落盘受理」**，送达结果（含失败原因）以 `settings` 事件广播：`{cause, service, results:[{key, value?, ok, error?}]}`（cause = `register` / `set_setting` / `reset_setting`）——面板据此自动刷新与提示。
-- **服务侧接收（骨架通用）**：Go 骨架提供 `HandleSetting(键, 预设, 校验+应用回调)`——声明进名片、统一承接 `configure`、注册成功后**异步拉取一次**作兜底（只应用覆盖项；与下发幂等）；另暴露 `RefreshSettings()` 手动拉取。预设值由**服务自己决定**；非 Go 服务照此实现。
-- **离线一致性**：服务离线期间的变更**不排队补发**——其下次注册时全量对齐（幂等收敛）。
+### 受理、执行与实际值
+
+`set_setting` 和 `reset_setting` 成功表示中心已受理。普通项的目标值 `value` 取覆盖值，没有覆盖时取服务声明的预设值。服务通过 `HandleSetting` 校验并应用，拒绝时应保留原值。普通覆盖值保存在中心的 `data/settings.json` 中。协议要求 `set_setting` 显式传入字符串 `value`，空字符串也是值。要撤销覆盖请用 `reset_setting`。
+
+面板收到 `settings` 事件后读回 `list_settings`。结合服务名、设置键、`registration` 和 `revision` 找到对应操作。用 `state` 查看进度，用 `reported` 判断 `actual` 是否已知。若 `reported=true` 且 `actual=""`，服务确认了空值。服务之后可自行调整实际值，原操作的执行结论仍保留。
+
+| `state` | 含义 | 调用方如何处理 |
+| --- | --- | --- |
+| `pending` | 中心已受理，正在对齐 | 等待事件或读回 |
+| `applied` | 操作已执行 | 另看实际值是否仍符合目标 |
+| `rejected` | 服务明确拒绝 | 查看规则并修正目标，必要时重置 |
+| `undelivered` | 未能发送，且没有主动拉取这条路径 | 检查连接与注册 |
+| `unconfirmed` | 可能已经执行，尚未取得有效结果 | 先核对，不自动重提 |
+| `not_applied` | 服务确认未执行，并封住该版本 | 如仍需要，显式发起新操作 |
+
+### 写入顺序与并行
+
+严格模式下，使用内置 `configure` 的 Go 骨架注册时声明 `setting_order=true`。中心在该次注册回执中返回 `setting_registration`。这个标识只用于关联，权限仍由连接身份和能力令牌决定。中心下发 `{key, value, default, overridden, registration, revision}`。序号可跳号，只在同一注册的同一键内比较。
+
+- 服务先核验调用方、目标、参数和注册标识，再登记见过的最高序号。同键回调互斥。新值先到时，迟到或仍在排队的旧值不会进入回调。已经开始的回调可以完成。
+- 例如先设为 A 再重置。若重置先到，迟到的 A 会被跳过。若第二次修改被业务拒绝，保留当时的实际值，旧请求也不会补做。
+- 注册后，中心下发普通项，服务也主动拉取一次。已协商的两条路径按同一版本去重，各批最多并行处理 8 项。慢键不会独占全部设置。不同键共用资源时，回调要保护该资源。请勿在回调中同步等待同键写入。
+- 服务仅缓存每个键最近一次执行的决定。同版本同参数复用成功或拒绝，参数不同则拒绝。两次独立提交即便值相同也有不同序号。重新注册会再次对齐，回调应能安全地重复应用同一值。进程重启后无法据内存记录判断旧操作是否执行。
+
+### 超时与恢复
+
+中心只为尚未尝试发送的设置重试连接，等待间隔为 0.5 秒、2 秒。进入 `configure` 调用后不自动重发该项。直连未建立时，已协商的普通项也可能通过主动拉取生效。
+
+成功回复的 `report` 或拒绝回复的 `error.details.report` 带回服务快照。缺失、错配或超时都会留下待核实状态。服务收到通知后，在同键回调结束时复用本地决定，通过原注册连接发送 `report_setting`。从未执行的版本先封住再报告 `not_applied`。回调异常、回滚无法确认或核对通道也失败时，可能一直待核实。服务可调用 `RefreshSettings(ctx)` 再核对，刷新未知项不会重放回调。
+
+原连接在[心跳恢复窗口](../services/settings-center.md)内恢复时，中心仅补发仍有效且明确漏送的普通项，沿用原序号。已尝试发送的项只提醒原连接核对。其他客户端重连后需主动重读当前视图。
+
+未协商时仍能接收原格式的下发，中心无法阻止不同连接上已发出的旧请求晚到。管理员绕过中心直接调用 `configure` 也不参与中心排序。需要上述顺序保证时，统一从中心提交。
 
 ## 5. 三类设置项
 
@@ -213,19 +269,21 @@ func (s *Server) nativeRun(_ context.Context, call *spv2.Call) error {
 - **安全边界（说清楚，不假装）**：秘密文件是**明文**（本机单用户场景，等同 `.env`；写时目录 0700、文件 0600、原子替换）；面板提交那一次的值走的是中心 ↔ 服务之间既有的本机 WS 通道（与其它协议流量同级）。中心侧全程不留值：不落盘、不回显、日志掩码、`settings` 事件不带值。
 - 不做 `env:` 之类二级引用写法：**不叠机制**，要换值就在面板覆盖一次。
 
-## 6. 服务自报：服务侧的值自己变了
+## 6. 服务自报与结果核对
 
-控制方向只有一条（中心 → 服务 `configure`）；反方向的 `report_setting` **只报事实**：
+服务因自适应、规范化或本地操作改变实际值时，可调用 `AnnounceSetting(键)`。Go 骨架通过当前注册连接异步报告，断线期间不排队。中心只更新实际值，保留目标值。
 
-| method（call 到 `settings-center`） | body | reply body |
-| --- | --- | --- |
-| `report_setting` | `{service, key, value, set?, seq}` | 被改动服务的设置（同上结构） |
+| 用途 | `report_setting` 字段 |
+| --- | --- |
+| 已协商服务主动自报 | `service, key, registration, seq` 和普通项的 `value` 或秘密项的 `set` |
+| 服务核对本次操作 | 在上述字段上增加 `revision, state`，结论可为 `applied`、`rejected` 或 `not_applied` |
+| 未协商的自报和独立代报 | `service, key, value?, set?, seq?` |
 
-- 服务侧的值因自身原因变化时（自适应 / 规范化 / 程序内部改写），服务主动报一条——骨架 API `AnnounceSetting(键)`：异步发出（**不阻塞**服务）、失败不排队（下次注册名片对齐收敛）。
-- 中心**不改**自己手里的覆盖值，只把这条记进「服务侧实际值」那一列：面板同时看得见**中心口径的生效值**（`value`）与**服务侧实际值**（`actual`），不一致时给一个「服务侧已变」标记。
-- **秘密项 `value` 恒空**：只回 `set`（服务侧有没有值），值永远不上线。
-- `seq` 服务内单调递增：中心丢弃比已记下更小的旧报（回传与补报的到达顺序都不保证）。
-- 服务侧实际值是**运行时态**：不落盘（中心重启后为空，等服务下次回传或注册对齐）。
+- 已协商时，普通项必须带 `value`（允许空串），秘密项必须带 `set`（允许 `false`），二者不能混用。缺少对应字段或传 `null` 时，中心不会据此确认结果。未协商的上报仍可省略零值。
+- `revision` 表示中心受理顺序，`seq` 表示服务采集快照的顺序。后者在同一次注册中递增，中心按键比较。迟到的核对可以补齐当前操作的结论，不能用旧快照覆盖较新的实际值。
+- 只有当前注册连接可报告本次执行结论。普通自报即使与目标相同，也不会把待核实改为已执行。秘密项只报告有无值。
+- 心跳恢复沿用原注册。重新协商时更换标识，旧注册的回报不能确认新操作。换连接后，上一实例确认的实际值需重新核实。实际值与执行进度仅保存在内存中。
+- 独立代报维持原有序号规则，无法识别全部跨实例迟报。代报不能确认某次操作的成败。需要可追溯的核对时请使用服务自身的注册连接。
 
 ## 7. 测试要求
 

@@ -27,15 +27,17 @@ type stubService struct {
 
 	mu  sync.Mutex
 	got []protocol.ConfigurePayload
+
+	beforeNextReply func(*spv2.Call)
 }
 
-func startStubService(t *testing.T, name string) *stubService {
+func startStubService(t *testing.T, name string, opts ...spv2.ServerOption) *stubService {
 	t.Helper()
 	srv, err := spv2.NewServer(spv2.Card{
 		Protocol: spv2.ProtocolVersion, Name: name, Actor: spv2.ServiceRef(name),
 		Version: "stub/1", Methods: []spv2.Method{{Name: "configure", Shape: spv2.ShapeCall}},
 		Limits: spv2.Limits{MaxBody: 1 << 20},
-	})
+	}, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,15 @@ func startStubService(t *testing.T, name string) *stubService {
 		}
 		st.mu.Lock()
 		st.got = append(st.got, p)
+		before := st.beforeNextReply
+		st.beforeNextReply = nil
 		st.mu.Unlock()
+		if before != nil {
+			before(call)
+			if call.Replied() {
+				return nil
+			}
+		}
 		if st.reject.Load() {
 			return call.ReplyError(spv2.CodeInvalidArgument, "configure: 未声明的设置项 \"tool.notify_mode\"", false, nil)
 		}
@@ -172,6 +182,197 @@ func TestConfigurePush(t *testing.T) {
 	ev = events.wait(t, 3, 5*time.Second)
 	if ev[2].Cause != "reset_setting" || !ev[2].Results[0].OK || ev[2].Results[0].Value != "each" {
 		t.Fatalf("重置事件不符: %+v", ev[2])
+	}
+}
+
+func TestConfigureRechecksAfterHello(t *testing.T) {
+	const name = "svc-hello-order"
+	url := centerURL(startCenter(t, name))
+	first, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	var seen atomic.Bool
+	stub := startStubService(t, name, spv2.WithHelloAuth(func(req spv2.HelloRequest) (string, bool) {
+		if !seen.Swap(true) {
+			close(first)
+			<-release
+		}
+		return req.Actor.ID, true
+	}))
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "mode", Default: "old"}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到第一次握手")
+	}
+	if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "mode", Value: "new"}); msg != "" {
+		t.Fatal(msg)
+	}
+	waitEventCause(t, events, "set_setting", 3*time.Second)
+	resume()
+	waitEventCause(t, events, "register", 3*time.Second)
+	if got := configureForKey(stub, "mode"); len(got) != 1 || got[0].Value != "new" {
+		t.Fatalf("握手期间被替代的配置不应再发出: %+v", got)
+	}
+}
+
+func TestConfigureKeepsInFlightReport(t *testing.T) {
+	const name = "svc-report-order"
+	url := centerURL(startCenter(t, name))
+	stub := startStubService(t, name)
+	first, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	stub.mu.Lock()
+	stub.beforeNextReply = func(*spv2.Call) {
+		close(first)
+		<-release
+	}
+	stub.mu.Unlock()
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "mode", Default: "desired"}})
+	select {
+	case <-first:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到首次下发")
+	}
+	if _, msg := callSettings(t, url, "report_setting", protocol.ReportSettingPayload{Service: name, Key: "mode", Value: "normalized", Seq: 2}); msg != "" {
+		t.Fatal(msg)
+	}
+	resume()
+	waitEventCause(t, events, "register", 3*time.Second)
+	ss, msg := callSettings(t, url, "list_settings", protocol.SettingsListPayload{Service: name})
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	if v := findSetting(t, ss, name, "mode"); v.Value != "desired" || v.Actual != "normalized" {
+		t.Fatalf("配置成功回执不应覆盖发送期间的服务自报: %+v", v)
+	}
+}
+
+func TestSecretRejectionKeepsValuePrivate(t *testing.T) {
+	const name = "svc-secret-error"
+	const sample = "test-value-should-stay-local"
+	var logs syncBuffer
+	url := centerURL(startCenterLog(t, log.New(&logs, "", 0), name))
+	stub := startStubService(t, name)
+	stub.mu.Lock()
+	stub.beforeNextReply = func(call *spv2.Call) {
+		// 模拟服务把错误输入写进自己的诊断消息。
+		_ = call.ReplyError(spv2.CodeInvalidArgument, "无法读取 "+sample, false, nil)
+	}
+	stub.mu.Unlock()
+	_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{{Key: "credential", Secret: true}})
+	if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "credential", Value: sample}); msg != "" {
+		t.Fatal("提交秘密项失败")
+	}
+	ev := waitEventCause(t, events, "set_setting", 3*time.Second)
+	for _, e := range ev {
+		if e.Cause != "set_setting" {
+			continue
+		}
+		if len(e.Results) != 1 || e.Results[0].OK || e.Results[0].Error == "" {
+			t.Fatal("应保留秘密项下发失败的结果")
+		}
+		if e.Results[0].Value != "" || strings.Contains(e.Results[0].Error, sample) {
+			t.Error("秘密项进入了设置事件")
+		}
+	}
+	if strings.Contains(logs.String(), sample) {
+		t.Error("秘密项进入了设置中心日志")
+	}
+}
+
+func TestShutdownCancelsPendingConfigure(t *testing.T) {
+	const name = "svc-shutdown"
+	center := startCenter(t, name)
+	stub := startStubService(t, name)
+	connected := make(chan (<-chan struct{}), 1)
+	release := make(chan struct{})
+	defer close(release)
+	stub.mu.Lock()
+	stub.beforeNextReply = func(call *spv2.Call) {
+		connected <- call.EventSender().ConnectionDone()
+		<-release
+	}
+	stub.mu.Unlock()
+	registerService(t, centerURL(center), name, stub.URL(), []protocol.Setting{{Key: "first"}, {Key: "next"}})
+	var disconnected <-chan struct{}
+	select {
+	case disconnected = <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到下发")
+	}
+	if err := center.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(time.Second):
+		t.Fatal("设置中心关停后对端仍在等待配置连接断开")
+	}
+	if got := configureForKey(stub, "next"); len(got) != 0 {
+		t.Fatal("关停后不应继续下发")
+	}
+}
+
+// 先让服务收到注册默认值，等新值已确认，再让旧调用断线或交回迟到的成功回执。
+func TestConfigureKeepsNewerPush(t *testing.T) {
+	for _, scenario := range []string{"retry", "late_reply"} {
+		t.Run(scenario, func(t *testing.T) {
+			const name = "svc-order"
+			url := centerURL(startCenter(t, name))
+			stub := startStubService(t, name)
+			first, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			stub.mu.Lock()
+			stub.beforeNextReply = func(call *spv2.Call) {
+				close(first)
+				<-release
+				if scenario == "retry" {
+					_ = call.Close()
+				}
+			}
+			stub.mu.Unlock()
+			_, events := registerService(t, url, name, stub.URL(), []protocol.Setting{
+				{Key: "mode", Default: "old"}, {Key: "other", Default: "keep"},
+			})
+			select {
+			case <-first:
+			case <-time.After(3 * time.Second):
+				t.Fatal("未收到注册下发")
+			}
+			if _, msg := callSettings(t, url, "set_setting", protocol.SetSettingPayload{Service: name, Key: "mode", Value: "new"}); msg != "" {
+				t.Fatal(msg)
+			}
+			ev := events.wait(t, 1, 3*time.Second)[0]
+			if ev.Cause != "set_setting" || len(ev.Results) != 1 || !ev.Results[0].OK || ev.Results[0].Value != "new" {
+				t.Fatalf("新值尚未确认: %+v", ev)
+			}
+			if got := configureForKey(stub, "mode"); len(got) != 2 || got[0].Value != "old" || got[1].Value != "new" {
+				t.Fatalf("旧回执释放前的推送顺序异常: %+v", got)
+			}
+			resume()
+			history := waitEventCause(t, events, "register", 5*time.Second)
+			for _, event := range history {
+				if event.Cause == "register" && (len(event.Results) != 1 || event.Results[0].Key != "other" || !event.Results[0].OK) {
+					t.Errorf("旧批次的面板事件应只包含仍有效的键: %+v", event.Results)
+				}
+			}
+			if got := configureForKey(stub, "mode"); len(got) != 2 {
+				t.Errorf("新值确认后仍下发旧值: %+v", got)
+			}
+			if got := configureForKey(stub, "other"); len(got) != 1 || got[0].Value != "keep" {
+				t.Errorf("其他键应继续下发一次: %+v", got)
+			}
+			res, msg := callSettings(t, url, "list_settings", protocol.SettingsListPayload{Service: name})
+			if msg != "" {
+				t.Fatal(msg)
+			}
+			if v := findSetting(t, res, name, "mode"); v.Value != "new" || !v.Reported || v.Actual != "new" {
+				t.Errorf("旧回执不应回退已确认的设置，目标值 %q，实际值 %q", v.Value, v.Actual)
+			}
+		})
 	}
 }
 

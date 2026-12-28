@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/NouSart/sump/spv2"
 )
 
 // TriggerStateRow 是 trigger_states 的一行投影（对账扫描用）。
@@ -173,6 +175,43 @@ func (s *Store) ListWorkIDsByStatus(ctx context.Context, status string) ([]strin
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// QueueIdleContinuation 只为仍然闲置的工作登记一次续步。扫描到登记之间可能有新回报，
+// 所以在同一事务中检查任务、触发、交付和调用。返回空串表示本轮无需通知。
+func (s *Store) QueueIdleContinuation(ctx context.Context, work string, now time.Time) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var item string
+	err = tx.QueryRowContext(ctx, `SELECT CAST(m.id AS TEXT)
+		FROM works w JOIN messages m ON m.work_id = w.id
+		WHERE w.id = ? AND w.status = ?
+		  AND NOT EXISTS (SELECT 1 FROM deliveries WHERE work = w.id)
+		  AND NOT EXISTS (SELECT 1 FROM trigger_states WHERE work = w.id AND state IN (?, ?, ?, ?))
+		ORDER BY m.seq DESC, m.id DESC LIMIT 1`, work, spv2.WorkRunning,
+		TriggerStatePending, TriggerStateCompleting, TriggerStateAssembled, TriggerStateRunning).Scan(&item)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("检查闲置工作 %s: %w", work, err)
+	}
+	if waiting, err := waitingForResults(ctx, tx, work); err != nil || waiting {
+		return "", err
+	}
+	if state, _, _, err := triggerRowVia(ctx, tx, work, "continue", item); err != nil || state != "" {
+		return "", err
+	}
+	if err := insertTriggerPendingVia(ctx, tx, work, "continue", item, now); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return item, nil
 }
 
 // CountDeliveriesOfWork 统计某 work 的交付意图行数（任意状态；对账判断任务是否

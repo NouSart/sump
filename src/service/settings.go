@@ -6,7 +6,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/NouSart/sump/protocol"
@@ -23,11 +25,13 @@ const (
 
 // settingEntry 是一个已声明的设置项。
 type settingEntry struct {
+	lane    *settingLane // entry 会按值复制；同一键的所有写入须共用一把锁
 	key     string
 	preset  string
 	kind    settingKind
 	apply   func(value string) error
 	version uint64 // 进程内版本；成功改变生效值时递增，不进入设置协议或日志。
+	lastSeq uint64 // 本地顺序仅防止无版本拉取覆盖较新写入。
 	// commit 非空时，apply 只校验；秘密保存成功后才发布运行时状态。
 	commit func(value string)
 	// 给**人**看的部分（可选）：中文名、一句话说明、控件类型、枚举候选、数字单位。
@@ -86,6 +90,7 @@ var readOnlyLabels = map[string]string{
 // HandleSetting 声明一个可设置项：预设值 + 校验/应用回调（必须在 Start 前调用）。
 // 预设值由服务自己决定（库不规定来源）；回调返回错误 = 明确拒绝该值，服务保持旧值。
 // 值由**设置中心**保管（覆盖值落盘于中心），注册时全量对齐下发。
+// 同一键的回调串行，不同键可以并发。回调若共享资源，须在资源边界保护它。
 func (s *Service) HandleSetting(key, preset string, apply func(value string) error, opts ...Option) {
 	s.declare(key, preset, settingNormal, apply, opts...)
 }
@@ -103,7 +108,7 @@ func (s *Service) HandleSecret(key string, apply func(value string) error, opts 
 // 保存成功并更新 SettingValue 后才调用 commit；启动加载时同样校验、发布，但不回写文件。
 // commit 只做不会失败的本地状态切换，可释放旧连接，但不发起或等待网络请求。
 // 可读 SettingValue / SettingSnapshot，不可重入 ApplySetting。
-// 两个回调与其他设置变更串行执行。声明必须在 Start 前完成。
+// 同一键两个回调按顺序执行。不同键可以并发，跨键共享资源由服务保护。声明必须在 Start 前完成。
 func (s *Service) HandleSecretWithCommit(key string, validate func(value string) error, commit func(value string), opts ...Option) {
 	opts = append(opts, func(e *settingEntry) { e.commit = commit })
 	s.declare(key, "", settingSecret, validate, opts...)
@@ -133,7 +138,7 @@ func (s *Service) declare(key, preset string, kind settingKind, apply func(value
 		return
 	}
 	s.settingIndex[key] = len(s.settings)
-	entry := settingEntry{key: key, preset: preset, kind: kind, apply: apply}
+	entry := settingEntry{key: key, preset: preset, kind: kind, apply: apply, lane: &settingLane{gate: make(chan struct{}, 1)}}
 	for _, opt := range opts {
 		opt(&entry)
 	}
@@ -188,30 +193,23 @@ func (s *Service) setSettingValueLocked(key, value string) {
 	s.settingValues[key] = value
 }
 
-// isSecret 判断某键是否声明为秘密项（日志据此决定要不要回显值）。
-func (s *Service) isSecret(key string) bool {
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	idx, ok := s.settingIndex[key]
-	return ok && s.settings[idx].kind == settingSecret
-}
-
 // AnnounceSetting 把某项的当前生效值回传给设置中心——服务侧的值**自己变了**时调用它
 // （自适应 / 规范化 / 程序内部改写），中心据此更新「服务侧实际值」，面板实时可见，
-// 不必等服务下次注册。只报事实：异步发出（不阻塞本服务）、失败不排队
-// （下次注册的名片对齐会收敛）；秘密项只回「有没有值」，值本身永不上线。
+// 异步发出，连接不可用时不排队。秘密项只回「有没有值」，值本身永不上线。
 func (s *Service) AnnounceSetting(key string) {
+	// 在读取设置前固定本次注册连接。旧快照不得借重连后的新身份发出。
+	s.mu.Lock()
+	center, base, closed, registration := s.centerNative, s.lifeCtx, s.closed, s.settingRegistration
+	s.mu.Unlock()
+	if closed || base == nil || center == nil {
+		return
+	}
 	s.settingsMu.Lock()
 	idx, ok := s.settingIndex[key]
-	p := protocol.ReportSettingPayload{Service: s.cfg.Name, Key: key}
+	var p protocol.SettingReport
 	if ok {
-		if s.settings[idx].kind == settingSecret {
-			p.Set = s.secrets[key] != ""
-		} else {
-			p.Value = s.settingValues[key]
-		}
-		s.announceSeq++
-		p.Seq = s.announceSeq
+		p = s.snapshotReportLocked(s.settings[idx])
+		p.Registration = registration
 	}
 	s.settingsMu.Unlock()
 
@@ -219,7 +217,11 @@ func (s *Service) AnnounceSetting(key string) {
 		s.logger.Printf("AnnounceSetting 忽略：未声明的设置项 %s", key)
 		return
 	}
-	s.Fire("settings-center", "report_setting", p, "")
+	s.goBackground(func() {
+		if err := sendSettingReport(base, center, p); err != nil && base.Err() == nil {
+			s.logger.Printf("设置自报未确认: %s", key)
+		}
+	})
 }
 
 // declarations 返回名片用的设置声明（按声明顺序）。
@@ -247,66 +249,79 @@ func (s *Service) declarations() []protocol.Setting {
 	return out
 }
 
-// configure 承接设置中心下发的设置变更：立即校验并应用（不等重启）。
-func (s *Service) configure(body []byte) (any, error) {
-	var p protocol.ConfigurePayload
-	if err := protocol.DecodeRaw(body, &p); err != nil {
-		return nil, err
+// applySetting 是本地写入入口。与下发、拉取共用同键锁，不改变中心受理序号。
+func (s *Service) applySetting(key, value string) error {
+	entry, err := s.writableSetting(key)
+	if err != nil {
+		return err
 	}
-	if err := s.applySetting(p.Key, p.Value); err != nil {
-		return nil, err
-	}
-	// 秘密项的值不进日志（日志会被人看、会被转发，值只该留在服务自己的文件里）
-	if s.isSecret(p.Key) {
-		s.logger.Printf("设置生效（下发）: %s（秘密，不回显）", p.Key)
-	} else {
-		s.logger.Printf("设置生效（下发）: %s=%s", p.Key, p.Value)
-	}
-	return map[string]any{"status": "applied"}, nil
+	entry.lane.gate <- struct{}{}
+	defer entry.lane.release()
+	return s.applyEntry(entry, value, 0)
 }
 
-// applySetting 校验并应用一个设置项；键未声明或回调拒绝即返回错误（保持旧值）。
-// 应用串行化：同一服务的多个下发不并发进回调。
-func (s *Service) applySetting(key, value string) error {
-	s.applyMu.Lock()
-	defer s.applyMu.Unlock()
-
+func (s *Service) writableSetting(key string) (settingEntry, error) {
 	s.settingsMu.Lock()
-	idx, ok := s.settingIndex[key]
-	var apply func(string) error
-	var commit func(string)
-	kind := settingNormal
-	if ok {
-		apply = s.settings[idx].apply
-		commit = s.settings[idx].commit
-		kind = s.settings[idx].kind
-	}
-	s.settingsMu.Unlock()
+	defer s.settingsMu.Unlock()
+	i, ok := s.settingIndex[key]
 	if !ok {
-		return fmt.Errorf("configure: 未声明的设置项 %q", key)
+		return settingEntry{}, fmt.Errorf("configure: 未声明的设置项 %q", key)
 	}
-	if kind == settingReadOnly {
-		return fmt.Errorf("configure: %s 是只读项（启动参数带起来的，改它需要重启）", key)
+	entry := s.settings[i]
+	if entry.kind == settingReadOnly {
+		return settingEntry{}, fmt.Errorf("configure: %s 是只读项（启动参数带起来的，改它需要重启）", key)
 	}
+	return entry, nil
+}
 
-	// 秘密项：保存失败不能发布新状态；传统回调通过回滚恢复（见 applySecret）。
-	if kind == settingSecret {
-		return s.applySecret(key, value, apply, commit)
+func (s *Service) applyEntry(entry settingEntry, value string, seq uint64) (err error) {
+	// 注册后拉取也会调用业务函数，不能只依赖入站请求的异常隔离。
+	defer func() {
+		if recover() != nil {
+			s.logger.Printf("设置回调异常中断，结果未知: %s", entry.key)
+			err = errNoDecision
+		}
+	}()
+	if entry.kind == settingSecret {
+		return s.applySecret(entry.key, value, entry.apply, entry.commit)
 	}
+	return s.applyNormalSetting(entry.key, value, entry.apply, seq)
+}
+
+// 调用方持有同键锁。无版本拉取沿用发起顺序，直接写入在校验成功后排序。
+func (s *Service) applyNormalSetting(key, value string, apply func(string) error, seq uint64) error {
 	if apply != nil {
 		if err := apply(value); err != nil {
 			return fmt.Errorf("configure: %s: %w", key, err)
 		}
 	}
 	s.settingsMu.Lock()
+	if seq == 0 {
+		s.settingSeq++
+		seq = s.settingSeq
+	}
+	s.settings[s.settingIndex[key]].lastSeq = seq
 	s.setSettingValueLocked(key, value)
 	s.settingsMu.Unlock()
 	return nil
 }
 
-// applySecret 应用并落盘一个秘密项；落盘失败 = 这次变更没发生：
-// 有 commit 时尚未发布运行时状态，无需回滚；传统 apply 则恢复上一个已生效值。
-// 调用方已持有 applyMu。
+var (
+	errSecretPersistence = errors.New("秘密落盘失败")
+	errSecretRejected    = errors.New("秘密项未能应用")
+)
+
+// 对外只报告可处理的失败类别，不回显路径、秘密值或校验回调的原文。
+func publicSecretError(err error) error {
+	if errors.Is(err, errSecretPersistence) {
+		return errSecretPersistence
+	}
+	return errSecretRejected
+}
+
+// applySecret 先校验、再保存、最后发布。使用 commit 时保存失败不会改变运行时。
+// 旧式 apply 可能已产生副作用，此时只有回滚成功才可确认仍是原值。
+// 调用方已持有同键锁。
 func (s *Service) applySecret(key, value string, apply func(string) error, commit func(string)) error {
 	s.settingsMu.Lock()
 	previous, known := s.settingValues[key], s.appliedSecrets[key]
@@ -318,16 +333,12 @@ func (s *Service) applySecret(key, value string, apply func(string) error, commi
 		}
 	}
 	if err := s.saveSecret(key, value); err != nil {
-		// 旧值此前通过过同一个回调；回滚失败只可能是服务自身的 bug——
-		// 记日志，但不掩盖原始的落盘错误。
-		// 只有骨架确实应用过旧值时才回滚：启动参数可能在骨架之外直接应用过值，
-		// 骨架不知道它，贸然回滚会把一个能用的值清掉。
-		if commit == nil && known && apply != nil {
-			if rollbackErr := apply(previous); rollbackErr != nil {
-				s.logger.Printf("秘密 %s 落盘失败后回滚运行时值失败（当前可能仍是新值）: %v", key, rollbackErr)
-			}
+		if commit == nil && apply != nil && (!known || apply(previous) != nil) {
+			// 未知旧值时不能用空串代替启动配置，也不能宣称已回滚。
+			s.logger.Printf("秘密 %s 保存失败，运行时状态待核实", key)
+			return fmt.Errorf("configure: %s: %w: %w", key, errSecretPersistence, errNoDecision)
 		}
-		return fmt.Errorf("configure: %s: 秘密落盘失败: %w", key, err)
+		return fmt.Errorf("configure: %s: %w: %w", key, errSecretPersistence, err)
 	}
 	s.settingsMu.Lock()
 	s.setSettingValueLocked(key, value)
@@ -342,21 +353,13 @@ func (s *Service) applySecret(key, value string, apply func(string) error, commi
 // applyLoadedSecret 应用一个从本地秘密文件读回的值：不再回写文件。
 // 加载路径以文件为权威副本，重复写盘只会在文件只读时制造假失败。
 func (s *Service) applyLoadedSecret(key, value string) error {
-	s.applyMu.Lock()
-	defer s.applyMu.Unlock()
-
-	s.settingsMu.Lock()
-	idx, ok := s.settingIndex[key]
-	var apply func(string) error
-	var commit func(string)
-	if ok {
-		apply = s.settings[idx].apply
-		commit = s.settings[idx].commit
+	entry, err := s.writableSetting(key)
+	if err != nil {
+		return err
 	}
-	s.settingsMu.Unlock()
-	if !ok {
-		return fmt.Errorf("configure: 未声明的设置项 %q", key)
-	}
+	entry.lane.gate <- struct{}{}
+	defer entry.lane.release()
+	apply, commit := entry.apply, entry.commit
 	if apply != nil {
 		if err := apply(value); err != nil {
 			return fmt.Errorf("configure: %s: %w", key, err)
@@ -372,14 +375,31 @@ func (s *Service) applyLoadedSecret(key, value string) error {
 	return nil
 }
 
-// RefreshSettings 主动拉取一次本服务的设置（只应用覆盖项；手动兜底用）。
-func (s *Service) RefreshSettings(ctx context.Context) { s.refreshSettings(ctx) }
+// RefreshSettings 在注册连接有效时拉取普通设置。已协商顺序时只执行待处理版本。
+func (s *Service) RefreshSettings(ctx context.Context) {
+	s.mu.Lock()
+	c := s.centerNative
+	s.mu.Unlock()
+	if c != nil {
+		s.refreshSettings(ctx, c.Done())
+	}
+}
 
-// refreshSettings 拉取并应用本服务的覆盖项（注册成功后骨架自动调用；与下发幂等）。
-func (s *Service) refreshSettings(ctx context.Context) {
-	if !s.hasSettings() {
+// refreshSettings 在注册后提供对齐兜底。未知结果只核对，不能通过刷新再次触发应用。
+func (s *Service) refreshSettings(ctx context.Context, disconnected <-chan struct{}) {
+	select {
+	case <-disconnected:
+		return
+	default:
+	}
+	s.settingsMu.Lock()
+	if len(s.settings) == 0 {
+		s.settingsMu.Unlock()
 		return
 	}
+	s.settingSeq++
+	seq := s.settingSeq
+	s.settingsMu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	data, err := s.Call(cctx, "settings-center", "list_settings", protocol.SettingsListPayload{Service: s.cfg.Name}, s.cfg.Name)
@@ -395,25 +415,114 @@ func (s *Service) refreshSettings(ctx context.Context) {
 		s.logger.Printf("设置解析失败（沿用当前值）: %v", err)
 		return
 	}
+	s.mu.Lock()
+	registration, events := s.settingRegistration, s.settingEvents
+	s.mu.Unlock()
 	for _, svc := range res.Services {
 		if svc.Service != s.cfg.Name {
 			continue
 		}
-		for _, item := range svc.Settings {
-			if !item.Overridden {
-				continue
-			}
-			if err := s.applySetting(item.Key, item.Value); err != nil {
+		apply := func(item protocol.SettingView) {
+			applied, err := s.applyPulledSetting(cctx, disconnected, seq, item)
+			if err != nil {
 				s.logger.Printf("设置拉取应用失败: %v", err)
+			} else if applied {
+				s.logger.Printf("设置生效（拉取）: %s=%s", item.Key, item.Value)
+			}
+		}
+		// 旧中心沿用原有顺序。已协商的快照只并行应用待处理项，
+		// 对未确认项先排入独立的核对任务，慢回调不能阻塞结果核对。
+		if registration == "" {
+			for _, item := range svc.Settings {
+				if item.Registration == "" {
+					apply(item)
+				}
+			}
+			continue
+		}
+		var pending []protocol.SettingView
+		for _, item := range svc.Settings {
+			if item.Registration != registration {
 				continue
 			}
-			s.logger.Printf("设置生效（拉取）: %s=%s", item.Key, item.Value)
+			switch item.State {
+			case protocol.SettingUnconfirmed:
+				if events != nil {
+					events.checkSetting(protocol.SettingResult{Key: item.Key, Registration: item.Registration, Revision: item.Revision})
+				}
+			case protocol.SettingPending:
+				if !item.ReadOnly && !item.Secret {
+					pending = append(pending, item)
+				}
+			}
 		}
+		// 与下发相同，每批最多八个执行者，等待所有已开始的回调收尾。
+		var wg sync.WaitGroup
+		work := make(chan protocol.SettingView, len(pending))
+		for _, item := range pending {
+			work <- item
+		}
+		close(work)
+		for range min(8, len(pending)) {
+			wg.Go(func() {
+				for item := range work {
+					apply(item)
+				}
+			})
+		}
+		wg.Wait()
 	}
 }
 
-func (s *Service) hasSettings() bool {
+func (s *Service) applyPulledSetting(ctx context.Context, disconnected <-chan struct{}, seq uint64, item protocol.SettingView) (bool, error) {
+	if item.Secret || item.ReadOnly || item.Registration != "" && item.State != protocol.SettingPending {
+		return false, nil
+	}
+	entry, err := s.writableSetting(item.Key)
+	if err != nil || entry.kind != settingNormal {
+		return false, nil
+	}
+	if item.Registration != "" {
+		if item.Default != entry.preset || !item.Overridden && item.Value != item.Default {
+			return false, errSettingScope
+		}
+		if err := s.trackSetting(entry.lane, item.Registration, item.Revision); err != nil {
+			return false, nil
+		}
+	}
+	if !entry.lane.acquire(ctx, disconnected) {
+		return false, nil
+	}
+	defer entry.lane.release()
+	s.mu.Lock()
+	registration := s.settingRegistration
+	s.mu.Unlock()
+	if registration != item.Registration {
+		return false, nil
+	}
+	if registration != "" {
+		// 更早发起的拉取也可能读到更晚受理的版本；这里只比较中心版本。
+		p := protocol.ConfigurePayload{Registration: item.Registration, Revision: item.Revision,
+			Key: item.Key, Value: item.Value, Default: item.Default, Overridden: item.Overridden}
+		applied, _, err := s.applyOrdered(entry, p)
+		if !applied {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	return len(s.settings) > 0
+	idx, ok := s.settingIndex[item.Key]
+	if !ok || s.settings[idx].lastSeq >= seq {
+		s.settingsMu.Unlock()
+		return false, nil
+	}
+	if !item.Overridden {
+		// 新快照已无覆盖值，不触发回调，也不允许迟到的旧快照恢复覆盖。
+		s.settings[idx].lastSeq = seq
+		s.settingsMu.Unlock()
+		return false, nil
+	}
+	s.settingsMu.Unlock()
+	err = s.applyEntry(entry, item.Value, seq)
+	return err == nil, err
 }

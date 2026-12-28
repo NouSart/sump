@@ -134,7 +134,7 @@ func (s *Server) nativeWorkUpdate(ctx context.Context, call *spv2.Call) error {
 	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := s.cfg.Store.UpdateStatus(ctx, id, req.Status); err != nil {
+	if err := s.cfg.Store.UpdateStatusFrom(ctx, id, w.Status, req.Status); err != nil {
 		return replyWorkError(call, err)
 	}
 	s.recordWorkTransition(req.Status)

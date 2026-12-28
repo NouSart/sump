@@ -286,14 +286,9 @@ func (s *Server) assembleContextBase(ctx context.Context, work, kind, item strin
 		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 
-	// history_limit 是「每次带上多少条旧对话」：0 = 不带历史（trigger 本身仍需已落库）。
-	// RecentMessagesByWork 的 0 表示默认 50，所以这里显式区分「不限」与「不要」。
-	var rows []store.MessageRow
-	if limit := s.currentHistoryLimit(); limit != 0 {
-		rows, err = s.cfg.Store.RecentMessagesByWork(ctx, work, limit)
-		if err != nil {
-			return nil, v2Error(spv2.CodeInternal, "context: %v", err)
-		}
+	rows, err := s.cfg.Store.ContextMessages(ctx, work, "", currentInput(kind, item), s.currentHistoryLimit())
+	if err != nil {
+		return nil, v2Error(spv2.CodeInternal, "context: %v", err)
 	}
 	history, toolCalls, toolResults := recordsFromMessageRows(rows)
 
@@ -424,6 +419,15 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 
 // ---------- 投影：store 行 → assemble / protocol 结构 ----------
 
+// 消息和判断均按所属 work 查询。判断只关联原调用，不当成工具回报。A2A 消息由领取流程提供。
+func currentInput(kind, item string) string {
+	switch kind {
+	case "user", "report", "retry", "continue", store.JudgmentTriggerKind:
+		return item
+	}
+	return ""
+}
+
 // recordsFromMessageRows 把消息行按 assemble 的输入分类：
 // tool_call / tool_result 各走配对块，其余（含 reasoning / spawn_return）走历史。
 //
@@ -445,6 +449,7 @@ func recordsFromMessageRows(rows []store.MessageRow) (history, toolCalls, toolRe
 		}
 		rec := assemble.Record{
 			ItemID:     row.ItemID,
+			Current:    row.Current,
 			Role:       role,
 			Kind:       kind,
 			Content:    row.Content,
@@ -466,6 +471,18 @@ func recordsFromMessageRows(rows []store.MessageRow) (history, toolCalls, toolRe
 			toolCalls = append(toolCalls, rec)
 		case "tool_result":
 			rec.CallID = messageMetaString(row.Meta, "call_id")
+			// 补报的到达顺序不等于执行顺序。词表外的迟到进度仍可查，不能覆盖终态。
+			switch {
+			case row.ResultRef != "":
+				if row.ItemID != row.ResultRef {
+					continue
+				}
+				if row.CallReason == store.CallReasonOutcomeUnknown {
+					rec.Content = "（远端结果未知，可能仍在执行，请勿自动重试）" + rec.Content
+				}
+			case messageMetaString(row.Meta, "phase") != "":
+				rec.Content = "（尚未收到最终结果）" + rec.Content
+			}
 			toolResults = append(toolResults, rec)
 		default:
 			// 用户消息随附的图片 id（meta.images）带给 agent 内联原图（M2 S2-2）。

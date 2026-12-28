@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +70,31 @@ func TestWorkStateMachineRejectsIllegalTransition(t *testing.T) {
 	}
 }
 
+func TestWorkRejectsStaleTransition(t *testing.T) {
+	for _, terminal := range []string{spv2.WorkDone, spv2.WorkCancelled} {
+		t.Run(terminal, func(t *testing.T) {
+			s, ctx := openTestStore(t), context.Background()
+			w := testWork()
+			w.Status = spv2.WorkRunning
+			if _, err := s.EnsureWork(ctx, w); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.UpdateStatus(ctx, w.ID, terminal); err != nil {
+				t.Fatal(err)
+			}
+			for _, late := range []string{spv2.WorkStalled, spv2.WorkWaiting, spv2.WorkCancelled} {
+				if err := s.UpdateStatusFrom(ctx, w.ID, w.Status, late); !spv2.IsCode(err, spv2.CodeConflict) {
+					t.Fatalf("旧状态不能再推进为 %s: %v", late, err)
+				}
+			}
+			got, err := s.GetWork(ctx, w.ID)
+			if err != nil || got.Status != terminal || got.ClosedAt == "" {
+				t.Fatalf("终态被迟到的更新破坏: %s, %v", got.Status, err)
+			}
+		})
+	}
+}
+
 func TestLeaseChargeReleaseAndStalled(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
@@ -100,6 +126,92 @@ func TestLeaseChargeReleaseAndStalled(t *testing.T) {
 	}
 	if _, err := s.Charge(ctx, "w1", spv2.Charge{ToolCalls: 1}); !spv2.IsCode(err, spv2.CodeStalled) {
 		t.Fatalf("stalled work 扣租约应 stalled: %v", err)
+	}
+}
+
+func TestConcurrentLeaseCharges(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	w := testWork()
+	w.Lease.MaxToolCalls = 5
+	w.Lease.MaxTokens = 10
+	if _, err := s.EnsureWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	const n = 24
+	start := make(chan struct{})
+	results := make(chan error, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			<-start
+			_, err := s.Charge(ctx, w.ID, spv2.Charge{ToolCalls: 1, Tokens: 2})
+			results <- err
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	ok := 0
+	for err := range results {
+		if err == nil {
+			ok++
+		} else if !spv2.IsCode(err, spv2.CodeResourceExhausted) {
+			t.Fatalf("扣减失败: %v", err)
+		}
+	}
+	rem, err := s.Remaining(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("OBS requests=%d confirmed=%d tool_balance=%d token_balance=%d", n, ok, rem.ToolCalls, rem.Tokens)
+	if ok != 5 || rem.ToolCalls != 0 || rem.Tokens != 0 {
+		t.Fatalf("成功回执必须等于实际扣减数，得到 %d，余额=%+v", ok, rem)
+	}
+}
+
+func TestClosedWorkCannotTakeNewLease(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	w := testWork()
+	if _, err := s.EnsureWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateStatus(ctx, w.ID, spv2.WorkCancelled); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Remaining(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Charge(ctx, w.ID, spv2.Charge{ToolCalls: 1}); !spv2.IsCode(err, spv2.CodeConflict) {
+		t.Fatalf("已取消的工作不应继续扣减: %v", err)
+	}
+	if after, err := s.Remaining(ctx, w.ID); err != nil || after != before {
+		t.Fatalf("已取消工作的额度被改写: %+v %v", after, err)
+	}
+}
+
+func TestLeaseDeltasAreNonnegative(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	if _, err := s.EnsureWork(ctx, testWork()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Remaining(ctx, "w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []spv2.Charge{{ToolCalls: -1}, {Tokens: -1}, {Children: -1}, {Approvals: -1}, {Depth: -1}} {
+		if _, err := s.Charge(ctx, "w1", c); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+			t.Errorf("无效扣减量: %v", err)
+		}
+		if err := s.Release(ctx, "w1", c); !spv2.IsCode(err, spv2.CodeInvalidArgument) {
+			t.Errorf("无效归还量: %v", err)
+		}
+	}
+	if after, err := s.Remaining(ctx, "w1"); err != nil || after != before {
+		t.Fatal("余额改变", err)
 	}
 }
 

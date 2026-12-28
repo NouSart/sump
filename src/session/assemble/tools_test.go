@@ -1,9 +1,62 @@
 package assemble
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+// 补齐本轮配对后，64 份长结果不能让总输出随调用数无限增长。
+func TestParallelToolResultBudget(t *testing.T) {
+	in := testInput()
+	in.Config = DefaultConfig()
+	const n = 64
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("pair-%d", i)
+		in.ToolCalls = append(in.ToolCalls, toolCall(id, id, "tool__run", "{}", int64(i)))
+		content := strings.Repeat("甲", in.Config.MaxToolOutputChars)
+		if i%2 == 0 {
+			content = "短结果"
+		}
+		in.ToolResults = append(in.ToolResults, toolResult("r-"+id, id, content, int64(n+i)))
+	}
+	out := mustAssemble(t, in)
+	total, seen := 0, 0
+	for _, m := range out.Messages {
+		if m.Role != "tool" {
+			continue
+		}
+		if seen%2 == 0 && m.Content != "短结果" {
+			t.Fatalf("短结果被截断: %q", m.Content)
+		}
+		if seen%2 == 1 && (!strings.HasSuffix(m.Content, TruncationMark) || runeLen(m.Content) < 2500) {
+			t.Fatalf("长结果应使用短结果让出的预算并保留截断标记，实际 %d 字", runeLen(m.Content))
+		}
+		total += runeLen(m.Content)
+		seen++
+	}
+	if seen != n || total > DefaultHistoryLimit*DefaultMaxToolOutputChars {
+		t.Fatalf("配对 %d 条，共 %d 字", seen, total)
+	}
+	t.Logf("OBS calls=%d results=%d chars=%d warnings=%d", n, seen, total, len(out.Warnings))
+}
+
+func TestTinyToolResultBudgetPreservesPairs(t *testing.T) {
+	for _, limit := range []int{0, 1, 2, 3, 13, 26, 100} {
+		in := testInput()
+		in.Config.TotalToolOutputChars = limit
+		in.ToolCalls = []Record{toolCall("1", "a", "tool__read", "{}", 1), toolCall("2", "b", "tool__read", "{}", 2)}
+		in.ToolResults = []Record{toolResult("3", "a", "短", 3), toolResult("4", "b", strings.Repeat("字", 99), 4)}
+		out := mustAssemble(t, in)
+		if len(out.Messages) != 5 || out.Messages[2].ToolCallID != "a" || out.Messages[4].ToolCallID != "b" {
+			t.Fatalf("预算 %d 改变了工具配对", limit)
+		}
+		n := runeLen(out.Messages[2].Content) + runeLen(out.Messages[4].Content)
+		if limit > 0 && n > limit || limit == 0 && n != 100 {
+			t.Fatalf("预算 %d，实际 %d", limit, n)
+		}
+	}
+}
 
 // toolCall 造一条工具调用记录。
 func toolCall(itemID, callID, name, args string, seq int64) Record {

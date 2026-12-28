@@ -14,8 +14,8 @@ package service
 // reply_to 分流），所以并发调用默认挤在一条连接上，不会因为串行让位而变慢；单条连接的在途
 // 上限（默认 32）到了才再开一条，开满每目标上限（默认 4）才等空位（有上限，默认 2s）。
 //
-// 客户端连接池按目标地址分键（不是按调用方身份）：hello 里的 actor 目前对端不校验，
-// 所以一条连接可以被不同 from 的帧共用。身份落地（连接身份）之后这里要按身份分键。
+// 每个 Service 拥有自己的池，按目标地址复用。strict 对端在 hello 时确认调用方身份，
+// 此后每一帧的 from.id 都要和连接身份一致。
 
 import (
 	"context"
@@ -102,23 +102,37 @@ type connPool struct {
 	dial    func(ctx context.Context, addr string) (*spv2.Client, error)
 	metrics func() *spv2.Registry
 
-	mu     sync.Mutex
-	subs   map[string]*subPool
-	total  int // 现有连接 + 正在拨号的预留名额
-	closed bool
-	// rosterAddrs 是上一次名册里的地址集合：名册变化时用它算出"消失/换地址"的目标。
-	rosterAddrs map[string]bool
+	mu       sync.Mutex
+	subs     map[string]*subPool
+	total    int // 现有连接 + 正在拨号的预留名额
+	closed   bool
+	capacity chan struct{} // 只在有目标等待全局名额时创建
 }
 
 // subPool 是单个目标地址的连接集合。
 type subPool struct {
-	addr    string
-	conns   []*poolConn
-	dialing int
+	addr       string
+	conns      []*poolConn
+	cancelDial context.CancelFunc // 同一目标一次只拨一条，摘除或关停时可取消。
 	// gen 是"地址有效性代"：名册联动丢弃旧地址时 +1，旧代连接归还时作废。
-	gen int
-	// wake 是空位通知：连接归还/摘除/关闭时 close 并换新，等待者据它重试。
+	gen     int
+	retired bool // 已从名册摘除，旧连接和拨号全部退出后可移除地址组。
+	// wake 是本目标的空位通知，连接归还、摘除、关闭时唤醒等待者。
 	wake chan struct{}
+}
+
+// 一次调用的排队、拨号、握手失败重拨都绑定同一代。原地址重新上线也不能接走旧请求。
+type poolTarget struct {
+	sub *subPool
+	gen int
+}
+
+func (p *connPool) target(addr string) poolTarget {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sub := p.subLocked(addr)
+	sub.retired = false
+	return poolTarget{sub, sub.gen}
 }
 
 // poolConn 是池内的一条连接。
@@ -126,7 +140,7 @@ type poolConn struct {
 	client   *spv2.Client
 	addr     string
 	gen      int
-	inflight int         // 借出中为 1（借出即独占），空闲为 0
+	inflight int         // 共用这条连接的在途调用数
 	timer    *time.Timer // 空闲到期定时器（仅在空闲时存在）
 	lastUsed time.Time
 	removed  bool // 已从池中摘除（不重复摘、归还时收尾关闭）
@@ -134,11 +148,10 @@ type poolConn struct {
 
 func newConnPool(opts poolOptions, dial func(context.Context, string) (*spv2.Client, error), metrics func() *spv2.Registry) *connPool {
 	return &connPool{
-		opts:        opts,
-		dial:        dial,
-		metrics:     metrics,
-		subs:        map[string]*subPool{},
-		rosterAddrs: map[string]bool{},
+		opts:    opts,
+		dial:    dial,
+		metrics: metrics,
+		subs:    map[string]*subPool{},
 	}
 }
 
@@ -151,7 +164,7 @@ func (p *connPool) count(name, help string) {
 	}
 }
 
-// countN 一次记 n 个单位（0 也建序列：指标名要能被发现，而不是等第一次非零）。
+// countN 一次记 n 个单位。
 func (p *connPool) countN(name, help string, n float64) {
 	if n <= 0 || p.metrics == nil {
 		return
@@ -161,11 +174,11 @@ func (p *connPool) countN(name, help string, n float64) {
 	}
 }
 
-// subLocked 取（或建）某个目标地址的分组；subs 只增不删，键是见过的目标地址。
+// subLocked 取（或建）某个目标地址的分组。
 func (p *connPool) subLocked(addr string) *subPool {
 	sub := p.subs[addr]
 	if sub == nil {
-		sub = &subPool{addr: addr, wake: make(chan struct{})}
+		sub = &subPool{addr: addr}
 		p.subs[addr] = sub
 	}
 	return sub
@@ -175,8 +188,19 @@ func (p *connPool) subLocked(addr string) *subPool {
 func (p *connPool) wakeLocked(sub *subPool) {
 	if sub.wake != nil {
 		close(sub.wake)
+		sub.wake = nil
 	}
-	sub.wake = make(chan struct{})
+	if sub.retired && len(sub.conns) == 0 && sub.cancelDial == nil {
+		delete(p.subs, sub.addr)
+	}
+}
+
+// 名额释放或有连接变空闲时，别的目标也可以拨号。
+func (p *connPool) wakeCapacityLocked() {
+	if p.capacity != nil {
+		close(p.capacity)
+		p.capacity = nil
+	}
 }
 
 func (p *connPool) dead(pc *poolConn) bool {
@@ -200,10 +224,11 @@ func (p *connPool) detachLocked(sub *subPool, pc *poolConn) {
 	}
 	for i, c := range sub.conns {
 		if c == pc {
-			sub.conns = append(sub.conns[:i], sub.conns[i+1:]...)
-			if p.total > 0 {
-				p.total--
-			}
+			copy(sub.conns[i:], sub.conns[i+1:])
+			sub.conns[len(sub.conns)-1] = nil
+			sub.conns = sub.conns[:len(sub.conns)-1]
+			p.total--
+			p.wakeCapacityLocked()
 			return
 		}
 	}
@@ -214,7 +239,7 @@ func (p *connPool) detachLocked(sub *subPool, pc *poolConn) {
 func (p *connPool) borrowableLocked(sub *subPool) *poolConn {
 	var best *poolConn
 	for _, pc := range sub.conns {
-		if pc.removed || pc.inflight >= p.opts.maxInflightPerConn {
+		if pc.removed || pc.gen != sub.gen || pc.inflight >= p.opts.maxInflightPerConn {
 			continue
 		}
 		if best == nil || pc.inflight < best.inflight {
@@ -224,23 +249,29 @@ func (p *connPool) borrowableLocked(sub *subPool) *poolConn {
 	return best
 }
 
-// idleLocked 返回一条空闲连接（在途 0）；没有则 nil。
-func (p *connPool) idleLocked(sub *subPool) *poolConn {
-	for _, pc := range sub.conns {
-		if pc.inflight == 0 && !pc.removed {
-			return pc
+// 只在全局名额已满且本目标无法复用时找最久未用的空闲连接。不能挤掉在途调用。
+func (p *connPool) reclaimIdleLocked() *poolConn {
+	var oldest *poolConn
+	for _, sub := range p.subs {
+		for _, pc := range sub.conns {
+			if pc.inflight == 0 && (oldest == nil || pc.lastUsed.Before(oldest.lastUsed)) {
+				oldest = pc
+			}
 		}
 	}
-	return nil
+	if oldest != nil {
+		sub := p.subs[oldest.addr]
+		p.detachLocked(sub, oldest)
+		p.wakeLocked(sub)
+	}
+	return oldest
 }
 
-// reapLocked 丢弃已知关闭的空闲连接（取用前先剔除，不把死连接交给调用方）。
+// reapLocked 在借出前摘除已断开的连接。即使旧调用尚未归还，连接也不能再复用；
+// 迟到的 release 通过 removed 跳过已摘除的连接。
 func (p *connPool) reapLocked(sub *subPool) (dead []*poolConn) {
 	for _, pc := range append([]*poolConn(nil), sub.conns...) {
-		if pc.inflight != 0 || pc.removed {
-			continue // 借出中的连接由归还方收尾
-		}
-		if p.dead(pc) {
+		if !pc.removed && p.dead(pc) {
 			p.detachLocked(sub, pc)
 			dead = append(dead, pc)
 		}
@@ -248,28 +279,46 @@ func (p *connPool) reapLocked(sub *subPool) (dead []*poolConn) {
 	return dead
 }
 
-// acquire 借一条到 addr 的连接：优先复用（一条连接可同时承担多个调用），单条满了再开新的，
+func (p *connPool) targetErrLocked(target poolTarget) error {
+	if p.closed {
+		return spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，不再复用出站连接", false, nil)
+	}
+	if target.gen != target.sub.gen {
+		return spv2.ErrCode(spv2.CodeUnavailable, "名册中的目标地址已失效，调用未发送", false, nil)
+	}
+	return nil
+}
+
+// acquire 借一条到目标的连接：优先复用（一条连接可同时承担多个调用），单条满了再开新的，
 // 每目标/全局上限都满了就等空位（上限 acquireTimeout，受 ctx 约束）。
-func (p *connPool) acquire(ctx context.Context, addr string) (*poolConn, error) {
+func (p *connPool) acquire(ctx context.Context, target poolTarget) (*poolConn, error) {
+	sub := target.sub
+	addr := sub.addr
 	deadline := time.Now().Add(p.opts.acquireTimeout)
+	waited := false
 	var dead []*poolConn
 	defer func() {
-		for _, pc := range dead {
-			_ = pc.client.Close()
-		}
+		p.closeStale(dead)
 	}()
 	for {
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			return nil, spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，不再复用出站连接", false, nil)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		sub := p.subLocked(addr)
+		p.mu.Lock()
+		if err := p.targetErrLocked(target); err != nil {
+			p.mu.Unlock()
+			return nil, err
+		}
+		if waited && !time.Now().Before(deadline) {
+			p.mu.Unlock()
+			p.count(metricPoolExhausted, helpPoolExhausted)
+			return nil, spv2.ErrCode(spv2.CodeResourceExhausted,
+				fmt.Sprintf("目标 %s 等待出站连接超时（每目标上限 %d，全局上限 %d，每条最多 %d 个在途）",
+					addr, p.opts.maxPerTarget, p.opts.maxTotal, p.opts.maxInflightPerConn), true, nil)
+		}
 		if reaped := p.reapLocked(sub); len(reaped) > 0 {
 			p.wakeLocked(sub)
 			dead = append(dead, reaped...)
-			// 指标注册表只持自己的锁，不回调池，故可在池锁内记数。
-			p.countN(metricPoolStale, helpPoolStale, float64(len(reaped)))
 		}
 		if pc := p.borrowableLocked(sub); pc != nil {
 			pc.inflight++
@@ -282,58 +331,67 @@ func (p *connPool) acquire(ctx context.Context, addr string) (*poolConn, error) 
 			p.count(metricPoolReuses, helpPoolReuses)
 			return pc, nil
 		}
-		// 拨号是单飞的（sub.dialing == 0）：同一个目标的冷启动只该握手一次，
-		// 其余调用等它的结果再决定复用还是接着等空位。
-		if sub.dialing == 0 && len(sub.conns) < p.opts.maxPerTarget && p.total < p.opts.maxTotal {
-			sub.dialing++
+		// 同一个目标同时只拨一条。全局名额满时，先尝试用其它目标的空闲名额。
+		canDial := sub.cancelDial == nil && len(sub.conns) < p.opts.maxPerTarget
+		var idle *poolConn
+		if canDial && p.total >= p.opts.maxTotal {
+			idle = p.reclaimIdleLocked()
+		}
+		if canDial && p.total < p.opts.maxTotal {
+			dialCtx, cancel := context.WithCancel(ctx)
+			sub.cancelDial = cancel
 			p.total++
 			p.mu.Unlock()
 
+			if idle != nil {
+				_ = idle.client.Close()
+			}
 			p.count(metricPoolDials, helpPoolDials)
-			c, err := p.dial(ctx, addr)
+			c, err := p.dial(dialCtx, addr)
+			cancel()
 
 			p.mu.Lock()
-			sub = p.subLocked(addr)
-			if sub.dialing > 0 {
-				sub.dialing--
+			sub.cancelDial = nil
+			if invalid := p.targetErrLocked(target); invalid != nil {
+				err = invalid
+			} else if ctx.Err() != nil {
+				err = ctx.Err()
 			}
-			if p.total > 0 {
+			p.wakeLocked(sub)
+			if err != nil {
 				p.total--
-			}
-			switch {
-			case p.closed:
+				p.wakeCapacityLocked()
 				p.mu.Unlock()
 				if c != nil {
 					_ = c.Close()
 				}
-				return nil, spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，不再复用出站连接", false, nil)
-			case err != nil:
-				p.wakeLocked(sub)
-				p.mu.Unlock()
 				return nil, err
 			}
 			pc := &poolConn{client: c, addr: addr, gen: sub.gen, inflight: 1, lastUsed: time.Now()}
 			sub.conns = append(sub.conns, pc)
-			p.total++
-			p.wakeLocked(sub) // 叫醒等这条连接/等空位的调用方
 			p.mu.Unlock()
 			return pc, nil
 		}
-		// 单连接在途满了、每目标上限也到了：等空位（有上限，受 ctx 约束）。
-		wait := time.Until(deadline)
-		if wait <= 0 {
-			p.mu.Unlock()
-			p.count(metricPoolExhausted, helpPoolExhausted)
-			return nil, spv2.ErrCode(spv2.CodeResourceExhausted,
-				fmt.Sprintf("目标 %s 的出站连接已达上限 %d（每条最多 %d 个在途），等待空位超时",
-					addr, p.opts.maxPerTarget, p.opts.maxInflightPerConn), true, nil)
+		// 全局名额不足的调用同时监听本目标，名册摘除时无需等到超时。
+		var capacity <-chan struct{}
+		if canDial {
+			if p.capacity == nil {
+				p.capacity = make(chan struct{})
+			}
+			capacity = p.capacity
+		}
+		if sub.wake == nil {
+			sub.wake = make(chan struct{})
 		}
 		wake := sub.wake
 		p.mu.Unlock()
 
-		timer := time.NewTimer(wait)
+		waited = true
+		timer := time.NewTimer(time.Until(deadline))
 		select {
 		case <-wake:
+			timer.Stop()
+		case <-capacity:
 			timer.Stop()
 		case <-timer.C:
 		case <-ctx.Done():
@@ -343,13 +401,17 @@ func (p *connPool) acquire(ctx context.Context, addr string) (*poolConn, error) 
 	}
 }
 
-// release 归还连接：连接的失效判定（已关闭/已换代/池已关）只在这里和 acquire 里发生。
+// release 归还连接。断开或换代的连接不再回到空闲队列。
 // 多路复用下一条连接可能同时有多个调用，只有最后一个归还时才谈得上关闭或回收空闲。
 func (p *connPool) release(pc *poolConn) {
 	var toClose []*poolConn
 	var stale int
 	p.mu.Lock()
-	sub := p.subLocked(pc.addr)
+	if pc.removed {
+		p.mu.Unlock()
+		return
+	}
+	sub := p.subs[pc.addr]
 	if pc.inflight > 0 {
 		pc.inflight--
 	}
@@ -357,19 +419,15 @@ func (p *connPool) release(pc *poolConn) {
 	switch {
 	case !last:
 		// 还有别的调用在用这条连接：什么都不做。
-	case pc.removed:
-		// 已被摘出池（关闭 / 名册联动）：最后一个调用结束后关掉。
-		toClose = append(toClose, pc)
-	case p.closed || pc.gen != sub.gen:
-		p.detachLocked(sub, pc)
-		toClose = append(toClose, pc)
-	case p.dead(pc):
+	case p.closed || pc.gen != sub.gen || p.dead(pc) || !pc.client.Handshook():
+		// 最后一位等待者取消后，不把尚未完成的共享握手留给下一次调用。
 		p.detachLocked(sub, pc)
 		toClose = append(toClose, pc)
 		stale++
 	default:
 		p.armIdleLocked(pc)
 		toClose = append(toClose, p.trimIdleLocked(sub)...)
+		p.wakeCapacityLocked()
 	}
 	p.wakeLocked(sub)
 	p.mu.Unlock()
@@ -384,7 +442,11 @@ func (p *connPool) release(pc *poolConn) {
 // 握手失败的连接会把 hsErr 粘住，留在池里只会让后续调用全失败。
 func (p *connPool) discard(pc *poolConn) {
 	p.mu.Lock()
-	sub := p.subLocked(pc.addr)
+	if pc.removed {
+		p.mu.Unlock()
+		return
+	}
+	sub := p.subs[pc.addr]
 	p.detachLocked(sub, pc)
 	p.wakeLocked(sub)
 	p.mu.Unlock()
@@ -411,7 +473,7 @@ func (p *connPool) expireIdle(pc *poolConn) {
 		p.mu.Unlock()
 		return
 	}
-	sub := p.subLocked(pc.addr)
+	sub := p.subs[pc.addr]
 	p.detachLocked(sub, pc)
 	p.wakeLocked(sub)
 	p.mu.Unlock()
@@ -446,34 +508,38 @@ func (p *connPool) trimIdleLocked(sub *subPool) (closed []*poolConn) {
 	return closed
 }
 
-// rosterChanged 接收新名册的地址集合：消失或换地址的目标，旧空闲连接立即关闭，
-// 在途连接不打断（归还时作废），避免服务重启后继续用半开连接。
-// 这里关掉的连接同样计入 sump_pool_stale_total：它们是被判定失效而丢弃的，
-// 在指标上必须和其它失效路径一样可见（在途连接在归还时关闭，不在此处重复计数）。
-func (p *connPool) rosterChanged(addrs map[string]bool) {
+// retire 与名册更新一起生效。先摘掉空闲和未握手的连接，
+// 已可发送业务的连接等最后一次归还。实际关闭和指标回调都放在锁外。
+func (p *connPool) retire(addresses []string) []*poolConn {
+	if len(addresses) == 0 {
+		return nil
+	}
 	var toClose []*poolConn
 	p.mu.Lock()
-	for addr := range p.rosterAddrs {
-		if addrs[addr] {
-			continue
-		}
+	for _, addr := range addresses {
 		sub := p.subs[addr]
 		if sub == nil {
 			continue
 		}
 		sub.gen++ // 旧代连接一律作废
+		sub.retired = true
+		if sub.cancelDial != nil {
+			sub.cancelDial()
+		}
 		for _, pc := range append([]*poolConn(nil), sub.conns...) {
-			p.detachLocked(sub, pc)
-			if pc.inflight == 0 {
+			// 在途连接仅停止借出，仍计入上限，供关停时查找和关闭。
+			if pc.inflight == 0 || !pc.client.Handshook() {
+				p.detachLocked(sub, pc)
 				toClose = append(toClose, pc)
 			}
-			// 在途连接：removed 已置位，归还时关闭，不打断本次调用。
 		}
 		p.wakeLocked(sub)
 	}
-	p.rosterAddrs = addrs
 	p.mu.Unlock()
+	return toClose
+}
 
+func (p *connPool) closeStale(toClose []*poolConn) {
 	for _, pc := range toClose {
 		_ = pc.client.Close()
 	}
@@ -486,14 +552,19 @@ func (p *connPool) closeAll() {
 	var all []*poolConn
 	p.mu.Lock()
 	p.closed = true
+	p.wakeCapacityLocked()
 	for _, sub := range p.subs {
+		sub.retired = true
+		if sub.cancelDial != nil {
+			sub.cancelDial()
+		}
 		for _, pc := range append([]*poolConn(nil), sub.conns...) {
 			p.detachLocked(sub, pc)
 			all = append(all, pc)
 		}
 		p.wakeLocked(sub)
 	}
-	p.total = 0
+	// 未返回的拨号仍持有预留名额，拨号退出时负责归还。
 	p.mu.Unlock()
 	for _, pc := range all {
 		_ = pc.client.Close()

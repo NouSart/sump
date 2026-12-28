@@ -48,11 +48,13 @@ var ErrPayloadConflict = errors.New("幂等键已存在但载荷不同")
 // Phase / Final / Data 都要落库：它们是 call 账本的唯一驱动依据，只在 hash 里出现
 // 等于没记住——对账和展示都读不回来。Payload 的 hash 由调用方算好传入（V2RecordInput）。
 type V2ReportInput struct {
+	// WakePolicy 取自调用行。普通 store 入账留空，不创建唤醒触发。
+	WakePolicy    string
 	SourceService string // 发起补报的 owner 服务名，必须等于 call 的 service
 	ReportID      string // 补报幂等键
 	ReportSeq     int64  // 同一次调用的补报序号，从 1 开始
 	CallID        string // call_open 分配的 call_id
-	Phase         string // accepted / approved / done / failed / timeout / cancelled
+	Phase         string // accepted / approved / done / failed / timeout / cancelled / outcome_unknown
 	Final         bool   // 终态报告才为 true
 	Data          []byte // owner 自定的结构化补充，原样透传
 	// RemoteItemID 是 owner 的受理句柄（R-030 加法字段）：只在首次非空时回填
@@ -80,6 +82,8 @@ type V2ReportInput struct {
 
 // V2RecordInput 是一次 v2 store 请求的全部事实。
 type V2RecordInput struct {
+	UserWake       bool
+	UserCap        string
 	ConversationID string
 	Role           string
 	Kind           string
@@ -99,13 +103,16 @@ type V2RecordInput struct {
 // 已被同一 service/work 的另一条 call 占用）：账本保留首个句柄，补报本身照常入账。
 // 这是给调用方记日志的可见标记，不是失败——回滚补报会让账本丢掉一条真实进展。
 type V2RecordResult struct {
+	Ledgered       bool // 重放时复用原回执与账本的关联。
+	NotifyAgent    bool // 本事务已登记触发，提交成功后才能通知。
+	Correction     bool // 一次性调用已有最终观察。本次仅更新账本，不重复触发或推送实况。
 	ItemID         string
 	Seq            int64
 	Deduped        bool
 	RemoteMismatch bool
 }
 
-// RecordV2Atomic 在一个事务里完成「幂等判定 + 落消息 + 落回执 + 推进 call」。
+// RecordV2Atomic 在一个事务里完成「幂等判定 + 落消息 + 落回执 + 推进 call + 按需登记触发」。
 //
 // 错误语义（调用方据此翻错误码）：
 //   - ErrPayloadConflict：幂等键冲突（同键不同载荷，或换 report_id 抢占 report_seq）；
@@ -203,6 +210,15 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 					return V2RecordResult{}, fmt.Errorf("回填 store 幂等记录的 item_id: %w", err)
 				}
 			}
+			// 新增映射的终态按当前结果引用回答。仅存消息或已被更正时，不误报为当前结果。
+			linked := !in.Report.SkipLedger
+			if in.Report.Final && (in.Report.Phase == CallReasonOutcomeUnknown ||
+				strings.EqualFold(strings.TrimSpace(in.Report.RawPhase), "completed")) {
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM calls WHERE work=? AND id=? AND result_ref=?)`,
+					work, in.Report.CallID, stored.ItemID).Scan(&linked); err != nil {
+					return V2RecordResult{}, fmt.Errorf("核对已存观察: %w", err)
+				}
+			}
 			seq, err := seqOfItem(ctx, tx, stored.ItemID)
 			if err != nil {
 				return V2RecordResult{}, err
@@ -210,7 +226,7 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			if err := tx.Commit(); err != nil {
 				return V2RecordResult{}, fmt.Errorf("提交补报重放回执: %w", err)
 			}
-			return V2RecordResult{ItemID: stored.ItemID, Seq: seq, Deduped: true}, nil
+			return V2RecordResult{ItemID: stored.ItemID, Seq: seq, Deduped: true, Ledgered: linked}, nil
 		}
 		if storeAliasItem != "" {
 			return V2RecordResult{}, ErrPayloadConflict
@@ -243,7 +259,7 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 	}
 
 	// 4) 落回执（与消息同一事务，所以不会再出现「有回执没消息」或反之）。
-	remoteMismatch := false
+	res := V2RecordResult{ItemID: itemID, Seq: seqOut, Deduped: dedupedMsg, Ledgered: in.Report != nil && !in.Report.SkipLedger}
 	if in.ClientItemID != "" {
 		if fillPlaceholder {
 			if _, err := tx.ExecContext(ctx,
@@ -275,7 +291,13 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			return V2RecordResult{}, fmt.Errorf("写入补报幂等记录: %w", mapReceiptConflict(err))
 		}
 		if !in.Report.SkipLedger {
-			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance); err != nil {
+			if err := applyReportToCall(ctx, tx, work, in.Report, &res, reportNorm.Provenance); err != nil {
+				return V2RecordResult{}, err
+			}
+		}
+		if in.Report.WakePolicy != "" && !dedupedMsg && !res.Correction {
+			res.NotifyAgent, err = prepareWake(ctx, tx, work, "report", itemID, in.Report.WakePolicy)
+			if err != nil {
 				return V2RecordResult{}, err
 			}
 		}
@@ -289,11 +311,23 @@ func (s *Store) RecordV2Atomic(ctx context.Context, in V2RecordInput) (V2RecordR
 			return V2RecordResult{}, err
 		}
 	}
+	if !dedupedMsg {
+		// 只在新消息入账时刷新授权，重放不得覆盖较新的令牌。
+		if err := setWorkCapTokenVia(ctx, tx, work, in.UserCap); err != nil {
+			return V2RecordResult{}, err
+		}
+		if in.UserWake {
+			res.NotifyAgent, err = prepareWake(ctx, tx, work, "user", itemID, "")
+			if err != nil {
+				return V2RecordResult{}, err
+			}
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return V2RecordResult{}, fmt.Errorf("提交 v2 落库: %w", err)
 	}
-	return V2RecordResult{ItemID: itemID, Seq: seqOut, Deduped: dedupedMsg, RemoteMismatch: remoteMismatch}, nil
+	return res, nil
 }
 
 // checkReportShape 校验补报的最小自洽性（词汇表见 S-001 §3.9）。
@@ -314,12 +348,12 @@ func checkReportShape(r *V2ReportInput) error {
 		if r.Final {
 			return fmt.Errorf("RecordV2Atomic: 补报 phase=%s 不能同时 final=true", r.Phase)
 		}
-	case "done", "failed", "timeout", "cancelled":
+	case "done", "failed", "timeout", "cancelled", CallReasonOutcomeUnknown:
 		if !r.Final {
 			return fmt.Errorf("RecordV2Atomic: 补报 phase=%s 必须 final=true", r.Phase)
 		}
 	default:
-		return fmt.Errorf("RecordV2Atomic: 补报 phase %q 非法（accepted|approved|done|failed|timeout|cancelled）", r.Phase)
+		return fmt.Errorf("RecordV2Atomic: 补报 phase %q 非法（accepted|approved|done|failed|timeout|cancelled|outcome_unknown）", r.Phase)
 	}
 	return nil
 }
@@ -392,21 +426,21 @@ func insertMessageV2(ctx context.Context, tx *sql.Tx, in V2RecordInput) (string,
 	return strconv.FormatInt(id, 10), seq, false, nil
 }
 
-// loadCallForReport 读一行 call 并返回它的归属、两维状态、sync 标记与已回填的
+// loadCallForReport 仅读取补报所需的归属、两维状态、模式、原因与已回填的
 // owner 受理句柄（补报入账前核对用）。remote_item_id 为空表示 owner 尚未受理 / 句柄未回填。
-func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork, service, observe, exec, remote string, sync bool, err error) {
-	var syncInt int
-	err = tx.QueryRowContext(ctx,
-		`SELECT work, service, observe_state, exec_state, COALESCE(remote_item_id, ''), sync
+func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (CallRow, error) {
+	var c CallRow
+	err := tx.QueryRowContext(ctx,
+		`SELECT work, service, observe_state, exec_state, COALESCE(remote_item_id, ''), sync, mode, reason, result_ref
 		   FROM calls WHERE id = ?`,
-		callID).Scan(&callWork, &service, &observe, &exec, &remote, &syncInt)
+		callID).Scan(&c.Work, &c.Service, &c.Observe, &c.Exec, &c.RemoteItemID, &c.Sync, &c.Mode, &c.Reason, &c.ResultRef)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", "", "", false, fmt.Errorf("%w: %s", ErrCallNotFound, callID)
+		return CallRow{}, fmt.Errorf("%w: %s", ErrCallNotFound, callID)
 	}
 	if err != nil {
-		return "", "", "", "", "", false, fmt.Errorf("读取 call %s: %w", callID, err)
+		return CallRow{}, fmt.Errorf("读取 call %s: %w", callID, err)
 	}
-	return callWork, service, observe, exec, remote, syncInt != 0, nil
+	return c, nil
 }
 
 // applyReportToCall 按补报的 phase 推进 call 账本（S-001 §5.1 两维状态机）。
@@ -419,27 +453,28 @@ func loadCallForReport(ctx context.Context, tx *sql.Tx, callID string) (callWork
 //     终态报告（done / failed / timeout / cancelled）是执行已恢复并收口的权威证据，
 //     先经合法跳 paused→running 再走终态；未签/unsigned_self_report、进度和仅
 //     accepted/approved 的报告不能关闭 paused，转移表不放宽。
+//   - outcome_unknown：仅关闭本地观察，执行维保留为 unknown，关联最终观察消息。
 //
 // 补报若带 remote_item_id（R-030），在本事务里首次回填 calls.remote_item_id：
 // 空值忽略、同值幂等；已有值与新值不同（或句柄已被同 service/work 的另一条 call
-// 占用）时**保留原值**并把 remoteMismatch 置真，由上层记日志——补报本身照常入账，
+// 占用）时**保留原值**并把 RemoteMismatch 置真，由上层记日志——补报本身照常入账，
 // 不因为一个句柄对不上就丢掉真实进展。
 //
 // 非法转移一律 ErrCallConflict，整笔回滚：补报不能让已取消的调用「复活成完成」。
-func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, itemID string, remoteMismatch *bool, provenance string) error {
-	callWork, service, observe, exec, remote, sync, err := loadCallForReport(ctx, tx, r.CallID)
+func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2ReportInput, res *V2RecordResult, provenance string) error {
+	c, err := loadCallForReport(ctx, tx, r.CallID)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(callWork) != work {
+	if strings.TrimSpace(c.Work) != work {
 		return fmt.Errorf("%w: call %s 属于 work %s，补报却按 work %s 入账",
-			ErrCallConflict, r.CallID, callWork, work)
+			ErrCallConflict, r.CallID, c.Work, work)
 	}
-	if strings.TrimSpace(service) != strings.TrimSpace(r.SourceService) {
+	if strings.TrimSpace(c.Service) != strings.TrimSpace(r.SourceService) {
 		// M2 S1c-1：同步调用（sync=true）允许该 work 的 agent 补报——agent 身份
 		// 从 works 行取（账本事实），不信补报自报；异步调用仍只认受理方工具。
 		allowed := false
-		if sync {
+		if c.Sync {
 			var agentID string
 			if err := tx.QueryRowContext(ctx, `SELECT agent_id FROM works WHERE id = ?`, work).Scan(&agentID); err != nil {
 				return fmt.Errorf("读取 work %s 的 agent: %w", work, err)
@@ -448,18 +483,17 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 		}
 		if !allowed {
 			return fmt.Errorf("%w: call %s 的 owner 是 %s，补报却来自 %s",
-				ErrCallConflict, r.CallID, service, r.SourceService)
+				ErrCallConflict, r.CallID, c.Service, r.SourceService)
 		}
 	}
-	mismatch, err := applyRemoteItem(ctx, tx, r.CallID, r.RemoteItemID, remote)
+	res.RemoteMismatch, err = applyRemoteItem(ctx, tx, r.CallID, r.RemoteItemID, c.RemoteItemID)
 	if err != nil {
 		return err
 	}
-	if remoteMismatch != nil {
-		*remoteMismatch = mismatch
-	}
 
+	observe, exec := c.Observe, c.Exec
 	toObserve, toExec := observe, exec
+	reason := ""
 	toPhase := "" // 空 = 保持原值；终态报告才写 phase，也才把 result_ref 指向本次消息
 	if exec == CallExecCreated {
 		// created 是「本地意图、派发未确认」。owner 自己的补报（来源服务已核对一致）
@@ -494,6 +528,13 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 		toObserve, toExec, toPhase = CallObserveClosed, CallExecFailed, CallPhaseTimeout
 	case "cancelled":
 		toObserve, toExec, toPhase = CallObserveClosed, CallExecCancelled, CallPhaseCancelled
+	case CallReasonOutcomeUnknown:
+		if c.Mode != CallModeOnce || c.Sync || observe == CallObserveClosed ||
+			(exec != CallExecRunning && exec != CallExecUnknown) {
+			return fmt.Errorf("%w: call %s 不能以结果未知结束当前观察", ErrCallConflict, r.CallID)
+		}
+		toObserve, toExec, toPhase = CallObserveClosed, CallExecUnknown, CallPhaseUnknown
+		reason = CallReasonOutcomeUnknown
 	default:
 		return fmt.Errorf("%w: 补报 phase %q 不驱动 call 账本", ErrCallConflict, r.Phase)
 	}
@@ -514,10 +555,23 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 		}
 		return nil
 	}
+	// 已有最终观察时只更新账本。若等待到期已经触发判断，补齐已知状态的正文
+	// 或再次报告结果未知均不重复唤醒。活跃工作仍可接收首次确定的执行结果。
+	if c.Mode == CallModeOnce && !c.Sync {
+		res.Correction = c.ResultRef != ""
+		if !res.Correction && (c.Reason == CallReasonReportPending || reason == CallReasonOutcomeUnknown) {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_judgments
+				WHERE work=? AND call_id=? AND kind=?)`, work, r.CallID, JudgmentKindWaitExpired).Scan(&res.Correction); err != nil {
+				return fmt.Errorf("核对先前的等待判断: %w", err)
+			}
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE calls SET observe_state = ?, exec_state = ?, phase = ?, reason = '', result_ref = ?, updated_at = ?
+		`UPDATE calls SET observe_state = ?, exec_state = ?, phase = ?, reason = ?, result_ref = ?, updated_at = ?,
+		   remote_may_continue = CASE WHEN ? THEN 1 WHEN reason = ? THEN 0 ELSE remote_may_continue END
 		 WHERE id = ?`,
-		toObserve, toExec, toPhase, itemID, now, r.CallID); err != nil {
+		toObserve, toExec, toPhase, reason, res.ItemID, now, reason == CallReasonOutcomeUnknown,
+		CallReasonOutcomeUnknown, r.CallID); err != nil {
 		return fmt.Errorf("关闭 call %s（%s）: %w", r.CallID, r.Phase, err)
 	}
 	return nil

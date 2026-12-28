@@ -256,7 +256,8 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 	// spec §6.4：LLM usage 计入 token 租约；扣不到就中止本步（不静默放行）。
-	if err := s.chargeTokenLease(ctx, work, usage); err != nil {
+	remaining, err := s.chargeTokenLease(ctx, work, usage)
+	if err != nil {
 		return s.stepFail(ctx, work, trigger, open.ClaimID, base, err)
 	}
 
@@ -269,6 +270,14 @@ func (s *Server) stepReason(ctx context.Context, work string, trigger protocol.T
 
 	judgement, external := splitStepCalls(resp.ToolCalls)
 	if len(external) > 0 {
+		left, ok := s.toolBalance(ctx, work, remaining)
+		if !ok {
+			const text = "未能确认本次工作的工具额度，未派发本轮工具。请检查会话服务后重试。"
+			return s.stallStep(ctx, work, trigger, open.ClaimID, base, text, text)
+		}
+		if len(external) > left {
+			return s.stallToolBatch(ctx, work, trigger, open, len(external))
+		}
 		return s.stepCalls(ctx, work, trigger, open, resp, external, judgement)
 	}
 	if text := strings.TrimSpace(resp.Content); text != "" {
@@ -377,6 +386,11 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 		Calls: &protocol.StepCalls{Text: resp.Content, ToolCalls: tcs, Judgement: judgement},
 	})
 	if err != nil {
+		// 连接背压和租约耗尽共用错误码，仅后者带工具余额。
+		var limit *spv2.Error
+		if errors.As(err, &limit) && limit.Code == spv2.CodeResourceExhausted && limit.Details["tool_calls"] != nil {
+			return s.stallToolBatch(ctx, work, trigger, open, len(tcs))
+		}
 		if spv2.IsCode(err, spv2.CodeConflict) {
 			s.logger.Printf("stepRun: 提交围栏冲突（work=%s）: %v", work, err)
 			return map[string]any{"status": "conflict"}, nil
@@ -823,6 +837,19 @@ func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Tri
 	}
 	s.logger.Printf("stepRun: 模型调用失败（work=%s）: %v（不自动重试）", work, cause)
 	failText := "（本轮推理失败）\n" + cause.Error()
+	notice := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
+	return s.stallStep(ctx, work, trigger, claimID, base, failText, notice)
+}
+
+func (s *Server) stallToolBatch(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse, count int) (map[string]any, error) {
+	text := fmt.Sprintf("本轮需要 %d 次工具调用，剩余额度不足，未派发本轮工具。请补充额度后重试，或缩小任务范围。", count)
+	return s.stallStep(ctx, work, trigger, open.ClaimID, open.Context, text, text)
+}
+
+func (s *Server) stallStep(ctx context.Context, work string, trigger protocol.Trigger, claimID string, base *protocol.ContextResponse, failText, notice string) (map[string]any, error) {
+	if ctx.Err() != nil {
+		return map[string]any{"status": "skipped"}, nil
+	}
 	if _, err := s.stepCommit(ctx, work, trigger, claimID, protocol.StepOutcome{
 		Failed: &protocol.StepFailed{Text: failText},
 	}); err != nil {
@@ -835,7 +862,6 @@ func (s *Server) stepFail(ctx context.Context, work string, trigger protocol.Tri
 	}
 	entry := base.Work.Entry
 	if entry != "" && entry != "self" {
-		notice := fmt.Sprintf("⚠️ 本轮推理失败：%v\n任务还开着（没有关闭）：可以点「重试」再跑一次，或直接发新消息。", cause)
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := s.CallWithRef(cctx, s.deliverRef(), entry, "deliver",

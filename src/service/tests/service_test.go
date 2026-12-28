@@ -35,6 +35,10 @@ type stubCenter struct {
 	reports  []reportRecord
 	announce []announceRecord        // 收到的设置回传（report_setting）
 	settings protocol.SettingsResult // list_settings 的应答
+
+	settingRegistration string // 非空便与内置 configure 协商下发版本，仅在注册回执返回
+	beforeSettingsReply func() // 控制下一次快照取出后、回执发出前的时序
+
 	// cards / rev 是替身中心的名册：真中心会把名片（含 pubkey）广播给所有服务，
 	// strict 模式下各服务要靠这份名册验对端 hello，所以这里照做。
 	cards map[string]protocol.ServiceCard
@@ -55,7 +59,7 @@ type stubCenter struct {
 // announceRecord 是中心收到的一条设置回传。
 type announceRecord struct {
 	From string
-	P    protocol.ReportSettingPayload
+	P    protocol.SettingReport
 }
 
 // reportRecord 是中心收到的一条错误上报。
@@ -161,8 +165,12 @@ func (sc *stubCenter) handleRegister(_ context.Context, call *spv2.Call) error {
 	}
 	sc.cards[card.Name] = card
 	roster := sc.rosterLocked()
+	reply := roster
+	if reg.SettingOrder {
+		reply.SettingRegistration = sc.settingRegistration
+	}
 	sc.mu.Unlock()
-	if err := call.Reply(roster); err != nil {
+	if err := call.Reply(reply); err != nil {
 		return err
 	}
 	// 真相在中心：注册/重连后把最新名册广播给所有已连接服务（与真中心一致）。
@@ -229,7 +237,7 @@ func (sc *stubCenter) handleReport(_ context.Context, call *spv2.Call) error {
 }
 
 func (sc *stubCenter) handleReportSetting(_ context.Context, call *spv2.Call) error {
-	var p protocol.ReportSettingPayload
+	var p protocol.SettingReport
 	if err := call.Frame.DecodeBody(&p); err != nil {
 		return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 	}
@@ -241,8 +249,12 @@ func (sc *stubCenter) handleReportSetting(_ context.Context, call *spv2.Call) er
 
 func (sc *stubCenter) handleListSettings(_ context.Context, call *spv2.Call) error {
 	sc.mu.Lock()
-	res := sc.settings
+	res, before := sc.settings, sc.beforeSettingsReply
+	sc.beforeSettingsReply = nil
 	sc.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	return call.Reply(res)
 }
 

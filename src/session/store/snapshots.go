@@ -70,6 +70,7 @@ const (
 // MessageRow 是 messages 表的一行投影（按 work / task 查上下文用）。
 // ItemID 是 messages.id 的十进制字符串：外部只会看到这个稳定标识（S-001 §3.1 的 trigger.item）。
 type MessageRow struct {
+	Current    bool // 本步需要的输入，排除在普通历史条数限制之外。
 	ItemID     string
 	Role       string
 	Kind       string
@@ -78,6 +79,8 @@ type MessageRow struct {
 	WorkID     string
 	Visibility string
 	Seq        int64
+	ResultRef  string // 当前调用真正的结果消息 id。进度记录也能据此识别已入账的结果。
+	CallReason string
 }
 
 // ImageRow / ListImageIndex 不搬：新架构没有 image_index 表（R-023 D7），
@@ -451,37 +454,7 @@ func parseSnapshotTime(v string) (time.Time, error) {
 // `work_id` 为空字符串的老记录（R-014 T4）：那条路会把别的 work 的历史混进来。
 // limit<=0 用默认 50：先按 seq 倒序取最近 N 条，再翻正，保证「窗口」是最近的而不是最旧的。
 func (s *Store) RecentMessagesByWork(ctx context.Context, work string, limit int) ([]MessageRow, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, role, kind, content, meta, work_id, visibility, seq FROM messages
-		 WHERE work_id = ?
-		 ORDER BY seq DESC, id DESC LIMIT ?`,
-		work, limit)
-	if err != nil {
-		return nil, fmt.Errorf("查询 work %s 的消息: %w", work, err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make([]MessageRow, 0, limit)
-	for rows.Next() {
-		var id int64
-		var m MessageRow
-		if err := rows.Scan(&id, &m.Role, &m.Kind, &m.Content, &m.Meta, &m.WorkID, &m.Visibility, &m.Seq); err != nil {
-			return nil, err
-		}
-		m.ItemID = strconv.FormatInt(id, 10)
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// 倒序 → 正序：组装侧按 Seq 升序渲染，这里先给调用方一个符合直觉的顺序。
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
+	return s.ContextMessages(ctx, work, "", "", recentLimit(limit))
 }
 
 // TaskIDOfWork 读 work 所属的任务 id（works.task，S-001 §4.1）。

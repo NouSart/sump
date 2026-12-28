@@ -280,6 +280,31 @@ func TestHistoryWindowDropsOldestAndWarns(t *testing.T) {
 	}
 }
 
+func TestCurrentRecordsKeepOrderAndRespectVisibility(t *testing.T) {
+	in := testInput()
+	in.Config.HistoryLimit = 1
+	in.History = []Record{
+		{ItemID: "a", WorkID: "w1", Role: "user", Content: "问题", Seq: 1, Current: true},
+		{ItemID: "b", WorkID: "w1", Role: "assistant", Content: "旧回答", Seq: 2},
+		{ItemID: "c", WorkID: "w2", Role: "user", Content: "其他工作", Seq: 3, Current: true},
+		{ItemID: "d", WorkID: "w1", Role: "assistant", Content: "上次回答", Seq: 4},
+		{ItemID: "e", WorkID: "w1", Role: "user", Content: "新消息", Seq: 5, Current: true},
+	}
+	original := append([]Record(nil), in.History...)
+	out := mustAssemble(t, in)
+	var messages []string
+	for _, m := range out.Messages[1:] {
+		messages = append(messages, m.Content)
+	}
+	if !reflect.DeepEqual(messages, []string{"问题", "上次回答", "新消息"}) ||
+		!reflect.DeepEqual(original, in.History) {
+		t.Fatalf("消息次序、可见性或输入副本不符，得到 %v", messages)
+	}
+	if dropped := findProv(out, "window"); len(dropped) != 1 || dropped[0].Ref != "b" {
+		t.Fatalf("裁剪记录不符: %v", dropped)
+	}
+}
+
 func TestReasoningExcludedFromMessages(t *testing.T) {
 	in := testInput()
 	in.History = []Record{

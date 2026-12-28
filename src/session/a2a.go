@@ -81,7 +81,7 @@ func (s *Server) nativeWorkCancel(ctx context.Context, call *spv2.Call) error {
 	if spv2.IsTerminal(w.Status) {
 		return call.ReplyError(spv2.CodeConflict, "work "+id+" 已终态（"+w.Status+"），不能 cancel", false, nil)
 	}
-	if err := s.cfg.Store.UpdateStatus(ctx, id, spv2.WorkCancelled); err != nil {
+	if err := s.cfg.Store.UpdateStatusFrom(ctx, id, w.Status, spv2.WorkCancelled); err != nil {
 		return replyWorkError(call, err)
 	}
 	s.recordWorkTransition("cancelled")

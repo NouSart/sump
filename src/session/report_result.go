@@ -8,11 +8,13 @@ package session
 // 走同一条入账路径（recordStoreV2 → store.RecordV2Atomic）：写一条带 report 的 tool 消息、
 // 写 report_receipts、按 phase 推进 calls 行，全部在一个事务里。
 //
-// 账本内 / 账本外两种补报：
+// 按补报语义处理：
 //   - phase 能映射到账本词汇（ledgerPhaseOf 为真）：全量入账——写消息、写 report_receipts、
-//     推进 calls 行、通知 agent，回执带 ledgered=true；
+//     推进 calls 行、按策略通知 agent，回执带 ledgered=true；
+//   - 一次性异步调用的受理方明确报告最终观察 outcome_unknown 时，关联这条消息，
+//     停止本地等待，远端执行维仍为 unknown；
 //   - phase 在词汇外（如 batch 的进展类 progress）或 phase/final 不自洽：内容照旧交付
-//     ——写消息（meta 里 phase 原样保留）、写 report_receipts（phase 原样落库）、通知
+//     ——写消息（meta 里 phase 原样保留）、写 report_receipts（phase 原样落库）、按策略通知
 //     agent，但 calls 行一个字段都不动（observe / exec / phase 保持原值），回执带
 //     ledgered=false。这与 reasoner 代写路径遇到 errReportNotMappable 的取舍一致：
 //     进展不能被丢掉，但也不写半真半假的状态。
@@ -34,9 +36,8 @@ package session
 // 消息、不再通知）；同键不同载荷 / 换 report_id 占同一 (call_id, report_seq) → conflict
 // （沿用 report_receipts 的既有语义）。账本外的补报走同一套键，重放同样不重复入消息。
 //
-// 通知（M1 与 M2 共用契约，见 protocol.ResumePayload）：每条非重复补报入账后，向
-// works.agent 的服务（经名册解析）发一帧 resume，trigger.item = 刚写入的账本消息 id。
-// work 已终态时只入账不通知（记日志）；通知失败只记日志与低基数指标，不影响回 recorded。
+// each 按每条新补报登记触发。batch 须等本工作没有在途调用，已结束的工作不再唤醒。
+// 触发与消息在同一事务提交，随后向 works.agent 发送 resume。通知失败不影响 recorded。
 //
 // 实况（M2 边界 3）：异步调用的非重复终态补报入账后，向 work 的入口推一条
 // tool_result 实况（pushToolResultProgress，入口声明了 progress 才推）；
@@ -98,23 +99,22 @@ func reportResultMethod() spv2.Method {
 	}
 }
 
-// nativeReportResult 是 /spv2 入口：解码 / 鉴权 / 入账都在 reportResult 里。
+// 先回已提交的补报回执，后续单步推理由独立的 resume 驱动。
 func (s *Server) nativeReportResult(ctx context.Context, call *spv2.Call) error {
-	out, err := s.reportResult(ctx, call)
+	out, notify, err := s.prepareReport(ctx, call)
 	if err != nil {
 		return replyCallsError(call, err)
 	}
-	return call.Reply(out)
+	return replyBeforeNotify(call, out, notify)
 }
 
-// reportResult 是共享实现（单测直接构造 *spv2.Call 打这里）。
-func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResultReceipt, error) {
+func (s *Server) prepareReport(ctx context.Context, call *spv2.Call) (reportResultReceipt, func(), error) {
 	if err := requireMsgPackCall(call); err != nil {
-		return reportResultReceipt{}, err
+		return reportResultReceipt{}, nil, err
 	}
 	var p protocol.AsyncResultPayload
 	if err := protocol.DecodeRaw(call.Frame.Body, &p); err != nil {
-		return reportResultReceipt{}, callsError(spv2.CodeInvalidArgument, "report_result body 无效: "+err.Error())
+		return reportResultReceipt{}, nil, callsError(spv2.CodeInvalidArgument, "report_result body 无效: "+err.Error())
 	}
 	adm, err := s.admitReport(ctx, call, reportAdmissionRequest{
 		Method:    store.InboundMethodReportResult,
@@ -122,64 +122,27 @@ func (s *Server) reportResult(ctx context.Context, call *spv2.Call) (reportResul
 		Envelope:  reportEnvelopeFromResult(p),
 	})
 	if err != nil {
-		return reportResultReceipt{}, err
+		return reportResultReceipt{}, nil, err
 	}
-	admission := adm.Admission
-	res := adm.Result
-	cand := admission.Candidate
-	w := admission.Work
-	row := admission.Call
-	ledgerOK := admission.LedgerOK
+	a, res := adm.Admission, adm.Result
+	out := reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq, Ledgered: a.LedgerOK}
 	if res.Deduped {
-		return reportResultReceipt{Status: "duplicate", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
+		out.Status = "duplicate"
+		return out, nil, nil
 	}
-	if !ledgerOK {
-		s.logger.Printf("report_result: phase=%q final=%v 不在账本词汇（或与 final 不自洽），只入消息不推进账本（work=%s call=%s）",
-			cand.RawPhase, cand.Final, cand.Work, cand.CallID)
+	if !a.LedgerOK {
+		s.logger.Printf("report_result: phase=%q final=%v 只入消息不推进账本（work=%s call=%s）",
+			a.Candidate.RawPhase, p.Final, a.Candidate.Work, a.Candidate.CallID)
 	}
-	if ledgerOK && cand.Final && !row.Sync {
-		s.pushToolResultProgress(w, row.ConversationID, row.Task, res.Seq, admission.Content, admission.Meta)
+	if a.LedgerOK && p.Final && !a.Call.Sync && !adm.Correction {
+		s.pushToolResultProgress(a.Work, a.Call.ConversationID, a.Call.Task, res.Seq, a.Content, a.Meta)
 	}
-	if spv2.IsTerminal(w.Status) {
-		s.logger.Printf("report_result: work %s 已终态（%s），补报只入账不唤醒 agent（call=%s phase=%s）",
-			cand.Work, w.Status, cand.CallID, admission.Phase)
-	} else {
-		resumePayload := protocol.AsyncResultPayload{
-			ItemID: cand.RemoteItemID, Phase: cand.RawPhase, Text: cand.RawText,
-			Data: append([]byte(nil), cand.Data...), Final: cand.Final,
-			ReportID: cand.ReportID, ReportSeq: int(cand.ReportSeq),
-		}
-		s.wakeAfterReport(w, cand.Work, row.Wake, cand.SourceService, cand.CallID, admission.Phase, admission.Content, res.ItemID, resumePayload)
+	if !adm.NotifyAgent {
+		return out, nil, nil
 	}
-	return reportResultReceipt{Status: "recorded", ItemID: res.ItemID, Seq: res.Seq, Ledgered: ledgerOK}, nil
-}
-
-// wakeAfterReport 是「入账成功（非重复）后评估唤醒」的唯一路径（M2 S1b）：
-//   - each：每条非重复补报都创建 report 触发并通知 agent（与 M1 的通知等价，
-//     但改为经 wake 的持久化路径）；
-//   - batch：仅当该 work 的在途调用（已开账、未终态）全部到达终态时才创建触发并通知；
-//   - 账本词表外的进展补报（只入消息的那些）遵循同一策略。
-//
-// 触发持久化先于通知；通知失败只记日志与指标，不影响触发已持久化的事实。
-// 本函数只服务真实工具补报；等待到期/执行未知的本地判断走 judgment 触发，不伪造工具补报。
-func (s *Server) wakeAfterReport(w spv2.Work, work, wakePolicy, source, callID, phase, text, itemID string, p protocol.AsyncResultPayload) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if wakePolicy == store.CallWakeBatch {
-		n, err := s.cfg.Store.CountInFlightCalls(ctx, work)
-		if err != nil {
-			s.logger.Printf("report_result: batch 唤醒统计在途调用失败（本次不唤醒，对账兜底）: work=%s: %v", work, err)
-			return
-		}
-		if n > 0 {
-			// 还有在途调用：不建触发、不通知（全部终态的那条补报才会唤醒）。
-			return
-		}
-	}
-	if _, err := s.cfg.Store.EnsureTriggerPending(ctx, work, "report", itemID, time.Now()); err != nil {
-		s.logger.Printf("report_result: 持久化 report 触发失败（入账不受影响，对账兜底）: work=%s item=%s: %v", work, itemID, err)
-	}
-	s.notifyAgentResume(w, work, source, callID, phase, text, itemID, p)
+	return out, func() {
+		s.notifyAgentResume(a.Work, a.Candidate.Work, a.Candidate.SourceService, a.Candidate.CallID, a.Phase, a.Content, res.ItemID, p)
+	}, nil
 }
 
 // notifyAgentResume 向 works.agent 的服务发一帧 resume（经名册解析，不硬编码服务名）。
@@ -211,11 +174,8 @@ func (s *Server) notifyAgentResume(w spv2.Work, work, source, callID, phase, tex
 	}
 }
 
-// ledgerPhaseOf 把工具补报的 phase 翻成账本词汇（与 reasoner reportPhaseOf 同一张表）。
-// ok=false 表示词汇不认识或 phase/final 不自洽：这条补报只入消息、不推进账本
-// （不写半真半假的状态，也不丢掉 owner 已经发来的内容）。
-// 与 reasoner 版的唯一差异：不收 "queued"——那是受理回执的词汇，四个工具的补报都不用它
-// （本域词汇闸门也禁止该字面量）；工具受理后按约定发 accepted。
+// ledgerPhaseOf 将工具补报转换为执行状态。completed 只有在 final 为真时才表示成功。
+// 最终观察 outcome_unknown 依赖调用类型和发送方，由 admitReport 分开处理。
 func ledgerPhaseOf(ownerPhase string, final bool) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(ownerPhase)) {
 	case "accepted":
@@ -233,7 +193,7 @@ func ledgerPhaseOf(ownerPhase string, final bool) (string, bool) {
 			return "", false
 		}
 		return "failed", true
-	case "done":
+	case "done", "completed":
 		if !final {
 			return "", false
 		}

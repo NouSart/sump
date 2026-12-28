@@ -181,7 +181,7 @@ func doneReport(reportID string, seq int) protocol.AsyncResultPayload {
 	}
 }
 
-// waitResume 等假 agent 收到一帧 resume（通知是同步的，回执返回前应已送达；留余量防调度抖动）。
+// waitResume 等假 agent 收到一帧 resume。线上回执可以先于通知到达。
 func waitResume(t *testing.T, env *reportEnv) protocol.ResumePayload {
 	t.Helper()
 	select {

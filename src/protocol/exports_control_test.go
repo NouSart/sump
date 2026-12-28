@@ -32,12 +32,20 @@ var exportsControl = map[string]bool{
 	"SetSettingPayload":    true,
 	"ResetSettingPayload":  true,
 	"ConfigurePayload":     true,
+	"ConfigureResult":      true,
 	"ReportSettingPayload": true,
+	"SettingReport":        true,
 	"SettingResult":        true,
 	"SettingsEventPayload": true,
 	"ReportPayload":        true,
 
 	// 控制面常量
+	"SettingPending":       true,
+	"SettingApplied":       true,
+	"SettingRejected":      true,
+	"SettingUnconfirmed":   true,
+	"SettingUndelivered":   true,
+	"SettingNotApplied":    true,
 	"MaxMethodSchemaBytes": true,
 	"MaxCardMethodsBytes":  true,
 

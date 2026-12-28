@@ -89,6 +89,46 @@ describe('SettingsPanel', () => {
     assert.ok(screen.getByText('服务侧已变'));
   });
 
+  it('待核实、明确拒绝、服务未执行和连接未送达分别展示，不猜测实际值', () => {
+    renderPanel({ settings: [
+      { ...defaultRow, key: 'unknown', state: 'unconfirmed' },
+      { ...defaultRow, key: 'refused', state: 'rejected', actual: '', reported: true },
+      { ...defaultRow, key: 'not-applied', state: 'not_applied', actual: 'prior', reported: true },
+      { ...defaultRow, key: 'unreachable', state: 'undelivered' },
+    ] });
+    assert.ok(screen.getByText('待核实').title.includes('避免重复提交'));
+    assert.equal(screen.getAllByText('实际值未知').length, 2);
+    assert.ok(screen.getByText('服务已拒绝'));
+    assert.ok(screen.getByText('确认未执行'));
+    assert.ok(screen.getByText('未送达'));
+    assert.ok(screen.getByText('服务侧现值：空值'));
+    assert.ok(screen.getByText('服务侧现值：prior'));
+    assert.equal(screen.queryByText('已生效'), null);
+  });
+
+  it('确认空值与未知不同，服务另行改值后不能继续显示已生效', () => {
+    renderPanel({ settings: [
+      { ...defaultRow, key: 'empty', state: 'applied', value: '', reported: true, actual: '' },
+      { ...driftedRow, state: 'applied' },
+    ] });
+    assert.ok(screen.getByText('空值'));
+    assert.equal(screen.getAllByText('已生效').length, 1);
+    assert.ok(screen.getByText('本次已执行'));
+    assert.ok(screen.getByText('服务侧现值：self-changed'));
+    assert.equal(screen.queryByText('实际值未知'), null);
+  });
+
+  it('秘密项回执未知时不把旧标记当成功，不呈现实际值和错误里的明文', () => {
+    const { container } = renderPanel({
+      settings: [{ ...secretRow, state: 'unconfirmed', actual: 'private-string', reported: true }],
+      statusOf: () => ({ state: 'failed', error: 'private-string' }),
+    });
+    assert.ok(screen.getByText('待核实'));
+    assert.equal(screen.queryByText('已设置'), null);
+    assert.equal(screen.queryByText('••••••••'), null);
+    assert.ok(!container.innerHTML.includes('private-string'));
+  });
+
   it('秘密项：只显示有没有值，覆盖走密码框，值原样交给 onSave', async () => {
     const onSave = vi.fn(async () => {});
     renderPanel({ settings: [secretRow], onSave });

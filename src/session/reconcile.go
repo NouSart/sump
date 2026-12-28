@@ -259,6 +259,10 @@ func (s *Server) mergeOwnerExec(ctx context.Context, row store.CallRow, ownerExe
 	if row.Observe == target.observe && row.Exec == target.exec && row.Phase == target.phase {
 		return
 	}
+	// owner_status 只确认执行状态。一次性异步调用仍需等待独立送达的结果。
+	if target.observe == store.CallObserveClosed && row.Mode == store.CallModeOnce && !row.Sync {
+		target.reason = store.CallReasonReportPending
+	}
 	err := s.cfg.Store.SetCallState(ctx, row.ID, target.observe, target.exec, target.phase, target.reason)
 	if err != nil && errors.Is(err, store.ErrCallConflict) && row.Exec == store.CallExecCreated {
 		// created 是本地意图；owner 已经给出终态答案时，先落一跳 running（合法转移），

@@ -61,6 +61,7 @@ type Server struct {
 	logger *log.Logger
 	napcat *napcat.Client
 
+	endpointMu  sync.Mutex // 地址与 token 共同决定同一个连接，按更新顺序提交整个端点
 	setMu       sync.Mutex // 运行时可设项（设置下发 / 拉取即时生效）
 	owner       string     // 当前主人 QQ（空 = 拒绝所有私聊）
 	napcatURL   string     // 当前 NapCat WS 地址（热改后客户端立即重连）
@@ -277,6 +278,8 @@ func (s *Server) ownerNow() string {
 
 // setNapcatURL 更新 NapCat 地址并让客户端立即以新地址重连（token 原样保留）。
 func (s *Server) setNapcatURL(v string) {
+	s.endpointMu.Lock()
+	defer s.endpointMu.Unlock()
 	s.setMu.Lock()
 	s.napcatURL = v
 	rawURL, token := s.napcatURL, s.napcatToken
@@ -286,6 +289,8 @@ func (s *Server) setNapcatURL(v string) {
 
 // setNapcatToken 更新 access_token 并让客户端重连（token 只在握手时用得上，不重连不生效）。
 func (s *Server) setNapcatToken(v string) {
+	s.endpointMu.Lock()
+	defer s.endpointMu.Unlock()
 	s.setMu.Lock()
 	s.napcatToken = v
 	rawURL, token := s.napcatURL, s.napcatToken

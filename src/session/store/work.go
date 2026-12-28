@@ -126,10 +126,14 @@ func (s *Store) EnsureWork(ctx context.Context, w spv2.Work) (spv2.Work, error) 
 // work 不存在时回 not_found（不静默 no-op：写不进去的事实必须可见）。调用方都已先
 // 确认过 work 存在（EnsureWork / authorizeTargetWork），这条错误只会在竞态或代码缺陷时出现。
 func (s *Store) SetWorkCapToken(ctx context.Context, id, token string) error {
+	return setWorkCapTokenVia(ctx, s.db, id, token)
+}
+
+func setWorkCapTokenVia(ctx context.Context, ex execer, id, token string) error {
 	if token == "" {
 		return nil
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE works SET cap_token = ? WHERE id = ?`, token, id)
+	res, err := ex.ExecContext(ctx, `UPDATE works SET cap_token = ? WHERE id = ?`, token, id)
 	if err != nil {
 		return fmt.Errorf("写入 work %s 的能力令牌: %w", id, err)
 	}
@@ -229,32 +233,55 @@ func (s *Store) UpdateStatus(ctx context.Context, id, status string) error {
 	if err != nil {
 		return err
 	}
-	if !spv2.CanTransition(w.Status, status) {
-		return spv2.ErrCode(spv2.CodeConflict, "work "+id+" 非法状态转移: "+w.Status+" → "+status, false, nil)
+	return s.UpdateStatusFrom(ctx, id, w.Status, status)
+}
+
+// UpdateStatusFrom 只推进刚刚核对过的状态。并发取消、完成或超时先提交时，
+// 较早的读取结果不得覆盖新状态，调用方须根据最新事实决定下一步。
+func (s *Store) UpdateStatusFrom(ctx context.Context, id, from, status string) error {
+	if !spv2.CanTransition(from, status) {
+		return spv2.ErrCode(spv2.CodeConflict, "work "+id+" 非法状态转移: "+from+" → "+status, false, nil)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	closed := ""
 	if spv2.IsTerminal(status) {
 		closed = now
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE works SET status = ?, updated_at = ?, closed_at = CASE WHEN ? = "" THEN closed_at ELSE ? END WHERE id = ?`,
-		status, now, closed, closed, id); err != nil {
+	res, err := s.db.ExecContext(ctx, `UPDATE works SET status = ?, updated_at = ?,
+		closed_at = CASE WHEN ? = '' OR status = ? THEN closed_at ELSE ? END
+		WHERE id = ? AND status = ?`, status, now, closed, status, closed, id, from)
+	if err != nil {
 		return fmt.Errorf("更新 work %s 状态: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("核对 work %s 状态更新: %w", id, err)
+	}
+	if n == 0 {
+		return spv2.ErrCode(spv2.CodeConflict, "work "+id+" 状态已变化", false, nil)
 	}
 	return nil
 }
 
 // Charge 原子扣减租约；预算不足、过期、已 stalled 分别回 §8 错误码。
 func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Remaining, error) {
-	rem, err := s.Remaining(ctx, id)
+	if !nonnegativeCharge(c) {
+		return spv2.Remaining{}, spv2.ErrCode(spv2.CodeInvalidArgument, "租约扣减量不能为负", false, nil)
+	}
+	// 状态、余额与回执必须来自同一笔事务，避免并发写入时把别人的余额当成自己的成功回执。
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return spv2.Remaining{}, err
 	}
-	w, err := s.GetWork(ctx, id)
+	defer tx.Rollback()
+	rem, status, err := leaseVia(ctx, tx, id)
 	if err != nil {
 		return spv2.Remaining{}, err
 	}
-	if w.Status == spv2.WorkStalled {
+	if spv2.IsTerminal(status) {
+		return rem, spv2.ErrCode(spv2.CodeConflict, "work "+id+" 已结束", false, nil)
+	}
+	if status == spv2.WorkStalled {
 		return rem, spv2.ErrCode(spv2.CodeStalled, "work "+id+" 已 stalled（先 renew/resume）", false, nil)
 	}
 	if t, ok := parseTS(rem.DeadlineAt); ok && time.Now().After(t) {
@@ -263,7 +290,7 @@ func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Rema
 	if c.ToolCalls > rem.ToolCalls || c.Tokens > rem.Tokens || c.Approvals > rem.Approvals || c.Children > rem.Children || c.Depth > rem.Depth {
 		return rem, spv2.ErrCode(spv2.CodeResourceExhausted, "work "+id+" lease 预算不足", true, nil)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE works SET tools_left = tools_left - ?, tokens_left = tokens_left - ?,
+	res, err := tx.ExecContext(ctx, `UPDATE works SET tools_left = tools_left - ?, tokens_left = tokens_left - ?,
 		approvals_left = approvals_left - ?, children_left = children_left - ?, depth_left = depth_left - ?
 		WHERE id = ? AND tools_left >= ? AND tokens_left >= ? AND approvals_left >= ? AND children_left >= ? AND depth_left >= ?`,
 		c.ToolCalls, c.Tokens, c.Approvals, c.Children, c.Depth, id,
@@ -276,13 +303,27 @@ func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Rema
 		return spv2.Remaining{}, err
 	}
 	if n == 0 {
-		return s.Remaining(ctx, id)
+		return rem, spv2.ErrCode(spv2.CodeResourceExhausted, "work "+id+" lease 预算不足", true, nil)
 	}
-	return s.Remaining(ctx, id)
+	rem, _, err = leaseVia(ctx, tx, id)
+	if err != nil {
+		return spv2.Remaining{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return spv2.Remaining{}, err
+	}
+	return rem, nil
+}
+
+func nonnegativeCharge(c spv2.Charge) bool {
+	return c.ToolCalls >= 0 && c.Tokens >= 0 && c.Approvals >= 0 && c.Children >= 0 && c.Depth >= 0
 }
 
 // Release 归还租约（不超过初始上限）。
 func (s *Store) Release(ctx context.Context, id string, c spv2.Charge) error {
+	if !nonnegativeCharge(c) {
+		return spv2.ErrCode(spv2.CodeInvalidArgument, "租约归还量不能为负", false, nil)
+	}
 	if _, err := s.GetWork(ctx, id); err != nil {
 		return err
 	}
@@ -301,16 +342,22 @@ func (s *Store) Release(ctx context.Context, id string, c spv2.Charge) error {
 
 // Remaining 读租约余额。
 func (s *Store) Remaining(ctx context.Context, id string) (spv2.Remaining, error) {
+	rem, _, err := leaseVia(ctx, s.db, id)
+	return rem, err
+}
+
+func leaseVia(ctx context.Context, ex execer, id string) (spv2.Remaining, string, error) {
 	var rem spv2.Remaining
-	err := s.db.QueryRowContext(ctx, `SELECT deadline_at, tools_left, tokens_left, approvals_left, children_left, depth_left FROM works WHERE id = ?`, id).Scan(
-		&rem.DeadlineAt, &rem.ToolCalls, &rem.Tokens, &rem.Approvals, &rem.Children, &rem.Depth)
+	var status string
+	err := ex.QueryRowContext(ctx, `SELECT deadline_at, tools_left, tokens_left, approvals_left, children_left, depth_left, status FROM works WHERE id = ?`, id).Scan(
+		&rem.DeadlineAt, &rem.ToolCalls, &rem.Tokens, &rem.Approvals, &rem.Children, &rem.Depth, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		return spv2.Remaining{}, spv2.ErrCode(spv2.CodeNotFound, "work "+id+" 不存在", false, nil)
+		return spv2.Remaining{}, "", spv2.ErrCode(spv2.CodeNotFound, "work "+id+" 不存在", false, nil)
 	}
 	if err != nil {
-		return spv2.Remaining{}, fmt.Errorf("读取 work %s 租约: %w", id, err)
+		return spv2.Remaining{}, "", fmt.Errorf("读取 work %s 租约: %w", id, err)
 	}
-	return rem, nil
+	return rem, status, nil
 }
 
 func parseTS(s string) (time.Time, bool) {

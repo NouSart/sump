@@ -44,7 +44,7 @@ type Config struct {
 	PoolMaxIdlePerTarget   int           // 每目标最多空闲保留数（默认 2）
 	PoolIdleTimeout        time.Duration // 空闲连接保留时长，到期关闭（默认 60s）
 	PoolMaxTotal           int           // 全进程出站连接上限（默认 64）
-	PoolAcquireTimeout     time.Duration // 单连接与每目标都满时等待空位的上限（默认 2s）
+	PoolAcquireTimeout     time.Duration // 单目标或全局名额用尽时等待空位的上限（默认 2s）
 	PoolDialAttempts       int           // 一次调用最多尝试几条连接（默认 2 = 首次 + 1 次重拨）
 	// IdempotencyTTL 是 SPv2 幂等重放缓存的保留时长（默认 1h；<=0 用默认）。
 	// 只对名片上声明 idempotent:true 且帧带 idempotency_key 的 call 生效：
@@ -96,17 +96,22 @@ type Service struct {
 	// appliedSecrets 记录骨架是否成功应用过某个秘密项：落盘失败时只有这里为真才回滚。
 	// 启动参数可能在骨架之外直接应用过值（如 reasoner 的 -llm-key），骨架不知道它，
 	// 贸然回滚会把一个能用的值清掉。
-	appliedSecrets map[string]bool
-	announceSeq    int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
-	applyMu        sync.Mutex // 应用串行化：多个下发不并发进回调
+	appliedSecrets  map[string]bool
+	announceSeq     int64      // 设置回传（AnnounceSetting）的单调序号（settingsMu 保护）
+	settingSeq      uint64     // 拉取发起、直接写入成功共用的本地顺序（settingsMu 保护）
+	secretFileMu    sync.Mutex // 不同秘密项共用一个文件，只串行化读改写
+	orderedSettings bool       // 只有内置 configure 处理器参与设置顺序协商
 
-	mu           sync.Mutex
-	roster       map[string]protocol.ServiceCard
-	centerSeq    uint64 // 到设置中心连接的代号（每拨一次号 +1，见 beginCenterConnection）
-	rosterRev    int64  // 当前连接上已应用的名册版本（见 applyRoster）
-	selfURL      string
-	centerNative *spv2.Client // 当前 SPv2 中心连接（nil = 未连接）
-	spv2Srv      *spv2.Server // /spv2 服务端
+	mu                  sync.Mutex
+	roster              map[string]protocol.ServiceCard
+	centerSeq           uint64 // 到设置中心连接的代号（每拨一次号 +1，见 beginCenterConnection）
+	rosterRev           int64  // 当前连接上已应用的名册版本（见 applyRoster）
+	selfURL             string
+	centerNative        *spv2.Client  // 当前 SPv2 中心连接（nil = 未连接）
+	settingEvents       *centerEvents // 主动拉取和设置通知共用核对任务
+	settingRegistration string        // 只与当前注册连接配对，不能用作身份凭据
+	registering         chan struct{} // 另一条连接上的下发可能赶在本地装好注册回执前到达
+	spv2Srv             *spv2.Server  // /spv2 服务端
 	// pool 是出站连接池（Call/CallWithRef 的一跳从这里借连接）。
 	pool       *connPool
 	closed     bool            // Shutdown 后为真（阻止继续重连）
@@ -238,7 +243,11 @@ func (s *Service) HandleNative(m spv2.Method, h NativeHandler) {
 }
 
 // WsURL 返回自己的对外地址（Start 成功后有效）。
-func (s *Service) WsURL() string { return s.selfURL }
+func (s *Service) WsURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selfURL
+}
 
 // Metrics 返回本服务 SPv2 服务端的指标注册表（Start 之前为 nil）。
 // 服务自己的域指标（LLM / 工具 / 审批等）从这里记，才会出现在 /metrics 里。
@@ -258,15 +267,21 @@ func (s *Service) Roster() []protocol.ServiceCard {
 
 // Start 启动 SPv2 服务端并**同步**接入设置中心（首次注册失败即返回错误——
 // 引导配置错误要立刻可见）；之后由后台循环负责断线自愈（重连 + 重新注册）。
+// 启动失败可重试。并发启动、重复启动和 Shutdown 后再启动均返回错误。
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
-	s.started = true
-	s.mu.Unlock()
-
+	if s.closed {
+		s.mu.Unlock()
+		return spv2.ErrConnClosed
+	}
+	if s.lifeCtx != nil && s.lifeCtx.Err() == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("服务正在启动或已经启动")
+	}
 	// 生命周期 ctx：与启动 ctx 解耦——启动 ctx 只约束"注册这一段"，取消它
 	// 不该让已经在跑的服务停止收发；真正的退出由 Shutdown 取消。
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
-	s.mu.Lock()
+	s.started = true
 	s.lifeCtx, s.lifeCancel = lifeCtx, lifeCancel
 	s.mu.Unlock()
 
@@ -295,13 +310,38 @@ func (s *Service) Start(ctx context.Context) error {
 		lifeCancel()
 		return err
 	}
-	s.selfURL = "ws://" + ln.Addr().String() + "/spv2"
-
 	// spv2.md §12.1：每个服务必须实现 health / metrics 与 HTTP /healthz /readyz /metrics。
 	// Mux() 一次挂好这四个端点；/spv2 仍由同一个 handler 承担。
-	s.httpSrv = &http.Server{Handler: s.spv2Srv.Mux()}
+	// 中心在写出 register 回执后即可从另一条连接下发 configure。
+	// 首份名册尚未装好时只接收 HTTP 探针，避免拿空名册校验抢先到达的握手。
+	// 这道门只在首次启动期间生效。后续断线仍靠本地名册通信。
+	ready := make(chan struct{})
+	mux := s.spv2Srv.Mux()
+	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/spv2" {
+			select {
+			case <-ready:
+			case <-lifeCtx.Done():
+				http.Error(w, "服务已停止", http.StatusServiceUnavailable)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		lifeCancel()
+		return spv2.ErrConnClosed
+	}
+	s.selfURL = "ws://" + ln.Addr().String() + "/spv2"
+	s.httpSrv = httpSrv
+	s.mu.Unlock()
 	go func() {
-		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			s.logger.Printf("%s 服务端退出: %v", s.cfg.Name, err)
 		}
 	}()
@@ -316,11 +356,18 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}
 
-	if err := s.connectAndRegister(ctx); err != nil {
+	// 第一条注册连接在回执到达前尚未发布至 centerNative，也须能被 Shutdown 取消。
+	registerCtx, cancelRegister := context.WithCancel(ctx)
+	stop := context.AfterFunc(lifeCtx, cancelRegister)
+	err = s.connectAndRegister(registerCtx)
+	stop()
+	cancelRegister()
+	if err != nil {
+		s.closeInbound()
 		lifeCancel()
-		_ = s.httpSrv.Close() // 注册失败即放弃启动：回收监听，不留“半个服务”
 		return fmt.Errorf("注册失败: %w", err)
 	}
+	close(ready)
 	s.goBackground(func() { s.watchCenter(lifeCtx) })
 	return nil
 }
@@ -373,6 +420,7 @@ func (s *Service) Shutdown() {
 	s.closed = true
 	n := s.centerNative
 	s.centerNative = nil
+	s.settingEvents, s.settingRegistration = nil, ""
 	cancel := s.lifeCancel
 	s.mu.Unlock()
 
@@ -398,10 +446,21 @@ func (s *Service) Shutdown() {
 		}
 		_ = n.Close()
 	}
-	if s.httpSrv != nil {
-		_ = s.httpSrv.Close()
-	}
+	s.closeInbound()
 	s.waitBackground()
+}
+
+// 已升级的 WebSocket 由 SPv2 负责，单独关闭 HTTP 监听不会让已连接的对端断线。
+func (s *Service) closeInbound() {
+	s.mu.Lock()
+	httpSrv, native := s.httpSrv, s.spv2Srv
+	s.mu.Unlock()
+	if httpSrv != nil {
+		_ = httpSrv.Close()
+	}
+	if native != nil {
+		_ = native.Close()
+	}
 }
 
 // ---------- 到设置中心的连接：注册 / 心跳 / 断线自愈 ----------
@@ -440,8 +499,11 @@ func (s *Service) beginCenterConnection() uint64 {
 // 这里只做「不拿旧数据覆盖新数据」：不等待、不重试，未知目标仍然立即报错。
 // 返回是否真的应用了（false = 丢弃，原因已记日志）。
 func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
-	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
 	if seq != s.centerSeq {
 		cur := s.centerSeq
 		s.mu.Unlock()
@@ -464,12 +526,9 @@ func (s *Service) applyRoster(seq uint64, r protocol.RosterPayload) bool {
 			return false
 		}
 	}
-	s.rosterRev = r.Revision
-	replaceRosterLocked(s.roster, r, addrs)
+	toClose := s.replaceRosterLocked(r)
 	s.mu.Unlock()
-
-	// 按新名册清掉"消失/换地址"目标的旧连接。
-	s.pool.rosterChanged(addrs)
+	s.pool.closeStale(toClose)
 	return true
 }
 
@@ -491,26 +550,32 @@ func missingServiceLocked(current map[string]protocol.ServiceCard, r protocol.Ro
 // storeRoster 无条件整份替换名册（只给包内测试直接装名册用）。
 // 生产路径（register 回执、roster 事件）必须走 applyRoster 的版本闸门，不要调这个。
 func (s *Service) storeRoster(r protocol.RosterPayload) {
-	addrs := make(map[string]bool, len(r.Services))
 	s.mu.Lock()
-	s.rosterRev = r.Revision
-	replaceRosterLocked(s.roster, r, addrs)
+	toClose := s.replaceRosterLocked(r)
 	s.mu.Unlock()
-	s.pool.rosterChanged(addrs)
+	s.pool.closeStale(toClose)
 }
 
-// replaceRosterLocked 整份替换名册（调用方持 s.mu），顺手收集新名册里的地址。
-func replaceRosterLocked(dst map[string]protocol.ServiceCard, r protocol.RosterPayload, addrs map[string]bool) {
-	for k := range dst {
-		delete(dst, k)
-	}
+// 名册按服务名比对，连接池按规范化地址复用。快照可能合并了下线和再注册，
+// 同一地址被另一服务接管或登记的公钥改变时，不能再借出原来握手的连接。
+func (s *Service) replaceRosterLocked(r protocol.RosterPayload) []*poolConn {
+	next := make(map[string]protocol.ServiceCard, len(r.Services))
 	for _, c := range r.Services {
-		dst[c.Name] = c
-		if c.Addr != "" {
-			// 池按 /spv2 地址分键，名册里存的是服务根地址：先归一化再比对。
-			addrs[spv2Addr(c.Addr)] = true
+		next[c.Name] = c
+	}
+	var retire []string
+	for name, old := range s.roster {
+		if old.Addr == "" {
+			continue
+		}
+		c, present := next[name]
+		if !present || c.Pubkey != old.Pubkey || spv2Addr(c.Addr) != spv2Addr(old.Addr) {
+			retire = append(retire, spv2Addr(old.Addr))
 		}
 	}
+	s.rosterRev = r.Revision
+	s.roster = next
+	return s.pool.retire(retire)
 }
 
 // ---------- 出站：跳转调用 ----------
@@ -527,15 +592,7 @@ func (s *Service) Call(ctx context.Context, to, action string, payload any, trac
 // CallWithRef 与 Call 相同，但帧头 from 由调用方给（spec §6.5 的 deliver/cancel/renew 需要
 // from=agent + authority=runtime；普通跳转仍用 Call，from=本服务）。
 func (s *Service) CallWithRef(ctx context.Context, from spv2.Ref, to, action string, payload any, trace string) (msgpack.RawMessage, error) {
-	name, addr, err := s.Resolve(to)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := encodeInput(payload)
-	if err != nil {
-		return nil, err
-	}
-	return s.callSPv2From(ctx, from, name, addr, action, raw, trace)
+	return s.CallWithRefHeader(ctx, from, to, action, payload, trace, CallHeader{})
 }
 
 // Fire 后台发起一跳（发出即完；完成与否仅记日志）。
@@ -569,12 +626,30 @@ func (s *Service) Fire(to, action string, payload any, trace string) {
 // Resolve 解析跳转目标：支持 "self" 与服务名（查名册）。
 // 名册里没有就立刻返回"未知目标服务"——骨架从不等待名册（Call/CallWithRef 直接回这个错误）。
 func (s *Service) Resolve(to string) (name, addr string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resolveLocked(to)
+}
+
+// 地址与连接代次在同一份名册下读取。锁顺序固定为服务、连接池。
+func (s *Service) resolveTarget(to string) (string, poolTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", poolTarget{}, spv2.ErrCode(spv2.CodeUnavailable, "服务已关闭，不再发起调用", false, nil)
+	}
+	name, addr, err := s.resolveLocked(to)
+	if err != nil {
+		return "", poolTarget{}, err
+	}
+	return name, s.pool.target(spv2Addr(addr)), nil
+}
+
+func (s *Service) resolveLocked(to string) (name, addr string, err error) {
 	if to == "self" {
 		return s.cfg.Name, s.selfURL, nil
 	}
-	s.mu.Lock()
 	card, ok := s.roster[to]
-	s.mu.Unlock()
 	if ok {
 		return card.Name, card.Addr, nil
 	}

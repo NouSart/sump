@@ -128,6 +128,11 @@ func (f *Frame) Normalize() {
 	if f.ID == "" {
 		f.ID = NewID()
 	}
+	f.normalizeOptional()
+}
+
+// 入站帧不能补写 v 或 id，否则回执会指向调用方从未发出的请求。
+func (f *Frame) normalizeOptional() {
 	if f.ContentType == "" {
 		f.ContentType = ContentTypeMsgPack
 	}
@@ -160,14 +165,14 @@ func NewCall(work string, from, to Ref, method string, body any) (Frame, error) 
 
 // NewReply 构造成功 reply。
 func NewReply(req Frame, from Ref, body any) (Frame, error) {
-	raw, err := EncodeBody(body)
+	raw, contentType, err := encodeResponse(req.ContentType, body)
 	if err != nil {
 		return Frame{}, err
 	}
 	f := Frame{
 		V: ProtocolVersion, ID: NewID(), Type: TypeReply,
 		Work: req.Work, From: from, To: req.From, ReplyTo: req.ID,
-		Status: StatusOK, ContentType: req.ContentType, Body: raw,
+		Status: StatusOK, ContentType: contentType, Body: raw,
 	}
 	f.Normalize()
 	return f, f.Validate()
@@ -178,9 +183,10 @@ func NewErrorReply(req Frame, from Ref, code, msg string, retryable bool, detail
 	f := Frame{
 		V: ProtocolVersion, ID: NewID(), Type: TypeReply,
 		Work: req.Work, From: from, To: req.From, ReplyTo: req.ID,
-		Status: StatusError, ContentType: req.ContentType,
-		Error: &Error{Code: code, Message: msg, Retryable: retryable, Details: details},
+		Status: StatusError,
+		Error:  &Error{Code: code, Message: msg, Retryable: retryable, Details: details},
 	}
+	f.To.Tenant = ""
 	f.Normalize()
 	return f
 }
@@ -202,14 +208,14 @@ func NewEvent(work string, from, to Ref, method string, body any) (Frame, error)
 
 // NewStreamFrame 构造一个流式块。
 func NewStreamFrame(call Frame, from Ref, streamID string, seq int64, end bool, body any, status string) (Frame, error) {
-	raw, err := EncodeBody(body)
+	raw, contentType, err := encodeResponse(call.ContentType, body)
 	if err != nil {
 		return Frame{}, err
 	}
 	f := Frame{
 		V: ProtocolVersion, ID: NewID(), Type: TypeStream,
 		Work: call.Work, From: from, To: call.From, ReplyTo: call.ID,
-		ContentType: call.ContentType, Stream: &Stream{ID: streamID, Seq: seq, End: end},
+		ContentType: contentType, Stream: &Stream{ID: streamID, Seq: seq, End: end},
 		Body: raw,
 	}
 	if end {

@@ -1,7 +1,7 @@
 // SettingsPanel 是"设置正文"：以**人**为单位呈现，而不是以键值为单位。
 //  - 服务给的中文名/说明/控件类型（或语言包里的同名键）决定怎么画；
 //  - 能改的和只读启动参数分两组，后者默认折叠，不占主视觉；
-//  - 状态说人话：默认值 / 已改过 / 待服务确认 / 未送达 / 已设置；
+//  - 分开显示本次下发结果和已知的服务实际值；
 //  - portalExtra：门户页在标题下注入自己的外观设置（本地偏好，不走服务设置协议）。
 import { useState, type ReactNode } from 'react';
 import type { MethodView, RowStatus, SettingViewData, ServiceCardView } from '../types';
@@ -27,6 +27,7 @@ function userMethods(service: ServiceCardView): MethodView[] {
 interface Props {
   service: ServiceCardView | null;
   settings: SettingViewData[] | null;
+  readFailed?: boolean;
   /** 门户自己的外观设置：只在“门户”这个服务页里出现。 */
   portalExtra?: ReactNode;
   /** 名册里的服务名：给「服务名」这类设置项当候选（只是候选，校验权仍在服务）。 */
@@ -38,8 +39,12 @@ interface Props {
   t: Translate;
 }
 
-export function SettingsPanel({ service, settings, portalExtra, peers, connected, statusOf, onSave, onReset, t }: Props) {
+export function SettingsPanel({ service, settings, readFailed, portalExtra, peers, connected, statusOf, onSave, onReset, t }: Props) {
+  const unavailable = readFailed ? (
+    <p role="alert" className="inline-error">{t('ui.settings.readFailed', '暂时无法核实设置，请重新读取')}</p>
+  ) : null;
   if (!service) {
+    if (unavailable) return unavailable;
     return <p className="empty">{t('ui.settings.emptyAll', '还没有收到任何服务的设置声明')}</p>;
   }
   const title = t(`service.${service.name}.title`, service.title ?? service.name);
@@ -89,7 +94,7 @@ export function SettingsPanel({ service, settings, portalExtra, peers, connected
       </details>
 
       {settings === null ? (
-        <p className="empty">{t('ui.settings.loading', '加载中…')}</p>
+        unavailable ?? <p className="empty">{t('ui.settings.loading', '加载中…')}</p>
       ) : (
         <>
           <h2 className="set-label">{t('ui.settings.editable', '可以改的')}</h2>
@@ -101,7 +106,7 @@ export function SettingsPanel({ service, settings, portalExtra, peers, connected
             <div className="form">
               {simple.map((item) => (
                 <SettingRow
-                  key={item.key}
+                  key={JSON.stringify([service.name, item.key, item.registration])}
                   service={service.name}
                   item={item}
                   peers={peers}
@@ -122,7 +127,7 @@ export function SettingsPanel({ service, settings, portalExtra, peers, connected
               <div className="form">
                 {advanced.map((item) => (
                   <SettingRow
-                    key={item.key}
+                    key={JSON.stringify([service.name, item.key, item.registration])}
                     service={service.name}
                     item={item}
                     peers={peers}
@@ -212,7 +217,10 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
 
   // commit 是一次提交；closeEdit 为真的路径（输入框）成功后回到展示态。
   const commit = async (value: string, closeEdit: boolean): Promise<void> => {
-    if (value === item.value) {
+    if (disabled) return;
+    // 拒绝或明确未执行后，重新保存相同的目标也代表一次新操作。
+    if (value === item.value && !['rejected', 'undelivered', 'not_applied'].includes(item.state ?? '') &&
+        !(item.reported && item.actual !== item.value)) {
       if (closeEdit) setEditing(false);
       return;
     }
@@ -251,10 +259,32 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
     setEditing(true);
   };
 
+  const drift = !isSecret && item.reported === true && item.actual !== item.value;
   const state = (): { text: string; cls: string; title?: string } => {
-    if (status?.state === 'pending') return { text: t('ui.settings.state.pending', '待服务确认'), cls: 'tag-over' };
+    if (status?.state === 'pending' || item.state === 'pending') {
+      return { text: t('ui.settings.state.pending', '待服务确认'), cls: 'tag-over' };
+    }
+    switch (item.state) {
+      case 'unconfirmed':
+        return {
+          text: t('ui.settings.state.unconfirmed', '待核实'),
+          cls: 'tag-drift',
+          title: t('ui.settings.state.unconfirmedHint', '可能已执行，请先核对服务状态，避免重复提交'),
+        };
+      case 'rejected':
+        return { text: t('ui.settings.state.rejected', '服务已拒绝'), cls: 'tag-drift' };
+      case 'undelivered':
+        return { text: t('ui.settings.state.failed', '未送达'), cls: 'tag-drift' };
+      case 'not_applied':
+        return { text: t('ui.settings.state.notApplied', '确认未执行'), cls: 'tag-drift' };
+      case 'applied':
+        if (isSecret) break;
+        return drift || !item.reported
+          ? { text: t('ui.settings.state.submitted', '本次已执行'), cls: 'tag-over' }
+          : { text: t('ui.settings.state.applied', '已生效'), cls: 'tag-over' };
+    }
     if (status?.state === 'failed') {
-      return { text: t('ui.settings.state.failed', '未送达'), cls: 'tag-over', title: status.error };
+      return { text: t('ui.settings.state.failed', '未送达'), cls: 'tag-over', title: isSecret ? undefined : status.error };
     }
     if (isSecret) {
       return item.set === true
@@ -265,7 +295,10 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
     return { text: t('ui.settings.state.default', '默认值'), cls: 'tag-default' };
   };
   const st = state();
-  const drift = item.reported === true && item.actual !== item.value;
+  const empty = t('ui.settings.state.empty', '空值');
+  const actual = item.actual === '' ? empty : item.actual;
+  const unknown = !isSecret && item.state && !item.reported && item.state !== 'pending';
+  const secretPending = isSecret && (item.state === 'unconfirmed' || item.state === 'pending');
   const numReadout = kind === 'number' ? readout(unit, item.value, t) : null;
 
   const head = (
@@ -275,10 +308,14 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
         <span className={st.cls} title={st.title}>
           {st.text}
         </span>
+        {unknown && <span className="tag-default">{t('ui.settings.state.unknown', '实际值未知')}</span>}
         {drift && (
-          <span className="tag-drift" title={`${t('ui.settings.actual', '服务侧现值')}：${item.actual ?? ''}`}>
-            {t('ui.settings.state.drift', '服务侧已变')}
+          <span className="tag-drift" title={`${t('ui.settings.actual', '服务侧现值')}：${actual ?? ''}`}>
+            {item.state ? t('ui.settings.state.different', '与目标不同') : t('ui.settings.state.drift', '服务侧已变')}
           </span>
+        )}
+        {drift && item.state && (
+          <span className="field-actual">{t('ui.settings.actual', '服务侧现值')}：{actual}</span>
         )}
         {/* 秘密项没有"默认值"可回退：有值时才给清空（同样是两步确认）。 */}
         {!editing && (isSecret ? item.set === true : item.overridden) && (
@@ -484,7 +521,7 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
           ) : (
             <>
               <span className="field-text">
-                <span className="field-value">{item.value === '' ? '—' : item.value}</span>
+                <span className="field-value">{item.value === '' ? empty : item.value}</span>
                 {unit !== '' && <span className="field-unit">{unitText(unit, t)}</span>}
                 {numReadout !== null && <span className="field-readout">{numReadout}</span>}
               </span>
@@ -550,7 +587,7 @@ function SettingRow({ service, item, peers, status, connected, onSave, onReset, 
           <>
             <span className="field-text">
               <span className="field-value">
-                {isSecret ? (item.set === true ? '••••••••' : '—') : item.value === '' ? '—' : item.value}
+                {isSecret ? (!secretPending && item.set === true ? '••••••••' : '—') : item.value === '' ? empty : item.value}
               </span>
             </span>
             <button

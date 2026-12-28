@@ -2,6 +2,7 @@ package assemble
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ import (
 
 // appendTools 渲染整个工具配对块，然后清算孤立结果。
 func (b *builder) appendTools(calls, results []Record) {
+	start := len(b.out.Messages)
 	inflight := inflightByCall(b.in.Inflight)
 	byCall := resultsByCall(results)
 	seen := make(map[string]bool, len(calls))
@@ -24,6 +26,55 @@ func (b *builder) appendTools(calls, results []Record) {
 		b.appendToolCall(c, byCall, inflight, seen)
 	}
 	b.orphanResults(results, seen)
+	b.limitToolOutputs(b.out.Messages[start:])
+}
+
+// limitToolOutputs 保留所有工具配对。短结果先按实际长度扣除，长结果平分剩余字符。
+// 只调整模型副本，保留调用编号、参数及原始账本；字符预算包括总量截断标记。
+func (b *builder) limitToolOutputs(messages []Message) {
+	budget := b.cfg.TotalToolOutputChars
+	if budget <= 0 {
+		return
+	}
+	var lengths []int
+	total := 0
+	for _, m := range messages {
+		if m.Role == "tool" {
+			n := runeLen(m.Content)
+			lengths = append(lengths, n)
+			total += n
+		}
+	}
+	if total <= budget {
+		return
+	}
+	sort.Ints(lengths)
+	share := 0
+	for i, n := range lengths {
+		share = budget / (len(lengths) - i)
+		if n > share {
+			break
+		}
+		budget -= n
+	}
+	mark := TruncationMark
+	if share < runeLen(mark) {
+		mark = "…"
+	}
+	clipped := 0
+	for i := range messages {
+		m := &messages[i]
+		if m.Role != "tool" || runeLen(m.Content) <= share {
+			continue
+		}
+		clipped++
+		if share == 0 {
+			m.Content = ""
+			continue
+		}
+		m.Content = string([]rune(m.Content)[:share-runeLen(mark)]) + mark
+	}
+	b.warnf("工具结果总计 %d 字，超出 %d 字预算，已截断 %d 条，原文仍在账本中", total, b.cfg.TotalToolOutputChars, clipped)
 }
 
 // appendToolCall 渲染一次工具调用及其配对消息。

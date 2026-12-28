@@ -12,6 +12,99 @@ import (
 	"time"
 )
 
+func TestIdleAfterReport(t *testing.T) {
+	for _, phase := range []string{"done", "outcome_unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTemp(t)
+			const work = "w1"
+			ensureCallsWork(t, st, work, "owner")
+			call := createV2Call(t, st, work, "timer")
+			ids, err := st.ListWorkIDsByStatus(ctx, "running")
+			if err != nil || len(ids) != 1 || ids[0] != work {
+				t.Fatalf("扫描前没有运行中的工作: %v %v", ids, err)
+			}
+			// 扫描之后、恢复之前收到本批最后一条结果。
+			in := recReport("final", recHashA, "timer", "final", call, phase, 1, true)
+			in.Report.WakePolicy = CallWakeBatch
+			ack, err := st.RecordV2Atomic(ctx, in)
+			if err != nil || !ack.NotifyAgent {
+				t.Fatalf("回报没有登记唤醒: %+v %v", ack, err)
+			}
+			if item, err := st.QueueIdleContinuation(ctx, ids[0], time.Now()); err != nil || item != "" {
+				t.Fatalf("不应再为回报登记继续执行: %s %v", item, err)
+			}
+			rows, err := st.ListTriggerStates(ctx)
+			if err != nil || len(rows) != 1 || rows[0].TriggerKind != "report" || rows[0].TriggerItem != ack.ItemID {
+				t.Fatalf("应只保留回报唤醒: %+v %v", rows, err)
+			}
+		})
+	}
+}
+
+func TestIdleClaimOnce(t *testing.T) {
+	const work = "idle"
+	st, _, _, item := newStepStore(t, work)
+	ctx := t.Context()
+	now := time.Now()
+	type result struct {
+		item string
+		err  error
+	}
+	start := make(chan struct{})
+	out := make(chan result, 8)
+	for range cap(out) {
+		go func() {
+			<-start
+			got, err := st.QueueIdleContinuation(ctx, work, now)
+			out <- result{got, err}
+		}()
+	}
+	close(start)
+	count := 0
+	for range cap(out) {
+		r := <-out
+		if r.err != nil || (r.item != "" && r.item != item) {
+			t.Errorf("意外的续步: %s %v", r.item, r.err)
+		}
+		if r.item != "" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("只应通知一次，实际 %d", count)
+	}
+	if err := st.SetTriggerState(ctx, work, "continue", item, TriggerStateCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.QueueIdleContinuation(ctx, work, now); err != nil || got != "" {
+		t.Fatalf("已处理的消息不应重新唤醒: %s %v", got, err)
+	}
+}
+
+func TestIdleRespectsNewStatus(t *testing.T) {
+	for _, status := range []string{"waiting", "stalled", "done"} {
+		t.Run(status, func(t *testing.T) {
+			const work = "status"
+			st, _, _, _ := newStepStore(t, work)
+			ctx := t.Context()
+			ids, err := st.ListWorkIDsByStatus(ctx, "running")
+			if err != nil || len(ids) != 1 {
+				t.Fatalf("初始工作状态错误: %v %v", ids, err)
+			}
+			if err := st.UpdateStatus(ctx, work, status); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := st.QueueIdleContinuation(ctx, ids[0], time.Now()); err != nil || got != "" {
+				t.Fatalf("状态变更后不应唤醒: %s %v", got, err)
+			}
+			if n := countTable(t, st, `SELECT count(*) FROM trigger_states WHERE work=?`, work); n != 0 {
+				t.Fatal("状态变化后仍登记了触发")
+			}
+		})
+	}
+}
+
 // TestReopenExpiredTriggerFence running+过期 → pending（计数可选）；
 // 活租约 / completed / 不存在一律 conflict 且零副作用。
 func TestReopenExpiredTriggerFence(t *testing.T) {

@@ -1,5 +1,7 @@
 package spv2
 
+import "errors"
+
 // 标准错误码。
 const (
 	CodeInvalidArgument   = "invalid_argument"
@@ -31,10 +33,8 @@ func ErrCode(code, msg string, retryable bool, details map[string]any) *Error {
 	return &Error{Code: code, Message: msg, Retryable: retryable, Details: details}
 }
 
-// IsCode 判断错误码。
+// IsCode 检查错误链中第一个协议错误的错误码，保留出站调用包装的底层原因。
 func IsCode(err error, code string) bool {
-	if e, ok := err.(*Error); ok {
-		return e.Code == code
-	}
-	return false
+	var e *Error
+	return errors.As(err, &e) && e != nil && e.Code == code
 }

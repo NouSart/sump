@@ -601,6 +601,7 @@ button { font: inherit; }
   display: flex; align-items: center; gap: var(--gap-3);
   padding: var(--gap-4) var(--gap-5); border-bottom: 1px solid var(--border);
 }
+.settings-head .btn { white-space: nowrap; }
 .settings-title { margin: 0; font-size: var(--fs-title); font-weight: 600; }
 /* 收起态：字标块压住面板左上角（13.5 → 110.27），把标题让到它右边（126 = 110.27 + 16 间距） */
 .app[data-collapsed='1'] .settings-head { padding-left: 126px; }
@@ -660,9 +661,10 @@ button { font: inherit; }
   padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--surface);
 }
-.field-head { display: flex; align-items: center; gap: var(--gap-2); }
+.field-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
 .field-label { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--text); }
-.field-badges { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.field-badges { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.field-actual { font-size: var(--fs-meta); color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tag-default, .tag-over, .tag-drift {
   font-size: var(--fs-micro); padding: 1px 7px; border-radius: 999px;
   border: 1px solid var(--border); color: var(--text-3);

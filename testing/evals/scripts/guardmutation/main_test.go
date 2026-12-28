@@ -142,7 +142,7 @@ func TestGuardsMatchSource(t *testing.T) {
 		if n := strings.Count(string(data), g.old); n != 1 {
 			t.Fatalf("异变 %q 的 old 片段在 %s 里命中 %d 次（应恰好 1 次）", g.name, g.file, n)
 		}
-		if _, _, err := testTarget(root, abs); err != nil {
+		if _, _, err := g.target(root); err != nil {
 			t.Fatalf("异变 %q 定位不到测试目标: %v", g.name, err)
 		}
 	}

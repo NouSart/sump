@@ -47,7 +47,7 @@
 
 每个工具调用都在 `step_commit(calls)` 时**开账**（calls 行是唯一调用账本，去重键 `(work, trigger, index)`）；区别只在谁补报：
 
-- **异步工具**（名册声明 `long_running`）：reasoner 派发帧带账本帧头 `call_id` / `report_to`（会话服务名取配置）/ `idempotency_key = call_id`，工具把受理与后续补报**直报 session**（协议见 [protocol.md §6](protocol.md)）。执行前扣工具租约，扣不到不派发（调用停在未受理态，由对账的受理超时标败兜底）。
+- **异步工具**（名册声明 `long_running`）：reasoner 派发帧带账本帧头 `call_id` / `report_to`（会话服务名取配置）/ `idempotency_key = call_id`，工具把受理与后续补报**直报 session**（协议见 [protocol.md §6](protocol.md)）。执行前扣工具租约，扣不到不派发（调用停在未受理态，由对账的受理期限判断兜底）。
 - **同步工具**（名册未声明 `long_running`）：reasoner 在**本步内**执行（执行前扣租约），然后用**同一个** `report_result` 入账——帧头带 `call_id`、来源是 reasoner 自己（session 允许 work 的 agent 为 `sync=true` 的调用补报），`final=true`、phase 用 done / failed。**出错也补报 failed**（工具不可用 / 参数非法同样直接补报 failed），不让调用悬挂。
 - 之后两者完全同路：终态补报入账 → session 按 wake 策略唤醒 → 下一步。没有第二套推进逻辑。
 
@@ -73,20 +73,20 @@
 实况是「别等最后才看见」，会话记录才是真相；丢一条不影响历史。两侧责任点互不重叠：
 
 - **reasoner 的唯一责任点 `pushProgress`**：`reasoning` / `tool_call` / 同步工具的 `tool_result` 三类，推向该 work 的入口（`step_open` 回执的 `context.work.entry` 或 `work_get` 的 entry）。
-- **session 的责任点（入账后推送）**：异步工具的终态 `tool_result`（含对账生成的可见超时报告）在补报入账成功后推向该 work 的入口；中间态补报（accepted / approved）只入账不推实况——门户对一次调用恰好看到一条 `tool_call` + 一条终态 `tool_result`。
+- **实况推送**。最终补报入账后，session 向入口推送工具结果。受理、审批进展及重复回执不推送终态。会话自行作出的等待判断单独展示，不占用工具结果的位置。
 - 两侧都按**名册声明**判断：入口在 `methods` 里声明了 `progress` 才推，没声明的不推（否则对方只会回 unknown action）。不硬编码任何入口服务名。
 
 ### 1.7 对账兜底（session 侧，启动即扫 + 周期扫库）
 
 周期 = 设置项 `reconcile.interval_ms`（默认 30s）。对账只做账本读写与向 `work.agent` 发 `resume`，全程不调用业务工具：
 
-- **过期租约的触发**：有未受理调用时——受理期限（`call.accept_timeout_ms`）已过或补派发达上限（3 次）→ 生成可见 `timeout` 终态报告并收口；否则计数 +1、重新打开为待处理并唤醒（`step_open` 回 `redispatch`）。无未受理调用 → 直接重开唤醒。A2A 领取随租约过期回队。
-- **提交后派发前崩溃**：`step_commit(calls)` 落账即 completed，崩溃不会留下 running 租约——completed 触发下的未受理调用过受理期限后同样补派发 / 超时标败。
-- **超期未终态的在途调用**：超过执行期限（calls 行 `exec_deadline_ms`，缺省 `call.exec_timeout_ms`）→ 生成可见 `timeout` 终态报告并按该行 wake 策略唤醒（§1.9）。paused 不判（暂停是 owner 确认的事实，本地不得替它宣判失败）。
+- **过期租约**。未受理调用超过期限（`call.accept_timeout_ms`）或已补派发 3 次时，分别登记 `wait_expired` 判断并收口原触发。仍可补派发时，计数加一并重新打开触发，由 `step_open` 返回 `redispatch`。无未受理调用则直接重开唤醒。A2A 领取随租约过期回队。
+- **提交后派发前崩溃**。`step_commit(calls)` 已完成的触发也要检查未受理调用，按受理期限和补派发上限处理。
+- **执行或结果等待到期**。调用超过 `exec_deadline_ms`（缺省取 `call.exec_timeout_ms`）时，对仍在执行或状态已知但缺少补报的调用写入本地判断。执行端确认暂停的调用除外。
 - **丢失的唤醒**：无存活租约的待处理触发每轮重通知（账本零改写）。正常路径上，忙碌冲突没推进的 pending 触发在持有者提交 `calls` / `parked` / `failed` 清租约后由交接 drain 立即唤醒最早的一个；通知失败或进程崩溃时由本条周期重派兜底。
 - **未完成的交付**：completing 超过 `deliver.retry_ms` 仍未收口且无活租约 → 以 `phase=deliver` 唤醒重发（§1.4）。
-- **闲置 work**：running、无在途调用、无未完成触发、无交付意图 → 建 `continue` 触发并唤醒。stalled 与终态 work 不自动唤醒。
-- **幂等**：同一轮同一触发至多唤醒一次；超时报告按 `report_id` 去重，连续两轮账本结果一致。
+- **闲置工作**。对账先列出运行中的工作。会话服务在同一事务中确认工作仍为 `running`，没有待收结果、未完成触发或交付意图，再为最近一条消息登记 `continue`。若最终回报已登记 `report` 触发，本轮不再补建 `continue`。提交后才通知推理服务。等待人工处理或已结束的工作不会自动唤醒。
+- **幂等**。同一轮同一触发至多唤醒一次。重复补报返回原回执，重复检查同一份等待证据不会新增判断。
 
 ### 1.8 重试与停手（控制面）
 
@@ -95,7 +95,7 @@
 
 ### 1.9 超时收口
 
-工具永不回报时任务不会悬挂：对账在执行期限后生成**可见的** `timeout` 终态报告（会话记录里明示超时原因，不冒充工具直报），按 wake 策略唤醒 agent 收尾——模型在后续步骤看得到超时事实，据此给用户答复。验收见 `testing/tests/stateless_loop_acceptance_test.go`（重启续跑、跨实例接力、恰好执行一次、恰好一份答复、超时收口五条端到端）。
+session 在同一事务写入 `local_judgments` 和 `judgment` 触发。模型可以据此说明等待到期。原调用保留已知状态。稍后收到经验证的确定结果时，账本追加修订并保留先前的判断。修订本身不再创建判断触发，已结束的工作不会重开。若执行端只报告 `outcome_unknown`，本地观察结束，远端仍可能执行，不可自动重试。参见 `src/session/observation_test.go` 和 `testing/tests/b5_release_e2e_test.go`。
 
 ## 2. 会话记录：对话 + 过程轨迹
 
@@ -107,7 +107,7 @@
 | `assistant` | 智能体答复（含 final 的最终答复） | session（`step_commit` 落账） |
 | `reasoning` | 模型这一轮的思考（`reasoning_content`）、失败原文、停车与静默文本 | reasoner（思考经 `store`）／session（失败原文经 `step_commit(failed)`、停车与静默文本经 `step_commit`） |
 | `tool_call` | 工具调用（shell 类工具直接给出 `command`） | session（`step_commit(calls)` 落账，**派发前**） |
-| `tool_result` | 工具输出（终态补报的文本，不是「已受理」回执） | session（异步工具直报 / 同步工具由 agent 补报 / 对账超时报告，统一入账） |
+| `tool_result` | 工具结果或明确标为未知的最终观察 | session（异步工具直报，或由 agent 补报同步结果） |
 
 - **只有 `user` / `assistant` 是对话消息**（`session/assemble` 的历史渲染只认这两类；`reasoning` 排除——思考回灌纯浪费）：工具记录不进历史，走**配对块**——一条 `assistant` 带 `tool_calls`，紧跟一条 `role=tool`；有结果就用结果文本（超限截断，一次调用多条补报取最新终态），在跑给「仍在运行」占位，结果未知给占位并记 `warnings`，配不上对的孤立结果直接丢弃并记 `warnings`。轨迹是**给人看**的，不是原样回灌给模型。
 - **`seq` 由会话服务分配**（`seq_counters` 在事务内取号，调用方传来的序号不参与）：同一会话内单调、跨重启仍递增（计数器落库，缺行时按已有最大 `seq` 播种）；门户也用它去重。**不能超过 2^53**——它要经 JSON 到浏览器，超过就会被 JS 的 number 抹平，相邻记录可能撞成同一个数（老库里的微秒时间戳仍在安全区）。

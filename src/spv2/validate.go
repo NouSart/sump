@@ -49,24 +49,7 @@ func (f Frame) Validate() error {
 	default:
 		return ErrCode(CodeInvalidArgument, "不支持的 content_type: "+f.ContentType, false, map[string]any{"reason": reasonUnsupportedContentType})
 	}
-	if !validFromKind(f.From.Kind) || f.From.ID == "" {
-		return ErrCode(CodeInvalidArgument, "from 非法", false, nil)
-	}
-	if f.Type == TypeReply || f.Type == TypeStream {
-		if !validReplyToKind(f.To.Kind) || f.To.ID == "" {
-			return ErrCode(CodeInvalidArgument, "reply/stream 的 to 必须是调用方", false, nil)
-		}
-	} else if !validToKind(f.To.Kind) || f.To.ID == "" {
-		return ErrCode(CodeInvalidArgument, "to 非法", false, nil)
-	}
-	if f.To.Kind == "capability" {
-		return ErrCode(CodeNotSupported, "capability 在 v2.1 未设计", false, nil)
-	}
-	// spec §18：tenant 未设计，字段只保留不依赖——带了 tenant 就明确 not_supported，不能静默忽略。
-	if f.From.Tenant != "" || f.To.Tenant != "" {
-		return ErrCode(CodeNotSupported, "tenant 在 v2.1 未设计", false, nil)
-	}
-	if err := validateAuthority(f.From); err != nil {
+	if err := f.validateRefs(); err != nil {
 		return err
 	}
 	// call_id / report_to 是调用账本的两个可选帧头（只增不改，见 Frame 的注释）：
@@ -80,6 +63,9 @@ func (f Frame) Validate() error {
 		if !validReplyToKind(f.ReportTo.Kind) || f.ReportTo.ID == "" {
 			return ErrCode(CodeInvalidArgument, "report_to 非法：kind 必须是 human/agent/service/system 且 id 必填", false, nil)
 		}
+	}
+	if f.Error != nil && f.Error.Code == "" {
+		return ErrCode(CodeInvalidArgument, "error.code 必填", false, nil)
 	}
 	// cap（能力令牌）只在 spv2 的帧头里"过路"：格式、签发者与是否过期都由服务骨架
 	// 拿名册验签时判断，spv2 不解析它，也不按 type 设限（未知字段必须忽略；
@@ -122,6 +108,9 @@ func (f Frame) Validate() error {
 		if f.ReplyTo == "" || f.Stream == nil {
 			return ErrCode(CodeInvalidArgument, "stream 必须带 reply_to 与 stream", false, nil)
 		}
+		if f.Stream.ID == "" {
+			return ErrCode(CodeInvalidArgument, "stream.id 必填", false, nil)
+		}
 		if f.Stream.Seq < 1 {
 			return ErrCode(CodeInvalidArgument, "stream.seq 必须 >=1", false, nil)
 		}
@@ -131,6 +120,9 @@ func (f Frame) Validate() error {
 			}
 			if f.Status == StatusError && f.Error == nil {
 				return ErrCode(CodeInvalidArgument, "error stream.end 必须带 error", false, nil)
+			}
+			if f.Status == StatusOK && f.Error != nil {
+				return ErrCode(CodeInvalidArgument, "ok stream.end 不得带 error", false, nil)
 			}
 		} else if f.Status != "" || f.Error != nil {
 			return ErrCode(CodeInvalidArgument, "非终态 stream 不得带 status/error", false, nil)
@@ -142,6 +134,27 @@ func (f Frame) Validate() error {
 // notDesignedMethods 是 spec §18 明确"未设计"的 method：必须回 not_supported，不能静默成功
 // 或退化成 not_found（那会让调用方以为只是拼错了名字）。
 var notDesignedMethods = map[string]bool{"spawn": true, "drain": true, "retire": true}
+
+func (f Frame) validateRefs() error {
+	if !validFromKind(f.From.Kind) || f.From.ID == "" {
+		return ErrCode(CodeInvalidArgument, "from 非法", false, nil)
+	}
+	if f.Type == TypeReply || f.Type == TypeStream {
+		if !validReplyToKind(f.To.Kind) || f.To.ID == "" {
+			return ErrCode(CodeInvalidArgument, "reply/stream 的 to 必须是调用方", false, nil)
+		}
+	} else if !validToKind(f.To.Kind) || f.To.ID == "" {
+		return ErrCode(CodeInvalidArgument, "to 非法", false, nil)
+	}
+	if f.To.Kind == "capability" {
+		return ErrCode(CodeNotSupported, "capability 在 v2.1 未设计", false, nil)
+	}
+	// spec §18：tenant 未设计，字段只保留不依赖——带了 tenant 就明确 not_supported，不能静默忽略。
+	if f.From.Tenant != "" || f.To.Tenant != "" {
+		return ErrCode(CodeNotSupported, "tenant 在 v2.1 未设计", false, nil)
+	}
+	return validateAuthority(f.From)
+}
 
 func validateAuthority(from Ref) error {
 	switch from.Kind {

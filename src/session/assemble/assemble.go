@@ -149,18 +149,34 @@ func messageGrants(grants []Grant) map[string]bool {
 
 // ---------- 历史窗口 ----------
 
-// window 只保留最近 HistoryLimit 条（>0 时）；丢掉的最旧记录写 provenance 并 warning。
+// window 只裁剪旧对话。已领取的输入若被裁掉，提交时仍会确认收取，造成静默丢失。
 func (b *builder) window(history []Record) []Record {
 	limit := b.cfg.HistoryLimit
 	if limit <= 0 || len(history) <= limit {
 		return history
 	}
-	dropped := len(history) - limit
-	for _, r := range history[:dropped] {
-		b.prov(-1, "window", r.ItemID)
+	old := 0
+	for _, r := range history {
+		if !r.Current {
+			old++
+		}
+	}
+	dropped := old - limit
+	if dropped <= 0 {
+		return history
+	}
+	// visible 返回独立切片，可以原地保留当前输入与最近的历史，维持原始顺序。
+	keep := history[:0]
+	for _, r := range history {
+		if !r.Current && old > limit {
+			b.prov(-1, "window", r.ItemID)
+			old--
+			continue
+		}
+		keep = append(keep, r)
 	}
 	b.warnf("历史超出窗口：丢弃最旧的 %d 条（窗口 %d）", dropped, limit)
-	return history[dropped:]
+	return keep
 }
 
 // ---------- system ----------

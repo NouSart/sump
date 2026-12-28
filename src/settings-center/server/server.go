@@ -2,9 +2,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -59,6 +61,12 @@ type Config struct {
 	OnReport func(from string, r protocol.ReportPayload)
 }
 
+// 同一计时项的核对和生效串行进行，扫描循环只需读取当前值。
+type localInterval struct {
+	atomic.Int64
+	mu sync.Mutex
+}
+
 // Server 是设置中心服务实例。
 type Server struct {
 	cfg      Config
@@ -86,10 +94,13 @@ type Server struct {
 	pendingMu    sync.Mutex
 	pendingHello map[string][]pendingHelloAuth
 
-	sweepMS      atomic.Int64 // 离线扫描间隔（毫秒；可被设置覆盖）
-	hbFallbackMS atomic.Int64 // 心跳判定兜底（毫秒；可被设置覆盖）
+	sweepMS      localInterval // 离线扫描间隔（毫秒）
+	hbFallbackMS localInterval // 心跳判定兜底（毫秒；可被设置覆盖）
 
-	done      chan struct{} // Shutdown 时关闭（停止离线扫描）
+	lifeCtx   context.Context // 离线扫描和中心主动发起的配置连接共用服务器生命周期
+	cancel    context.CancelFunc
+	stopOnce  sync.Once
+	stopErr   error
 	sweepWake chan struct{} // 扫描间隔变更时唤醒扫描循环（立即按新间隔重排）
 }
 
@@ -100,6 +111,9 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	}
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 5 * time.Second
+	}
+	if cfg.Sweep.Milliseconds() == 0 || cfg.Heartbeat.Milliseconds() == 0 || cfg.Heartbeat.Milliseconds() > hub.MaxHeartbeatMS {
+		return nil, errors.New("扫描及心跳间隔至少为 1ms，三个心跳周期不能超过 time.Duration 上限")
 	}
 	switch cfg.AuthMode {
 	case "":
@@ -143,7 +157,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
-	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, done: make(chan struct{}), sweepWake: make(chan struct{}, 1),
+	s := &Server{cfg: cfg, hub: h, settings: st, ln: ln, logger: logger, sweepWake: make(chan struct{}, 1),
 		authMode: cfg.AuthMode, enrollment: enrollment, pendingHello: map[string][]pendingHelloAuth{}}
 	// 自己的签名密钥：加载失败就启动失败（strict 下各服务要用它的公钥验中心的 hello；
 	// off 下中心出站也要签名——静默换成无密钥启动等于到用的时候才炸）。
@@ -170,8 +184,8 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		Capabilities: selfCaps,
 	})
 	// 中心自身也是服务：声明自己的可设置项（预设 = 本次启动的引导值）。
-	// 后三项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
-	st.Declare(selfServiceName, []protocol.Setting{
+	// 后两项是只读项：启动参数带起来的（换它要重启），进面板只为看得见。
+	initial, err := st.DeclareLocal(selfServiceName, []protocol.Setting{
 		{
 			Key: settingSweepMS, Default: strconv.FormatInt(cfg.Sweep.Milliseconds(), 10),
 			Label: "多久扫一遍谁掉线了", Hint: "按这个间隔检查一遍名册，超过时限没心跳的服务判为离线",
@@ -185,18 +199,15 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 		{Key: "addr", Default: cfg.Addr, Label: "监听地址", ReadOnly: true},
 		{Key: "settings", Default: cfg.SettingsPath, Label: "设置清单", ReadOnly: true},
 	})
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 	s.sweepMS.Store(cfg.Sweep.Milliseconds())
 	s.hbFallbackMS.Store(cfg.Heartbeat.Milliseconds())
-	// 覆盖值启动即应用（本地生效；应用失败沿用引导值）。
-	for _, it := range st.Items(selfServiceName) {
-		if !it.Overridden {
-			continue
-		}
-		if err := s.applySelfSetting(it.Key, it.Value); err != nil {
-			logger.Printf("设置应用失败（启动，沿用引导值）: %s.%s: %v", selfServiceName, it.Key, err)
-			continue
-		}
-		logger.Printf("设置生效（启动）: %s.%s = %q", selfServiceName, it.Key, it.Value)
+	// 先保留有效的引导值，再核对持久化的覆盖。启动时也要报告实际周期。
+	for _, item := range initial {
+		s.applyOrPush(selfServiceName, item, "startup")
 	}
 	native, err := newNativeServer(s)
 	if err != nil {
@@ -207,6 +218,7 @@ func Start(cfg Config, logger *log.Logger) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/spv2", s.spv2Srv.Handler())
 	s.httpSrv = &http.Server{Handler: mux}
+	s.lifeCtx, s.cancel = context.WithCancel(context.Background())
 	go func() {
 		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			logger.Printf("服务退出: %v", err)
@@ -223,7 +235,7 @@ func (s *Server) sweepLoop() {
 	for {
 		timer := time.NewTimer(time.Duration(s.sweepMS.Load()) * time.Millisecond)
 		select {
-		case <-s.done:
+		case <-s.lifeCtx.Done():
 			timer.Stop()
 			return
 		case <-s.sweepWake:
@@ -242,56 +254,74 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // Shutdown 关闭服务。
 func (s *Server) Shutdown() error {
-	select {
-	case <-s.done:
-	default:
-		close(s.done)
-	}
-	return s.httpSrv.Close()
+	s.stopOnce.Do(func() {
+		s.cancel()
+		s.hub.Stop()
+		s.stopErr = errors.Join(s.httpSrv.Close(), s.spv2Srv.Close())
+	})
+	return s.stopErr
 }
 
 // applyOrPush 落地一次设置变更：设置中心自身 → 本地应用并广播结果；
 // 其余服务 → 异步逐键下发（不阻塞调用方，结果与失败以 settings 事件回传）。
-// submitted 是调用方这次提交的原文：秘密项的值只在这里透传一下，中心不保存它。
-func (s *Server) applyOrPush(service string, ss protocol.ServiceSettings, key, cause, submitted string) {
-	item, found := viewOf(ss, key)
-	if !found {
+func (s *Server) applyOrPush(service string, item hub.Push, cause string) {
+	if service != selfServiceName {
+		go s.pushSettings(service, []hub.Push{item}, cause)
 		return
 	}
-	if service == selfServiceName {
-		res := protocol.SettingResult{Key: key, Value: item.Value}
-		if err := s.applySelfSetting(key, item.Value); err != nil {
-			res.Error = err.Error()
-			s.logger.Printf("设置应用失败（本地）: %s.%s: %v", service, key, err)
-		} else {
-			res.OK = true
-			s.logger.Printf("设置生效（本地）: %s.%s = %q", service, key, item.Value)
-		}
+	res, current := s.applyLocal(item)
+	if !current {
+		return
+	}
+	if !res.OK {
+		s.logger.Printf("设置应用失败（本地）: %s.%s: %s", service, item.Key, res.Error)
+	} else if cause != "startup" || item.Overridden {
+		s.logger.Printf("设置生效（本地）: %s.%s = %q", service, item.Key, item.Value)
+	}
+	if cause != "startup" {
 		s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: []protocol.SettingResult{res}})
-		return
 	}
-	if item.Secret {
-		item.Value = submitted
-	}
-	go s.pushSettings(service, []protocol.SettingView{item}, cause)
 }
 
-// viewOf 在设置视图里按 key 找一项。
-func viewOf(ss protocol.ServiceSettings, key string) (protocol.SettingView, bool) {
-	for _, v := range ss.Settings {
-		if v.Key == key {
-			return v, true
+func (s *Server) applyLocal(item hub.Push) (protocol.SettingResult, bool) {
+	interval := &s.sweepMS
+	if item.Key == settingHeartbeatFallbackMS {
+		interval = &s.hbFallbackMS
+	}
+	interval.mu.Lock()
+	defer interval.mu.Unlock()
+	if !s.settings.BeginPush(selfServiceName, &item) {
+		return protocol.SettingResult{}, false
+	}
+	res := protocol.SettingResult{Key: item.Key, Value: item.Value, Revision: item.Revision}
+	err := s.applySelfSetting(item.SettingView)
+	res.OK = err == nil
+	if err != nil {
+		res.Error = err.Error()
+	}
+	res.State = item.Outcome(res.OK)
+	actual := strconv.FormatInt(interval.Load(), 10)
+	return res, s.settings.FinishLocal(selfServiceName, item, res.OK, actual)
+}
+
+func (s *Server) completeSetting(service string, item hub.Push, r *protocol.SettingResult) {
+	r.State = item.Outcome(r.OK)
+	if r.State == protocol.SettingUnconfirmed && !item.Unconfirmed {
+		r.Error = "未能直接下发，服务可能已主动拉取，执行结果待核实"
+	}
+	if !s.settings.FinishPush(service, item, r.OK) {
+		if item.Registration == "" && (r.OK || item.Unconfirmed) {
+			s.logger.Printf("configure 旧请求可能已生效，顺序待核实 service=%q key=%q", service, r.Key)
 		}
+		r.Key = "" // 旧结果不参与本批事件
 	}
-	return protocol.SettingView{}, false
 }
 
-// pushSettings 把某服务的设置项逐键以 configure 下发（有界重试：+0.5s、+2s），
-// 完成后广播 settings 事件（结果回传 + 面板刷新）。服务明确拒绝不重试（拒绝也是结果）。
-func (s *Server) pushSettings(service string, items []protocol.SettingView, cause string) {
+// pushSettings 逐键下发 configure，仅对尚未发送的项重试连接。
+func (s *Server) pushSettings(service string, items []hub.Push, cause string) {
 	results := make([]protocol.SettingResult, len(items))
 	for i, it := range items {
-		results[i] = protocol.SettingResult{Key: it.Key}
+		results[i] = protocol.SettingResult{Key: it.Key, Registration: it.Registration, Revision: it.Revision}
 	}
 	remaining := make([]int, 0, len(items))
 	for i := range items {
@@ -299,15 +329,37 @@ func (s *Server) pushSettings(service string, items []protocol.SettingView, caus
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < 3 && len(remaining) > 0; attempt++ {
+	const attempts = 3
+	for attempt := 0; attempt < attempts && len(remaining) > 0; attempt++ {
 		if attempt > 0 {
 			wait := 500 * time.Millisecond
 			if attempt == 2 {
 				wait = 2 * time.Second
 			}
-			time.Sleep(wait)
+			select {
+			case <-s.lifeCtx.Done():
+				return
+			case <-time.After(wait):
+			}
 		}
-		remaining, lastErr = s.pushAttempt(service, items, remaining, results)
+		if s.lifeCtx.Err() != nil {
+			return
+		}
+		var card protocol.ServiceCard
+		var ok bool
+		if attempt == attempts-1 {
+			card, ok = s.hub.LookupForPush(service, items, remaining, cause)
+		} else {
+			card, ok = s.hub.Lookup(service)
+		}
+		if !ok {
+			lastErr = errors.New("服务不在名册（可能已离线）")
+			continue
+		}
+		remaining, lastErr = s.pushAttemptSPv2(service, card, items, remaining, results)
+	}
+	if s.lifeCtx.Err() != nil {
+		return
 	}
 	deliverErr := "未送达"
 	if lastErr != nil {
@@ -317,69 +369,66 @@ func (s *Server) pushSettings(service string, items []protocol.SettingView, caus
 		results[i].Error = deliverErr
 	}
 
-	// 秘密项：下发成功才算「服务侧有值」——中心据此显示 已设置/未设置（值本身永不上线）。
-	secret := map[string]string{}
-	for _, it := range items {
-		if it.Secret {
-			secret[it.Key] = it.Value
+	current := results[:0]
+	for i, item := range items {
+		r := results[i]
+		if r.State == "" {
+			s.completeSetting(service, item, &r)
 		}
-	}
-	for _, r := range results {
-		if v, isSecret := secret[r.Key]; isSecret {
-			if r.OK {
-				s.settings.MarkSecretSet(service, r.Key, v != "")
-				s.logger.Printf("configure 已推送: %s.%s（秘密，不回显）", service, r.Key)
-			} else {
-				s.logger.Printf("configure 推送未生效: %s.%s（秘密）: %s", service, r.Key, r.Error)
-			}
+		if r.Key == "" || !s.settings.Current(service, item) {
 			continue
 		}
-		if r.OK {
-			s.settings.NotePushed(service, r.Key, r.Value)
+		if item.Secret {
+			if r.OK {
+				s.logger.Printf("configure 已推送: %s.%s（秘密，不回显）", service, r.Key)
+			} else {
+				// 服务的错误文本可能包含原始输入。事件和日志都只保留处理结果。
+				r.Error = "秘密项未确认生效，请核对目标服务的设置状态"
+				s.logger.Printf("configure 推送未确认: %s.%s（秘密）", service, r.Key)
+			}
+		} else if r.OK {
 			s.logger.Printf("configure 已推送: %s.%s = %q", service, r.Key, r.Value)
+		} else if r.State == protocol.SettingUnconfirmed {
+			s.logger.Printf("configure 推送未确认: %s.%s", service, r.Key)
 		} else {
 			s.logger.Printf("configure 推送未生效: %s.%s: %s", service, r.Key, r.Error)
 		}
+		current = append(current, r)
 	}
-	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: results})
+	s.broadcastSettings(protocol.SettingsEventPayload{Cause: cause, Service: service, Results: current})
 }
 
-// pushAttempt 从名册取目标卡片，逐键下发；返回仍未送达的下标（服务明确拒绝记为结果，不重试）。
-func (s *Server) pushAttempt(service string, items []protocol.SettingView, idxs []int, results []protocol.SettingResult) ([]int, error) {
-	card, ok := s.hub.Lookup(service)
-	if !ok {
-		return idxs, fmt.Errorf("服务不在名册（可能已离线）")
-	}
-	return s.pushAttemptSPv2(service, card, items, idxs, results)
-}
-
-// broadcastSettings 广播一条设置事件（面板据此刷新与提示；其余服务忽略）。
+// broadcastSettings 广播设置事件。面板据此刷新，目标服务可核对结果未知的那一项。
 func (s *Server) broadcastSettings(p protocol.SettingsEventPayload) {
 	s.hub.BroadcastEvent(protocol.TypeSettings, p)
 }
 
 // applySelfSetting 应用设置中心自身的设置项（本地生效，不经网络）。
-func (s *Server) applySelfSetting(key, value string) error {
-	switch key {
+func (s *Server) applySelfSetting(v protocol.SettingView) error {
+	value, minMS := v.Value, int64(100)
+	if !v.Overridden {
+		// 重置只信任本次启动已校验的引导值，不放宽手动覆盖的下限。
+		value, minMS = v.Default, 1
+	}
+	maxMS := int64(math.MaxInt64) / int64(time.Millisecond)
+	switch v.Key {
 	case settingSweepMS:
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 {
-			return fmt.Errorf("需要 ≥100 的整数（毫秒），收到 %q", value)
-		}
-		s.sweepMS.Store(n)
+	case settingHeartbeatFallbackMS:
+		maxMS = hub.MaxHeartbeatMS
+	default:
+		return fmt.Errorf("未声明的设置项 %q", v.Key)
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < minMS || n > maxMS {
+		return fmt.Errorf("需要 ≥%d 且 ≤%d 的整数（毫秒）", minMS, maxMS)
+	}
+	if v.Key == settingHeartbeatFallbackMS {
+		s.hbFallbackMS.Store(n)
+	} else if s.sweepMS.Swap(n) != n {
 		select { // 唤醒扫描循环：立即按新间隔重排
 		case s.sweepWake <- struct{}{}:
 		default:
 		}
-		return nil
-	case settingHeartbeatFallbackMS:
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || n < 100 {
-			return fmt.Errorf("需要 ≥100 的整数（毫秒），收到 %q", value)
-		}
-		s.hbFallbackMS.Store(n)
-		return nil
-	default:
-		return fmt.Errorf("未声明的设置项 %q", key)
 	}
+	return nil
 }

@@ -21,7 +21,7 @@
 | `work.go` | `Work` / `Lease` / `Participant`、状态与转移、默认租约 |
 | `store.go` | `WorkStore` 接口、`MemStore`、队列消息、sweep |
 | `sqlitestore.go` | `SQLiteStore` / `NewSQLiteStore`：`WorkStore` 的 SQLite 实现 |
-| `client.go` | `Client`：拨号、call、stream、hello、事件回调 |
+| `client.go`、`client_stream.go` | `Client` 拨号、握手、调用、流式响应和事件回调 |
 | `server.go` | `Server` / `Handler` / `Call`，内置 hello / health / metrics |
 | `http.go` | `Server.Mux`：`/spv2`、`/healthz`、`/readyz`、`/metrics`（OpenMetrics） |
 | `metrics.go` | `Registry`、`Metric` / `Bucket` 与快照 |
@@ -36,6 +36,7 @@
 - `Frame` 对应线上唯一单元：`v` / `id` / `type` / `work` / `from` / `to`，加上可选的 `method` / `reply_to` / `call_id` / `report_to` / `content_type` / `schema` / `idempotency_key` / `stream` / `status` / `error` / `body`。`call_id`（调用账本标识）与 `report_to`（补报目标，为空 = 回给 `from`）是调用账本的帧头，与 `reply_to` 语义无关，未设置时不出现在线上。
 - `NewCall` / `NewReply` / `NewErrorReply` / `NewEvent` / `NewStreamFrame` / `NewErrorStreamFrame` 负责生成帧并填默认值；`Normalize` 补版本、id、内容类型和 authority。
 - `Marshal` / `Unmarshal` 走 MsgPack；`EncodeBody` / `DecodeBody` 处理 body。`DecodeBody` 按 `content_type` 解到目标：MsgPack/JSON 用通用解码，`text/plain` 只接受 `*string`，`application/octet-stream` 只接受 `*[]byte`。
+- `NewReply` 和 `NewStreamFrame` 按请求的内容类型编码。JSON 请求的 `[]byte` 回复须已是合法 JSON。文本或二进制请求的字符串与字节原样返回，结构化结果改用 MessagePack。调用方以收到的帧头为准。
 - **结构体必须同时带 `msgpack:` 与 `json:` 标签**：msgpack 是默认编解码器，而 msgpack/v5 在缺 `msgpack:` 时退回 Go 字段名——只写 `json:"tool_calls"` 会让线上键名变成 `ToolCalls`，与 JSON 契约不一致。`msgpack_tags_test.go` 直接断言线上键名，不测 Go 结构体之间的自反往返（那种写法漏标签也照样绿）。
 - `Frame.Validate` 检查版本、四种 type、work/from/to、`content_type` 白名单（msgpack/json/text/plain/octet-stream）、reply/stream 的目标是调用方，以及各 type 的排他字段（call 不携带 `reply_to` / `status` / `error` / `stream` 等）。
 - **authority 帧级规则**：human 只能 `owner` / `none`；agent 允许 `none` / `runtime`（`delegated` 返回 `not_supported`）；service/system 只能 `none`。因此 agent 可以携带 `runtime` 发 deliver，但能否执行仍由 work 角色校验决定。
@@ -84,19 +85,43 @@
 
 - `Dial` 建立 WS 连接；`WithClientMaxMessageBytes`、`WithClientWriteTimeout`、`WithOnEvent` 配选项。
 - `Call` 发送 call 并等对应 reply；错误 reply 直接把 `*Error` 作为 error 返回。`CallDecode` 是「调用 + 解 body」的快捷方式。
-- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭；`Send` 用于单向帧；`Hello` 发送 hello 并取回 `Card`。
-- `OnEvent` 接收没有挂起请求的 event/stream/reply；`Close` / `Done` 处理关闭。
+- `Stream` 发送 call 并返回流式帧通道，收到 `end=true` 或普通 reply 后关闭。`Send` 可发送 event 或无需等待回执的 call。把 event 传给 `Call` 或 `Stream` 会在本地返回 `invalid_argument`。
+- `Hello` 与首次业务请求共享一次握手。它返回本连接建立时的服务卡快照。若要检查对端当前状态，请调用 `health`。访问另一具名服务需要另建连接。
+- `OnEvent` 在服务卡通过校验后接收没有挂起请求的 event/stream/reply。回调在读循环内执行，应尽快返回，避免在其中等待同一连接的回复。`Close` / `Done` 处理关闭。
+
+客户端先校验入站帧。结构错误会结束连接。收到回复时，客户端用 `reply_to` 查找调用，再核对工作编号、发送服务和收件人的类型与编号。握手错配会失败，业务调用遇到地址或工作错配的合法帧时会丢弃该帧，继续等匹配的回复，直至取消、超时或断连。断连前已收到的终态仍然有效。
+
+同一连接的首批请求共享握手。取消等待中的 `Call` 或 `Stream` 不影响其他等待者。已开始写入的请求仍可能到达对端，调用方超时后应先核对执行结果。同一连接内，每个在途请求使用独立的帧编号，重用仍在等待的编号会返回 `conflict`。
+
+`Send(call)` 写出后立即返回，匹配的回复或流分块仍交给 `OnEvent`。它与 `Call`、`Stream` 共用编号检查，收到普通回复或流终态后释放编号。每条连接最多保留 1024 个未结束的 `Send(call)`，再发会返回 `resource_exhausted`。对端一直不回复时，这些编号保留到断连。`Send(event)` 不占用这部分容量。
+
+`OnEvent` 接收事件帧和匹配在途 `Send(call)` 的响应。已取消调用的迟到回复、终态后的重复回复和无对应调用的流分块会被丢弃。回调在读循环中执行，应尽快返回。需要等待同一连接上另一条回复的工作请放在回调之外。
+
+每次尝试都应生成新的帧 `ID`。超时或取消只结束本地等待，旧回复仍可能到达。需要业务去重时保留相同的 `IdempotencyKey`。需要主动取消的流请使用 `Stream`。如果通过 `Send` 启动流，对端取消后未发送终态，该编号会占用名额直到连接关闭。
+
+流式调用按工作和请求编号接收数据。调用方要检查最后一块的状态，单凭通道关闭无法判断是否成功。Go 客户端为每次调用最多缓存 256 个未读中间块，另保留一个终态位置。流式正文累计上限为 1 MiB，每次调用最多跟踪 256 个流编号。超限时本地返回 `resource_exhausted` 并停止接收，这不保证远端已停。
+
+`Client.Stream` 按流编号分别整理序号。重复的中间块只交付一次，提前到达的块与未读队列共用上述容量。例如收到 1、3、2、4（结束），调用方依次收到 1、2、3、4。如果成功终态到达时仍有缺口，客户端保留已经交付的连续部分，并以 `invalid_argument` 结束本次调用。对端明确返回的错误仍原样交付。通过 `Send` 收到的 `OnEvent` 回调保留原始到达顺序。
+
+取消本地上下文会释放接收通道。如需通知对端，使用 `CancelStream` 并传入原工作和流编号。在一个工作中分配不同的流编号，避免取消目标不唯一。若同一工作同时存在多个同名流，返回 `conflict` 并保留这些流。
+
+Go 实现通过当前连接上的 `work` 和请求体里的 `stream` 定位流。一次请求中的各个流编号共用上下文和终态。取消命中时返回 1，结束该请求的所有流，并通知处理函数的 `ctx.Done()`。`Client.Stream` 主动取消后关闭接收通道，`Send` 的回调收到原请求的 `cancelled` 终态。返回 0 表示没有找到目标，仍应接收原请求可能在途的终态。
+
+连接关闭时，服务端通知已经在输出的流。处理函数应在长循环或阻塞操作中响应上下文取消。取消无法撤回已发送的数据或已经发生的业务操作，也无法强制终止忽略上下文的处理函数。普通请求仍受原有期限约束。
 
 ### Server
 
 - `NewServer(card, ...)` 先校验卡片；默认注册 `hello` / `health` / `metrics`，其余 method 用 `Handle` 注册。
 - `Handler()` 返回挂在 `/spv2` 上的 HTTP handler；`Mux()` 返回完整 mux：`/spv2`、`/healthz`、`/readyz`、`/metrics`（OpenMetrics 文本）。
+- 自行托管时，停止 HTTP 监听后还要调用 `Server.Close()` 关闭已升级的 WebSocket。服务骨架和设置中心会自动执行。已经受理的任务需核对执行方回报，断线不能证明任务已停止。
+- 需要在回执之后继续推送事件时，可保留 `call.EventSender()`。它只持有连接和路由信息，通过 `ConnectionDone()` 感知该连接关闭。不同连接即使属于同一服务，关闭信号也各自独立。
 - 选项有 `WithMaxMessageBytes`（默认 4 MiB）、`WithActionTimeout`（默认 30s）、`WithMaxInflight`（默认 64）、`WithMetrics`、`WithIdempotency`、`WithLogger`（默认 `log.Default()`；生产骨架传自己的 logger，见 `src/service/spv2_bridge.go`）、`WithHealthChecks`。
-- 收到 call 后做 `Normalize` / `Validate` / `ValidateTo`；未知 method 回 `not_found`，并发超限回 `resource_exhausted`，每个 call 在独立 goroutine 中执行。
+- 入站帧只补可选默认值，按原始必填字段校验，再检查收件人。未知 method 回 `not_found`，并发超限回 `resource_exhausted`。每个 call 的处理器在独立 goroutine 中执行。握手占用同一并发预算，本连接等握手释放名额后再分发首个业务帧。其他连接和握手后的业务请求可并行推进。
+- `WithWriteTimeout` 限制服务端单次 WebSocket 写入，默认 5 秒。客户端用 `WithClientWriteTimeout` 设置。写失败后关闭该连接，实际执行情况仍需核实。写超时与处理方的 `WithActionTimeout` 各自计时，注册回执之后的事件推送也有写入期限。
 - **丢弃必留痕**（spec 附录 A 第 1 条「无静默终态：drop 必计数」）：解不开 / 校验失败 / 超 body 上限 / 没有分发分支的入站帧，一律记 `sump_dropped_total{reason}` 并写一条日志（原因取值见 `server.go` 的常量表）。call 额外多回一帧错误 reply，只为不让调用方空等——同一种事件仍只记一次账，call 与 event 不分家。
 - **panic 不外溢**：handler 的 panic 在 `invoke` 里被收成 `internal` 错误，回给调用方、记 `sump_panics_total{method}`、把栈写进日志；进程与这条连接继续工作。event 的 panic 同理，但不再另记 `sump_event_errors_total`（一个事件一个指标）。
 - `Handler` 拿到的 `*Call` 提供 `Reply` / `ReplyError` / `SendEvent` / `SendStream` / `SendStreamError` / `Replied` / `WorkID`；handler 没回应时 server 会补错误 reply。
-- `hello` 校验请求协议版本并返回服务卡；`health` 返回 status/version/uptime/checks；`metrics` 返回当前快照。event 交给同名 handler 处理，不产生 reply。
+- `hello` 校验请求协议版本并返回服务卡。握手超时不会建立连接身份。已握手的连接拒绝再次握手，重新认证请新建连接。`health` 返回 status/version/uptime/checks；`metrics` 返回当前快照。event 交给同名 handler 处理，不产生 reply。
 - `WithHealthChecks` 注入的探针由 `health` 与 `/readyz` 共用：按注册顺序执行，填充 `checks[].name/status/latency_ms` 并汇总 `ok | degraded | fail`；探针 panic 会收成单个 `fail`，不会带崩进程或连接。
 
 ### HTTP 观测
@@ -109,7 +134,7 @@
 
 - `NewIdempotencyCache(ttl)` 创建缓存（默认 1h），用 `WithIdempotency` 挂到 server。
 - 只有卡片声明 `idempotent:true` 且请求带 `idempotency_key` 的 unary call 才缓存；key 由 `from.kind` / `from.id` / `method` / key 组成。
-- 命中时复用第一次的 body/status/error，重写 `id` / `reply_to` / `to` 后发回；stream 不缓存，缓存在进程内。
+- 同键的并发调用等待本轮结果。命中时复用原回复的内容与状态，按本次请求重写 `id`、`work`、`reply_to` 和 `to`。缓存仅在当前进程内生效，重启或到期后不再去重，流式结果不缓存。
 
 
 ### 参考链路 ref/

@@ -10,6 +10,13 @@ package main
 // 每条的选法都一样：挑那种**改完代码仍能编译、仍能跑、看上去还说得通**的写法。
 // 随机改字符没意义，改出来的编译错误只会证明编译器在工作。
 var guards = []guard{
+	{
+		name:     "注册心跳间隔的线路键漂移",
+		file:     "src/protocol/control.go",
+		testFile: "testing/tests/wire/fixtures_test.go",
+		old:      "Settings    []Setting     `msgpack:\"settings,omitempty\"`\n\tHeartbeatMS int64         `msgpack:\"heartbeat_ms,omitempty\"`",
+		new:      "Settings    []Setting     `msgpack:\"settings,omitempty\"`\n\tHeartbeatMS int64         `msgpack:\"hb_ms,omitempty\"`",
+	},
 	// ---------- 共享库写入边界（src/experience/redact）----------
 	{
 		name: "复检谓词认不出 UNC 路径，存量清理自称干净",
@@ -191,11 +198,13 @@ var guards = []guard{
 		new:  `	_ = msg`,
 	},
 	{
-		name: "panic 的回执没算回执：event 那一半被记两次",
+		name: "事件处理器 panic 被当作普通错误重复记账",
 		file: "src/spv2/server.go",
-		old: `			panicked = true
+		old:  `			s.countPanic(call.Frame, r)`,
+		new: `			if call.Frame.Type == TypeEvent {
+				s.metrics.Counter("sump_event_errors_total", "Event handler errors", map[string]string{"method": s.methodLabel(call.Frame.Method)}, 1)
+			}
 			s.countPanic(call.Frame, r)`,
-		new: `			s.countPanic(call.Frame, r)`,
 	},
 	{
 		name: "校验失败的 call 不再补错误回执（账记了，调用方却还在空等）",
@@ -214,8 +223,8 @@ var guards = []guard{
 	{
 		name: "单流字节不再受 max_stream_buffer 限制",
 		file: "src/spv2/server.go",
-		old:  "	if maxBuffer > 0 && st.bytes > maxBuffer {",
-		new:  "	if false && maxBuffer > 0 && st.bytes > maxBuffer {",
+		old:  "	if maxBuffer > 0 && size > maxBuffer-st.bytes {",
+		new:  "	if false && maxBuffer > 0 && size > maxBuffer-st.bytes {",
 	},
 	{
 		name: "发送侧 stream.seq 不再要求逐 1 递增",
@@ -225,9 +234,9 @@ var guards = []guard{
 	},
 	{
 		name: "接收侧 seq 缺口/重复不再记账",
-		file: "src/spv2/client.go",
-		old:  `	if kind != "" && c.metrics != nil {`,
-		new:  `	if false && kind != "" && c.metrics != nil {`,
+		file: "src/spv2/client_stream.go",
+		old:  `	if c.metrics != nil && (duplicate || part.Seq != last+1) {`,
+		new:  `	if false && c.metrics != nil && (duplicate || part.Seq != last+1) {`,
 	},
 
 	// ---------- 指标契约（src/spv2 · spec §12.1/§12.2）----------
@@ -404,40 +413,44 @@ var guards = []guard{
 	{
 		name: "客户端 Call 不先握手",
 		file: "src/spv2/client.go",
-		old: `	if err := c.ensureHandshake(f.From, f.To); err != nil {
+		old: `	if err := c.prepare(ctx, &f); err != nil {
 		return Frame{}, err
 	}
-	return c.callRaw(ctx, f, f.ID)`,
-		new: `	return c.callRaw(ctx, f, f.ID)`,
+	return c.callRaw(ctx, f)`,
+		new: `	f.Normalize()
+	if err := f.Validate(); err != nil {
+		return Frame{}, err
+	}
+	return c.callRaw(ctx, f)`,
 	},
 	{
 		name: "hello 成功不标记握手完成",
 		file: "src/spv2/server.go",
-		old: `	if c.conn != nil {
-		c.conn.markHello()
-	}
-	`,
-		new: "",
+		old:  `	c.helloDone = true`,
+		new:  `	c.helloDone = false`,
 	},
 	{
 		name: "客户端 Send 不先握手",
 		file: "src/spv2/client.go",
-		old: `func (c *Client) Send(f Frame) error {
-	if err := c.ensureHandshake(f.From, f.To); err != nil {
-		return err
-	}
-	return c.send(f)
-}`,
-		new: `func (c *Client) Send(f Frame) error {
-	return c.send(f)
-}`,
+		old: `	ctx := context.Background()
+	if err := c.prepare(ctx, &f); err != nil {`,
+		new: `	ctx := context.Background()
+	f.Normalize()
+	if err := f.Validate(); err != nil {`,
+	},
+	{
+		name: "客户端 Stream 不先握手",
+		file: "src/spv2/client_stream.go",
+		old:  `	if err := c.prepare(ctx, &f); err != nil {`,
+		new: `	f.Normalize()
+	if err := f.Validate(); err != nil {`,
 	},
 	// ---------- token 租约与 done 前置条件（src/reasoner · spec §6.4/§17.2）----------
 	{
 		name: "token 租约不走真实扣减",
 		file: "src/reasoner/server/lease.go",
 		old: `	if s.tokenChargeHook != nil {
-		return s.tokenChargeHook(ctx, trace, tokens)
+		return nil, s.tokenChargeHook(ctx, trace, tokens)
 	}
 `,
 		new: "",
@@ -557,9 +570,8 @@ var guards = []guard{
 	{
 		name: "transport cancel 不释放流账本",
 		file: "src/spv2/server.go",
-		old:  `	n := c.cancelStream(req.Stream)`,
-		new: `	n := 0
-	_ = c.cancelStream`,
+		old:  `	n, cancelErr := c.cancelStream(f.Work, req.Stream)`,
+		new:  `	n, cancelErr := 0, (*Error)(nil)`,
 	},
 	{
 		name: "带 stream 的 cancel 不拦截",
@@ -569,15 +581,11 @@ var guards = []guard{
 	},
 	{
 		name: "客户端取消后不关本地流通道",
-		file: "src/spv2/client.go",
-		old: `	if ch := c.streams[callID]; ch != nil {
-			delete(c.streams, callID)
-			close(ch)
-		}`,
-		new: `	if ch := c.streams[callID]; ch != nil {
-			delete(c.streams, callID)
-			_ = ch
-		}`,
+		file: "src/spv2/client_stream.go",
+		old: `	if target != nil && out.Cancelled == 1 {
+		c.detachStream(id, target)
+	}`,
+		new: `	_ = id`,
 	},
 	// ---------- A2A 队列指标（src/session · spec §12.3）----------
 	{
@@ -724,8 +732,8 @@ var guards = []guard{
 	{
 		name: "work 非法状态转移不再拦",
 		file: "src/session/store/work.go",
-		old:  `	if !spv2.CanTransition(w.Status, status) {`,
-		new:  `	if false && !spv2.CanTransition(w.Status, status) {`,
+		old:  `	if !spv2.CanTransition(from, status) {`,
+		new:  `	if false && !spv2.CanTransition(from, status) {`,
 	},
 	{
 		name: "work 控制权不再校验",
@@ -742,8 +750,8 @@ var guards = []guard{
 	{
 		name: "stalled work 仍可扣租约",
 		file: "src/session/store/work.go",
-		old:  `	if w.Status == spv2.WorkStalled {`,
-		new:  `	if w.ID == "__never_stalled__" {`,
+		old:  `	if status == spv2.WorkStalled {`,
+		new:  `	if false && status == spv2.WorkStalled {`,
 	},
 	{
 		name: "Release 不再 clamp 到初始上限",
@@ -946,16 +954,16 @@ var guards = []guard{
 	{
 		name: "V2 record_v2 补报推进账本的错误被吞（非法补报照样入账）",
 		file: "src/session/store/record_v2.go",
-		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance); err != nil {
+		old: `			if err := applyReportToCall(ctx, tx, work, in.Report, &res, reportNorm.Provenance); err != nil {
 				return V2RecordResult{}, err
 			}`,
-		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, itemID, &remoteMismatch, reportNorm.Provenance)`,
+		new: `			_ = applyReportToCall(ctx, tx, work, in.Report, &res, reportNorm.Provenance)`,
 	},
 	{
 		name: "V2 record_v2 不核对 call 的归属 work（可替别人的调用记账）",
 		file: "src/session/store/record_v2.go",
-		old:  `	if strings.TrimSpace(callWork) != work {`,
-		new:  `	if false && strings.TrimSpace(callWork) != work {`,
+		old:  `	if strings.TrimSpace(c.Work) != work {`,
+		new:  `	if false && strings.TrimSpace(c.Work) != work {`,
 	},
 	{
 		name: "V2 record_v2 取号只看计数器不看已落库上界（老路径写过高号后重号）",
@@ -1111,12 +1119,18 @@ var guards = []guard{
 	}`,
 	},
 
-	// ---------- V2 新增：store 的 v2 入口（src/session/actions.go · store_v2.go）----------
+	// ---------- store 的 v2 入口（src/session/store_v2.go）----------
 	{
-		name: "store 静默丢弃（不走 storeV2，调用方以为已落库）",
-		file: "src/session/actions.go",
-		old:  `		return s.storeV2(&p, s.callerOf(call))`,
-		new:  `	return map[string]any{}, nil`,
+		name: "store 静默丢弃（跳过入账却返回成功）",
+		file: "src/session/store_v2.go",
+		old:  `	res, err := s.recordStoreV2With(p, opt)`,
+		new:  `	res, err := store.V2RecordResult{NotifyAgent: opt.userWake}, error(nil)`,
+	},
+	{
+		name: "work 写入前丢失旧状态核对",
+		file: "src/session/store/work.go",
+		old:  "WHERE id = ? AND status = ?`, status, now, closed, status, closed, id, from)",
+		new:  "WHERE id = ?`, status, now, closed, status, closed, id)",
 	},
 	{
 		name: "V2 store_v2 payload_hash 不覆盖 report 字段（换补报内容不算新载荷）",

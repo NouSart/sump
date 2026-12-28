@@ -1,6 +1,6 @@
 // SettingsView 是设置正文：它占 agent 面板的位置（不是浮层抽屉），
 // 所以左边栏、字标、收起按钮全都照旧可见可点——服务导航在左边栏里，不在这里。
-// 这里只负责：标题、语言、退出设置（Esc 同效）；「门户」页的外观设置由 TimeThemePanel 注入。
+// 这里负责标题、重新读取、语言、退出设置（Esc 同效）；「门户」页的外观设置由 TimeThemePanel 注入。
 import { useEffect } from 'react';
 import { IconClose } from './icons';
 import { SettingsPanel } from './SettingsPanel';
@@ -20,6 +20,9 @@ interface Props {
   bubble: BubbleControls;
   portalName: string | null;
   onClose: () => void;
+  readFailed: boolean;
+  reading: boolean;
+  onReload: () => void;
   service: ServiceCardView | null;
   settings: SettingViewData[] | null;
   /** 名册里的服务名：给"服务名"这类设置项当候选。 */
@@ -40,6 +43,9 @@ export function SettingsView({
   bubble,
   portalName,
   onClose,
+  readFailed,
+  reading,
+  onReload,
   service,
   settings,
   peers,
@@ -67,6 +73,9 @@ export function SettingsView({
       <header className="settings-head">
         <h1 className="settings-title">{t('ui.settings.title', '设置')}</h1>
         <span className="grow" />
+        <button type="button" className="btn sm ghost" onClick={onReload} disabled={reading} aria-busy={reading}>
+          {t('ui.settings.reload', '重新读取')}
+        </button>
         {locales.length > 1 && (
           <select
             className="locale-select"
@@ -98,6 +107,7 @@ export function SettingsView({
         <SettingsPanel
           service={service}
           settings={settings}
+          readFailed={readFailed}
           peers={peers}
           connected={connected}
           statusOf={statusOf}

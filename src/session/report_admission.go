@@ -87,8 +87,10 @@ type reportAdmission struct {
 }
 
 type reportAdmissionResult struct {
-	Result    protocol.StoreResult
-	Admission *reportAdmission
+	Result      protocol.StoreResult
+	Admission   *reportAdmission
+	NotifyAgent bool
+	Correction  bool
 }
 
 func reportCandidateFromResult(call *spv2.Call, p protocol.AsyncResultPayload) reportCandidate {
@@ -431,11 +433,18 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 		admission.SignerKeyFP = env.SignerKeyFP
 		admission.Sig = append([]byte(nil), env.Sig...)
 	}
+	opt := storeV2Options{report: admission}
 	ledgerOK := true
 	phase := cand.RawPhase
 	if req.Method == store.InboundMethodReportResult {
 		var mapped string
 		mapped, ledgerOK = ledgerPhaseOf(cand.RawPhase, cand.Final)
+		// 先验签、核对来源，再翻译。调用类型与受理方均以账本为准。
+		opt.wakePolicy = row.Wake
+		if role == reportsig.RoleOwnerTool && !row.Sync && row.Mode == store.CallModeOnce && cand.Final &&
+			strings.EqualFold(strings.TrimSpace(cand.RawPhase), store.CallReasonOutcomeUnknown) {
+			mapped, ledgerOK = store.CallReasonOutcomeUnknown, true
+		}
 		if ledgerOK {
 			phase = mapped
 		} else {
@@ -444,21 +453,25 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 	}
 	admission.LedgerOK = ledgerOK
 	admission.Phase = phase
-	content, meta, err := reportPresentation(row, cand)
-	if err != nil {
-		return s.reportRejected(spv2.ErrCode(spv2.CodeInternal, "编码补报 meta 失败: "+err.Error(), false, nil))
+	opt.unledgeredReport = !ledgerOK
+	if req.Method == store.InboundMethodReportResult && ledgerOK &&
+		(strings.EqualFold(strings.TrimSpace(cand.RawPhase), "completed") || phase == store.CallReasonOutcomeUnknown) {
+		opt.translatedPhase = phase
 	}
-	admission.Content, admission.Meta = content, meta
-	res, err := s.recordStoreV2With(&protocol.StorePayload{Report: &protocol.StoreReport{}}, storeV2Options{
-		unledgeredReport: !ledgerOK, report: admission,
-	})
+	res, err := s.recordStoreV2With(nil, opt)
 	if err != nil {
 		return s.reportRejected(err)
 	}
 	if !res.Deduped {
 		s.reportAccepted()
+	} else if opt.translatedPhase != "" {
+		// 旧回执可能只存过消息。重放不回填结果，不据新词表推断旧账。
+		admission.LedgerOK = res.Ledgered
 	}
-	return reportAdmissionResult{Result: res, Admission: admission}, nil
+	return reportAdmissionResult{
+		Result:    protocol.StoreResult{ItemID: res.ItemID, Seq: res.Seq, Deduped: res.Deduped},
+		Admission: admission, NotifyAgent: res.NotifyAgent, Correction: res.Correction,
+	}, nil
 }
 
 func canonicalReportStorePayload(adm *reportAdmission) (*protocol.StorePayload, error) {

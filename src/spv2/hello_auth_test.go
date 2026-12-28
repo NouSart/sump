@@ -517,7 +517,10 @@ func TestServerHelloAuthReasonCarriedToClient(t *testing.T) {
 		wantCode string
 		wantMsg  string
 	}{
-		{"名册未就绪", ErrCode(CodePermissionDenied, rosterText, false, nil), CodePermissionDenied, rosterText},
+		{"名册未就绪", ErrCode(CodePermissionDenied, rosterText, false, map[string]any{
+			"reason": "temporarily_unknown", "internal": "仅供本地使用",
+		}), CodePermissionDenied, rosterText},
+		{"无公开原因", ErrCode(CodePermissionDenied, "拒绝", false, map[string]any{"reason": 1}), CodePermissionDenied, "拒绝"},
 		{"签名不匹配（不给理由）", nil, CodePermissionDenied, "hello.auth 验签失败"},
 	}
 	for _, tc := range cases {
@@ -547,6 +550,14 @@ func TestServerHelloAuthReasonCarriedToClient(t *testing.T) {
 			}
 			if resp.Error.Retryable {
 				t.Fatal("被拒的握手不应标 retryable（等不等由调用方决定，服务端不承诺）")
+			}
+			details := resp.Error.Details
+			if tc.name == "名册未就绪" {
+				if len(details) != 1 || details["reason"] != "temporarily_unknown" {
+					t.Errorf("只应转交公开原因，得到 %v", details)
+				}
+			} else if len(details) != 0 {
+				t.Errorf("未声明公开原因时不应转交详情 %v", details)
 			}
 			wsExpectClosed(t, conn)
 			if n := atomic.LoadInt32(&handled); n != 0 {
