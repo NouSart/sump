@@ -16,6 +16,12 @@ export function setUnauthorizedHandler(fn?: () => void): void {
   onUnauthorized = fn ?? defaultUnauthorizedHandler;
 }
 
+export class RequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   let body: unknown = null;
@@ -28,7 +34,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 401) onUnauthorized();
   if (!res.ok) {
     const fromBody = body !== null && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
-    throw new Error(typeof fromBody === 'string' ? fromBody : `HTTP ${res.status}`);
+    throw new RequestError(typeof fromBody === 'string' ? fromBody : `HTTP ${res.status}`, res.status);
   }
   return body as T;
 }

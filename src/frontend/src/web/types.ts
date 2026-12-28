@@ -19,7 +19,14 @@ export interface ServiceCardView {
   heartbeat_ms?: number;
 }
 
-export interface SettingViewData {
+// 受理序号只在同一次注册内比较。state 是本次下发的结果，reported 单独说明实际值是否已知。
+interface SettingDelivery {
+  registration?: string;
+  revision?: number;
+  state?: 'pending' | 'applied' | 'rejected' | 'undelivered' | 'unconfirmed' | 'not_applied';
+}
+
+export interface SettingViewData extends SettingDelivery {
   key: string;
   value: string;
   default: string;
@@ -42,7 +49,7 @@ export interface SettingViewData {
 }
 
 // SettingResultViewData 是一次下发中单个设置项的结果（settings 事件）。
-export interface SettingResultViewData {
+export interface SettingResultViewData extends SettingDelivery {
   key: string;
   value?: string;
   ok?: boolean;

@@ -9,6 +9,7 @@ import {
   fetchTasks,
   parseMeta,
   renameConversation,
+  RequestError,
   resetSetting,
   retryRound,
   resumeTask,
@@ -39,12 +40,15 @@ import type {
   ProgressEventView,
   RosterView,
   RowStatus,
-  ServiceSettingsView,
+  SettingViewData,
   SettingsEventViewData,
   TaskView,
   TerminalRunUpdate,
   TimerView,
 } from './types';
+
+// 名字和设置键都允许含点，显示名不能用作状态的索引。
+const rowID = (service: string, key: string) => JSON.stringify([service, key]);
 
 let toastSeq = 0;
 // 本地消息 id：没有 seq 的消息（本地回显 / deliver）用它做 React key。
@@ -115,6 +119,9 @@ export function App() {
   const [terminalRuns, setTerminalRuns] = useState<TerminalRunUpdate[]>([]);
   const [portalError, setPortalError] = useState<string | null>(null);
   const pendingKeysRef = useRef(new Set<string>());
+  const loadSeq = useRef(0);
+  const connection = useRef(0);
+  const eventsDown = useRef(false);
   const rosterRevRef = useRef(-1);
   // 当前会话（回调里读，避免闭包拿到旧的 state）。
   const activeCidRef = useRef('');
@@ -142,14 +149,16 @@ export function App() {
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const o = await fetchOverview();
+      if (seq !== loadSeq.current) return;
       setOverview(o);
-      setConnected(o.connected);
+      setConnected(o.connected && !eventsDown.current);
       if (o.roster) applyRoster(o.roster);
       setLoadError(null);
     } catch (err) {
-      setLoadError((err as Error).message);
+      if (seq === loadSeq.current) setLoadError((err as Error).message);
     }
   }, [applyRoster]);
 
@@ -276,27 +285,30 @@ export function App() {
     [pushToast, switchConversation],
   );
 
-  // settings 事件：更新行的会话内状态（待确认 → 已生效 / 未送达），并刷新设置视图。
+  // 有版本的事件只提示重新读取。即使事件先到或迟到，都以中心的逐键状态为准。
+  // 尚无版本的旧事件仍走原来的会话内提示。
   const handleSettingsEvent = useCallback(
     (e: SettingsEventViewData) => {
       const svc = e.service ?? '';
       // 服务自报（report_setting）不是"我们推下去的那一次"的回执：不能拿它去确认/否决用户刚提交的修改
       const results = e.cause === 'report_setting' ? [] : (e.results ?? []);
       for (const r of results) {
+        if (r.revision !== undefined || r.state !== undefined) continue;
         const k = `${svc}.${r.key}`;
-        const wasPending = pendingKeysRef.current.delete(k);
+        const id = rowID(svc, r.key);
+        if (!pendingKeysRef.current.delete(id)) continue;
         if (r.ok === true) {
           setRowStates((prev) => {
-            if (!(k in prev)) return prev;
+            if (!(id in prev)) return prev;
             const next = { ...prev };
-            delete next[k];
+            delete next[id];
             return next;
           });
-          if (wasPending) pushToast('ok', `${t('ui.app.applied', '已生效')} ${k}${r.value ? ` = ${r.value}` : ''}`);
+          pushToast('ok', `${tRef.current('ui.app.applied', '已生效')} ${k}${r.value ? ` = ${r.value}` : ''}`);
         } else {
           const reason = r.error ?? '未送达';
-          setRowStates((prev) => ({ ...prev, [k]: { state: 'failed', error: reason } }));
-          if (wasPending) pushToast('error', `${t('ui.app.notApplied', '未生效')} ${k}：${reason}`);
+          setRowStates((prev) => ({ ...prev, [id]: { state: 'failed', error: reason } }));
+          pushToast('error', `${tRef.current('ui.app.notApplied', '未生效')} ${k}：${reason}`);
         }
       }
       void loadRef.current();
@@ -312,15 +324,31 @@ export function App() {
   const wasConnectedRef = useRef(false);
   useEffect(() => {
     const es = new EventSource('/api/events');
+    const disconnect = () => {
+      // 浏览器重新连到门户时，中心可能一直在线，未必有 connected=false 事件。
+      connection.current++;
+      loadSeq.current++;
+      eventsDown.current = true;
+      wasConnectedRef.current = false;
+      pendingKeysRef.current.clear();
+      setRowStates({});
+      setConnected(false);
+    };
+    es.addEventListener('error', disconnect);
     es.addEventListener('status', (ev) => {
       const d = JSON.parse((ev as MessageEvent).data) as { connected: boolean };
-      setConnected(d.connected);
-      if (d.connected && !wasConnectedRef.current) {
+      if (!d.connected) {
+        disconnect();
+        return;
+      }
+      eventsDown.current = false;
+      setConnected(true);
+      if (!wasConnectedRef.current) {
         // 重连：中心可能重启过（revision 从头计）→ 松开修订守卫，让新名册能进来。
         rosterRevRef.current = -1;
         void loadRef.current();
       }
-      wasConnectedRef.current = d.connected;
+      wasConnectedRef.current = true;
     });
     es.addEventListener('roster', (ev) => {
       const d = JSON.parse((ev as MessageEvent).data) as RosterView;
@@ -438,64 +466,74 @@ export function App() {
     return i >= 0 ? i + 1 : 0;
   }, [services, selected]);
 
-  const applyUpdates = useCallback((updated: ServiceSettingsView[]) => {
+  // 写入响应是受理时的快照。只能合入本键，不能把同一服务其他并发修改覆盖掉。
+  const acceptSetting = useCallback((service: string, row: SettingViewData) => {
     setOverview((prev) => {
-      if (!prev) return prev;
-      const list = [...(prev.settings?.services ?? [])];
-      for (const u of updated) {
-        const idx = list.findIndex((s) => s.service === u.service);
-        if (idx >= 0) list[idx] = u;
-        else list.push(u);
-      }
-      return { ...prev, settings: { services: list } };
+      if (!prev?.settings) return prev;
+      const services = prev.settings.services.map((s) => {
+        if (s.service !== service || !s.settings) return s;
+        return {
+          ...s,
+          settings: s.settings.map((current) => {
+            if (current.key !== row.key || current.registration !== row.registration) return current;
+            if (current.revision !== undefined && (row.revision ?? 0) <= current.revision) return current;
+            return row;
+          }),
+        };
+      });
+      return { ...prev, settings: { services } };
     });
   }, []);
 
-  const onSave = useCallback(
-    async (service: string, key: string, value: string) => {
-      const k = `${service}.${key}`;
-      pendingKeysRef.current.add(k);
-      setRowStates((prev) => ({ ...prev, [k]: { state: 'pending' } }));
-      try {
-        const updated = await setSetting(service, key, value);
-        applyUpdates(updated);
-        pushToast('ok', `已写入 ${k}（待服务确认）`);
-      } catch (err) {
-        pendingKeysRef.current.delete(k);
+  const submitSetting = useCallback(
+    async (service: string, key: string, value?: string) => {
+      const id = rowID(service, key);
+      const label = `${service}.${key}`;
+      const reset = value === undefined;
+      const submittedOn = connection.current;
+      const clear = () => {
+        pendingKeysRef.current.delete(id);
         setRowStates((prev) => {
           const next = { ...prev };
-          delete next[k];
+          delete next[id];
           return next;
         });
-        pushToast('error', `${t('ui.app.writeFailed', '写入失败：')}${(err as Error).message}`);
+      };
+      setRowStates((prev) => ({ ...prev, [id]: { state: 'pending' } }));
+      try {
+        const updated = reset ? await resetSetting(service, key) : await setSetting(service, key, value);
+        if (submittedOn !== connection.current) {
+          void loadRef.current();
+          return;
+        }
+        const row = updated.find((s) => s.service === service)?.settings?.find((r) => r.key === key);
+        if (row) acceptSetting(service, row);
+        if (!row || row.revision !== undefined || row.state !== undefined) {
+          clear();
+          void loadRef.current();
+        } else {
+          pendingKeysRef.current.add(id);
+          pushToast('ok', `${reset ? '已重置' : '已写入'} ${label}（待服务确认）`);
+        }
+      } catch (err) {
+        if (submittedOn !== connection.current) {
+          void loadRef.current();
+          throw err;
+        }
+        clear();
+        if (err instanceof RequestError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+          pushToast('error', `${reset ? '重置失败：' : tRef.current('ui.app.writeFailed', '写入失败：')}${err.message}`);
+        } else {
+          pushToast('error', `${label} ${tRef.current('ui.settings.checkSubmission', '未收到受理回执，请核实后再提交')}`);
+          void loadRef.current();
+        }
         throw err;
       }
     },
-    [applyUpdates, pushToast],
+    [acceptSetting, pushToast],
   );
-
-  const onReset = useCallback(
-    async (service: string, key: string) => {
-      const k = `${service}.${key}`;
-      pendingKeysRef.current.add(k);
-      setRowStates((prev) => ({ ...prev, [k]: { state: 'pending' } }));
-      try {
-        const updated = await resetSetting(service, key);
-        applyUpdates(updated);
-        pushToast('ok', `已重置 ${k}（待服务确认）`);
-      } catch (err) {
-        pendingKeysRef.current.delete(k);
-        setRowStates((prev) => {
-          const next = { ...prev };
-          delete next[k];
-          return next;
-        });
-        pushToast('error', `重置失败：${(err as Error).message}`);
-        throw err;
-      }
-    },
-    [applyUpdates, pushToast],
-  );
+  const onSave = useCallback((service: string, key: string, value: string) => submitSetting(service, key, value), [submitSetting]);
+  const onReset = useCallback((service: string, key: string) => submitSetting(service, key), [submitSetting]);
 
   const settingsCountOf = useCallback(
     (name: string) => overview?.settings?.services.find((s) => s.service === name)?.settings?.length ?? 0,
@@ -773,7 +811,7 @@ export function App() {
             settings={selectedSettings}
             peers={services.map((s) => s.name)}
             connected={connected}
-            statusOf={(service, key) => rowStates[`${service}.${key}`]}
+            statusOf={(service, key) => rowStates[rowID(service, key)]}
             onSave={onSave}
             onReset={onReset}
             locale={locale}

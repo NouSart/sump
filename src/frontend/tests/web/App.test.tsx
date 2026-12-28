@@ -43,7 +43,8 @@ function PORTAL_CONVERSATION() {
 //   - 返回的 setRoster 用于让 overview 桩跟随名册推进（与服务端一致：名册更新后重拉应见到新名册）。
 async function boot(
   over: {
-    setResponse?: () => Response;
+    setResponse?: () => Response | Promise<Response>;
+    overviewResponse?: () => Response | Promise<Response>;
     messageResponse?: () => Response;
     openSettings?: boolean;
     select?: string | null;
@@ -57,7 +58,7 @@ async function boot(
     over.tasks ??
     [{ id: 'task-1', name: '看看现在几点', status: 'active' as const, updated_at: '2026-10-17T10:00:00Z' }];
   const calls = stubFetch((url, init) => {
-    if (url === '/api/overview') return jsonResponse(okOverview(currentRoster));
+    if (url === '/api/overview') return over.overviewResponse?.() ?? jsonResponse(okOverview(currentRoster));
     // 门户首屏先拉会话列表，再按当前会话拉任务与记录。
     if (url === '/api/conversations') {
       return jsonResponse({ conversations: over.conversations ?? [PORTAL_CONVERSATION()] });
@@ -252,6 +253,97 @@ describe('App', () => {
     assert.ok(screen.getByText('已改过')); // pending 已清除
   });
 
+  it('新提交同值但仍待核实，不能被旧回执或普通自报确认，匹配的核对结果才恢复', async () => {
+    const entry = { key: 'max_mb', value: '3', default: '32', overridden: true, registration: 'now' };
+    let state: 'pending' | 'applied' | 'unconfirmed' = 'applied';
+    let revision = 5;
+    const service = () => ({
+      service: 'images',
+      settings: [{ ...entry, value: revision === 5 ? '2' : '3', state, revision, actual: revision === 5 ? '2' : '3', reported: true }],
+    });
+    await boot({
+      overviewResponse: () => jsonResponse(overviewOf(rosterOf(['images']), [service()])),
+      setResponse: () => {
+        revision = 7;
+        state = 'unconfirmed';
+        return jsonResponse({ ok: true, services: [service()] });
+      },
+    });
+    await screen.findByText('已生效');
+    writeNewValue('3');
+    await screen.findByText('待核实');
+    for (const event of [
+      { cause: 'set_setting', service: 'images', results: [{ ...entry, revision: 6, ok: true, state: 'applied' }] },
+      { cause: 'report_setting', service: 'images', results: [{ key: entry.key, ok: true }] },
+    ]) {
+      await emitSSE('settings', event);
+      assert.ok(screen.getByText('待核实'));
+      assert.equal(screen.queryByText('已生效'), null);
+      assert.equal(screen.queryByText('未送达'), null);
+    }
+    state = 'applied';
+    await emitSSE('settings', { cause: 'report_setting', service: 'images', results: [{ ...entry, revision, state, ok: true }] });
+    await screen.findByText('已生效');
+  });
+
+  it('操作事件先于 HTTP 受理回执，晚到的旧快照不能回退当前键或覆盖旁边的设置', async () => {
+    const target = { key: 'max_mb', value: '1', default: '32', overridden: true, registration: 'now' };
+    const peer = { ...target, key: 'scale', value: 'old-peer' };
+    const accepted = { ...target, revision: 2, value: '2', state: 'pending' as const };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let completed = false;
+    const current = () => ({
+      service: 'images',
+      settings: completed
+        ? [{ ...accepted, state: 'applied' as const, actual: '2', reported: true }, { ...peer, value: 'new-peer' }]
+        : [target, peer],
+    });
+    await boot({
+      overviewResponse: () => jsonResponse(overviewOf(rosterOf(['images']), [current()])),
+      setResponse: () => gate.then(() => jsonResponse({ ok: true, services: [{ service: 'images', settings: [accepted, peer] }] })),
+    });
+    await screen.findByText('old-peer');
+    writeNewValue('2');
+    completed = true;
+    await emitSSE('settings', { cause: 'set_setting', service: 'images', results: [{ ...accepted, ok: true, state: 'applied' }] });
+    await screen.findByText('new-peer');
+    await act(async () => { release(); });
+    await screen.findByText('已生效');
+    assert.equal(screen.queryByText('待服务确认'), null);
+    assert.equal(screen.queryByText('old-peer'), null);
+  });
+
+  it('概览旧响应后到，不能覆盖重连后的低序号新注册', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let request = 0;
+    await boot({ overviewResponse: () => {
+      const stale = ++request === 2;
+      const row = { key: 'max_mb', value: stale ? 'stale' : 'live', default: '32', overridden: true,
+        registration: stale ? 'old' : 'new', revision: stale ? 99 : 1, state: stale ? 'rejected' as const : 'unconfirmed' as const };
+      const res = jsonResponse(overviewOf(rosterOf(['images']), [{ service: 'images', settings: [row] }]));
+      return stale ? gate.then(() => res) : res;
+    } });
+    await screen.findByText('待核实');
+    await emitSSE('settings', { cause: 'set_setting', service: 'images' });
+    await emitSSE('status', { connected: false });
+    await emitSSE('status', { connected: true });
+    await waitFor(() => expect(request).toBeGreaterThanOrEqual(3));
+    await act(async () => { release(); });
+    assert.ok(screen.getByText('待核实'));
+    assert.equal(screen.queryByText('stale'), null);
+  });
+
+  it('受理响应中断只重读，不自动重提或误报未送达', async () => {
+    const { calls } = await boot({ setResponse: () => { throw new TypeError('network'); } });
+    writeNewValue('2');
+    await screen.findByText(/未收到受理回执/);
+    assert.equal(countCalls(calls, '/api/settings/set'), 1);
+    assert.equal(screen.queryByText('未送达'), null);
+    expect(countCalls(calls, '/api/overview')).toBeGreaterThanOrEqual(2);
+  });
+
   it('roster revision 变化：名册更新并触发设置视图重拉', async () => {
     const { calls, setRoster } = await boot();
     await screen.findByRole('heading', { name: 'images' });
@@ -342,6 +434,25 @@ describe('App', () => {
     assert.deepEqual(posts[0]?.body, { item_id: 'item-42', decision: 'allow', note: '' });
     globalThis.fetch = origFetch;
     void base;
+  });
+
+  it('浏览器事件流中断后，中心仍在线也必须重新核对，不能重提设置', async () => {
+    let done = false;
+    const { calls } = await boot({ overviewResponse: () => {
+      const row = { key: 'max_mb', value: '7', default: '32', overridden: true, registration: 'current', revision: 3,
+        state: done ? 'applied' as const : 'unconfirmed' as const, reported: done, actual: done ? '7' : '' };
+      return jsonResponse(overviewOf(rosterOf(['images']), [{ service: 'images', settings: [row] }]));
+    } });
+    await emitSSE('status', { connected: true });
+    await screen.findByText('待核实');
+    const count = countCalls(calls, '/api/overview');
+    await emitSSE('error', {});
+    await screen.findByRole('img', { name: '未连接设置中心' });
+    done = true;
+    await emitSSE('status', { connected: true });
+    await screen.findByText('已生效');
+    assert.equal(countCalls(calls, '/api/overview'), count + 1);
+    assert.equal(countCalls(calls, '/api/settings/set'), 0);
   });
 
   it('status 事件：连接状态切换；重连（false→true）触发重拉', async () => {
