@@ -62,6 +62,8 @@
     "ui.settings.state.different": "x",
     "ui.settings.state.submitted": "x",
     "ui.settings.checkSubmission": "x",
+    "ui.settings.reload": "x",
+    "ui.settings.readFailed": "x",
     "ui.settings.state.set": "x",
     "ui.settings.state.unset": "x",
     "ui.settings.state.readonly": "x",

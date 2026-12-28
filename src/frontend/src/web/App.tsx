@@ -91,6 +91,7 @@ export function App() {
   // 用户是否亲手点过服务项：点过就尊重选择；没点过则每次进设置都回门户。
   const selectedByUserRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [readingSettings, setReadingSettings] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
   // 整站配色（底色 / 光斑 / 强调色 / 深浅面板）跟随本地时间；设置页只保留跟随开关与时段滑块。
   const timeTheme = useTimeTheme();
@@ -148,19 +149,31 @@ export function App() {
     return changed;
   }, []);
 
+  const invalidateSettings = useCallback(() => {
+    setOverview((prev) => prev && { ...prev, settings: null });
+  }, []);
+
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
+    setReadingSettings(true);
     try {
       const o = await fetchOverview();
       if (seq !== loadSeq.current) return;
-      setOverview(o);
-      setConnected(o.connected && !eventsDown.current);
+      // 门户本身可以返回 HTTP 200，但设置中心未能给出快照。
+      const online = o.connected && !eventsDown.current;
+      const valid = online && !o.error && Array.isArray(o.settings?.services);
+      setOverview(valid ? o : { ...o, settings: null });
+      setConnected(online);
       if (o.roster) applyRoster(o.roster);
       setLoadError(null);
     } catch (err) {
-      if (seq === loadSeq.current) setLoadError((err as Error).message);
+      if (seq !== loadSeq.current) return;
+      invalidateSettings();
+      setLoadError((err as Error).message);
+    } finally {
+      if (seq === loadSeq.current) setReadingSettings(false);
     }
-  }, [applyRoster]);
+  }, [applyRoster, invalidateSettings]);
 
   const loadRef = useRef(load);
   useEffect(() => {
@@ -329,6 +342,8 @@ export function App() {
       connection.current++;
       loadSeq.current++;
       eventsDown.current = true;
+      invalidateSettings();
+      setReadingSettings(false);
       wasConnectedRef.current = false;
       pendingKeysRef.current.clear();
       setRowStates({});
@@ -427,7 +442,7 @@ export function App() {
       setTerminalRuns((prev) => [...prev, d].slice(-40));
     });
     return () => es.close();
-  }, []);
+  }, [invalidateSettings]);
 
   const portalName = overview?.self.name ?? null;
   // 门户排在最上面：它承载自己的外观设置，也方便用户一进来就改主题。
@@ -457,8 +472,8 @@ export function App() {
 
   const selectedService = useMemo(() => services.find((s) => s.name === selected) ?? null, [services, selected]);
   const selectedSettings = useMemo(() => {
-    if (overview === null || selected === null) return null;
-    return overview.settings?.services.find((s) => s.service === selected)?.settings ?? [];
+    if (!overview?.settings || selected === null) return null;
+    return overview.settings.services.find((s) => s.service === selected)?.settings ?? [];
   }, [overview, selected]);
   const svcIndex = useMemo(() => {
     if (selected === null) return 0;
@@ -793,7 +808,7 @@ export function App() {
       )}
 
       <main className="stage">
-        {loadError && (
+        {loadError && !settingsOpen && (
           <p className="inline-error" role="alert">
             {t('ui.app.loadFailed', '加载失败：')}{loadError}
           </p>
@@ -809,6 +824,9 @@ export function App() {
             }}
             service={selectedService}
             settings={selectedSettings}
+            readFailed={!readingSettings && !overview?.settings}
+            reading={readingSettings}
+            onReload={() => void load()}
             peers={services.map((s) => s.name)}
             connected={connected}
             statusOf={(service, key) => rowStates[rowID(service, key)]}

@@ -601,6 +601,7 @@ button { font: inherit; }
   display: flex; align-items: center; gap: var(--gap-3);
   padding: var(--gap-4) var(--gap-5); border-bottom: 1px solid var(--border);
 }
+.settings-head .btn { white-space: nowrap; }
 .settings-title { margin: 0; font-size: var(--fs-title); font-weight: 600; }
 /* 收起态：字标块压住面板左上角（13.5 → 110.27），把标题让到它右边（126 = 110.27 + 16 间距） */
 .app[data-collapsed='1'] .settings-head { padding-left: 126px; }

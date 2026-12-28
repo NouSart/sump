@@ -27,6 +27,7 @@ function userMethods(service: ServiceCardView): MethodView[] {
 interface Props {
   service: ServiceCardView | null;
   settings: SettingViewData[] | null;
+  readFailed?: boolean;
   /** 门户自己的外观设置：只在“门户”这个服务页里出现。 */
   portalExtra?: ReactNode;
   /** 名册里的服务名：给「服务名」这类设置项当候选（只是候选，校验权仍在服务）。 */
@@ -38,8 +39,12 @@ interface Props {
   t: Translate;
 }
 
-export function SettingsPanel({ service, settings, portalExtra, peers, connected, statusOf, onSave, onReset, t }: Props) {
+export function SettingsPanel({ service, settings, readFailed, portalExtra, peers, connected, statusOf, onSave, onReset, t }: Props) {
+  const unavailable = readFailed ? (
+    <p role="alert" className="inline-error">{t('ui.settings.readFailed', '暂时无法核实设置，请重新读取')}</p>
+  ) : null;
   if (!service) {
+    if (unavailable) return unavailable;
     return <p className="empty">{t('ui.settings.emptyAll', '还没有收到任何服务的设置声明')}</p>;
   }
   const title = t(`service.${service.name}.title`, service.title ?? service.name);
@@ -89,7 +94,7 @@ export function SettingsPanel({ service, settings, portalExtra, peers, connected
       </details>
 
       {settings === null ? (
-        <p className="empty">{t('ui.settings.loading', '加载中…')}</p>
+        unavailable ?? <p className="empty">{t('ui.settings.loading', '加载中…')}</p>
       ) : (
         <>
           <h2 className="set-label">{t('ui.settings.editable', '可以改的')}</h2>

@@ -62,6 +62,8 @@
     "ui.settings.state.different": "与目标不同",
     "ui.settings.state.submitted": "本次已执行",
     "ui.settings.checkSubmission": "未收到受理回执，请核实后再提交",
+    "ui.settings.reload": "重新读取",
+    "ui.settings.readFailed": "暂时无法核实设置，请重新读取",
     "ui.settings.state.set": "已设置",
     "ui.settings.state.unset": "还没设置",
     "ui.settings.state.readonly": "只读",

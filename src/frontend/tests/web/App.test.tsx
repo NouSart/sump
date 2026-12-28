@@ -335,6 +335,45 @@ describe('App', () => {
     assert.equal(screen.queryByText('stale'), null);
   });
 
+  it('门户返回成功但设置快照缺失时不误报空列表，重新读取只发查询', async () => {
+    let fail = true;
+    const { calls } = await boot({ overviewResponse: () => {
+      const o = okOverview(rosterOf(['images']));
+      return jsonResponse(fail ? { ...o, settings: null, error: 'list failed' } : o);
+    } });
+    assert.ok(screen.getByText('暂时无法核实设置，请重新读取'));
+    assert.ok(screen.queryByText('这个服务没有可改的设置项') === null);
+    const before = countCalls(calls, '/api/overview');
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    await screen.findByRole('button', { name: '修改' });
+    assert.ok(screen.queryByText('暂时无法核实设置，请重新读取') === null);
+    assert.equal(countCalls(calls, '/api/overview'), before + 1);
+    assert.equal(countCalls(calls, '/api/settings/set') + countCalls(calls, '/api/settings/reset'), 0);
+  });
+
+  it('断线或刷新出错时不显示过期的执行结论，重连后等待有效快照', async () => {
+    let fail = false;
+    const { calls } = await boot({ overviewResponse: () => {
+      if (fail) throw new Error('network');
+      const row = { key: 'max_mb', value: '7', default: '32', overridden: true,
+        registration: 'current', revision: 2, state: 'applied' as const, actual: '7', reported: true };
+      return jsonResponse(overviewOf(rosterOf(['images']), [{ service: 'images', settings: [row] }]));
+    } });
+    await screen.findByText('已生效');
+    await emitSSE('error', {});
+    assert.ok(screen.queryByText('已生效') === null);
+    fail = true;
+    await emitSSE('status', { connected: true });
+    await screen.findByText('暂时无法核实设置，请重新读取');
+    assert.ok(screen.queryByText('已生效') === null);
+    assert.ok(screen.queryByRole('button', { name: '修改' }) === null);
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    await screen.findByText('已生效');
+    assert.equal(countCalls(calls, '/api/settings/set') + countCalls(calls, '/api/settings/reset'), 0);
+  });
+
   it('受理响应中断只重读，不自动重提或误报未送达', async () => {
     const { calls } = await boot({ setResponse: () => { throw new TypeError('network'); } });
     writeNewValue('2');
