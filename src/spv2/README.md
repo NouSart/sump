@@ -116,12 +116,12 @@ Go 实现通过当前连接上的 `work` 和请求体里的 `stream` 定位流�
 - 自行托管时，停止 HTTP 监听后还要调用 `Server.Close()` 关闭已升级的 WebSocket。服务骨架和设置中心会自动执行。已经受理的任务需核对执行方回报，断线不能证明任务已停止。
 - 需要在回执之后继续推送事件时，可保留 `call.EventSender()`。它只持有连接和路由信息，通过 `ConnectionDone()` 感知该连接关闭。不同连接即使属于同一服务，关闭信号也各自独立。
 - 选项有 `WithMaxMessageBytes`（默认 4 MiB）、`WithActionTimeout`（默认 30s）、`WithMaxInflight`（默认 64）、`WithMetrics`、`WithIdempotency`、`WithLogger`（默认 `log.Default()`；生产骨架传自己的 logger，见 `src/service/spv2_bridge.go`）、`WithHealthChecks`。
-- 入站帧只补可选默认值，按原始必填字段校验，再检查收件人。未知 method 回 `not_found`，并发超限回 `resource_exhausted`。每个 call 在独立 goroutine 中执行。
+- 入站帧只补可选默认值，按原始必填字段校验，再检查收件人。未知 method 回 `not_found`，并发超限回 `resource_exhausted`。每个 call 的处理器在独立 goroutine 中执行。握手占用同一并发预算，本连接等握手释放名额后再分发首个业务帧。其他连接和握手后的业务请求可并行推进。
 - `WithWriteTimeout` 限制服务端单次 WebSocket 写入，默认 5 秒。客户端用 `WithClientWriteTimeout` 设置。写失败后关闭该连接，实际执行情况仍需核实。写超时与处理方的 `WithActionTimeout` 各自计时，注册回执之后的事件推送也有写入期限。
 - **丢弃必留痕**（spec 附录 A 第 1 条「无静默终态：drop 必计数」）：解不开 / 校验失败 / 超 body 上限 / 没有分发分支的入站帧，一律记 `sump_dropped_total{reason}` 并写一条日志（原因取值见 `server.go` 的常量表）。call 额外多回一帧错误 reply，只为不让调用方空等——同一种事件仍只记一次账，call 与 event 不分家。
 - **panic 不外溢**：handler 的 panic 在 `invoke` 里被收成 `internal` 错误，回给调用方、记 `sump_panics_total{method}`、把栈写进日志；进程与这条连接继续工作。event 的 panic 同理，但不再另记 `sump_event_errors_total`（一个事件一个指标）。
 - `Handler` 拿到的 `*Call` 提供 `Reply` / `ReplyError` / `SendEvent` / `SendStream` / `SendStreamError` / `Replied` / `WorkID`；handler 没回应时 server 会补错误 reply。
-- `hello` 校验请求协议版本并返回服务卡；`health` 返回 status/version/uptime/checks；`metrics` 返回当前快照。event 交给同名 handler 处理，不产生 reply。
+- `hello` 校验请求协议版本并返回服务卡。握手超时不会建立连接身份。已握手的连接拒绝再次握手，重新认证请新建连接。`health` 返回 status/version/uptime/checks；`metrics` 返回当前快照。event 交给同名 handler 处理，不产生 reply。
 - `WithHealthChecks` 注入的探针由 `health` 与 `/readyz` 共用：按注册顺序执行，填充 `checks[].name/status/latency_ms` 并汇总 `ok | degraded | fail`；探针 panic 会收成单个 `fail`，不会带崩进程或连接。
 
 ### HTTP 观测

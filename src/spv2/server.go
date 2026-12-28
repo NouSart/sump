@@ -367,10 +367,16 @@ func (s *Server) dispatch(c *conn, f Frame) {
 			_ = c.send(reply)
 			return
 		}
-		go func() {
+		run := func() {
 			defer func() { <-s.sem }()
 			s.runCall(c, f, h)
-		}()
+		}
+		// 本连接的首个业务帧不能和自己的握手争最后一个名额。
+		if f.Method == "hello" {
+			run()
+			return
+		}
+		go run()
 	case TypeEvent:
 		s.observeRequestBytes(f.Method, len(f.Body))
 		h, ok := s.handlers[f.Method]
@@ -483,7 +489,8 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.opts.ActionTimeout)
 	defer cancel()
 	var entry *idemEntry
-	if s.idem != nil && f.IdempotencyKey != "" {
+	// 身份属于连接，不能用其他连接的成功回执代替本次握手。
+	if s.idem != nil && f.Method != "hello" && f.IdempotencyKey != "" {
 		if m, ok := s.card.Method(f.Method); ok && m.Idempotent {
 			var leader bool
 			for {
@@ -516,15 +523,25 @@ func (s *Server) runCall(c *conn, f Frame, h Handler) {
 		defer close(done)
 		s.invoke(ctx, call, h)
 	}()
+	var handshakeClosed <-chan struct{}
+	if f.Method == "hello" {
+		handshakeClosed = c.done
+	}
 	select {
 	case <-done:
 	case <-ctx.Done():
+	case <-handshakeClosed:
+		cancel()
 	}
 	// 处理函数返回和取消可能同时发生。普通回执在发布前复查上下文，
 	// 剩下的调用由传输层给出唯一终态，异步 Send 的调用者也能释放请求号。
 	switch ctx.Err() {
 	case context.Canceled:
-		_ = call.replyErrorNow(CodeCancelled, "流式调用已取消", false, nil)
+		msg := "流式调用已取消"
+		if f.Method == "hello" {
+			msg = "握手连接已关闭"
+		}
+		_ = call.replyErrorNow(CodeCancelled, msg, false, nil)
 	case context.DeadlineExceeded:
 		_ = call.replyErrorNow(CodeDeadlineExceeded, "处理方超过 action timeout，未在期限内返回", true, map[string]any{
 			"method": f.Method, "timeout_ms": s.opts.ActionTimeout.Milliseconds(),
@@ -731,23 +748,20 @@ func (c *conn) Close() error {
 }
 
 // markHello 记录本连接已经完成 §5.1 握手。
-func (c *conn) markHello() {
+func (c *conn) markHello(peer string) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed.Load() {
+		return
+	}
+	c.peer = peer
 	c.helloDone = true
-	c.mu.Unlock()
 }
 
 func (c *conn) helloOK() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.helloDone
-}
-
-// setPeer 记录本连接的连接身份（只由 hello 认证通过时调用）。
-func (c *conn) setPeer(peer string) {
-	c.mu.Lock()
-	c.peer = peer
-	c.mu.Unlock()
 }
 
 // peerID 返回本连接的连接身份；未经认证时为空串。
@@ -817,6 +831,10 @@ func (c *Call) finishLocked(result *Error, force bool) error {
 
 // Reply 发送成功响应。
 func (c *Call) Reply(body any) error {
+	return c.reply(body, nil)
+}
+
+func (c *Call) reply(body any, helloPeer *string) error {
 	if err := c.inactive(); err != nil {
 		return err
 	}
@@ -828,6 +846,10 @@ func (c *Call) Reply(body any) error {
 	if err := c.finishLocked(nil, false); err != nil {
 		c.mu.Unlock()
 		return err
+	}
+	// 只有赢得终态的握手才能确认连接身份，迟到的认证结果无效。
+	if helloPeer != nil && c.conn != nil {
+		c.conn.markHello(*helloPeer)
 	}
 	// 超时清理也会释放在途登记，因此公布结果须先于解锁。
 	if c.entry != nil && !c.streaming {
@@ -1045,6 +1067,9 @@ type MetricsResponse struct {
 }
 
 func (s *Server) handleHello(_ context.Context, c *Call) error {
+	if c.conn != nil && c.conn.helloOK() {
+		return ErrCode(CodeInvalidArgument, "连接已完成握手，请使用新连接重新认证", false, nil)
+	}
 	var req HelloRequest
 	if err := c.Frame.DecodeBody(&req); err != nil {
 		return ErrCode(CodeInvalidArgument, "hello body 无效: "+err.Error(), false, nil)
@@ -1052,9 +1077,11 @@ func (s *Server) handleHello(_ context.Context, c *Call) error {
 	if req.Protocol != "" && req.Protocol != ProtocolVersion {
 		return ErrCode(CodeInvalidArgument, "protocol 不匹配: "+req.Protocol, false, nil)
 	}
+	var peer string
 	// 连接认证（可选）：只在服务端配了 verifier 时生效，未配置时行为与旧实现完全一致。
 	if s.opts.HelloAuth != nil || s.opts.HelloAuthReason != nil {
-		peer, err := s.authenticateHello(req)
+		var err error
+		peer, err = s.authenticateHello(req)
 		if err != nil {
 			// 先回执再关闭连接：反过来回执写不出去，调用方只看到连接断了，看不出为什么。
 			// 回 permission_denied 是「你这条连接没拿到身份」；不回成功卡，也不把它当握手完成。
@@ -1063,20 +1090,13 @@ func (s *Server) handleHello(_ context.Context, c *Call) error {
 			if reason, _ := detailsOf(err)["reason"].(string); reason != "" {
 				details = map[string]any{"reason": reason}
 			}
-			_ = c.ReplyError(codeOf(err), err.Error(), false, details)
-			if c.conn != nil {
+			if sendErr := c.ReplyError(codeOf(err), err.Error(), false, details); sendErr == nil && c.conn != nil {
 				_ = c.conn.Close()
 			}
 			return nil // 已经回过错误回执，不能再让 runCall 补一帧
 		}
-		if c.conn != nil {
-			c.conn.setPeer(peer)
-		}
 	}
-	if c.conn != nil {
-		c.conn.markHello()
-	}
-	return c.Reply(HelloResponse{Card: s.card})
+	return c.reply(HelloResponse{Card: s.card}, &peer)
 }
 
 func (s *Server) handleHealth(ctx context.Context, c *Call) error {

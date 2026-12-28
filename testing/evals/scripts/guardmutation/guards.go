@@ -426,11 +426,8 @@ var guards = []guard{
 	{
 		name: "hello 成功不标记握手完成",
 		file: "src/spv2/server.go",
-		old: `	if c.conn != nil {
-		c.conn.markHello()
-	}
-	`,
-		new: "",
+		old:  `	c.helloDone = true`,
+		new:  `	c.helloDone = false`,
 	},
 	{
 		name: "客户端 Send 不先握手",

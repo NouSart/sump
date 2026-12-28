@@ -225,7 +225,6 @@ func gaugeValue(ms []Metric, name, method string) float64 {
 func TestServerHelloValidation(t *testing.T) {
 	card := wsTestCard(wsTestMethod("x"))
 	_, url := wsStartServer(t, card)
-	c := wsDialClient(t, url)
 	cases := []any{
 		HelloRequest{Protocol: "spv2.0"},
 		[]byte("bad"),
@@ -235,9 +234,13 @@ func TestServerHelloValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Call(timeoutCtx(t), f); !IsCode(err, CodeInvalidArgument) {
-			t.Fatalf("hello %T err = %v, want invalid_argument", body, err)
+		// Go 客户端会先自动握手。直接发首帧才能验证请求本身。
+		raw := wsDialRaw(t, url)
+		wsWriteFrame(t, raw, f)
+		if got := wsReadFrame(t, raw); got.ReplyTo != f.ID || got.Error == nil || got.Error.Code != CodeInvalidArgument {
+			t.Fatalf("hello %T err = %v, want invalid_argument", body, got.Error)
 		}
+		wsHandshake(t, raw)
 	}
 }
 
