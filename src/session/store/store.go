@@ -268,6 +268,8 @@ var v2ColumnMigrations = []struct{ table, name, ddl string }{
 	{"calls", "wake", `ALTER TABLE calls ADD COLUMN wake TEXT NOT NULL DEFAULT 'each'`},
 	{"calls", "sync", `ALTER TABLE calls ADD COLUMN sync INTEGER NOT NULL DEFAULT 0`},
 	{"calls", "input", `ALTER TABLE calls ADD COLUMN input BLOB`},
+	// NULL 表示无重发依据。历史调用没有派发记录，不能据此推断从未执行。
+	{"calls", "redispatch_until_ms", `ALTER TABLE calls ADD COLUMN redispatch_until_ms INTEGER`},
 	// 第四步 D3-2：work 保存调用方帧头的能力令牌（无令牌 = 空串，后续步骤不带 cap）。
 	{"works", "cap_token", `ALTER TABLE works ADD COLUMN cap_token TEXT NOT NULL DEFAULT ''`},
 	// 批 B S-01～S-09：只加列，旧行读为 legacy、raw_* 保持空，不回填、不 UPDATE。

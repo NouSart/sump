@@ -196,6 +196,8 @@ type stepSessionStub struct {
 	remaining      any
 	queryWork      string
 	omitBalance    bool
+	prepaid        map[string]bool // 恢复前已扣过的工具调用
+	permitReply    func(string) (string, string)
 	commitOverride *protocol.StepCommitResponse
 	entry          string             // work_get 回执里的入口
 	owner          string             // work_get 回执里的归属方（空 = 同 entry）
@@ -403,20 +405,32 @@ func startStepSession(t *testing.T, c *stepCenter, name, entry string) *stepSess
 	srv.Handle("lease_charge", func(_ context.Context, call *spv2.Call) error {
 		m.noteFrame("lease_charge", call)
 		var req struct {
-			Work  string      `msgpack:"work"`
-			Delta spv2.Charge `msgpack:"delta"`
+			Work    string      `msgpack:"work"`
+			Delta   spv2.Charge `msgpack:"delta"`
+			ClaimID string      `msgpack:"claim_id"`
 		}
 		if err := call.Frame.DecodeBody(&req); err != nil {
 			return call.ReplyError(spv2.CodeInvalidArgument, err.Error(), false, nil)
 		}
 		m.mu.Lock()
-		m.charges = append(m.charges, req.Delta)
+		if req.ClaimID == "" || !m.prepaid[call.Frame.CallID] {
+			m.charges = append(m.charges, req.Delta)
+		}
+		permitReply := m.permitReply
 		balance := m.remaining
 		if m.omitBalance {
 			balance = nil
 		}
 		m.mu.Unlock()
-		return call.Reply(map[string]any{"remaining": balance})
+		id := call.Frame.CallID
+		if id != "" && permitReply != nil {
+			var code string
+			id, code = permitReply(id)
+			if code != "" {
+				return call.ReplyError(code, "测试许可响应", false, nil)
+			}
+		}
+		return call.Reply(map[string]any{"remaining": balance, "call_id": id})
 	})
 	srv.Handle("work_update", func(_ context.Context, call *spv2.Call) error {
 		m.noteFrame("work_update", call)
@@ -618,7 +632,7 @@ func startStepAsyncTool(t *testing.T, c *stepCenter) *stepToolStub {
 	t.Helper()
 	ts := &stepToolStub{}
 	srv, url := stepEndpoint(t, "worker", spv2.Method{
-		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
+		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true, Idempotent: true,
 		Input: map[string]any{"type": "object", "description": "{command}"},
 	})
 	srv.Handle("run", func(ctx context.Context, call *spv2.Call) error {
@@ -1058,6 +1072,7 @@ func TestStepRunRedispatchResendsOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.sess.mu.Lock()
+	env.sess.prepaid = map[string]bool{"call-9": true}
 	env.sess.openResp = protocol.StepOpenResponse{
 		Claimed: true, ClaimID: "claim-3", Phase: "redispatch",
 		Context: stepReasonOpen().Context,

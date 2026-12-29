@@ -265,6 +265,81 @@ func (s *Store) UpdateStatusFrom(ctx context.Context, id, from, status string) e
 
 // Charge 原子扣减租约；预算不足、过期、已 stalled 分别回 §8 错误码。
 func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Remaining, error) {
+	return s.charge(ctx, id, c, nil)
+}
+
+// DispatchRequest 指向本次工具扣减。补派发必须提供当前认领，只有声明
+// 幂等的异步方法才有正的重发窗口。以开账时间为保守起点，重试不能延长。
+type DispatchRequest struct {
+	CallID  string
+	ClaimID string
+	TTLMS   int64
+}
+
+func (s *Store) ReserveDispatch(ctx context.Context, id string, req DispatchRequest) (spv2.Remaining, error) {
+	if req.CallID == "" {
+		return spv2.Remaining{}, spv2.ErrCode(spv2.CodeInvalidArgument, "派发缺少 call_id", false, nil)
+	}
+	return s.charge(ctx, id, spv2.Charge{ToolCalls: 1}, &req)
+}
+
+// reserveVia 与余额扣减共用事务。返回值指示该调用是否首次获得派发许可。
+func reserveVia(ctx context.Context, tx *sql.Tx, work string, req DispatchRequest) (bool, error) {
+	var sync bool
+	var until int64
+	var claim, lease, state, created string
+	var retries int
+	err := tx.QueryRowContext(ctx, `SELECT c.sync, COALESCE(c.redispatch_until_ms,-1),
+		t.claim_id,t.lease_until,t.state,t.redispatch_count,c.created_at
+		FROM calls c JOIN step_calls sc ON sc.call_id=c.id AND sc.work=c.work
+		JOIN trigger_states t ON t.work=sc.work AND t.trigger_kind=sc.trigger_kind AND t.trigger_item=sc.trigger_item
+		WHERE c.id=? AND c.work=? AND c.exec_state=? AND c.observe_state=? AND c.result_ref=''
+		  AND NOT EXISTS (SELECT 1 FROM local_judgments j WHERE j.work=c.work AND j.call_id=c.id AND j.kind=?)`,
+		req.CallID, work, CallExecCreated, CallObserveWaiting, JudgmentKindWaitExpired).Scan(&sync, &until, &claim, &lease, &state, &retries, &created)
+	conflict := spv2.ErrCode(spv2.CodeConflict, "调用不可再次派发", false, nil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, conflict
+	}
+	if err != nil {
+		return false, fmt.Errorf("核对工具派发记录: %w", err)
+	}
+	now := time.Now()
+	if req.ClaimID != "" {
+		expires, ok := parseTS(lease)
+		if req.ClaimID != claim || state != TriggerStateRunning || retries == 0 || !ok || !expires.After(now) {
+			return false, conflict
+		}
+	} else if retries != 0 || state != TriggerStateCompleted {
+		// 补派发已接手时，原进程里迟到的排队项不能再拿首次许可。
+		return false, conflict
+	}
+	// 重试必须同时落在首次记录与当前声明的窗口内。无明确时长不推测。
+	windowEnd := int64(-1)
+	if !sync && req.TTLMS > 0 {
+		if start, ok := parseTS(created); ok && !start.After(now) {
+			windowEnd = start.UnixMilli() + min(req.TTLMS, time.Hour.Milliseconds())
+		}
+	}
+	if until != 0 {
+		if req.ClaimID == "" || min(until, windowEnd) <= now.UnixMilli() {
+			return false, conflict
+		}
+		return false, nil
+	}
+	until = windowEnd
+	res, err := tx.ExecContext(ctx, `UPDATE calls SET redispatch_until_ms=? WHERE work=? AND id=? AND redispatch_until_ms=0`, until, work, req.CallID)
+	if err != nil {
+		return false, fmt.Errorf("登记工具派发: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, conflict
+	}
+	return true, nil
+}
+
+func (s *Store) charge(ctx context.Context, id string, c spv2.Charge, req *DispatchRequest) (spv2.Remaining, error) {
 	if !nonnegativeCharge(c) {
 		return spv2.Remaining{}, spv2.ErrCode(spv2.CodeInvalidArgument, "租约扣减量不能为负", false, nil)
 	}
@@ -278,6 +353,15 @@ func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Rema
 	if err != nil {
 		return spv2.Remaining{}, err
 	}
+	if req != nil {
+		first, err := reserveVia(ctx, tx, id, *req)
+		if err != nil {
+			return rem, err
+		}
+		if !first {
+			c.ToolCalls = 0
+		}
+	}
 	if spv2.IsTerminal(status) {
 		return rem, spv2.ErrCode(spv2.CodeConflict, "work "+id+" 已结束", false, nil)
 	}
@@ -286,6 +370,10 @@ func (s *Store) Charge(ctx context.Context, id string, c spv2.Charge) (spv2.Rema
 	}
 	if t, ok := parseTS(rem.DeadlineAt); ok && time.Now().After(t) {
 		return rem, spv2.ErrCode(spv2.CodeDeadlineExceeded, "work "+id+" deadline exceeded", true, nil)
+	}
+	if req != nil && c.ToolCalls == 0 {
+		// 复用旧许可，不写余额。状态和期限仍须检查。
+		return rem, nil
 	}
 	if c.ToolCalls > rem.ToolCalls || c.Tokens > rem.Tokens || c.Approvals > rem.Approvals || c.Children > rem.Children || c.Depth > rem.Depth {
 		return rem, spv2.ErrCode(spv2.CodeResourceExhausted, "work "+id+" lease 预算不足", true, nil)

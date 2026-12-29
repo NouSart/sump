@@ -39,6 +39,14 @@ func TestDispatchSlowAcceptance(t *testing.T) {
 			env.fake.Replies = []llm.Message{{Role: "assistant", ToolCalls: calls}}
 			env.sess.mu.Lock()
 			env.sess.openResp = open
+			if recovering {
+				env.sess.prepaid = map[string]bool{}
+				for _, item := range open.Redispatch {
+					if !item.Sync {
+						env.sess.prepaid[item.CallID] = true
+					}
+				}
+			}
 			env.sess.remaining = spv2.Remaining{ToolCalls: total}
 			env.sess.mu.Unlock()
 			var active, peak atomic.Int32
@@ -101,7 +109,7 @@ func TestDispatchSlowAcceptance(t *testing.T) {
 			snap := env.sess.snapshot()
 			wantCharges := total
 			if recovering {
-				wantCharges = 1 // 补派发仅同步项走执行前扣减。
+				wantCharges = 1 // 异步项已扣过，仅同步项需要首次扣减。
 				if len(snap.completes) != 1 {
 					t.Fatalf("恢复收口次数 = %d", len(snap.completes))
 				}

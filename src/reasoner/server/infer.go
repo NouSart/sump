@@ -253,21 +253,14 @@ func rawToJSONText(raw msgpack.RawMessage) string {
 	return string(b)
 }
 
-// toolAdvertised 判断某服务动作当前是否为“对 LLM 提供”的工具。
-// 与 rosterTools 同一把尺子（名册 method 的 tool 标志，外加保留 / 调试闸门）——
-// 执行侧复查，用于拒绝指名调用未提供的动作。
-func (s *Server) toolAdvertised(service, action string) bool {
-	m, ok := s.methodOf(service, action)
-	return ok && toolExposed(action, m.Tool)
-}
-
-// methodOf 在名册里取某服务的方法声明：名册条目的 Methods 是唯一来源。
-func (s *Server) methodOf(service, action string) (spv2.Method, bool) {
+// advertisedTool 用同一份名册快照核对可见性和执行方式，避免两次读取间名册发生变化。
+func (s *Server) advertisedTool(service, action string) (spv2.Method, bool) {
 	for _, card := range s.Roster() {
 		if card.Name != service {
 			continue
 		}
-		return methodOfCard(card, action)
+		m, ok := methodOfCard(card, action)
+		return m, ok && toolExposed(action, m.Tool)
 	}
 	return spv2.Method{}, false
 }

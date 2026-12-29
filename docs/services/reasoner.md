@@ -18,6 +18,17 @@
 - 模型失败走带 `claim_id`/租约围栏的 `step_commit(failed)`：失败原文、work 置 `stalled`、触发收口由 session 同一事务落账；只有围栏通过才向入口 `deliver` 失败说明，迟到 / 失租约的失败由围栏拒绝（回 `conflict`，不裸发 `work_update(stalled)`、不写原文、不交付）。不自动重试。
 - 实况唯一责任点：`reasoning` / `tool_call` / 同步 `tool_result` 经 `pushProgress` 推向声明了 `progress` 的入口；异步终态 `tool_result` 由 session 入账后推（两侧互不重叠）。
 
+## 工具并发与中断恢复
+
+一批独立调用按 `call_index` 记账，结果按 `call_id` 关联。首次派发和恢复均受 `tool.concurrency` 限制。等待一个异步工具受理只占一个名额，收到受理回执即可释放。请求到达顺序与结果返回顺序均可变化。有依赖的操作应分步提交。
+
+1. 执行端在 `step_open` 带幂等键 `dispatch:<本次请求编号>`，在 `step_commit(calls)` 带 `dispatch:<claim_id>`。Session 记录每个调用是否已取得派发许可。
+2. 每次发送前，执行端用 `lease_charge` 在帧头带上工作和调用编号，正文仅扣一次工具预算。恢复时另带当前 `claim_id`。Session 在同一事务内检查状态、登记首次许可并扣减。收到与原 `call_id` 匹配的许可后才发送，网络等待期间不占用数据库事务。
+3. 未取得许可的项在恢复时可首次发送。已经取得许可的同步项，即使可能尚未发出，也不自动重发。只有明确声明幂等且有有效期限的异步长任务可用原编号重发，不再扣预算。期限从开账时起算，取原声明、当前声明和一小时三者的最短值。工具重启后能否去重取决于工具自身的持久化能力。
+4. 补派发用 `redispatch:<claim_id>` 完成 `trigger_complete`。回报迟到使待发列表变空时也按恢复步骤收口。等待到期仍无可靠回报的项保留 `wait_expired` 本地判断，先核实实际结果，勿自动重试。
+
+部署时一起更新 Session 与 Reasoner。历史记录缺少许可信息时按结果待核实处理。许可与工具的外部操作无法放进同一事务，无法保证每个操作都恰好执行一次。
+
 ## 身份与能力令牌
 
 - **连接认证**：`-key <文件>`（缺省 `data/keys/reasoner.key`）、`-enroll <文件>`、`-auth-mode strict|off`（缺省 strict）。入站连接在 `hello` 验签通过后才有身份，帧的 `from.id` 必须等于它；`resume` 只接受会话服务的连接身份（帧头 `work` 须与载荷一致）。`off` 仅供本地调试。
@@ -47,7 +58,7 @@
 | `llm.base` / `llm.model` | `https://api.deepseek.com` / `deepseek-flash` | 模型端点与名字 |
 | `llm.key` | 空 | **秘密项**：值只在本服务手里 |
 | `tool.notify_mode` | `each` | 工具结果逐条唤醒 / `batch` 攒批（随开账落调用行，由 session 评估） |
-| `tool.concurrency` | 10 | 单步内并发工具上限（-1 = 不限；信号量随请求生灭） |
+| `tool.concurrency` | 10 | 首次与恢复派发共用的单步并发上限（0 取默认 10，-1 不限） |
 | `tool.timeout_ms` | 60000 | 单次工具超时 |
 | `experience.timeout_ms` | 2000 | 单次 experience 注入超时；超时按软降级跳过（不阻断本步） |
 | `reflect.on` / `share.on` | `true` | 交付后复盘写经验；把摘要发布到跨会话目录 |

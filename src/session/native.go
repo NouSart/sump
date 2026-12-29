@@ -221,9 +221,10 @@ func (s *Server) registerNative() {
 	}, s.nativeWorkLatest)
 	s.HandleNative(spv2.Method{
 		Name:        "lease_charge",
-		Description: "原子扣减 work 租约（内部；预算不足/过期/已 stalled 分别回 §8 错误码）",
+		Description: "原子扣减 work 租约。帧头含 call_id 时仅 agent 可取得工具派发许可。恢复时带本次 claim_id，复用已扣的幂等异步额度",
 		Input: objectSchema(map[string]any{
-			"work": stringSchema(),
+			"claim_id": stringSchema(),
+			"work":     stringSchema(),
 			"delta": objectSchema(map[string]any{
 				"tool_calls": integerSchema(),
 				"tokens":     integerSchema(),
@@ -232,7 +233,10 @@ func (s *Server) registerNative() {
 				"depth":      integerSchema(),
 			}),
 		}),
-		Output: objectSchema(nil),
+		Output: objectSchema(map[string]any{
+			"remaining": objectSchema(nil),
+			"call_id":   stringSchema(),
+		}),
 	}, s.nativeLeaseCharge)
 	s.HandleNative(spv2.Method{
 		Name:        "lease_release",

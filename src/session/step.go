@@ -55,7 +55,7 @@ func (s *Server) registerSteps() {
 func stepOpenMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "step_open",
-		Description: "认领一次触发并按范围组装上下文（claim_id 围栏 + 租约；phase=reason 推理 / redispatch 补派发未受理调用 / deliver 重发交付；completed 只回 ACK；租约内他人认领回 conflict）",
+		Description: "支持逐项许可的执行端带幂等键 dispatch:<本次请求编号>，旧执行端只可认领非补派发步骤。认领一次触发并按范围组装上下文（claim_id 围栏 + 租约；phase=reason 推理 / redispatch 补派发未受理调用 / deliver 重发交付；completed 只回 ACK；租约内他人认领回 conflict）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
@@ -85,7 +85,7 @@ func stepOpenMethod() spv2.Method {
 func stepCommitMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "step_commit",
-		Description: "校验认领围栏后单事务落账本步结果并释放认领（outcome 四选一：calls/final/parked/failed；围栏不匹配回 conflict 且零副作用；同一 work 已有待确认交付时非静默 final 回 conflict 且零副作用；failed 落失败原文并把 work 合法迁移到 stalled）",
+		Description: "工具开账时用幂等键 dispatch:<claim_id> 声明派发前逐项申请许可。校验认领围栏后单事务落账本步结果并释放认领（outcome 四选一：calls/final/parked/failed；围栏不匹配回 conflict 且零副作用；同一 work 已有待确认交付时非静默 final 回 conflict 且零副作用；failed 落失败原文并把 work 合法迁移到 stalled）",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
@@ -183,7 +183,11 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 	if err != nil {
 		return nil, mapCallError(err)
 	}
-	claim, err := s.cfg.Store.ClaimTrigger(ctx, work, kind, item, lease, now)
+	claimStep := s.cfg.Store.ClaimFreshTrigger
+	if id, ok := strings.CutPrefix(c.idempotencyKey, "dispatch:"); ok && id != "" {
+		claimStep = s.cfg.Store.ClaimTrigger
+	}
+	claim, err := claimStep(ctx, work, kind, item, lease, now)
 	if errors.Is(err, store.ErrTriggerConflict) {
 		return nil, v2Error(spv2.CodeConflict, "step_open: %v", err)
 	}
@@ -229,18 +233,21 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 
 	// 补派发（M2 S1c-1）：该触发被重新打开（待处理）且 calls 行里有「已开账、未受理」
 	// 的调用时，phase=redispatch，回执带原 call_id / 服务 / 动作 / 开账时保存的 input，
-	// 由 reasoner 按原幂等键重发；上下文照常组装。没有未受理调用 → phase=reason。
+	// 已安排补派发后，迟到回报可能让列表变空。仍走补派发收口，避免重复推理。
 	unaccepted, err := s.cfg.Store.UnacceptedStepCalls(ctx, work, kind, item)
 	if err != nil {
 		return nil, v2Error(spv2.CodeInternal, "step_open: %v", err)
 	}
-	if len(unaccepted) > 0 {
+	if claim.Redispatch || len(unaccepted) > 0 {
 		resp.Phase = "redispatch"
 		for _, r := range unaccepted {
+			// 已获许可的同步调用以及超过幂等期限的异步调用不能重发。
+			if !r.CanDispatch(now) {
+				continue
+			}
 			resp.Redispatch = append(resp.Redispatch, protocol.RedispatchItem{
 				CallID: r.ID, Service: r.Service, Action: r.Action, Input: r.Input,
-				// M2 S2-2：带上开账时保存的同步标志。sync=true 的调用没有远端受理方，
-				// reasoner 须在本步内执行并用 report_result 入账，而不是重发派发帧。
+				// 同步项仍需获得首次派发许可，再由执行端用 report_result 补报。
 				Sync: r.Sync,
 			})
 		}
@@ -249,17 +256,14 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 	// S4 缺口修复：推理阶段认领成功 = 有新的一步在跑，把非终态 work 经合法迁移置回
 	// running（waiting → running）。收尾（静默 final / 交付收口）再从 running 走到 done；
 	// 不改迁移表放行 waiting → done。redispatch / deliver 阶段不改 work 状态。
+	var claimed []store.StepA2AMessage
 	if resp.Phase == "reason" {
 		s.workStepRunning(ctx, work)
-	}
-
-	// A2A 并入触发（M2 S1b）：认领成功后原子领取该 work 可领的 A2A 消息进上下文，
-	// 领取记录写 step_a2a；消息租约与单步租约同长。trigger_complete 时 ack，
-	// 租约过期由对账经 releaseA2AForTrigger 回队。领取失败不改已认领的触发
-	// （租约到期后对账兜底），显式报错不静默丢消息。
-	claimed, err := s.cfg.Store.ClaimA2AForStep(ctx, work, kind, item, strings.TrimSpace(w.Agent.ID), lease, now)
-	if err != nil {
-		return nil, v2Error(spv2.CodeInternal, "step_open: A2A 领取失败: %v", err)
+		// 只有新推理才会消费 A2A。恢复原调用时把新消息留给下一步。
+		claimed, err = s.cfg.Store.ClaimA2AForStep(ctx, work, kind, item, strings.TrimSpace(w.Agent.ID), lease, now)
+		if err != nil {
+			return nil, v2Error(spv2.CodeInternal, "step_open: A2A 领取失败: %v", err)
+		}
 	}
 
 	ctxResp, scope, err := s.assembleStepContext(ctx, w, work, kind, item, now, a2aStepRecords(work, claimed))
@@ -427,7 +431,9 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 
 	in := store.StepCommitInput{
 		Work: work, TriggerKind: kind, TriggerItem: item, ClaimID: claimID,
-		ConversationID: task.ConversationID, TaskID: task.ID, Now: time.Now(),
+		// 未声明逐项许可的旧调用方可能已经出站。仅凭 created 不足以重发。
+		UntrackedDispatch: c.idempotencyKey != "dispatch:"+claimID,
+		ConversationID:    task.ConversationID, TaskID: task.ID, Now: time.Now(),
 	}
 	if req.Reasoning != nil {
 		in.Reasoning = req.Reasoning.Content
@@ -482,7 +488,7 @@ func (s *Server) stepCommit(ctx context.Context, body []byte, c caller) (any, er
 }
 
 // drainNextPendingTrigger 是单步完成后的交接 drain（事务提交后调用，best-effort）：
-// 找出该 work 按 (created_at, kind, item) 最早的非 pending 触发并尽力唤醒它的 agent。
+// 找出该 work 按 (created_at, kind, item) 最早的 pending 触发并尽力唤醒它的 agent。
 // work 已终态或 stalled 不自动唤醒（stalled 等人工 retry / 新消息）；没有 pending 触发
 // 或通知失败只记日志——触发已持久化，由对账规则 c（与 kind 无关的周期重派）兜底，
 // 不会出现「锁住后无人唤醒」的丢唤醒。

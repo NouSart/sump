@@ -83,7 +83,7 @@ func contextBaseMethod() spv2.Method {
 func triggerCompleteMethod() spv2.Method {
 	return spv2.Method{
 		Name:        "trigger_complete",
-		Description: "标记本轮触发已完成（幂等；必须在模型输出与后续动作安全落库后调用）",
+		Description: "标记本轮触发已完成。恢复派发使用帧头幂等键 redispatch:<claim_id>，仅限当次认领",
 		Input: withDesc(objectSchema(map[string]any{
 			"work": stringSchema(),
 			"trigger": objectSchema(map[string]any{
@@ -386,7 +386,8 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if work == "" || kind == "" || item == "" {
 		return nil, v2Error(spv2.CodeInvalidArgument, "trigger_complete: work / trigger.kind / trigger.item 必填")
 	}
-	if _, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete", protocol.CapSessionWrite); err != nil {
+	w, err := s.authorizeTargetWork(ctx, work, c, "trigger_complete", protocol.CapSessionWrite)
+	if err != nil {
 		return nil, err
 	}
 	exists, err := s.cfg.Store.TriggerItemExists(ctx, work, kind, item)
@@ -396,6 +397,20 @@ func (s *Server) triggerComplete(ctx context.Context, body []byte, c caller) (an
 	if !exists {
 		return nil, v2Error(spv2.CodeInvalidArgument,
 			"trigger_complete: trigger.item %s 未落库或不属于 work %s", item, work)
+	}
+	if claimID, ok := strings.CutPrefix(c.idempotencyKey, "redispatch:"); ok {
+		if c.identity() != w.Agent.ID || c.work != work {
+			return nil, authDenied("trigger_complete", "仅该 work 的 agent 可完成补派发")
+		}
+		err = s.cfg.Store.CompleteRedispatch(ctx, work, kind, item, claimID, time.Now())
+		if errors.Is(err, store.ErrTriggerConflict) {
+			return nil, v2Error(spv2.CodeConflict, "trigger_complete: %v", err)
+		}
+		if err != nil {
+			return nil, v2Error(spv2.CodeInternal, "trigger_complete: %v", err)
+		}
+		s.drainNextPendingTrigger(ctx, work)
+		return protocol.TriggerCompleteResult{Completed: true}, nil
 	}
 	err = s.cfg.Store.CompleteTrigger(ctx, work, kind, item)
 	if errors.Is(err, store.ErrTriggerConflict) {

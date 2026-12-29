@@ -144,7 +144,7 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 		"deliveries":                       {"deliver_id", "work", "trigger_kind", "trigger_item", "payload", "state", "created_at", "updated_at"},
 		"step_calls":                       {"work", "trigger_kind", "trigger_item", "call_index", "call_id", "created_at"},
 		"step_a2a":                         {"work", "trigger_kind", "trigger_item", "message_id", "created_at"},
-		"calls":                            {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "wake", "sync", "input", "created_at", "updated_at"},
+		"calls":                            {"id", "work", "service", "action", "mode", "pausable", "ttl_ms", "exec_deadline_ms", "remote_item_id", "observe_state", "exec_state", "phase", "reason", "result_ref", "remote_may_continue", "wake", "sync", "redispatch_until_ms", "input", "created_at", "updated_at"},
 		"call_controls":                    {"control_id", "call_id", "work", "op", "ttl_ms", "observe", "exec", "reason", "created_at", "updated_at"},
 		"seq_counters":                     {"conversation_id", "last_seq"},
 		"report_admission_unknown":         {"unknown_key", "attempt_id", "first_seen_at", "auth_mode", "authenticated", "peer_id", "claimed_id", "method", "frame_id", "stamp_work_id", "stamp_call_id", "work", "call_id", "source_kind", "source_service", "report_id", "report_seq", "remote_item_id", "raw_phase", "final", "raw_text_sha256", "data_wire_sha256", "data", "sig", "claimed_fp", "roster_fp", "reason", "class"},
@@ -181,8 +181,8 @@ func TestSchemaV2NewDatabase(t *testing.T) {
 			t.Errorf("表 %s 缺少新列 %s", c.table, c.column)
 		}
 	}
-	// 唯一索引：report_seq 去重 + calls 的部分唯一索引 + work 维度消息索引。
-	for _, idx := range []string{"uq_report_seq", "uq_calls_remote", "idx_messages_work"} {
+	// 回执去重、调用关联和按 work 查询的索引。
+	for _, idx := range []string{"uq_report_seq", "uq_calls_remote", "idx_messages_work", "idx_step_calls_call", "idx_local_judgments_call"} {
 		var n int
 		if err := st.db.QueryRow(
 			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx,

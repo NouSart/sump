@@ -17,11 +17,11 @@ package session
 //	     已过或补派发已达上限（redispatchCap=3，计数落 trigger_states.redispatch_count）
 //	     → 为每个未受理调用写 wait_expired 本地判断，再把触发收口为 completed（不改 calls 行）；
 //	     否则记一次补派发、重新打开为待处理并唤醒（step_open 返回 redispatch）。
-//	   - 没有未受理调用：直接重新打开为待处理并唤醒（模型可能调到一半崩溃，提交尚未发生）。
+//	   - 没有未受理调用时，已进入补派发的触发直接收口，未提交的推理重新打开并唤醒。
 //	a′. completed 触发带未受理调用（step_commit(calls) 已落账但派发前崩溃——M2 边界 1
 //	   的场景；提交即收口触发，这类崩溃不会留下 running 租约）：开账仍在受理期限内
-//	   → 不动（派发可能正在进行）；已过期限 → 补派发未达上限时重新打开为待处理并唤醒
-//	   （redispatch），达上限或已有等待到期判断后只写 wait_expired 判断（触发保持 completed）。
+//	   → 不动（派发可能正在进行）。过期后逐项判断，仍有可派发的项且未达上限时
+//	   重新打开并唤醒。其余超时项记录 wait_expired，已结束等待的项不再派发。
 //	b. 超期未终态的在途调用（已受理 running）→ 写 wait_expired 本地判断并唤醒；
 //	   calls 行保持原值；paused 不判（暂停的收口归 owner / cancel）。
 //	b′. exec=unknown 的调用 → 幂等确保 execution_unknown 判断存在（崩溃恢复），不压成 failed/done。
@@ -379,6 +379,13 @@ func (s *Server) reconcileExpiredTrigger(ctx context.Context, tr store.TriggerSt
 		return
 	}
 	if len(unaccepted) == 0 {
+		if tr.RedispatchCount > 0 {
+			// 补派发进程退出，但原调用都已受理或结束等待，无需再问模型。
+			if err := s.cfg.Store.CompleteExpiredTrigger(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem, now); err != nil {
+				s.logReconcileFence("补派发收口", tr, err)
+			}
+			return
+		}
 		// 没有未受理调用：模型可能调到一半崩溃（提交尚未发生），重新打开并唤醒。
 		if _, err := s.cfg.Store.ReopenExpiredTrigger(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem, now, false); err != nil {
 			s.logReconcileFence("重新打开", tr, err)
@@ -420,13 +427,8 @@ func (s *Server) reconcileExpiredTrigger(ctx context.Context, tr store.TriggerSt
 	s.notifyReconcileWake(w, tr, "reason", woken, metrics)
 }
 
-// reconcileCompletedUnaccepted 处理 completed 触发下「已开账、未受理」的调用（规则 a′）：
-// step_commit(calls) 落账即收口触发，reasoner 在派发前崩溃时不会留下 running 租约，
-// 只有这里能兜住（M2 边界 1）。开账仍在受理期限内不动（派发可能正在进行，补派发
-// 靠幂等键也不会重复执行，但没必要抢跑）；已过期限则补派发（重新打开 → redispatch），
-// 达上限后写 wait_expired 本地判断（触发保持 completed，不合成工具终态）。
-// 已完成 accept_timeout 结论的触发不再被重开：calls 保持 created（不再被本地合成标败），
-// 以已写入的等待到期判断为停止条件。
+// step_commit 开账即完成触发。受理窗口过后逐项检查：已取得许可的同步
+// 调用可能已经产生副作用，只登记结果待查，不能因此阻止同批未派发的项。
 func (s *Server) reconcileCompletedUnaccepted(ctx context.Context, tr store.TriggerStateRow, now time.Time, woken map[string]bool, metrics *spv2.Registry) {
 	unaccepted, err := s.cfg.Store.UnacceptedStepCalls(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem)
 	if err != nil || len(unaccepted) == 0 {
@@ -439,29 +441,20 @@ func (s *Server) reconcileCompletedUnaccepted(ctx context.Context, tr store.Trig
 	if !ok {
 		return
 	}
-	if tr.RedispatchCount >= redispatchCap {
-		for _, row := range unaccepted {
-			in := waitExpiredJudgmentInput(row, "redispatch_cap", judgmentPolicyRedispatchCap,
-				fmt.Sprintf("%d", redispatchCap), fmt.Sprintf("redispatch_count=%d", tr.RedispatchCount), now)
-			s.appendJudgmentAndWake(ctx, w, in, woken, metrics)
-		}
-		return
-	}
-	alreadyJudged := false
+	retry := false
 	for _, row := range unaccepted {
-		if s.hasTerminalWaitJudgment(ctx, tr.Work, row.ID) {
-			alreadyJudged = true
-			break
+		if row.CanDispatch(now) && tr.RedispatchCount < redispatchCap {
+			retry = true
+			continue
 		}
+		reason := "accept_timeout"
+		if tr.RedispatchCount >= redispatchCap {
+			reason = "redispatch_cap"
+		}
+		in := s.waitExpiredJudgmentForExpiredTrigger(row, reason, tr.RedispatchCount, now)
+		s.appendJudgmentAndWake(ctx, w, in, woken, metrics)
 	}
-	if alreadyJudged {
-		for _, row := range unaccepted {
-			if s.hasTerminalWaitJudgment(ctx, tr.Work, row.ID) {
-				continue
-			}
-			in := s.waitExpiredJudgmentForExpiredTrigger(row, "accept_timeout", tr.RedispatchCount, now)
-			s.appendJudgmentAndWake(ctx, w, in, woken, metrics)
-		}
+	if !retry {
 		return
 	}
 	if _, err := s.cfg.Store.ReopenCompletedTrigger(ctx, tr.Work, tr.TriggerKind, tr.TriggerItem, now); err != nil {

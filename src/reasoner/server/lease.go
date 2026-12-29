@@ -12,24 +12,34 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
-
 	"github.com/NouSart/sump/reasoner/llm"
+	"github.com/NouSart/sump/service"
 )
 
 // leaseChargeHook 仅供同包测试注入（nil = 真调用）。
-func (s *Server) chargeToolLease(ctx context.Context, trace string) error {
+func (s *Server) chargeToolLease(ctx context.Context, trace, callID, claimID string) error {
 	if s.leaseChargeHook != nil {
 		return s.leaseChargeHook(ctx, trace)
 	}
-	if trace == "" {
-		return errors.New("工具执行缺少 trace，无法扣租约")
+	if trace == "" || callID == "" {
+		return errors.New("工具执行缺少 work 或 call_id，无法核对租约")
 	}
-	_, err := s.Call(ctx, s.sessionName(), "lease_charge", map[string]any{
+	body := map[string]any{
 		"work":  trace,
 		"delta": map[string]any{"tool_calls": 1},
-	}, trace)
+	}
+	if claimID != "" {
+		body["claim_id"] = claimID
+	}
+	raw, err := s.CallWithHeader(ctx, s.sessionName(), "lease_charge", body, trace, service.CallHeader{CallID: callID})
 	if err != nil {
 		return fmt.Errorf("工具租约扣减失败（不执行本次工具）: %w", err)
+	}
+	var reply struct {
+		CallID string `msgpack:"call_id"`
+	}
+	if protocol.DecodeRaw(raw, &reply) != nil || reply.CallID != callID {
+		return errMissingDispatchPermit
 	}
 	return nil
 }
@@ -91,9 +101,12 @@ func (s *Server) toolBalance(ctx context.Context, work string, previous *int) (i
 	return *left, true
 }
 
+// 旧版会话服务仅返回余额，不能据此推断它已登记单次派发。
+var errMissingDispatchPermit = errors.New("未取得匹配的工具派发许可，请核对会话服务版本")
+
 // chargeBeforeTool 是"执行工具前必须先扣租约"的唯一入口；抽出来让同包测试能守住这条判断。
-func (s *Server) chargeBeforeTool(ctx context.Context, trace string) error {
-	if err := s.chargeToolLease(ctx, trace); err != nil {
+func (s *Server) chargeBeforeTool(ctx context.Context, trace, callID, claimID string) error {
+	if err := s.chargeToolLease(ctx, trace, callID, claimID); err != nil {
 		return err
 	}
 	return nil

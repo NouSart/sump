@@ -106,15 +106,24 @@ type CallRow struct {
 	Sync  bool
 	Input []byte
 
+	// 0 表示尚未派发，正值是异步幂等重发截止时间。旧账本或不可重发的调用读作 -1。
+	RedispatchUntilMS int64
+
 	CreatedAt string
 	UpdatedAt string
 }
 
+// CanDispatch 只判断原调用是否有安全派发的依据，最终许可仍由扣减事务裁定。
+func (r CallRow) CanDispatch(now time.Time) bool {
+	return r.RedispatchUntilMS == 0 || (!r.Sync && r.RedispatchUntilMS > now.UnixMilli())
+}
+
 // CallOptions 是开账时的派发选项（M2 S1b）。零值 = each / 非同步 / 不保存派发载荷。
 type CallOptions struct {
-	Wake  string // each / batch（空 = each）
-	Sync  bool
-	Input []byte // 派发载荷原样（msgpack 字节，不改写）
+	Wake      string // each / batch（空 = each）
+	Sync      bool
+	Input     []byte // 派发载荷原样（msgpack 字节，不改写）
+	Untracked bool   // 调用方未使用逐项派发许可，不能推断它尚未发送。
 }
 
 // ControlRow 是 call_controls 表的一行（control_id 幂等记录）。
@@ -286,12 +295,16 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 	if len(opts.Input) > 0 {
 		inputArg = opts.Input
 	}
+	var until any
+	if !opts.Untracked {
+		until = 0
+	}
 	if _, err := ex.ExecContext(ctx, `INSERT INTO calls
 		(id, work, service, action, mode, pausable, ttl_ms, exec_deadline_ms, remote_item_id,
-		 observe_state, exec_state, phase, reason, result_ref, remote_may_continue, wake, sync, input, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,NULL,?,?,NULL,'','',0,?,?,?,?,?)`,
+		 observe_state, exec_state, phase, reason, result_ref, remote_may_continue, wake, sync, redispatch_until_ms, input, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,NULL,?,?,NULL,'','',0,?,?,?,?,?,?)`,
 		id, work, service, action, mode, btoi(pausable), ttlMS, execDeadlineMS,
-		CallObserveWaiting, CallExecCreated, wake, btoi(opts.Sync), inputArg, now, now); err != nil {
+		CallObserveWaiting, CallExecCreated, wake, btoi(opts.Sync), until, inputArg, now, now); err != nil {
 		return "", fmt.Errorf("创建 call %s: %w", id, err)
 	}
 	return id, nil
@@ -301,7 +314,7 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 // tasks 走 LEFT JOIN：work 没挂 task 或任务行缺失时 conversation_id 为空，不报错。
 const selectCallSQL = `SELECT c.id, c.work, c.service, c.action, c.mode, c.pausable,
 	c.ttl_ms, c.exec_deadline_ms, COALESCE(c.remote_item_id, ''), c.observe_state, c.exec_state,
-	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.wake, c.sync, c.input,
+	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.wake, c.sync, COALESCE(c.redispatch_until_ms, -1), c.input,
 	c.created_at, c.updated_at,
 	COALESCE(w.owner_id, ''), COALESCE(w.task, ''), COALESCE(t.conversation_id, '')
 	FROM calls c
@@ -317,7 +330,7 @@ func scanCallRow(r rowScanner) (CallRow, error) {
 	var pausable, remoteMayContinue, sync int
 	if err := r.Scan(&out.ID, &out.Work, &out.Service, &out.Action, &out.Mode, &pausable,
 		&out.TTLMS, &out.ExecDeadlineMS, &out.RemoteItemID, &out.Observe, &out.Exec,
-		&out.Phase, &out.Reason, &out.ResultRef, &remoteMayContinue, &out.Wake, &sync, &out.Input,
+		&out.Phase, &out.Reason, &out.ResultRef, &remoteMayContinue, &out.Wake, &sync, &out.RedispatchUntilMS, &out.Input,
 		&out.CreatedAt, &out.UpdatedAt,
 		&out.Owner, &out.Task, &out.ConversationID); err != nil {
 		return CallRow{}, err
@@ -326,6 +339,16 @@ func scanCallRow(r rowScanner) (CallRow, error) {
 	out.RemoteMayContinue = remoteMayContinue != 0
 	out.Sync = sync != 0
 	return out, nil
+}
+
+// DispatchTarget 只读开账后不变的工具标识，不为每次扣减复制整份输入载荷。
+// 派发资格、认领和预算仍在 ReserveDispatch 的同一事务内检查。
+func (s *Store) DispatchTarget(ctx context.Context, work, id string) (service, action string, sync bool, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT service, action, sync FROM calls WHERE work=? AND id=?", work, id).Scan(&service, &action, &sync)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrCallNotFound
+	}
+	return
 }
 
 // GetCall 读一条 call（含 works / tasks 联表的 owner / task / conversation_id）。

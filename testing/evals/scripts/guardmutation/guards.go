@@ -701,7 +701,7 @@ var guards = []guard{
 	{
 		name: "执行工具前不扣租约",
 		file: "src/reasoner/server/lease.go",
-		old: `	if err := s.chargeToolLease(ctx, trace); err != nil {
+		old: `	if err := s.chargeToolLease(ctx, trace, callID, claimID); err != nil {
 		return err
 	}
 `,
@@ -710,10 +710,10 @@ var guards = []guard{
 	{
 		name: "扣租约失败仍放行工具",
 		file: "src/reasoner/server/lease.go",
-		old: `	if err := s.chargeToolLease(ctx, trace); err != nil {
+		old: `	if err := s.chargeToolLease(ctx, trace, callID, claimID); err != nil {
 		return err
 	}`,
-		new: `	_ = s.chargeToolLease(ctx, trace)`,
+		new: `	_ = s.chargeToolLease(ctx, trace, callID, claimID)`,
 	},
 	// M2 S2-3 重定向：收尾推进 work done 的等价位置是 stepFinishTask（旧 boardClose 已删除）。
 	{

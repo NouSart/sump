@@ -33,7 +33,8 @@ func waitExpiredJudgmentInput(row store.CallRow, cause, policyKey, policyValue, 
 		summary = fmt.Sprintf("调用 %s 的执行端已回报状态 %s，但等待结果到期，尚未收到最终补报。", row.ID, row.Exec)
 	}
 	return store.JudgmentInput{
-		Work: row.Work, CallID: row.ID, Kind: store.JudgmentKindWaitExpired,
+		CheckUnaccepted: row.Exec == store.CallExecCreated,
+		Work:            row.Work, CallID: row.ID, Kind: store.JudgmentKindWaitExpired,
 		PolicyKey: policyKey, PolicyValue: policyValue, Cause: cause,
 		Summary: summary, DeadlineAt: deadlineAt,
 		Uncertainty: judgmentUncertaintyUnknown, RecommendedAction: judgmentActionWaitAndVerify,
@@ -128,16 +129,4 @@ func (s *Server) waitExpiredJudgmentForExpiredTrigger(row store.CallRow, reason 
 	limitMS := int64(s.currentCallAcceptTimeoutMS())
 	return waitExpiredJudgmentInput(row, "accept_timeout", judgmentPolicyAcceptTimeout,
 		strconv.FormatInt(limitMS, 10), s.waitDeadlineAt(row, limitMS), now)
-}
-
-func (s *Server) hasTerminalWaitJudgment(ctx context.Context, work, callID string) bool {
-	ok, err := s.cfg.Store.HasJudgmentWithPolicy(ctx, work, callID, store.JudgmentKindWaitExpired,
-		judgmentPolicyAcceptTimeout, judgmentPolicyRedispatchCap)
-	if err != nil {
-		if s.logger != nil {
-			s.logger.Printf("账本对账: 查询 call %s 的等待到期判断失败: %v", callID, err)
-		}
-		return false
-	}
-	return ok
 }

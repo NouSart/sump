@@ -26,7 +26,7 @@ func TestChargeBeforeToolPropagatesFailure(t *testing.T) {
 		charged = trace
 		return errors.New("预算不足（测试注入）")
 	}
-	err := s.chargeBeforeTool(context.Background(), "w1")
+	err := s.chargeBeforeTool(context.Background(), "w1", "call-1", "")
 	if err == nil {
 		t.Fatal("扣租约失败必须返回错误（不得放行工具）")
 	}
@@ -35,7 +35,7 @@ func TestChargeBeforeToolPropagatesFailure(t *testing.T) {
 	}
 	// 成功路径必须返回 nil，且仍走同一个 trace。
 	s.leaseChargeHook = func(_ context.Context, trace string) error { charged = trace; return nil }
-	if err := s.chargeBeforeTool(context.Background(), "w2"); err != nil {
+	if err := s.chargeBeforeTool(context.Background(), "w2", "call-2", ""); err != nil {
 		t.Fatalf("成功路径不应报错: %v", err)
 	}
 	if charged != "w2" {

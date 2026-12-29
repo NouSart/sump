@@ -191,7 +191,9 @@ func reconcileStepOpen(t *testing.T, env *reconcileEnv, work, kind, item string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := env.srv.stepOpen(context.Background(), body, testCaller(work, spv2.AgentRef("agent-r")))
+	c := testCaller(work, spv2.AgentRef("agent-r"))
+	c.idempotencyKey = "dispatch:" + spv2.NewID()
+	out, err := env.srv.stepOpen(context.Background(), body, c)
 	if err != nil {
 		return protocol.StepOpenResponse{}, err
 	}
@@ -207,7 +209,9 @@ func reconcileStepCommitCalls(t *testing.T, env *reconcileEnv, work, kind, item,
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := env.srv.stepCommit(context.Background(), body, testCaller(work, spv2.AgentRef("agent-r")))
+	c := testCaller(work, spv2.AgentRef("agent-r"))
+	c.idempotencyKey = "dispatch:" + claim
+	out, err := env.srv.stepCommit(context.Background(), body, c)
 	if err != nil {
 		t.Fatalf("step_commit(calls): %v", err)
 	}
