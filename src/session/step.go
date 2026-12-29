@@ -245,11 +245,18 @@ func (s *Server) stepOpen(ctx context.Context, body []byte, c caller) (any, erro
 			if !r.CanDispatch(now) {
 				continue
 			}
-			resp.Redispatch = append(resp.Redispatch, protocol.RedispatchItem{
-				CallID: r.ID, Service: r.Service, Action: r.Action, Input: r.Input,
-				// 同步项仍需获得首次派发许可，再由执行端用 report_result 补报。
-				Sync: r.Sync,
-			})
+			entry := protocol.RedispatchItem{
+				CallID: r.ID, Service: r.Service, Action: r.Action, Input: r.Input, Sync: r.Sync,
+			}
+			if r.RedispatchUntilMS > 0 {
+				// 执行端也要按它看到的名册核对剩余窗口。缺少原始时间时不能当作首次派发。
+				start, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
+				if err != nil || start.UnixMilli() <= 0 {
+					continue
+				}
+				entry.RetrySinceMS, entry.RetryUntilMS = start.UnixMilli(), r.RedispatchUntilMS
+			}
+			resp.Redispatch = append(resp.Redispatch, entry)
 		}
 	}
 

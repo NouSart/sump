@@ -229,3 +229,41 @@ func TestSyncDispatchUntrackedRecovery(t *testing.T) {
 		t.Fatalf("新执行端未能立即接管: %+v, err=%v", open, err)
 	}
 }
+
+func TestRedispatchCarriesOriginalWindow(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := t.Context()
+	const work = "original-window"
+	item, receipt := openDispatchStep(t, env, work, true)
+	id := receipt.Calls[2].CallID
+	if _, err := env.st.ReserveDispatch(ctx, work, store.DispatchRequest{CallID: id, TTLMS: time.Hour.Milliseconds()}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := env.st.GetCall(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.ReopenCompletedTrigger(ctx, work, "user", item, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	open, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil || len(open.Redispatch) != 3 {
+		t.Fatalf("补派发清单: %+v %v", open, err)
+	}
+	for i, c := range open.Redispatch {
+		if c.CallID != receipt.Calls[i].CallID {
+			t.Fatal("调用编号错位")
+		}
+		if c.CallID == id {
+			if c.RetrySinceMS != start.UnixMilli() || c.RetryUntilMS != start.Add(time.Hour).UnixMilli() {
+				t.Fatalf("原始期限丢失或漂移: %+v", c)
+			}
+		} else if c.RetrySinceMS != 0 || c.RetryUntilMS != 0 {
+			t.Fatalf("未获许可项不得被标成重试: %+v", c)
+		}
+	}
+}

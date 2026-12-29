@@ -150,7 +150,7 @@ func (s *Server) asyncRetryWindow(name, action string) int64 {
 			continue
 		}
 		for _, m := range card.Methods {
-			if m.Name == action && m.Tool && m.LongRunning && m.Idempotent {
+			if m.Name == action && m.Tool && m.LongRunning && m.Idempotent && m.Shape == spv2.ShapeCall && !m.Streaming {
 				return max(m.IdempotencyTTLMS, 0)
 			}
 		}

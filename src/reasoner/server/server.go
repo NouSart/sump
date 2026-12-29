@@ -179,7 +179,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setToolConcurrency(n)
 		return nil
 	}, service.Label("同时跑几个工具"),
-		service.Hint("填 -1 表示不限制；填太大会同时压很多请求"),
+		service.Hint("每一步可同时派发的工具数，异步工具受理后释放名额。填 -1 表示不限"),
 		service.As("number"),
 		service.Unit("count"))
 	s.HandleSetting("tool.timeout_ms", strconv.FormatInt(cfg.ToolTimeout.Milliseconds(), 10), func(v string) error {
@@ -190,7 +190,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setToolTimeout(time.Duration(n) * time.Millisecond)
 		return nil
 	}, service.Label("单次工具调用超时"),
-		service.Hint("到点还没回来就算这次失败"),
+		service.Hint("超过期限停止等待本次回执。工具可能已执行，重试前请核实结果"),
 		service.As("number"),
 		service.Unit("ms"))
 	// experience.timeout_ms：长期记忆是软依赖，超时就跳过这次的记忆（本轮照常推理）。

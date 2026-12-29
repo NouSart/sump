@@ -1,7 +1,7 @@
 package server
 
 // 租约与 work 状态的生产接线（spec §6.4/§6.3）：
-// - 每次真正执行远端工具前，向 session 的 lease_charge 扣一次 tool_calls；
+// - 每项工具首次取得派发许可时扣一次 tool_calls，幂等补发复用该项预算。
 // - 轮次边界把 work 状态推进（done/cancelled/waiting）。
 // 扣不到租约就不执行工具：不做"先跑再说"的静默降级。
 

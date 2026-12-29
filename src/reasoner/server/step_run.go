@@ -182,13 +182,15 @@ func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protoc
 	s.runToolBatch(ctx, work, len(open.Redispatch), func(i int) {
 		item := open.Redispatch[i]
 		m, ok := s.advertisedTool(item.Service, item.Action)
-		if !ok || m.LongRunning == item.Sync || item.CallID == "" || len(item.Input) == 0 {
+		if !ok || m.LongRunning == item.Sync || item.CallID == "" || len(item.Input) == 0 ||
+			!retryAllowed(m, item.RetrySinceMS, item.RetryUntilMS, time.Now().UnixMilli()) {
 			s.logger.Printf("stepRun: 补派发条件不满足（work=%s call=%s %s/%s）", work, item.CallID, item.Service, item.Action)
 			return
 		}
 		p := stepCallPlan{
 			call: llm.ToolCall{ID: item.CallID, Type: "function", Function: llm.FunctionCall{Name: item.Service + "__" + item.Action}},
 			svc:  item.Service, action: item.Action, rawIn: item.Input, sync: item.Sync, redispatchClaim: open.ClaimID,
+			retrySinceMS: item.RetrySinceMS, retryUntilMS: item.RetryUntilMS,
 		}
 		if p.sync {
 			p.call.Function.Arguments = rawToJSONText(item.Input)
@@ -353,7 +355,19 @@ type stepCallPlan struct {
 	rawIn           msgpack.RawMessage
 	sync            bool   // 名册未声明 long_running 即为同步
 	redispatchClaim string // 首次派发为空，补派发绑定当前认领。
-	execErr         error  // 非 nil = 不执行，直接补报 failed（工具不可用 / 参数非法）
+	retrySinceMS    int64
+	retryUntilMS    int64
+	execErr         error // 非 nil = 不执行，直接补报 failed（工具不可用 / 参数非法）
+}
+
+// retryAllowed 在申请许可前及出站前检查同一个窗口。首次派发没有重试窗口。
+// 两端名册独立更新，不能仅凭另一端授予许可就假设工具仍支持重放。
+func retryAllowed(m spv2.Method, since, until, now int64) bool {
+	if since == 0 && until == 0 {
+		return true
+	}
+	return m.Tool && m.Shape == spv2.ShapeCall && !m.Streaming && m.LongRunning && m.Idempotent &&
+		0 < since && since <= now && now < until && now-since < min(m.IdempotencyTTLMS, time.Hour.Milliseconds())
 }
 
 // stepCalls 提交 calls 结果并推进每个新开账的调用：异步发派发帧，同步在本步内执行并补报。
@@ -475,7 +489,7 @@ func (s *Server) runToolBatch(ctx context.Context, work string, count int, run f
 }
 
 // stepDispatchAsync 派发一次异步调用：帧头带 call_id / report_to / idempotency_key，
-// 工具把受理与补报直报会话服务。执行前按现有做法扣租约；扣不到就不派发
+// 工具把受理与补报直报会话服务。执行前申请派发许可，未获许可就不派发
 // （调用停在未受理态，由 session 对账核实，不静默放行）。
 // cap 是本步从 step_open 回执拿到的令牌，原样进帧头（第四步 D3-2：中间方不伪造、不增权）。
 func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallPlan, callID, cap string) {
@@ -486,6 +500,13 @@ func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallP
 		s.recordTool(p.call.Function.Name, start, err)
 		s.logger.Printf("stepRun: 租约扣减失败，不派发（work=%s call=%s）: %v", work, callID, err)
 		return
+	}
+	if p.retrySinceMS != 0 || p.retryUntilMS != 0 {
+		m, ok := s.advertisedTool(p.svc, p.action)
+		if !ok || !retryAllowed(m, p.retrySinceMS, p.retryUntilMS, time.Now().UnixMilli()) {
+			s.logger.Printf("stepRun: 补派发时无法确认工具仍能去重，跳过重发（work=%s call=%s）", work, callID)
+			return
+		}
 	}
 	data, err := s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID, cap))
 	s.recordTool(p.call.Function.Name, start, err)

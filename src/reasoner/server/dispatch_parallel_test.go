@@ -33,7 +33,12 @@ func TestDispatchSlowAcceptance(t *testing.T) {
 				calls = append(calls, tc)
 				if recovering {
 					open.Phase = "redispatch"
-					open.Redispatch = append(open.Redispatch, protocol.RedispatchItem{CallID: fmt.Sprintf("call-%d", i), Service: name, Action: action, Input: []byte{0x80}, Sync: i == total})
+					item := protocol.RedispatchItem{CallID: fmt.Sprintf("call-%d", i), Service: name, Action: action, Input: []byte{0x80}, Sync: i == total}
+					if !item.Sync {
+						item.RetrySinceMS = time.Now().Add(-time.Second).UnixMilli()
+						item.RetryUntilMS = time.Now().Add(time.Minute).UnixMilli()
+					}
+					open.Redispatch = append(open.Redispatch, item)
 				}
 			}
 			env.fake.Replies = []llm.Message{{Role: "assistant", ToolCalls: calls}}

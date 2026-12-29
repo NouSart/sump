@@ -632,7 +632,7 @@ func startStepAsyncTool(t *testing.T, c *stepCenter) *stepToolStub {
 	t.Helper()
 	ts := &stepToolStub{}
 	srv, url := stepEndpoint(t, "worker", spv2.Method{
-		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true, Idempotent: true,
+		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true, Idempotent: true, IdempotencyTTLMS: 3600000,
 		Input: map[string]any{"type": "object", "description": "{command}"},
 	})
 	srv.Handle("run", func(ctx context.Context, call *spv2.Call) error {
@@ -674,6 +674,7 @@ func startStepSyncTool(t *testing.T, c *stepCenter) *stepToolStub {
 // ---------- 环境 ----------
 
 type stepEnv struct {
+	center *stepCenter
 	s      *Server
 	fake   *llm.Fake
 	sess   *stepSessionStub
@@ -697,7 +698,7 @@ func startStepEnv(t *testing.T, opts stepEnvOpts) *stepEnv {
 	if sessionName == "" {
 		sessionName = "session"
 	}
-	env := &stepEnv{fake: &llm.Fake{}}
+	env := &stepEnv{fake: &llm.Fake{}, center: c}
 	env.sess = startStepSession(t, c, sessionName, "portal")
 	env.portal = startStepPortal(t, c, !opts.noProgress)
 	env.worker = startStepAsyncTool(t, c)
@@ -1077,7 +1078,7 @@ func TestStepRunRedispatchResendsOriginal(t *testing.T) {
 		Claimed: true, ClaimID: "claim-3", Phase: "redispatch",
 		Context: stepReasonOpen().Context,
 		Redispatch: []protocol.RedispatchItem{
-			{CallID: "call-9", Service: "worker", Action: "run", Input: input},
+			{CallID: "call-9", Service: "worker", Action: "run", Input: input, RetrySinceMS: time.Now().Add(-time.Second).UnixMilli(), RetryUntilMS: time.Now().Add(time.Minute).UnixMilli()},
 		},
 	}
 	env.sess.mu.Unlock()
