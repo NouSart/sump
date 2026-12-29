@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -178,7 +179,8 @@ func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protoco
 //
 // 令牌来源：补派发阶段没有新的认领，令牌同样取自本次 step_open 的回执（open.Cap）。
 func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse) (map[string]any, error) {
-	for _, item := range open.Redispatch {
+	s.runToolBatch(ctx, work, len(open.Redispatch), func(i int) {
+		item := open.Redispatch[i]
 		if item.Sync {
 			p := stepCallPlan{
 				call: llm.ToolCall{
@@ -191,17 +193,17 @@ func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protoc
 				},
 				svc: item.Service, action: item.Action, rawIn: item.Input, sync: true,
 			}
-			s.stepRunSync(ctx, work, open.Context, p, item.CallID, nil, open.Cap)
-			continue
+			s.stepRunSync(ctx, work, open.Context, p, item.CallID, open.Cap)
+			return
 		}
 		cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
+		defer cancel()
 		_, err := s.CallWithHeader(cctx, item.Service, item.Action, item.Input, work, s.stepDispatchHeader(item.CallID, open.Cap))
-		cancel()
 		if err != nil {
 			// 无回执不代表远端未执行：不重放；租约到期后由 session 对账兜底（标败或再补派发）。
 			s.logger.Printf("stepRun: 补派发失败（work=%s call=%s %s/%s）: %v", work, item.CallID, item.Service, item.Action, err)
 		}
-	}
+	})
 	s.stepTriggerComplete(ctx, work, trigger)
 	return map[string]any{"status": "calls"}, nil
 }
@@ -409,38 +411,59 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 		s.pushProgress(base.Work.Entry, cidOf(base), base.Task.ID, seqBase+int64(i), kindToolCall, text, metaJSON, work)
 	}
 
-	// 单步内的并发上限用随请求生灭的信号量（不建按会话索引的内存表）。
-	var sem chan struct{}
-	if n := s.toolConcurrency(); n >= 0 {
-		if n == 0 {
-			n = 10
-		}
-		sem = make(chan struct{}, n)
-	}
-	var wg sync.WaitGroup
-	asyncDispatched := false
-	for _, item := range commit.Calls {
+	var asyncDispatched atomic.Bool
+	s.runToolBatch(ctx, work, len(commit.Calls), func(i int) {
+		item := commit.Calls[i]
 		if item.State != "new" || item.Index < 0 || item.Index >= len(plans) {
-			continue // exists = 同触发重放命中既有行：已派发过，不重复派发
+			return // 同触发重放命中既有行，不重复派发。
 		}
 		p := plans[item.Index]
 		if p.sync {
-			wg.Add(1)
-			go func(p stepCallPlan, callID string) {
-				defer wg.Done()
-				s.stepRunSync(ctx, work, base, p, callID, sem, open.Cap)
-			}(p, item.CallID)
-		} else {
-			s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
-			asyncDispatched = true
+			s.stepRunSync(ctx, work, base, p, item.CallID, open.Cap)
+			return
 		}
-	}
-	wg.Wait()
-	if asyncDispatched {
+		s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
+		asyncDispatched.Store(true)
+	})
+	if asyncDispatched.Load() && ctx.Err() == nil {
 		// 有在途异步调用：work 记 waiting（不能 done——结果还要经补报回来）。
 		s.updateWorkStatus(work, "waiting")
 	}
 	return map[string]any{"status": "calls"}, nil
+}
+
+// runToolBatch 只限制本步正在派发的调用。慢受理只占一个名额，异步工具在
+// 回执后即释放名额。首次和恢复派发都在所有工人退出后才收口。
+func (s *Server) runToolBatch(ctx context.Context, work string, count int, run func(int)) {
+	limit := s.toolConcurrency()
+	switch {
+	case limit < 0:
+		limit = count
+	case limit == 0:
+		limit = 10
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(limit, count) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= count {
+					return
+				}
+				func() {
+					// 子协程不受 resume 的 recover 保护。异常项交给账本对账，其余项继续。
+					defer func() {
+						if recover() != nil {
+							s.logger.Printf("stepRun: 工具派发 panic 已隔离（work=%s index=%d）", work, i)
+						}
+					}()
+					run(i)
+				}()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // stepDispatchAsync 派发一次异步调用：帧头带 call_id / report_to / idempotency_key，
@@ -478,19 +501,10 @@ func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallP
 // item_id 用 call_id：同步调用没有远端受理句柄，执行方就是本服务，账本标识即句柄。
 // cap 只进**派发帧**（代表用户请求外部能力）；随后的 report_result 是本服务以 agent
 // 身份补报账本，不带令牌。
-func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID string, sem chan struct{}, cap string) {
+func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID, cap string) {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 	defer cancel()
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-cctx.Done():
-			s.stepReportSync(ctx, work, base, p, callID, "failed", "错误: 等待并发额度超时", nil, fmt.Errorf("等待并发额度超时"))
-			return
-		}
-	}
 	var err error
 	text, phase := "", "done"
 	var data msgpack.RawMessage

@@ -595,9 +595,10 @@ func startStepPortal(t *testing.T, c *stepCenter, declaresProgress bool) *stepPo
 // ---------- 工具替身 ----------
 
 type stepToolStub struct {
-	mu     sync.Mutex
-	frames []spv2.Frame
-	errMsg string
+	beforeReply func(context.Context, string)
+	mu          sync.Mutex
+	frames      []spv2.Frame
+	errMsg      string
 }
 
 func (ts *stepToolStub) framesSnapshot() []spv2.Frame {
@@ -620,10 +621,14 @@ func startStepAsyncTool(t *testing.T, c *stepCenter) *stepToolStub {
 		Name: "run", Shape: spv2.ShapeCall, Tool: true, LongRunning: true,
 		Input: map[string]any{"type": "object", "description": "{command}"},
 	})
-	srv.Handle("run", func(_ context.Context, call *spv2.Call) error {
+	srv.Handle("run", func(ctx context.Context, call *spv2.Call) error {
 		ts.mu.Lock()
 		ts.frames = append(ts.frames, call.Frame)
+		before := ts.beforeReply
 		ts.mu.Unlock()
+		if before != nil {
+			before(ctx, call.Frame.CallID)
+		}
 		return call.Reply(map[string]any{"item_id": "job-1", "phase": "queued"})
 	})
 	c.register(t, "worker", url, srv.Card().Methods)
