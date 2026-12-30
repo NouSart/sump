@@ -32,23 +32,25 @@ func (c *Client) Stream(ctx context.Context, f Frame) (<-chan Frame, error) {
 		return nil, err
 	}
 	c.pendingMu.Lock()
-	select {
-	case <-c.closed:
+	if err := c.checkRequestLocked(f); err != nil {
 		c.pendingMu.Unlock()
-		return nil, ErrConnClosed
-	default:
-	}
-	if c.occupiedLocked(f.ID) {
-		c.pendingMu.Unlock()
-		return nil, ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
+		return nil, err
 	}
 	s := &incomingStream{replyRoute: c.routeFor(f), parts: make(chan Frame, maxQueuedParts+1), last: make(map[string]int64)}
 	c.streams[f.ID] = s
 	id := f.ID
-	s.stop = context.AfterFunc(ctx, func() { c.detachStream(id, s) })
 	c.pendingMu.Unlock()
-	if err := c.writeFrame(ctx, f); err != nil {
-		c.detachStream(id, s)
+	err := c.writeFrame(ctx, f)
+	c.pendingMu.Lock()
+	if c.streams[id] == s {
+		if err != nil {
+			c.discardStreamLocked(id, s)
+		} else {
+			s.stop = context.AfterFunc(ctx, func() { c.detachStream(id, s) })
+		}
+	}
+	c.pendingMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	return s.parts, nil
@@ -58,6 +60,7 @@ func (c *Client) detachStream(id string, s *incomingStream) {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if c.streams[id] == s {
+		c.abandonLocked(id, s.replyRoute)
 		c.discardStreamLocked(id, s)
 	}
 }
@@ -72,7 +75,9 @@ func (c *Client) discardStreamLocked(id string, s *incomingStream) {
 func (c *Client) closeStreamLocked(id string) {
 	s := c.streams[id]
 	delete(c.streams, id)
-	s.stop()
+	if s.stop != nil {
+		s.stop()
+	}
 	close(s.parts)
 }
 
@@ -195,6 +200,10 @@ func (c *Client) receiveStreamLocked(s *incomingStream, f Frame) {
 }
 
 func (c *Client) failStreamLocked(s *incomingStream, f Frame, code, msg string) {
+	// 本地容量失败会生成一个终态，远端原请求仍可能继续发送。
+	if !terminalReply(f) {
+		c.abandonLocked(f.ReplyTo, s.replyRoute)
+	}
 	f.Body = nil
 	if part := f.Stream; part != nil {
 		f.Stream = &Stream{ID: part.ID, Seq: part.Seq, End: true}

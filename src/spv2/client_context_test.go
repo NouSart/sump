@@ -240,7 +240,7 @@ func TestCancelDuringQueuedWrite(t *testing.T) {
 	}
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
-	if len(c.streams)+len(c.pending) != 0 {
+	if len(c.streams)+len(c.pending)+len(c.abandoned) != 0 {
 		t.Fatal("排队取消后仍保留等待中的调用")
 	}
 }

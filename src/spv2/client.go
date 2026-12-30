@@ -68,6 +68,7 @@ type Client struct {
 	pending   map[string]*pendingReply
 	streams   map[string]*incomingStream
 	sent      map[string]*replyRoute // Send 不等待回执，但其编号在终态前仍被占用。
+	abandoned map[string]replyRoute  // 已写出但不再等待的调用，只保留终态匹配信息。
 
 	// §5.1：连接的第一帧必须是 hello。客户端在第一次真正收发前自动完成握手，
 	// 目标取该帧的 to（调用方本来就知道要访问哪个服务）。
@@ -161,6 +162,7 @@ func (c *Client) Close() error {
 			c.closeStreamLocked(id)
 		}
 		c.sent = nil
+		c.abandoned = nil
 		c.pendingMu.Unlock()
 	})
 	return nil
@@ -222,7 +224,43 @@ func (c *Client) writeFrame(ctx context.Context, f Frame) error {
 const maxPendingSends = 1024
 
 func (c *Client) occupiedLocked(id string) bool {
-	return c.pending[id] != nil || c.streams[id] != nil || c.sent[id] != nil
+	_, abandoned := c.abandoned[id]
+	return abandoned || c.pending[id] != nil || c.streams[id] != nil || c.sent[id] != nil
+}
+
+// 每个等待者在写入前预留一个位置，避免同时取消时不得不提前淘汰尚无终态的编号。
+// Send 单独计数，取消流的控制请求可再用一个位置。
+const maxPendingReplies = 1024
+
+func (c *Client) checkRequestLocked(f Frame) error {
+	select {
+	case <-c.closed:
+		return ErrConnClosed
+	default:
+	}
+	if c.occupiedLocked(f.ID) {
+		return ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
+	}
+	limit := maxPendingReplies
+	if f.Method == "cancel" {
+		limit++
+	}
+	if len(c.pending)+len(c.streams)+len(c.abandoned) >= limit {
+		return ErrCode(CodeResourceExhausted, "本连接未收到终态的请求已达上限", true, nil)
+	}
+	return nil
+}
+
+func (c *Client) abandonLocked(id string, route replyRoute) {
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
+	if c.abandoned == nil {
+		c.abandoned = make(map[string]replyRoute)
+	}
+	c.abandoned[id] = route
 }
 
 func (c *Client) reserveSend(id string, route *replyRoute) error {
@@ -294,8 +332,9 @@ func (c *Client) Call(ctx context.Context, f Frame) (Frame, error) {
 
 type pendingReply struct {
 	replyRoute
-	hello bool
-	ch    chan callResult
+	hello        bool
+	terminalSeen bool
+	ch           chan callResult
 }
 
 type callResult struct {
@@ -330,15 +369,21 @@ func (c *Client) callRaw(ctx context.Context, f Frame) (Frame, error) {
 	id := f.ID
 	ch := make(chan callResult, 1)
 	c.pendingMu.Lock()
-	if c.occupiedLocked(id) {
+	if err := c.checkRequestLocked(f); err != nil {
 		c.pendingMu.Unlock()
-		return Frame{}, ErrCode(CodeConflict, "该请求编号仍在等待回复", false, nil)
+		return Frame{}, err
 	}
-	c.pending[id] = &pendingReply{replyRoute: c.routeFor(f), hello: f.Method == "hello", ch: ch}
+	p := &pendingReply{replyRoute: c.routeFor(f), hello: f.Method == "hello", ch: ch}
+	c.pending[id] = p
 	c.pendingMu.Unlock()
+	abandoned := false
 	defer func() {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
+		// 取消和终态可能同时到达。读循环在同一把锁内标记已到达的终态。
+		if abandoned && !p.terminalSeen {
+			c.abandonLocked(id, p.replyRoute)
+		}
 		c.pendingMu.Unlock()
 	}()
 	if err := c.writeFrame(ctx, f); err != nil {
@@ -348,6 +393,7 @@ func (c *Client) callRaw(ctx context.Context, f Frame) (Frame, error) {
 	case result := <-ch:
 		return result.frame, result.err
 	case <-ctx.Done():
+		abandoned = true
 		return Frame{}, ctx.Err()
 	case <-c.closed:
 		// 读循环可能在投递终态后紧接着读到关闭帧。
@@ -536,12 +582,20 @@ func (c *Client) readLoop() {
 	}
 }
 
+func terminalReply(f Frame) bool {
+	return f.Type == TypeReply || (f.Type == TypeStream && f.Stream != nil && f.Stream.End)
+}
+
 func (c *Client) routeReply(f Frame) (handled, hello bool) {
 	c.pendingMu.Lock()
 	defer c.pendingMu.Unlock()
 	if p := c.pending[f.ReplyTo]; p != nil {
 		var result callResult
-		if f.Type != TypeReply || !p.matches(f) {
+		matches := p.matches(f)
+		if matches && terminalReply(f) {
+			p.terminalSeen = true
+		}
+		if f.Type != TypeReply || !matches {
 			if !p.hello {
 				return true, false
 			}
@@ -558,11 +612,17 @@ func (c *Client) routeReply(f Frame) (handled, hello bool) {
 		}
 		return true, p.hello
 	}
+	if route, ok := c.abandoned[f.ReplyTo]; ok {
+		if route.matches(f) && terminalReply(f) {
+			delete(c.abandoned, f.ReplyTo)
+		}
+		return true, false
+	}
 	if route := c.sent[f.ReplyTo]; route != nil {
 		if !route.matches(f) {
 			return true, false
 		}
-		if f.Type == TypeReply || (f.Stream != nil && f.Stream.End) {
+		if terminalReply(f) {
 			delete(c.sent, f.ReplyTo)
 		}
 		return false, false // Send 的响应继续交给 OnEvent。
