@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -108,7 +109,8 @@ func (s *Server) stepRun(ctx context.Context, work string, trigger protocol.Trig
 	}
 	// 1. 认领：向会话服务要本步的上下文与围栏（服务名取配置，不硬编码）。
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	data, err := s.Call(cctx, s.sessionName(), "step_open", protocol.StepOpenRequest{Work: work, Trigger: trigger}, work)
+	data, err := s.CallWithHeader(cctx, s.sessionName(), "step_open", protocol.StepOpenRequest{Work: work, Trigger: trigger}, work,
+		service.CallHeader{IdempotencyKey: "dispatch:" + spv2.NewID()})
 	cancel()
 	if err != nil {
 		if spv2.IsCode(err, spv2.CodeConflict) {
@@ -169,40 +171,45 @@ func (s *Server) stepRedeliver(ctx context.Context, work string, trigger protoco
 // ---------- phase = redispatch：按原幂等键补派发 ----------
 
 // stepRedispatch 推进回执里的每个未受理调用，随后 trigger_complete 收口。不调用模型。
-//   - 异步调用（sync=false）：重发派发帧——服务、动作、原 input，帧头带原 call_id /
-//     report_to / idempotency_key = call_id（与首次派发完全相同，工具侧按幂等键只执行一次）。
-//     不重复扣租约：首次派发前已扣过，补派发是同一次调用的重发（幂等键不变）。
-//   - 同步调用（sync=true，M2 S2-2）：没有远端受理方，重发帧无人补报——改为在本步内
-//     直接执行并用 report_result 入账（与首次派发时同步工具的做法完全一致：执行前扣租约、
-//     出错也补报 failed）。同步调用崩溃在「开账后、执行前」时租约尚未扣，这里补扣补执行。
+//   - 同步调用只有首次取得许可才能执行。进程重启也不重复执行已获许可的调用。
+//   - 异步调用首次申请时扣减。只有去重期限内的幂等调用才可复用旧许可。
 //
-// 令牌来源：补派发阶段没有新的认领，令牌同样取自本次 step_open 的回执（open.Cap）。
+// 恢复时重查名册。方法被撤下或改变执行方式时，不得把原载荷发给新方法。
 func (s *Server) stepRedispatch(ctx context.Context, work string, trigger protocol.Trigger, open *protocol.StepOpenResponse) (map[string]any, error) {
-	for _, item := range open.Redispatch {
-		if item.Sync {
-			p := stepCallPlan{
-				call: llm.ToolCall{
-					ID:   item.CallID,
-					Type: "function",
-					Function: llm.FunctionCall{
-						Name:      item.Service + "__" + item.Action,
-						Arguments: rawToJSONText(item.Input),
-					},
-				},
-				svc: item.Service, action: item.Action, rawIn: item.Input, sync: true,
-			}
-			s.stepRunSync(ctx, work, open.Context, p, item.CallID, nil, open.Cap)
-			continue
-		}
-		cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
-		_, err := s.CallWithHeader(cctx, item.Service, item.Action, item.Input, work, s.stepDispatchHeader(item.CallID, open.Cap))
-		cancel()
-		if err != nil {
-			// 无回执不代表远端未执行：不重放；租约到期后由 session 对账兜底（标败或再补派发）。
-			s.logger.Printf("stepRun: 补派发失败（work=%s call=%s %s/%s）: %v", work, item.CallID, item.Service, item.Action, err)
-		}
+	if open.ClaimID == "" {
+		return nil, errors.New("补派发缺少本次认领编号")
 	}
-	s.stepTriggerComplete(ctx, work, trigger)
+	s.runToolBatch(ctx, work, len(open.Redispatch), func(i int) {
+		item := open.Redispatch[i]
+		m, ok := s.advertisedTool(item.Service, item.Action)
+		if !ok || m.LongRunning == item.Sync || item.CallID == "" || len(item.Input) == 0 ||
+			!retryAllowed(m, item.RetrySinceMS, item.RetryUntilMS, time.Now().UnixMilli()) {
+			s.logger.Printf("stepRun: 补派发条件不满足（work=%s call=%s %s/%s）", work, item.CallID, item.Service, item.Action)
+			return
+		}
+		p := stepCallPlan{
+			call: llm.ToolCall{ID: item.CallID, Type: "function", Function: llm.FunctionCall{Name: item.Service + "__" + item.Action}},
+			svc:  item.Service, action: item.Action, rawIn: item.Input, sync: item.Sync, redispatchClaim: open.ClaimID,
+			retrySinceMS: item.RetrySinceMS, retryUntilMS: item.RetryUntilMS,
+		}
+		if p.sync {
+			p.call.Function.Arguments = rawToJSONText(item.Input)
+			s.stepRunSync(ctx, work, open.Context, p, item.CallID, open.Cap)
+			return
+		}
+		s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
+	})
+	// 恢复派发仍持有本步认领，完成键只对这一次认领有效。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := s.CallWithHeader(cctx, s.sessionName(), "trigger_complete",
+		protocol.TriggerCompletePayload{Work: work, Trigger: trigger}, work,
+		service.CallHeader{IdempotencyKey: "redispatch:" + open.ClaimID}); err != nil {
+		return nil, fmt.Errorf("补派发收口失败: %w", err)
+	}
 	return map[string]any{"status": "calls"}, nil
 }
 
@@ -342,12 +349,25 @@ func parseStepJudgement(call llm.ToolCall) *protocol.StepJudgement {
 
 // stepCallPlan 是一次外部工具调用的执行计划（随请求生灭，不进任何内存表）。
 type stepCallPlan struct {
-	call    llm.ToolCall
-	svc     string
-	action  string
-	rawIn   msgpack.RawMessage
-	sync    bool  // 名册未声明 long_running 即为同步
-	execErr error // 非 nil = 不执行，直接补报 failed（工具不可用 / 参数非法）
+	call            llm.ToolCall
+	svc             string
+	action          string
+	rawIn           msgpack.RawMessage
+	sync            bool   // 名册未声明 long_running 即为同步
+	redispatchClaim string // 首次派发为空，补派发绑定当前认领。
+	retrySinceMS    int64
+	retryUntilMS    int64
+	execErr         error // 非 nil = 不执行，直接补报 failed（工具不可用 / 参数非法）
+}
+
+// retryAllowed 在申请许可前及出站前检查同一个窗口。首次派发没有重试窗口。
+// 两端名册独立更新，不能仅凭另一端授予许可就假设工具仍支持重放。
+func retryAllowed(m spv2.Method, since, until, now int64) bool {
+	if since == 0 && until == 0 {
+		return true
+	}
+	return m.Tool && m.Shape == spv2.ShapeCall && !m.Streaming && m.LongRunning && m.Idempotent &&
+		0 < since && since <= now && now < until && now-since < min(m.IdempotencyTTLMS, time.Hour.Milliseconds())
 }
 
 // stepCalls 提交 calls 结果并推进每个新开账的调用：异步发派发帧，同步在本步内执行并补报。
@@ -358,17 +378,21 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 	for _, call := range external {
 		p := stepCallPlan{call: call, sync: true}
 		svc, action, ok := parseToolName(call.Function.Name)
+		m, exposed := s.advertisedTool(svc, action)
 		switch {
 		case !ok:
 			p.execErr = fmt.Errorf("工具名无效: %s", call.Function.Name)
-		case !s.toolAdvertised(svc, action):
+		case !exposed:
 			p.execErr = fmt.Errorf("工具不可用（未提供或属保留动作）: %s", call.Function.Name)
 		default:
 			p.svc, p.action = svc, action
-			if m, ok := s.methodOf(svc, action); ok && m.LongRunning {
-				p.sync = false
+			p.sync = !m.LongRunning
+			args := call.Function.Arguments
+			// 合法的无参调用也保存空对象，和未通过校验、没有载荷的调用区分开。
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
 			}
-			rawIn, err := argsToRaw(call.Function.Arguments)
+			rawIn, err := argsToRaw(args)
 			if err != nil {
 				p.execErr = err
 				p.sync = true // 参数非法：不派发，补报 failed 让模型下一步看到
@@ -409,52 +433,80 @@ func (s *Server) stepCalls(ctx context.Context, work string, trigger protocol.Tr
 		s.pushProgress(base.Work.Entry, cidOf(base), base.Task.ID, seqBase+int64(i), kindToolCall, text, metaJSON, work)
 	}
 
-	// 单步内的并发上限用随请求生灭的信号量（不建按会话索引的内存表）。
-	var sem chan struct{}
-	if n := s.toolConcurrency(); n >= 0 {
-		if n == 0 {
-			n = 10
-		}
-		sem = make(chan struct{}, n)
-	}
-	var wg sync.WaitGroup
-	asyncDispatched := false
-	for _, item := range commit.Calls {
+	var asyncDispatched atomic.Bool
+	s.runToolBatch(ctx, work, len(commit.Calls), func(i int) {
+		item := commit.Calls[i]
 		if item.State != "new" || item.Index < 0 || item.Index >= len(plans) {
-			continue // exists = 同触发重放命中既有行：已派发过，不重复派发
+			return // 同触发重放命中既有行，不重复派发。
 		}
 		p := plans[item.Index]
 		if p.sync {
-			wg.Add(1)
-			go func(p stepCallPlan, callID string) {
-				defer wg.Done()
-				s.stepRunSync(ctx, work, base, p, callID, sem, open.Cap)
-			}(p, item.CallID)
-		} else {
-			s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
-			asyncDispatched = true
+			s.stepRunSync(ctx, work, base, p, item.CallID, open.Cap)
+			return
 		}
-	}
-	wg.Wait()
-	if asyncDispatched {
+		s.stepDispatchAsync(ctx, work, p, item.CallID, open.Cap)
+		asyncDispatched.Store(true)
+	})
+	if asyncDispatched.Load() && ctx.Err() == nil {
 		// 有在途异步调用：work 记 waiting（不能 done——结果还要经补报回来）。
 		s.updateWorkStatus(work, "waiting")
 	}
 	return map[string]any{"status": "calls"}, nil
 }
 
+// runToolBatch 只限制本步正在派发的调用。慢受理只占一个名额，异步工具在
+// 回执后即释放名额。首次和恢复派发均等待本批派发协程退出后收口。
+func (s *Server) runToolBatch(ctx context.Context, work string, count int, run func(int)) {
+	limit := s.toolConcurrency()
+	switch {
+	case limit < 0:
+		limit = count
+	case limit == 0:
+		limit = 10
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(limit, count) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= count {
+					return
+				}
+				func() {
+					// 子协程不受 resume 的 recover 保护。异常项交给账本对账，其余项继续。
+					defer func() {
+						if recover() != nil {
+							s.logger.Printf("stepRun: 工具派发 panic 已隔离（work=%s index=%d）", work, i)
+						}
+					}()
+					run(i)
+				}()
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // stepDispatchAsync 派发一次异步调用：帧头带 call_id / report_to / idempotency_key，
-// 工具把受理与补报直报会话服务。执行前按现有做法扣租约；扣不到就不派发
-// （调用停在未受理态，由 session 对账的受理超时标败兜底，不静默放行）。
+// 工具把受理与补报直报会话服务。执行前申请派发许可，未获许可就不派发
+// （调用停在未受理态，由 session 对账核实，不静默放行）。
 // cap 是本步从 step_open 回执拿到的令牌，原样进帧头（第四步 D3-2：中间方不伪造、不增权）。
 func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallPlan, callID, cap string) {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 	defer cancel()
-	if err := s.chargeBeforeTool(cctx, work); err != nil {
+	if err := s.chargeBeforeTool(cctx, work, callID, p.redispatchClaim); err != nil {
 		s.recordTool(p.call.Function.Name, start, err)
 		s.logger.Printf("stepRun: 租约扣减失败，不派发（work=%s call=%s）: %v", work, callID, err)
 		return
+	}
+	if p.retrySinceMS != 0 || p.retryUntilMS != 0 {
+		m, ok := s.advertisedTool(p.svc, p.action)
+		if !ok || !retryAllowed(m, p.retrySinceMS, p.retryUntilMS, time.Now().UnixMilli()) {
+			s.logger.Printf("stepRun: 补派发时无法确认工具仍能去重，跳过重发（work=%s call=%s）", work, callID)
+			return
+		}
 	}
 	data, err := s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID, cap))
 	s.recordTool(p.call.Function.Name, start, err)
@@ -474,23 +526,14 @@ func (s *Server) stepDispatchAsync(ctx context.Context, work string, p stepCallP
 // stepRunSync 在本步内执行一次同步工具，然后用同一个 report_result 把结果入账：
 // 帧头带 call_id，来源是 reasoner 自己（session 已允许 work 的 agent 为同步调用补报）；
 // report_id 生成一次、report_seq 从 1 开始；终态 final=true，phase 用 done 或 failed，
-// 文本与数据的形状参照工具直报的做法。出错也补报 failed——不让调用悬挂。
+// 执行出错补报 failed，争用同一派发许可的落选者不补报。
 // item_id 用 call_id：同步调用没有远端受理句柄，执行方就是本服务，账本标识即句柄。
 // cap 只进**派发帧**（代表用户请求外部能力）；随后的 report_result 是本服务以 agent
 // 身份补报账本，不带令牌。
-func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID string, sem chan struct{}, cap string) {
+func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.ContextResponse, p stepCallPlan, callID, cap string) {
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, s.toolTimeout())
 	defer cancel()
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-cctx.Done():
-			s.stepReportSync(ctx, work, base, p, callID, "failed", "错误: 等待并发额度超时", nil, fmt.Errorf("等待并发额度超时"))
-			return
-		}
-	}
 	var err error
 	text, phase := "", "done"
 	var data msgpack.RawMessage
@@ -498,11 +541,26 @@ func (s *Server) stepRunSync(ctx context.Context, work string, base *protocol.Co
 	case p.execErr != nil:
 		err = p.execErr
 	default:
-		if err = s.chargeBeforeTool(cctx, work); err == nil {
+		if callID == "" {
+			s.logger.Printf("stepRun: 同步调用缺少 call_id，跳过派发（work=%s）", work)
+			return
+		}
+		err = s.chargeBeforeTool(cctx, work, callID, p.redispatchClaim)
+		// 另一执行者可能已持有许可，不能用本地错误抢占它的终态补报。
+		if err != nil && !spv2.IsCode(err, spv2.CodeResourceExhausted) && !spv2.IsCode(err, spv2.CodePermissionDenied) && !errors.Is(err, errMissingDispatchPermit) {
+			s.recordTool(p.call.Function.Name, start, err)
+			s.logger.Printf("stepRun: 同步派发许可待核实（work=%s call=%s）: %v", work, callID, err)
+			return
+		}
+		if err == nil {
 			var raw msgpack.RawMessage
 			raw, err = s.CallWithHeader(cctx, p.svc, p.action, p.rawIn, work, s.stepDispatchHeader(callID, cap))
 			if err == nil {
 				text, data = rawToJSONText(raw), raw
+			} else if spv2.IsCode(err, spv2.CodeUnavailable) || spv2.IsCode(err, spv2.CodeDeadlineExceeded) ||
+				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				// 同步调用按约定补报本次调用失败，同时保留远端副作用的不确定性。
+				err = fmt.Errorf("调用未获确认，执行结果待核实，请勿自动重试: %w", err)
 			}
 		}
 	}
@@ -883,9 +941,13 @@ func (s *Server) stepCommit(ctx context.Context, work string, trigger protocol.T
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	data, err := s.Call(cctx, s.sessionName(), "step_commit", protocol.StepCommitRequest{
+	var hdr service.CallHeader
+	if outcome.Calls != nil {
+		hdr.IdempotencyKey = "dispatch:" + claimID
+	}
+	data, err := s.CallWithHeader(cctx, s.sessionName(), "step_commit", protocol.StepCommitRequest{
 		Work: work, Trigger: trigger, ClaimID: claimID, Outcome: outcome,
-	}, work)
+	}, work, hdr)
 	if err != nil {
 		// 原样上抛（不包装）：调用方按 spv2.IsCode 识别 conflict 围栏。
 		return protocol.StepCommitResponse{}, err
@@ -951,7 +1013,7 @@ func (s *Server) stepTriggerComplete(ctx context.Context, work string, trigger p
 }
 
 // stepDispatchHeader 是派发帧的账本帧头：call_id / report_to（会话服务名取配置）/
-// idempotency_key = call_id（与首次派发完全相同，工具侧按幂等键只执行一次）/
+// idempotency_key = call_id（仅声明幂等的工具会启用去重缓存）/
 // cap = 本步从 step_open 回执拿到的能力令牌原文（空串 = 该 work 没有令牌，帧头不带 cap）。
 // 令牌只转发不加工：中间方不得伪造或增权，下一跳的协议入口会按自己的名册再验一次签。
 func (s *Server) stepDispatchHeader(callID, cap string) service.CallHeader {

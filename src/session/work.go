@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NouSart/sump/protocol"
+	"github.com/NouSart/sump/session/store"
 	"github.com/NouSart/sump/spv2"
 )
 
@@ -21,8 +22,9 @@ type workGetRequest struct {
 }
 
 type leaseChargeRequest struct {
-	Work  string      `msgpack:"work,omitempty" json:"work,omitempty"`
-	Delta spv2.Charge `msgpack:"delta" json:"delta"`
+	ClaimID string      `msgpack:"claim_id,omitempty" json:"claim_id,omitempty"` // 补派发的认领编号
+	Work    string      `msgpack:"work,omitempty" json:"work,omitempty"`
+	Delta   spv2.Charge `msgpack:"delta" json:"delta"`
 }
 
 type leaseReleaseRequest struct {
@@ -141,6 +143,21 @@ func (s *Server) nativeWorkUpdate(ctx context.Context, call *spv2.Call) error {
 	return call.Reply(map[string]any{"status": req.Status})
 }
 
+// 只信名册上的异步幂等声明。超出声明期限或没有声明时，仍可首次派发。
+func (s *Server) asyncRetryWindow(name, action string) int64 {
+	for _, card := range s.Roster() {
+		if card.Name != name {
+			continue
+		}
+		for _, m := range card.Methods {
+			if m.Name == action && m.Tool && m.LongRunning && m.Idempotent && m.Shape == spv2.ShapeCall && !m.Streaming {
+				return max(m.IdempotencyTTLMS, 0)
+			}
+		}
+	}
+	return 0
+}
+
 func (s *Server) nativeLeaseCharge(ctx context.Context, call *spv2.Call) error {
 	var req leaseChargeRequest
 	if err := call.Frame.DecodeBody(&req); err != nil {
@@ -154,8 +171,33 @@ func (s *Server) nativeLeaseCharge(ctx context.Context, call *spv2.Call) error {
 	if err != nil {
 		return replyWorkError(call, err)
 	}
-	if err := authorizeWork(w, s.callerOf(call).identity()); err != nil {
+	actor := s.callerOf(call).identity()
+	if err := authorizeWork(w, actor); err != nil {
 		return replyWorkError(call, err)
+	}
+	if callID := call.Frame.CallID; callID != "" || req.ClaimID != "" {
+		if actor != w.Agent.ID {
+			return call.ReplyError(spv2.CodePermissionDenied, "仅 work 的 agent 可申请工具派发", false, nil)
+		}
+		if call.WorkID() != id || req.Delta != (spv2.Charge{ToolCalls: 1}) {
+			return call.ReplyError(spv2.CodeInvalidArgument, "派发要求相同的 work 且仅扣一次工具额度", false, nil)
+		}
+		service, action, sync, err := s.cfg.Store.DispatchTarget(ctx, id, callID)
+		if errors.Is(err, store.ErrCallNotFound) {
+			return call.ReplyError(spv2.CodeConflict, "没有对应的工具调用", false, nil)
+		}
+		if err != nil {
+			return replyWorkError(call, err)
+		}
+		reservation := store.DispatchRequest{CallID: callID, ClaimID: req.ClaimID}
+		if !sync {
+			reservation.TTLMS = s.asyncRetryWindow(service, action)
+		}
+		rem, err := s.cfg.Store.ReserveDispatch(ctx, id, reservation)
+		if err != nil {
+			return replyWorkError(call, err)
+		}
+		return call.Reply(map[string]any{"remaining": rem, "call_id": callID})
 	}
 	rem, err := s.cfg.Store.Charge(ctx, id, req.Delta)
 	if err != nil {

@@ -28,7 +28,7 @@ func main() {
 	llmKey := flag.String("llm-key", os.Getenv("DEEPSEEK_API_KEY"), "LLM API Key（默认取环境变量 DEEPSEEK_API_KEY；设置中心 llm.key 可热改）")
 	llmModel := flag.String("llm-model", "deepseek-flash", "LLM 模型名（设置中心 llm.model 可热改）")
 	secretFile := flag.String("secret-file", "", "秘密文件路径（空 = data/<服务名>-secret.json；\"-\" = 不落盘）")
-	toolConc := flag.Int("tool-concurrency", 10, "单会话工具并发上限（-1 = 不限制）")
+	toolConc := flag.Int("tool-concurrency", 10, "单步工具派发并发上限（-1 = 不限制）")
 	toolTimeout := flag.Duration("tool-timeout", 60*time.Second, "单个工具调用的执行超时")
 	expTimeout := flag.Duration("experience-timeout", 2*time.Second, "取长期记忆（experience.inject）的超时：到点只跳过这次记忆，本轮照常推理（设置中心 experience.timeout_ms 可热改）")
 	toolNotify := flag.String("tool-notify", "each", "工具结果通知模式：each=逐条唤醒 / batch=攒批唤醒（设置中心 tool.notify_mode 覆盖此项）")

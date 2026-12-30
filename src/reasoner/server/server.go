@@ -36,7 +36,7 @@ type Config struct {
 	LLMBase           string        // LLM API 地址（llm.base 的启动值）
 	LLMModel          string        // LLM 模型名（llm.model 的启动值）
 	LLMKey            string        // LLM API Key 的启动值（-llm-key / 环境变量；空 = 未配置）
-	ToolConcurrency   int           // 单步内工具并发上限（默认 10；负值 = 不限制；信号量随请求生灭）
+	ToolConcurrency   int           // 单步内工具并发上限（默认 10；负值 = 不限制）
 	ToolTimeout       time.Duration // 单个工具调用的执行超时（默认 60s）
 	ExperienceTimeout time.Duration // 单次 experience 注入的超时（默认 2s；长期记忆是软依赖，超时只降级）
 	NotifyMode        string        // 工具结果通知模式："each"（逐条唤醒，默认）/ "batch"（攒批唤醒）；设置中心 tool.notify_mode 覆盖此项
@@ -66,7 +66,7 @@ type Server struct {
 
 	setMu   sync.Mutex    // 运行时可设项锁（设置下发 / 拉取即时生效）
 	notify  string        // 工具结果通知模式（each / batch）
-	conc    int           // 单步内工具并发上限（-1 = 不限制；信号量随请求生灭）
+	conc    int           // 单步内工具并发上限（-1 = 不限制）
 	timeout time.Duration // 单个工具调用的执行超时
 	expTime time.Duration // 单次 experience 注入的超时（长期记忆是软依赖）
 	reflect bool          // 交付后是否复盘写经验（reflect.on）
@@ -179,7 +179,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setToolConcurrency(n)
 		return nil
 	}, service.Label("同时跑几个工具"),
-		service.Hint("填 -1 表示不限制；填太大会同时压很多请求"),
+		service.Hint("每一步可同时派发的工具数，异步工具受理后释放名额。填 -1 表示不限"),
 		service.As("number"),
 		service.Unit("count"))
 	s.HandleSetting("tool.timeout_ms", strconv.FormatInt(cfg.ToolTimeout.Milliseconds(), 10), func(v string) error {
@@ -190,7 +190,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setToolTimeout(time.Duration(n) * time.Millisecond)
 		return nil
 	}, service.Label("单次工具调用超时"),
-		service.Hint("到点还没回来就算这次失败"),
+		service.Hint("超过期限停止等待本次回执。工具可能已执行，重试前请核实结果"),
 		service.As("number"),
 		service.Unit("ms"))
 	// experience.timeout_ms：长期记忆是软依赖，超时就跳过这次的记忆（本轮照常推理）。
@@ -392,14 +392,14 @@ func (s *Server) setExperienceTimeout(d time.Duration) {
 	s.setMu.Unlock()
 }
 
-// toolConcurrency 返回单会话工具并发上限（-1 = 不限制）。
+// toolConcurrency 返回单步内工具并发上限（-1 = 不限制）。
 func (s *Server) toolConcurrency() int {
 	s.setMu.Lock()
 	defer s.setMu.Unlock()
 	return s.conc
 }
 
-// setToolConcurrency 更新单步内工具并发上限（信号量随请求生灭，下一步即用新值）。
+// setToolConcurrency 更新单步内工具并发上限（下一步即用新值）。
 func (s *Server) setToolConcurrency(n int) {
 	s.setMu.Lock()
 	s.conc = n

@@ -679,7 +679,7 @@ func wireStubMemory(e *stubEndpoint, m *stubMemory) {
 		if errMsg != "" {
 			return call.ReplyError(spv2.CodeResourceExhausted, errMsg, true, nil)
 		}
-		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
+		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}, "call_id": call.Frame.CallID})
 	})
 	e.handle("lease_release", func(_ context.Context, call *spv2.Call) error {
 		return call.Reply(map[string]any{"released": true})

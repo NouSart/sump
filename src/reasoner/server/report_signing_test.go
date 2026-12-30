@@ -110,7 +110,7 @@ func startSignedSyncEnv(t *testing.T, fake *llm.Fake) (*Server, *rawSyncSession,
 		return call.Reply(resp)
 	})
 	srv.Handle("lease_charge", func(_ context.Context, call *spv2.Call) error {
-		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}})
+		return call.Reply(map[string]any{"remaining": spv2.Remaining{ToolCalls: 49}, "call_id": call.Frame.CallID})
 	})
 	// 这些模型回执不含 token 统计。派发前通过 work_get 读取工具余额。
 	srv.Handle("work_get", func(_ context.Context, call *spv2.Call) error {

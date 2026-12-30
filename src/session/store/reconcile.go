@@ -89,7 +89,7 @@ func (s *Store) reopenTriggerVia(ctx context.Context, work, kind, item string, n
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	state, _, leaseUntil, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, leaseUntil, count, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return 0, err
 	}
@@ -101,12 +101,6 @@ func (s *Store) reopenTriggerVia(ctx context.Context, work, kind, item string, n
 	} else if state != TriggerStateCompleted {
 		return 0, fmt.Errorf("%w: 触发（%s/%s/%s）state=%s，不是 completed，不能按补派发重新打开",
 			ErrTriggerConflict, work, kind, item, state)
-	}
-	var count int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT redispatch_count FROM trigger_states WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
-		work, kind, item).Scan(&count); err != nil {
-		return 0, fmt.Errorf("读取触发（%s/%s/%s）的补派发计数: %w", work, kind, item, err)
 	}
 	if bump {
 		count++
@@ -125,6 +119,43 @@ func (s *Store) reopenTriggerVia(ctx context.Context, work, kind, item string, n
 	return count, nil
 }
 
+// CompleteRedispatch 只允许本次补派发的认领者收口。工具可能已经回报，
+// 因此检查本触发的开账凭据，而不要求仍有未受理项。
+func (s *Store) CompleteRedispatch(ctx context.Context, work, kind, item, claim string, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state, current, until, retries, err := triggerRowVia(ctx, tx, work, kind, item)
+	if err != nil {
+		return err
+	}
+	if claim == "" || current != claim || retries == 0 {
+		return fmt.Errorf("%w: 补派发认领不匹配", ErrTriggerConflict)
+	}
+	if state == TriggerStateCompleted {
+		return nil
+	}
+	if state != TriggerStateRunning || !until.After(now) {
+		return fmt.Errorf("%w: 补派发认领已失效", ErrTriggerConflict)
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	res, err := tx.ExecContext(ctx, `UPDATE trigger_states SET state = ?, completed_at = ?, updated_at = ?, lease_until = ''
+		WHERE work = ? AND trigger_kind = ? AND trigger_item = ? AND redispatch_count > 0
+		  AND EXISTS (SELECT 1 FROM step_calls WHERE work = ? AND trigger_kind = ? AND trigger_item = ?)`,
+		TriggerStateCompleted, stamp, stamp, work, kind, item, work, kind, item)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("%w: 触发不属于补派发", ErrTriggerConflict)
+	}
+	return tx.Commit()
+}
+
 // CompleteExpiredTrigger 把「running 且租约已过期」的触发收口为 completed（调用方已为
 // 未受理调用写入 wait_expired 本地判断后的收口，不合成 timeout 报告或工具终态）。
 // 围栏不符 → ErrTriggerConflict 且零副作用。
@@ -138,7 +169,7 @@ func (s *Store) CompleteExpiredTrigger(ctx context.Context, work, kind, item str
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	state, _, leaseUntil, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, leaseUntil, _, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return err
 	}
@@ -202,7 +233,7 @@ func (s *Store) QueueIdleContinuation(ctx context.Context, work string, now time
 	if waiting, err := waitingForResults(ctx, tx, work); err != nil || waiting {
 		return "", err
 	}
-	if state, _, _, err := triggerRowVia(ctx, tx, work, "continue", item); err != nil || state != "" {
+	if state, _, _, _, err := triggerRowVia(ctx, tx, work, "continue", item); err != nil || state != "" {
 		return "", err
 	}
 	if err := insertTriggerPendingVia(ctx, tx, work, "continue", item, now); err != nil {

@@ -130,7 +130,7 @@ func TestToolTimeoutConfigureLive(t *testing.T) {
 	last := *fake.LastRequest()
 	found := false
 	for _, m := range last.Messages {
-		if m.Role == "tool" && strings.Contains(m.Content, "错误") {
+		if m.Role == "tool" && strings.Contains(m.Content, "错误") && strings.Contains(m.Content, "待核实") {
 			found = true
 		}
 	}

@@ -491,15 +491,17 @@ type StepOpenResponse struct {
 // RedispatchItem 是一次需要补派发的调用：CallID 是原幂等键（重发不得换键），
 // Input 是 call_open 时保存的派发载荷原样。
 // Sync 是 M2 S2-2 的加法字段：该调用开账时保存的同步标志（calls.sync）。
-// 为真时 reasoner 在补派发阶段于本步内直接执行并用 report_result 入账
-// （与首次派发时同步工具的做法一致），而不是重发派发帧——同步工具没有远端
-// 受理方，重发帧无人补报。省略 / false = 异步调用，按原幂等键重发派发帧。
+// 执行端仍须逐项申请派发许可。同步调用只有尚未获过许可时才可执行，
+// 结果用 report_result 补报。异步重发沿用原幂等键，由工具直接补报。
 type RedispatchItem struct {
-	CallID  string             `msgpack:"call_id" json:"call_id"`
-	Service string             `msgpack:"service" json:"service"`
-	Action  string             `msgpack:"action,omitempty" json:"action,omitempty"`
-	Input   msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
-	Sync    bool               `msgpack:"sync,omitempty" json:"sync,omitempty"`
+	// 重用已发许可的异步调用带开账时间和原截止时间。两个字段同时为零表示首次派发。
+	RetrySinceMS int64              `msgpack:"retry_since_ms,omitempty" json:"retry_since_ms,omitempty"`
+	RetryUntilMS int64              `msgpack:"retry_until_ms,omitempty" json:"retry_until_ms,omitempty"`
+	CallID       string             `msgpack:"call_id" json:"call_id"`
+	Service      string             `msgpack:"service" json:"service"`
+	Action       string             `msgpack:"action,omitempty" json:"action,omitempty"`
+	Input        msgpack.RawMessage `msgpack:"input,omitempty" json:"input,omitempty"`
+	Sync         bool               `msgpack:"sync,omitempty" json:"sync,omitempty"`
 }
 
 // StepCommitRequest 是 step_commit 的入参：单事务落账本步结果并释放认领。

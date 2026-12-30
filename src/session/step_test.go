@@ -37,7 +37,9 @@ func callStepOpenAs(t *testing.T, s *Server, req protocol.StepOpenRequest, c cal
 // callStepOpen 以「本 work 的 agent」调 step_open（生产链路口径）。
 func callStepOpen(t *testing.T, s *Server, req protocol.StepOpenRequest) (protocol.StepOpenResponse, error) {
 	t.Helper()
-	return callStepOpenAs(t, s, req, testCaller(req.Work, spv2.AgentRef("reasoner")))
+	c := testCaller(req.Work, spv2.AgentRef("reasoner"))
+	c.idempotencyKey = "dispatch:" + spv2.NewID()
+	return callStepOpenAs(t, s, req, c)
 }
 
 // callStepCommitAs 以指定调用方调 step_commit 共享实现。
@@ -60,7 +62,11 @@ func callStepCommitAs(t *testing.T, s *Server, req protocol.StepCommitRequest, c
 
 func callStepCommit(t *testing.T, s *Server, req protocol.StepCommitRequest) (protocol.StepCommitResponse, error) {
 	t.Helper()
-	return callStepCommitAs(t, s, req, testCaller(req.Work, spv2.AgentRef("reasoner")))
+	c := testCaller(req.Work, spv2.AgentRef("reasoner"))
+	if req.Outcome.Calls != nil {
+		c.idempotencyKey = "dispatch:" + req.ClaimID
+	}
+	return callStepCommitAs(t, s, req, c)
 }
 
 func stepCount(t *testing.T, st *store.Store, query string, args ...any) int {
