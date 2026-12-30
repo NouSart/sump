@@ -111,7 +111,7 @@ func (r *traceRun) count(t *testing.T, query string, want int) {
 // report_receipts.item_id 是本地消息编号，messages.meta.item_id 才是工具受理句柄。
 func (r *traceRun) checkLedger(t *testing.T, service, long, short string, complete bool) {
 	t.Helper()
-	// 两条受理允许互换顺序，完成顺序由独立观测指定。
+	// report_seq 只在同一调用内递增。短计时的终态可能早于长计时的受理补报。
 	finished := []string{short}
 	if complete {
 		finished = append(finished, long)
@@ -137,7 +137,7 @@ func (r *traceRun) checkLedger(t *testing.T, service, long, short string, comple
 	defer rows.Close()
 	var calls [2]string
 	var lastSeq int64
-	var total int
+	var total, done int
 	for rows.Next() {
 		var index, seq int
 		var id, remote, exec, observe, result, report, phase, item, at string
@@ -151,14 +151,17 @@ func (r *traceRun) checkLedger(t *testing.T, service, long, short string, comple
 			t.Fatalf("第 %d 条消息错配: index=%d call=%s remote=%s report=%s seq=%d", total, index, id, remote, report, msgSeq)
 		}
 		lastSeq = msgSeq
-		if total <= 2 {
-			if calls[index] != "" || phase != "accepted" || seq != 1 || final {
-				t.Fatalf("两次调用应先各受理一次: index=%d phase=%s seq=%d final=%v", index, phase, seq, final)
+		if calls[index] == "" {
+			if phase != "accepted" || seq != 1 || final {
+				t.Fatalf("调用的首条补报应为受理: index=%d phase=%s seq=%d final=%v", index, phase, seq, final)
 			}
 			calls[index] = id
-		} else if total > n || remote != finished[total-3] || calls[index] != id ||
-			phase != "done" || seq != 2 || !final || result != item {
-			t.Fatalf("终态顺序或归属错误: 第 %d 条 index=%d call=%s phase=%s seq=%d result=%s item=%s", total, index, id, phase, seq, result, item)
+		} else {
+			if done >= len(finished) || remote != finished[done] || calls[index] != id ||
+				phase != "done" || seq != 2 || !final || result != item {
+				t.Fatalf("终态顺序或归属错误: 第 %d 条 index=%d call=%s phase=%s seq=%d result=%s item=%s", total, index, id, phase, seq, result, item)
+			}
+			done++
 		}
 		if index == 0 && !complete {
 			if exec != "running" || observe != "waiting" || result != "" {
@@ -174,7 +177,7 @@ func (r *traceRun) checkLedger(t *testing.T, service, long, short string, comple
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if total != n || calls[0] == calls[1] {
+	if total != n || done != len(finished) || calls[0] == calls[1] {
 		t.Fatalf("调用链不完整: 关联 %d/%d 条，调用=%v", total, n, calls)
 	}
 }
