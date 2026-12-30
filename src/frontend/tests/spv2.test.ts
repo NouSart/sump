@@ -538,11 +538,11 @@ test('checkDeliverAuthority：只放行 work.agent+runtime / work.owner+owner', 
   assert.notEqual(checkDeliverAuthority(undefined, { kind: 'agent', id: 'reasoner', authority: 'runtime' }), null);
 });
 
-// ---------- deliver 幂等重放（M2 边界 2：交付端到端精确一次） ----------
+// ---------- deliver 幂等重放与门户发布 ----------
 
 // rawPortalClient 是一条手工 SPv2 客户端连接：hello 握手后可多次 call，
 // 帧头可带 idempotency_key（dialSPv2Once 不支持幂等键，这里自己构帧）。
-async function rawPortalClient(url: string): Promise<{
+async function rawPortalClient(url: string, work = newID(), caller = 'reasoner'): Promise<{
   call: (method: string, input: unknown, idemKey?: string) => Promise<unknown>;
   close: () => void;
 }> {
@@ -560,8 +560,8 @@ async function rawPortalClient(url: string): Promise<{
   const send = (method: string, input: unknown, idemKey?: string): Promise<unknown> => {
     const id = newID();
     const frame: Parameters<typeof encodeFrame>[0] = {
-      v: 'spv2.1', id, type: 'call', work: newID(),
-      from: { kind: 'agent', id: 'reasoner', authority: 'runtime' },
+      v: 'spv2.1', id, type: 'call', work,
+      from: { kind: 'agent', id: caller, authority: 'runtime' },
       to: { kind: 'service', id: 'frontend' },
       method, content_type: 'application/msgpack', body: encode(input ?? {}),
     };
@@ -595,6 +595,139 @@ const idemPortalMethods = [
   { name: 'deliver', idempotent: true, idempotency_ttl_ms: 3_600_000 },
   { name: 'progress' },
 ];
+
+function recordingPortal(published: string[]): Parameters<typeof createSPv2WSS>[2] {
+  return {
+    authorizeDeliver: async () => null,
+    onDeliver: (m) => { published.push(m.text); },
+    onTimers: () => true,
+    onApproval: () => {},
+    onProgress: () => true,
+    onTerminal: () => true,
+  };
+}
+
+test('deliver 在声明的保留期内经过 1024 次其他交付仍可重放', async () => {
+  const published: string[] = [];
+  await withPortalEndpoint(recordingPortal(published), async (url) => {
+    const client = await rawPortalClient(url);
+    try {
+      await client.call('deliver', { text: '首条' }, 'first');
+      for (let i = 0; i < 1024; i += 32) {
+        await Promise.all(Array.from({ length: 32 }, (_, j) =>
+          client.call('deliver', { text: String(i + j) }, String(i + j))));
+      }
+      assert.deepEqual(await client.call('deliver', { text: '首条' }, 'first'), { delivered: true });
+      assert.equal(published.length, 1025);
+      assert.equal(new Set(published).size, 1025);
+    } finally {
+      client.close();
+    }
+  }, idemPortalMethods);
+});
+
+test('deliver 同一编号按调用方隔离，原调用方复用编号改内容应报冲突', async () => {
+  const published: string[] = [];
+  await withPortalEndpoint(recordingPortal(published), async (url) => {
+    const a = await rawPortalClient(url, 'work-a', 'agent-a');
+    const b = await rawPortalClient(url, 'work-b', 'agent-b');
+    try {
+      await a.call('deliver', { text: '甲' }, 'same');
+      await b.call('deliver', { text: '乙' }, 'same');
+      assert.deepEqual(published, ['甲', '乙']);
+      await assert.rejects(a.call('deliver', { text: '改写' }, 'same'), /冲突/);
+      assert.deepEqual(published, ['甲', '乙']);
+    } finally {
+      a.close();
+      b.close();
+    }
+  }, idemPortalMethods);
+});
+
+test('deliver 每次均核对归属，归属检查失败不消耗交付编号', async () => {
+  const published: string[] = [];
+  let denial: string | null = '暂不能核对';
+  const handlers = recordingPortal(published);
+  handlers.authorizeDeliver = async () => denial;
+  await withPortalEndpoint(handlers, async (url) => {
+    const client = await rawPortalClient(url);
+    const send = () => client.call('deliver', { text: '答案' }, 'retry');
+    try {
+      await assert.rejects(send(), /暂不能核对/);
+      denial = null;
+      assert.deepEqual(await send(), { delivered: true });
+      denial = '归属已变';
+      await assert.rejects(send(), /归属已变/);
+      assert.deepEqual(published, ['答案']);
+    } finally {
+      client.close();
+    }
+  }, idemPortalMethods);
+});
+
+test('deliver 满载时拒绝新交付，释放后可使用同一编号再试', async () => {
+  const published: string[] = [];
+  const handlers = recordingPortal(published);
+  const full = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let count = 0;
+  handlers.authorizeDeliver = async () => {
+    if (++count === 128) full.resolve();
+    await release.promise;
+    return null;
+  };
+  await withPortalEndpoint(handlers, async (url) => {
+    const clients = await Promise.all([rawPortalClient(url), rawPortalClient(url), rawPortalClient(url)]);
+    const extra = () => clients[2]!.call('deliver', { text: '恢复' }, 'extra');
+    const waiting = Promise.all(Array.from({ length: 128 }, (_, i) =>
+      clients[i % 2]!.call('deliver', { text: String(i) }, String(i))));
+    try {
+      await Promise.race([full.promise, waiting]);
+      await assert.rejects(extra(), /交付并发已满/);
+      assert.equal(count, 128);
+      assert.equal(published.length, 0);
+      release.resolve();
+      await waiting;
+      assert.deepEqual(await extra(), { delivered: true });
+      assert.equal(new Set(published).size, 129);
+      assert.equal(published.length, 129);
+    } finally {
+      release.resolve();
+      await waiting.catch(() => undefined);
+      for (const client of clients) client.close();
+    }
+  }, idemPortalMethods);
+});
+
+test('deliver 一项归属核对被阻塞时，其他工作先完成', async () => {
+  const published: string[] = [];
+  const handlers = recordingPortal(published);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  handlers.authorizeDeliver = async (frame) => {
+    if (frame.work === 'slow') {
+      entered.resolve();
+      await release.promise;
+    }
+    return null;
+  };
+  await withPortalEndpoint(handlers, async (url) => {
+    const slow = await rawPortalClient(url, 'slow');
+    const fast = await rawPortalClient(url, 'fast');
+    const delayed = slow.call('deliver', { text: '慢' }, 'first');
+    try {
+      await Promise.race([entered.promise, delayed]);
+      assert.deepEqual(await fast.call('deliver', { text: '快' }, 'second'), { delivered: true });
+      assert.deepEqual(published, ['快']);
+    } finally {
+      release.resolve();
+      await delayed;
+      slow.close();
+      fast.close();
+    }
+    assert.deepEqual(published, ['快', '慢']);
+  }, idemPortalMethods);
+});
 
 test('门户名片：deliver 声明 idempotent 与保留时长（与 reasoner 重发窗口匹配）', () => {
   const deliver = portalMethods.find((m) => m.name === 'deliver');

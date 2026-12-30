@@ -13,6 +13,7 @@ import {
   type HelloVerifyResult,
 } from './auth.ts';
 import { CenterLink } from './center.ts';
+import { DeliveryReceipts } from './delivery.ts';
 import { currentOutboundCap } from './caps.ts';
 import { PortalSessions } from './sessions.ts';
 import {
@@ -62,6 +63,8 @@ export interface FrontendConfig {
    * 出站连接用它签 hello.auth，注册载荷上报对应公钥。
    */
   keyFile?: string;
+  /** 交付回执库。正式入口提供文件路径，嵌入测试可不传（内存模式）。 */
+  deliveryDB?: string;
   /** 注册令牌文件（data/bootstrap/<服务名>.token）；配了却读不到 → 启动失败。 */
   enrollFile?: string;
   /**
@@ -178,10 +181,17 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
   });
   const authMode: AuthMode = cfg.authMode ?? DefaultAuthMode;
   const server = createServer();
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(port, host, () => resolveListen());
-  });
+  const receipts = new DeliveryReceipts(cfg.deliveryDB ?? ':memory:');
+  try {
+    await receipts.ready;
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(port, host, () => resolveListen());
+    });
+  } catch (err) {
+    await receipts.close();
+    throw err;
+  }
   const actual = server.address() as AddressInfo;
   const addr = `${urlHost(actual.address)}:${actual.port}`;
   const selfURL = `ws://${addr}/spv2`;
@@ -322,6 +332,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
     { onDeliver, onTimers, onApproval, onProgress, onTerminal, authorizeDeliver },
     portalMethods,
     helloAuth,
+    receipts,
   );
   attachSPv2Endpoint(server, '/spv2', spv2Wss, trust, log);
   link.start();
@@ -388,6 +399,7 @@ export async function startFrontend(cfg: FrontendConfig, log: (m: string) => voi
       link.stop();
       for (const ws of spv2Wss.clients) ws.terminate();
       await new Promise<void>((resolveClose) => spv2Wss.close(() => resolveClose()));
+      await receipts.close();
       await new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
         server.closeAllConnections();

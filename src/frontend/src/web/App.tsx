@@ -61,7 +61,7 @@ function nextLocalMessageID(): string {
 
 // appendMessage 追加一条消息：
 //  - 有 seq（落库过的记录）就按 seq 去重与插入——实时推送与历史回填可能同时到，seq 是同一把尺子；
-//  - 没有 seq（本地回显的用户消息、deliver 送来的答复）就按"上一条同角色同文本"跳过。
+//  - 实时答复按发布编号去重。历史没有这个编号，只合并交界处相邻的同任务答复。
 function appendMessage(prev: PortalMessage[], m: PortalMessage): PortalMessage[] {
   const seq = m.seq ?? 0;
   if (seq > 0) {
@@ -72,7 +72,14 @@ function appendMessage(prev: PortalMessage[], m: PortalMessage): PortalMessage[]
     return [...prev, m];
   }
   const last = prev[prev.length - 1];
-  if (last !== undefined && last.author === m.author && last.text === m.text) return prev;
+  if (m.deliveryId && prev.some((p) => p.deliveryId === m.deliveryId)) return prev;
+  if (last !== undefined && last.author === m.author && last.text === m.text) {
+    if (!m.deliveryId) return prev;
+    if (!last.deliveryId && (last.taskId ?? '') === (m.taskId ?? '') &&
+        (last.kind === undefined || last.kind === 'assistant')) {
+      return [...prev.slice(0, -1), { ...last, deliveryId: m.deliveryId }];
+    }
+  }
   return [...prev, m];
 }
 
@@ -377,6 +384,7 @@ export function App() {
     // 门户投递：智能体经 deliver 送来的消息，落到对话里。
     es.addEventListener('deliver', (ev) => {
       const d = JSON.parse((ev as MessageEvent).data) as {
+        deliveryId?: string;
         text: string;
         taskId?: string;
         at: string;
@@ -390,6 +398,7 @@ export function App() {
         appendMessage(prev, {
           author: 'agent',
           kind: 'assistant',
+          deliveryId: d.deliveryId,
           text: d.text,
           at: d.at,
           taskId: d.taskId ?? '',

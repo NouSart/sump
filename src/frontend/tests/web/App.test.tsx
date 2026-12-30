@@ -633,6 +633,29 @@ describe('App', () => {
     assert.equal(screen.queryByRole('alert'), null);
   });
 
+  it('对话：首屏历史相邻的答复只合并一次，下一次同文交付仍显示', async () => {
+    const at = '2026-10-17T10:00:05Z';
+    const text = '答复完成';
+    await boot({ openSettings: false, history: [{ role: 'assistant', content: text, at }] });
+    await screen.findByText(text);
+    await emitSSE('deliver', { text, at, deliveryId: 'first' });
+    assert.equal(screen.getAllByText(text).length, 1);
+    await emitSSE('deliver', { text, at, deliveryId: 'second' });
+    assert.equal(screen.getAllByText(text).length, 2);
+  });
+
+  it('对话：独立交付即使同文也保留，重复的事件编号只显示一次', async () => {
+    await boot({ openSettings: false });
+    await screen.findByRole('region', { name: '对话' });
+    const message = { text: '处理完成', conversationId: 'frontend:private:owner', taskId: 'a', at: '2026-10-16T08:00:00Z' };
+    await emitSSE('deliver', { ...message, deliveryId: 'first' });
+    await emitSSE('deliver', { ...message, deliveryId: 'second' });
+    assert.equal(screen.getAllByText('处理完成').length, 2);
+    await emitSSE('deliver', { ...message, text: '其他结果', deliveryId: 'third' });
+    await emitSSE('deliver', { ...message, deliveryId: 'first' });
+    assert.equal(screen.getAllByText('处理完成').length, 2);
+  });
+
   it('对话：deliver 事件把智能体的消息落进对话', async () => {
     await boot({ openSettings: false });
     await screen.findByRole('region', { name: '对话' });

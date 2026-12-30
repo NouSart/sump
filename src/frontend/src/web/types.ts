@@ -163,6 +163,8 @@ export interface AttachmentRef {
 //  - reasoning / tool_call / tool_result 是**过程轨迹**（深度思考 / 终端命令 / 终端输出），
 //    由 reasoner 记进 session，经 progress 实时推来、或在回填历史时一起取回。
 export interface PortalMessage {
+  /** 实时交付事件的编号，和历史记录的 seq 分开。 */
+  deliveryId?: string;
   author: 'user' | 'agent';
   text: string;
   at: string;
