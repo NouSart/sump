@@ -504,7 +504,7 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 	observe, exec := c.Observe, c.Exec
 	toObserve, toExec := observe, exec
 	reason := ""
-	toPhase := "" // 空 = 保持原值；终态报告才写 phase，也才把 result_ref 指向本次消息
+	toPhase := "" // 只有终态报告才把 result_ref 指向本次消息
 	if exec == CallExecCreated {
 		// created 是「本地意图、派发未确认」。owner 自己的补报（来源服务已核对一致）
 		// 就是「已受理」的证据，按 S-001 §3.0.2 对账表第二行「owner 回答已受理 →
@@ -559,10 +559,11 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 
 	now := callTimestamp()
 	if toPhase == "" {
-		// 非终态报告：phase / result_ref 保持原值（没有结果可指）。
+		// 受理或审批回执已证明执行端认识该调用。只撤销过期判断，保留控制原因和历史记录。
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE calls SET observe_state = ?, exec_state = ?, updated_at = ? WHERE id = ?`,
-			toObserve, toExec, now, r.CallID); err != nil {
+			`UPDATE calls SET observe_state = ?, exec_state = ?, phase = NULLIF(phase, ?),
+			 reason = CASE WHEN reason IN (?, ?) THEN '' ELSE reason END, updated_at = ? WHERE id = ?`,
+			toObserve, toExec, CallPhaseOrphaned, CallPhaseOrphaned, CallReasonDispatchUnconfirmed, now, r.CallID); err != nil {
 			return fmt.Errorf("推进 call %s（%s）: %w", r.CallID, r.Phase, err)
 		}
 		return nil

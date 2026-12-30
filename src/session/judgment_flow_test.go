@@ -511,3 +511,104 @@ func TestF15LateSignedReportRevisesJudgmentAfterFinalDelivery(t *testing.T) {
 		t.Fatalf("终态 work 不得被迟到补报/修订唤醒或改写: %+v err=%v", w, err)
 	}
 }
+
+// 过期扫描与写入之间，真实受理或终报可以先到。不能让旧扫描回退状态或再次唤醒。
+func TestReconcileYieldsToNewEvidence(t *testing.T) {
+	env := startReportEnv(t, "agent")
+	s, st, ctx := env.srv, env.st, t.Context()
+	const work = "reconcile"
+	seedReportWork(t, st, work, "agent")
+	ensureStoreV2Work(t, st, work, "agent")
+	id, err := st.CreateCallWithOptions(ctx, work, "lookup", "run", store.CallModeOnce, true, 0, 1000, store.CallOptions{Wake: store.CallWakeBatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(p protocol.AsyncResultPayload) {
+		t.Helper()
+		if r, err := doReport(t, env, work, id, spv2.ServiceRef("lookup"), p); err != nil || !r.Ledgered {
+			t.Fatalf("回执未入账 %+v %v", r, err)
+		}
+	}
+	backdateCreated(t, st, id, time.Hour)
+	before := mustCallRow(t, st, id)
+	send(acceptedReport("accept", 1))
+	err = st.SetCallState(ctx, before.ID, store.CallObserveNotWaiting, store.CallExecUnknown, "", store.CallReasonDispatchUnconfirmed)
+	if !errors.Is(err, store.ErrCallConflict) || mustCallRow(t, st, id).Exec != store.CallExecRunning {
+		t.Fatalf("到期扫描应让位给新受理，得到 %v", err)
+	}
+	if err := st.MergeOwnerState(ctx, mustCallRow(t, st, id), store.CallObserveNotWaiting, store.CallExecUnknown, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	unknown := mustCallRow(t, st, id)
+	if err := st.MergeOwnerState(ctx, unknown, store.CallObserveNotWaiting, store.CallExecUnknown, store.CallPhaseOrphaned, "orphaned"); err != nil {
+		t.Fatal(err)
+	}
+	orphan := mustCallRow(t, st, id)
+	s.mergeOwnerExec(ctx, unknown, protocol.OwnerExecUnknown, nil)
+	send(doneReport("done", 2))
+	s.mergeOrphan(ctx, orphan, nil)
+	if row := mustCallRow(t, st, id); row.Exec != store.CallExecDone || row.ResultRef == "" {
+		t.Fatalf("终报没有保留 %+v", row)
+	}
+	if _, found, err := st.LatestJudgmentForCall(ctx, work, id); err != nil || found {
+		t.Fatalf("过期状态不应产生新判断 found=%v err=%v", found, err)
+	}
+	if n := countRowsSQL(t, st, "SELECT COUNT(*) FROM trigger_states WHERE work = ? AND trigger_kind='judgment'", work); n != 0 {
+		t.Fatalf("登记了 %d 个过期触发", n)
+	}
+}
+
+func TestLateAcceptanceClearsUnknownObservation(t *testing.T) {
+	for _, reason := range []string{store.CallPhaseOrphaned, store.CallReasonDispatchUnconfirmed} {
+		t.Run(reason, func(t *testing.T) {
+			env := startReportEnv(t, "agent")
+			s, st, ctx := env.srv, env.st, t.Context()
+			seedReportWork(t, st, "late", "agent")
+			ensureStoreV2Work(t, st, "late", "agent")
+			id, err := st.CreateCallWithOptions(ctx, "late", "worker", "run", store.CallModeOnce, true, 0, 1000, store.CallOptions{Wake: store.CallWakeBatch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(p protocol.AsyncResultPayload) {
+				t.Helper()
+				got, err := doReport(t, env, "late", id, spv2.ServiceRef("worker"), p)
+				if err != nil || !got.Ledgered {
+					t.Fatalf("报告未入账 %+v %v", got, err)
+				}
+			}
+			p := acceptedReport("late", 1)
+			if reason == store.CallPhaseOrphaned {
+				send(acceptedReport("early", 1))
+				s.SetOwnerClient(&fakeOwner{statusRecovery: true})
+				p.Phase, p.ReportSeq = "approved", 2
+			} else {
+				backdateCreated(t, st, id, time.Hour)
+			}
+			s.reconcileCallsTo(ctx, nil)
+			if prior := mustCallRow(t, st, id); prior.Exec != store.CallExecUnknown || prior.Reason != reason {
+				t.Fatalf("前置状态 %s/%s/%s", prior.Exec, prior.Phase, prior.Reason)
+			}
+			priorJudgment, found, err := st.LatestJudgmentForCall(ctx, "late", id)
+			if err != nil || !found {
+				t.Fatalf("原始判断不存在 %v", err)
+			}
+			send(p)
+			if j, ok, e := st.LatestJudgmentForCall(ctx, "late", id); e != nil || !ok || j.JudgmentID != priorJudgment.JudgmentID {
+				t.Error("新受理不能改写历史判断")
+			}
+			row := mustCallRow(t, st, id)
+			if row.Exec != store.CallExecRunning || row.Observe != store.CallObserveWaiting || row.Phase != "" || row.Reason != "" || row.ResultRef != "" {
+				t.Errorf("新受理后仍保留过期状态 %s/%s/%s", row.Exec, row.Phase, row.Reason)
+			}
+			s.SetOwnerClient(&fakeOwner{statusRecovery: false})
+			status, err := statusCalls(t, s, protocol.CallStatusPayload{IDs: []string{id}})
+			if err != nil || len(status.Items) != 1 || status.Items[0].Exec != store.CallExecRunning || status.Items[0].Phase != "" {
+				t.Errorf("只读状态未使用新的受理 %+v %v", status, err)
+			}
+			send(doneReport("done", p.ReportSeq+1))
+			if final := mustCallRow(t, st, id); final.Exec != store.CallExecDone || final.ResultRef == "" {
+				t.Fatal("真实终报未归档")
+			}
+		})
+	}
+}

@@ -20,9 +20,9 @@ func waitingForResults(ctx context.Context, ex execer, work string) (bool, error
 	return waiting, err
 }
 
-// ListCallsForDeadline 只返回有执行期限或结果仍在途的调用。后者不再向执行端查状态。
+// ListCallsForDeadline 只读有执行期限或结果仍在途的调用元数据，不加载输入。
 func (s *Store) ListCallsForDeadline(ctx context.Context) ([]CallRow, error) {
-	return s.queryCalls(ctx, selectCallSQL+`
+	return s.queryCalls(ctx, selectCallMetaSQL+`
 		WHERE (c.exec_state = ? AND c.observe_state != ?) OR c.reason = ?
 		ORDER BY c.created_at, c.id`, CallExecRunning, CallObserveClosed, CallReasonReportPending)
 }

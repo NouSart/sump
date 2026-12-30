@@ -11,9 +11,11 @@ package store
 //     instance 在 schema 与协议里都没有落点；「调用方声明与账本不一致」这个入口一并消失。
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -523,5 +525,40 @@ func TestLinkWorkTask(t *testing.T) {
 	}
 	if err := st.LinkWorkTask(ctx, "w1", " "); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("空 task 应 ErrTaskNotFound: %v", err)
+	}
+}
+
+func TestReconcileSkipsDispatchInput(t *testing.T) {
+	st := openCallsTestStore(t)
+	ctx := t.Context()
+	ensureCallsWork(t, st, "w1", "alice")
+	payload := make([]byte, 1<<20)
+	payload[0], payload[len(payload)-1] = 0x81, 0xf1
+	id, err := st.CreateCallWithOptions(ctx, "w1", "worker", "run", CallModeOnce, true, 0, 300000, CallOptions{Input: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCallRemote(ctx, id, "job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCallState(ctx, id, CallObserveWaiting, CallExecRunning, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func(context.Context) ([]CallRow, error){st.ListCallsForReconcile, st.ListCallsForDeadline} {
+		rows, err := read(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("读取在途调用 %d %v", len(rows), err)
+		}
+		if len(rows[0].Input) != 0 || rows[0].ID != id || rows[0].RemoteItemID != "job" || rows[0].Exec != CallExecRunning || rows[0].ExecDeadlineMS != 300000 {
+			t.Errorf("状态扫描不应装载输入或缺失状态，输入长度 %d", len(rows[0].Input))
+		}
+	}
+	original, err := st.GetCall(ctx, id)
+	if err != nil || !bytes.Equal(original.Input, payload) {
+		t.Fatal("状态读取影响了原始派发输入")
+	}
+	original.Input = nil
+	if meta, err := st.GetCallMeta(ctx, id); err != nil || !reflect.DeepEqual(meta, original) {
+		t.Fatalf("状态读取应仅省略派发输入 %v", err)
 	}
 }

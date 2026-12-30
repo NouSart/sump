@@ -555,6 +555,15 @@ func appendJudgmentVia(ctx context.Context, tx *sql.Tx, in JudgmentInput) (Judgm
 	} else if found {
 		return JudgmentAppendResult{Judgment: existing, Created: false}, nil
 	}
+	// 执行未知可能由周期扫描补记。以写判断时的账本为准，跳过已经恢复、
+	// 收口或未知原因已变的旧观察。迟到终报的修订仍须入账。
+	if in.Kind == JudgmentKindExecutionUnknown && in.RevisesID == "" {
+		if callState.Exec != CallExecUnknown || callState.Observe == CallObserveClosed || callState.ResultRef != "" ||
+			(callState.Phase == CallPhaseOrphaned) != (in.Cause == "owner_handle_unknown") ||
+			(callState.Reason == CallReasonDispatchUnconfirmed) != (in.Cause == CallReasonDispatchUnconfirmed) {
+			return JudgmentAppendResult{}, nil
+		}
+	}
 	var prior *JudgmentRow
 	if in.RevisesID != "" {
 		target, found, err := getJudgmentVia(ctx, tx, in.Work, in.RevisesID)

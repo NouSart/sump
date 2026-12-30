@@ -2,6 +2,11 @@ package session
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -56,7 +61,77 @@ const (
 	// ownerStatusTimeout 是单次对账读取的等待上限（配置默认，不是协议不变量）。
 	// 对账是后台动作，挂太久会拖住下一轮；这里的上限只约束 memory 自己等多久。
 	ownerStatusTimeout = 10 * time.Second
+	// 一轮查询按服务限并发，单个服务仍按原顺序分批。
+	ownerStatusParallelism = 8
 )
+
+// 查询可以在子协程内运行，外层 SPv2 处理器无法代为隔离客户端异常。
+func queryOwner(ctx context.Context, client OwnerClient, name string, ids []string) (states map[string]string, complete bool, err error) {
+	ctx, cancel := ownerStatusContext(ctx)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			states, complete, err = nil, false, fmt.Errorf("owner %s 查询异常 (%T)", name, r)
+		}
+	}()
+	got, complete, err := client.Status(ctx, name, ids)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	// 注入的其他客户端也受同一批次、同一状态词表约束。
+	states, complete = checkedOwnerStates(ids, got, complete)
+	return states, complete, nil
+}
+
+// 无效的执行维与“不认识句柄”不同。保留独立有效项，不再用缺项推断孤儿。
+func checkedOwnerStates(ids []string, raw map[string]string, complete bool) (map[string]string, bool) {
+	states := make(map[string]string, min(len(ids), len(raw)))
+	for _, id := range ids {
+		exec, known := raw[id]
+		if !known {
+			continue
+		}
+		exec = strings.TrimSpace(exec)
+		if _, ok := reconcileTargetOf(exec); !ok {
+			complete = false
+			continue
+		}
+		states[id] = exec
+	}
+	return states, complete
+}
+
+// forEachOwner 让独立服务并行回答。每组只有一个写入方，全部返回后再汇总。
+func forEachOwner[T any](ctx context.Context, groups map[string]T, visit func(string, T)) {
+	if len(groups) <= 1 {
+		for name, group := range groups {
+			if ctx.Err() == nil {
+				visit(name, group)
+			}
+		}
+		return
+	}
+	names := make(chan string, len(groups))
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		names <- name
+	}
+	close(names)
+	var wg sync.WaitGroup
+	for range min(ownerStatusParallelism, len(groups)) {
+		wg.Go(func() {
+			for name := range names {
+				if ctx.Err() != nil {
+					return
+				}
+				visit(name, groups[name])
+			}
+		})
+	}
+	wg.Wait()
+}
 
 // ownerControlContext 给一次控制握手加上等待上限：调用方带 ttl_ms 时按它，
 // 缺省用默认上限——不能无限挂住调用方的同步等待。

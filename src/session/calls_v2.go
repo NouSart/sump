@@ -259,7 +259,7 @@ func (s *Server) controlCall(ctx context.Context, body []byte, c caller) (protoc
 		return protocol.CallControlResult{}, authDenied("call_control", "调用方身份为空，拒绝操作")
 	}
 
-	callRow, err := s.cfg.Store.GetCall(ctx, id)
+	callRow, err := s.cfg.Store.GetCallMeta(ctx, id)
 	if err != nil {
 		return protocol.CallControlResult{}, mapCallError(err)
 	}
@@ -276,6 +276,9 @@ func (s *Server) controlCall(ctx context.Context, body []byte, c caller) (protoc
 	if callRow.Observe == store.CallObserveClosed {
 		return protocol.CallControlResult{}, callsError(spv2.CodeConflict,
 			fmt.Sprintf("call_control: call %s 已关闭", id))
+	}
+	if callRow.HandleAmbiguous && (callRow.Pausable || op == "resume") {
+		return protocol.CallControlResult{}, callsError(spv2.CodeConflict, "call_control: 执行服务的受理句柄无法唯一定位调用")
 	}
 
 	switch op {
@@ -338,7 +341,8 @@ func (s *Server) pauseCall(ctx context.Context, controlID string, row store.Call
 		})
 	}
 	return s.finishControl(ctx, controlID, row, "pause", store.ControlChange{
-		ControlResult: store.ControlResult{Observe: store.CallObserveNotWaiting, Exec: store.CallExecPaused, Reason: "pause_confirmed"}, Phase: row.Phase,
+		ControlResult: store.ControlResult{Observe: store.CallObserveNotWaiting, Exec: store.CallExecPaused, Reason: "pause_confirmed"},
+		Phase:         phaseAfterOwnerConfirmation(row.Phase),
 	})
 }
 
@@ -370,7 +374,8 @@ func (s *Server) resumeCall(ctx context.Context, controlID string, row store.Cal
 		})
 	}
 	return s.finishControl(ctx, controlID, row, "resume", store.ControlChange{
-		ControlResult: store.ControlResult{Observe: store.CallObserveWaiting, Exec: store.CallExecRunning, Reason: "resume_confirmed"}, Phase: row.Phase,
+		ControlResult: store.ControlResult{Observe: store.CallObserveWaiting, Exec: store.CallExecRunning, Reason: "resume_confirmed"},
+		Phase:         phaseAfterOwnerConfirmation(row.Phase),
 	})
 }
 
@@ -490,7 +495,7 @@ func (s *Server) finishControl(ctx context.Context, controlID string, row store.
 //     更不判 orphaned）——这是「问不到 ≠ 不存在」的硬边界；
 //   - owner 认识的 call 按其返回的 exec 上报（只读对账，本地账本不动）。
 //
-// 单次读、不替 owner 推进状态：这里只回答"现在是什么"；周期对账在 reconcile.go。
+// 等待期间不占用数据库连接。收到回答后复核归属与状态，周期对账在 reconcile.go。
 // 归属：与 call_control 同口径（authorizeCallOp）逐 id 校验；任一本地已知 id
 // 跨 work / 身份不符即整体 permission_denied，不通过 items 泄漏别的 work 的调用。
 func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protocol.CallStatusResult, error) {
@@ -510,96 +515,116 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		return out, authDenied("call_status", "调用方身份为空，拒绝操作")
 	}
 
-	// 先按本地账本把 id 归到 owner service：calls 表有 service 列，本地没有的 id
-	// 没有可问的对象（owner 归属由 works 解析，不是靠猜）。
-	type statusEntry struct {
-		id  string
-		row store.CallRow
-		ok  bool
-	}
-	entries := make([]statusEntry, 0, len(req.IDs))
-	byService := map[string][]string{}
+	// 查询前先整体检查归属，任一项无权访问时不向任何执行服务发请求。
+	ids := make([]string, 0, len(req.IDs))
 	for _, raw := range req.IDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
+		if id := strings.TrimSpace(raw); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	rows, err := s.cfg.Store.StatusRows(ctx, ids)
+	if err != nil {
+		return out, mapCallError(err)
+	}
+	client := s.owner()
+	type statusBatch struct {
+		ids      []string
+		states   map[string]string
+		complete bool
+	}
+	byService := map[string]*statusBatch{}
+	queued := make(map[string]bool, len(rows))
+	for _, id := range ids {
+		row, ok := rows[id]
+		if !ok || queued[id] {
 			continue
 		}
-		row, err := s.cfg.Store.GetCall(ctx, id)
-		if err != nil {
-			if errors.Is(err, store.ErrCallNotFound) {
-				// 查不到不等于 orphaned：没有 owner 可问（S-001 §3.5 规则 1）。
-				entries = append(entries, statusEntry{id: id})
-				continue
-			}
-			return out, mapCallError(err)
-		}
-		// 归属校验：跨 work 的已知 id 直接拒绝（S-001 §9；R-023 P4）。
+		queued[id] = true
 		if err := s.authorizeCallOp(ctx, row, c, "call_status", protocol.CapSessionRead); err != nil {
 			return out, err
 		}
-		entries = append(entries, statusEntry{id: id, row: row, ok: true})
-		// 只把有受理句柄的 call 交给 owner：句柄才是 owner 认识的 id。
-		if row.Service != "" && strings.TrimSpace(row.RemoteItemID) != "" {
-			byService[row.Service] = append(byService[row.Service], row.RemoteItemID)
+		if client == nil || !canQueryOwner(row) {
+			continue
 		}
-	}
-
-	client := s.owner()
-	if client == nil || len(byService) == 0 {
-		// 未接 owner，或没有任何「本地已知 call」可提供 owner service：
-		// 只能回本地账本，且 recovery_complete 保持 false（没有依据说恢复完整）。
-		for _, e := range entries {
-			if e.ok {
-				out.Items = append(out.Items, callStatusItemFor(e.row))
-			} else {
-				out.Items = append(out.Items, protocol.CallStatusItem{ID: e.id})
-			}
+		batch := byService[row.Service]
+		if batch == nil {
+			batch = &statusBatch{}
+			byService[row.Service] = batch
 		}
-		return out, nil
+		batch.ids = append(batch.ids, row.RemoteItemID)
 	}
-
-	// 句柄由执行服务各自分配。只有全部服务都恢复完整时，才把未找到的句柄判为 orphaned。
-	statesByService := make(map[string]map[string]string, len(byService))
-	recoveryComplete := true
-	for service, ids := range byService {
-		cctx, cancel := ownerStatusContext(ctx)
-		got, complete, err := client.Status(cctx, service, ids)
-		cancel()
+	forEachOwner(ctx, byService, func(service string, batch *statusBatch) {
+		got, complete, err := queryOwner(ctx, client, service, batch.ids)
 		if err != nil {
-			// owner 离线 / 超时：这一批不可判定；本地观测原样返回，不产生 orphaned。
-			recoveryComplete = false
 			if s.logger != nil {
 				s.logger.Printf("call_status: owner %s 对账失败（%v），保持本地观测", service, err)
 			}
-			continue
+			return
 		}
-		if !complete {
-			recoveryComplete = false
-		}
-		statesByService[service] = got
+		batch.states, batch.complete = got, complete
+	})
+	complete := len(byService) > 0
+	for _, batch := range byService {
+		complete = complete && batch.complete
 	}
 
-	for _, e := range entries {
-		if !e.ok {
-			// 本地未知的 id：没有 owner 可问，保持 unknown（不写 exec / phase）。
-			out.Items = append(out.Items, protocol.CallStatusItem{ID: e.id})
+	// 等待期间可能收到真实回报或同一服务复用了句柄。已改变的项只读回本地状态，
+	// 此时整批不能承诺恢复完整。只处理最初授权过的记录。
+	current := rows
+	if len(byService) > 0 {
+		current, err = s.cfg.Store.StatusRows(ctx, ids)
+		if err != nil {
+			return out, mapCallError(err)
+		}
+	}
+	for id, before := range rows {
+		if !sameStatusTarget(before, current[id]) || before.HandleAmbiguous {
+			complete = false
+		}
+	}
+	for _, id := range ids {
+		before, known := rows[id]
+		row, present := current[id]
+		if !known || !present || before.Work != row.Work {
+			out.Items = append(out.Items, protocol.CallStatusItem{ID: id})
 			continue
 		}
-		item := callStatusItemFor(e.row)
-		remoteID := strings.TrimSpace(e.row.RemoteItemID)
-		if exec, known := statesByService[e.row.Service][remoteID]; known && remoteID != "" && strings.TrimSpace(exec) != "" {
-			item.Exec = exec
-		} else if remoteID != "" && recoveryComplete {
-			// owner 恢复完整、有受理句柄、却明确不认识：执行真相丢失（§5.4 灾难路径）。
-			// 只在报告层标 orphaned；本地账本不动。
-			item.Exec = store.CallExecUnknown
-			item.Phase = store.CallPhaseOrphaned
+		item := callStatusItemFor(row)
+		if row.HandleAmbiguous && row.Observe != store.CallObserveClosed && !isTerminalExec(row.Exec) {
+			item.Exec, item.Phase = store.CallExecUnknown, ""
+		} else if batch := byService[row.Service]; batch != nil && canQueryOwner(row) && sameStatusTarget(before, row) {
+			if exec, found := batch.states[row.RemoteItemID]; found {
+				item.Exec = exec
+				if exec != protocol.OwnerExecUnknown {
+					item.Phase = phaseAfterOwnerConfirmation(item.Phase)
+				}
+			} else if complete && row.Observe != store.CallObserveClosed {
+				item.Exec, item.Phase = store.CallExecUnknown, store.CallPhaseOrphaned
+			}
 		}
-		// 没有受理句柄的 call：没有对象可问，保持本地观测，不判 orphaned。
 		out.Items = append(out.Items, item)
 	}
-	out.OwnerRecoveryComplete = recoveryComplete
+	out.OwnerRecoveryComplete = complete
 	return out, nil
+}
+
+func phaseAfterOwnerConfirmation(phase string) string {
+	if phase == store.CallPhaseOrphaned {
+		return ""
+	}
+	return phase
+}
+
+func sameStatusTarget(a, b store.CallRow) bool {
+	return a.Work == b.Work && a.Service == b.Service && a.RemoteItemID == b.RemoteItemID &&
+		a.UpdatedAt == b.UpdatedAt && a.Exec == b.Exec && a.Observe == b.Observe && a.Phase == b.Phase &&
+		a.RemoteMayContinue == b.RemoteMayContinue && a.HandleAmbiguous == b.HandleAmbiguous
+}
+
+func canQueryOwner(row store.CallRow) bool {
+	// 结束等待后，远端可能还在跑。允许用户主动核实，不改写已确认的终态。
+	return row.Service != "" && strings.TrimSpace(row.RemoteItemID) != "" && !row.HandleAmbiguous &&
+		(row.Observe != store.CallObserveClosed || row.RemoteMayContinue) && !isTerminalExec(row.Exec)
 }
 
 // callStatusItemFor 把本地 call 行投影成对账项（owner 的答案覆盖 exec 之前在调用方处做）。

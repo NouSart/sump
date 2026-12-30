@@ -149,6 +149,10 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_work ON messages(work_id, id)`); err != nil {
 		return fmt.Errorf("建 messages(work_id, id) 索引: %w", err)
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_report_owner_handle
+		ON report_receipts(source_service, ` + receiptHandle + `, call_id) WHERE ` + ownerReceipt); err != nil {
+		return fmt.Errorf("建执行端回执句柄索引: %w", err)
+	}
 	// 老数据没有序号：用自增主键回填（同库内单调，跨会话比较无意义但排序仍正确）。
 	if _, err := db.Exec(`UPDATE messages SET seq = id WHERE seq = 0`); err != nil {
 		return err

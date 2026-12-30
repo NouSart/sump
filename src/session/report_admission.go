@@ -373,7 +373,7 @@ func (s *Server) admitReport(ctx context.Context, call *spv2.Call, req reportAdm
 	if err != nil {
 		return s.reportRejected(mapCallError(err))
 	}
-	row, err := s.cfg.Store.GetCall(ctx, req.Candidate.CallID)
+	row, err := s.cfg.Store.GetCallMeta(ctx, req.Candidate.CallID)
 	if err != nil {
 		return s.reportRejected(mapCallError(err))
 	}
