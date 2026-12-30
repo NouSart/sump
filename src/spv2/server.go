@@ -76,6 +76,7 @@ func WithWriteTimeout(d time.Duration) ServerOption {
 	return func(o *ServerOptions) { o.WriteTimeout = d }
 }
 
+// WithMaxInflight 设置普通并发预算。握手、控制和补报另有少量专用名额。
 func WithMaxInflight(n int) ServerOption {
 	return func(o *ServerOptions) { o.MaxInflight = n }
 }
@@ -132,6 +133,7 @@ type Server struct {
 	idem     *IdempotencyCache
 	logger   *log.Logger
 	sem      chan struct{}
+	reserve  callReserve
 	upgrader websocket.Upgrader
 	started  time.Time
 	// HTTP Server.Close 不会回收已升级的连接。nil 表示已停止接入。
@@ -150,9 +152,12 @@ func NewServer(card Card, opts ...ServerOption) (*Server, error) {
 	if err := card.Validate(); err != nil {
 		return nil, err
 	}
-	o := ServerOptions{MaxMessageBytes: 4 << 20, ActionTimeout: 30 * time.Second, MaxInflight: 64, HealthTimeout: 5 * time.Second, MaxStreamBuffer: 1 << 20}
+	o := ServerOptions{MaxMessageBytes: 4 << 20, ActionTimeout: 30 * time.Second, MaxInflight: defaultMaxInflight, HealthTimeout: 5 * time.Second, MaxStreamBuffer: 1 << 20}
 	for _, opt := range opts {
 		opt(&o)
+	}
+	if o.MaxInflight < 0 {
+		return nil, fmt.Errorf("MaxInflight 不能为负数")
 	}
 	for i, checker := range o.HealthChecks {
 		if checker == nil {
@@ -196,6 +201,7 @@ func NewServer(card Card, opts ...ServerOption) (*Server, error) {
 		card:  card, handlers: map[string]Handler{}, opts: o, metrics: o.Metrics, idem: o.Idempotency,
 		logger: o.Logger,
 		sem:    make(chan struct{}, o.MaxInflight), started: time.Now(),
+		reserve:  newCallReserve(o.MaxInflight),
 		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 		now:      o.HelloAuthClock, nonces: newHelloNonceCache(o.HelloAuthClock),
 	}
@@ -358,9 +364,8 @@ func (s *Server) dispatch(c *conn, f Frame) {
 			_ = c.send(reply)
 			return
 		}
-		select {
-		case s.sem <- struct{}{}:
-		default:
+		slot, borrowed := s.acquireCall(c, f.Method)
+		if slot == nil {
 			reply := NewErrorReply(f, s.card.Actor, CodeResourceExhausted, "server inflight limit", true, nil)
 			s.countError(CodeResourceExhausted)
 			s.observeResponseBytes(f.Method, len(reply.Body))
@@ -368,7 +373,13 @@ func (s *Server) dispatch(c *conn, f Frame) {
 			return
 		}
 		run := func() {
-			defer func() { <-s.sem }()
+			defer func() {
+				<-slot
+				if borrowed {
+					<-s.reserve.borrow
+				}
+				c.inflight.Add(-1)
+			}()
 			s.runCall(c, f, h)
 		}
 		// 本连接的首个业务帧不能和自己的握手争最后一个名额。
@@ -607,6 +618,7 @@ func detailsOf(err error) map[string]any {
 
 type conn struct {
 	ws           *websocket.Conn
+	inflight     atomic.Int64
 	writeMu      sync.Mutex // 只串行化写入。关闭连接必须能打断阻塞的写入。
 	writeTimeout time.Duration
 	closed       atomic.Bool
