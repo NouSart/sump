@@ -49,11 +49,21 @@ type TriggerClaim struct {
 	ClaimID      string
 	LeaseUntil   time.Time
 	CompletedAck bool
+	Redispatch   bool // 已安排过补派发，迟到的回报不能让原触发重新推理。
 }
 
 // ClaimTrigger 原子认领一次触发（step_open 的持久化半边）。
 // lease 必须为正；now 由调用方给（测试可控时钟）。
 func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease time.Duration, now time.Time) (TriggerClaim, error) {
+	return s.claimTrigger(ctx, work, kind, item, lease, now, true)
+}
+
+// ClaimFreshTrigger 供尚未声明逐项许可的执行端使用。拒绝恢复时保留原认领状态。
+func (s *Store) ClaimFreshTrigger(ctx context.Context, work, kind, item string, lease time.Duration, now time.Time) (TriggerClaim, error) {
+	return s.claimTrigger(ctx, work, kind, item, lease, now, false)
+}
+
+func (s *Store) claimTrigger(ctx context.Context, work, kind, item string, lease time.Duration, now time.Time, allowRedispatch bool) (TriggerClaim, error) {
 	if strings.TrimSpace(work) == "" || strings.TrimSpace(kind) == "" || strings.TrimSpace(item) == "" {
 		return TriggerClaim{}, errors.New("ClaimTrigger: work / kind / item 必填")
 	}
@@ -66,7 +76,7 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	state, _, leaseUntil, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, leaseUntil, redispatchCount, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return TriggerClaim{}, err
 	}
@@ -74,6 +84,8 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 	case state == TriggerStateCompleted:
 		// 已完成：只补 ACK，不重新组装、不发新认领。
 		return TriggerClaim{State: state, CompletedAck: true}, nil
+	case redispatchCount > 0 && !allowRedispatch:
+		return TriggerClaim{}, fmt.Errorf("%w: 补派发需要逐项申请许可", ErrTriggerConflict)
 	case state == TriggerStateRunning && leaseUntil.After(now):
 		return TriggerClaim{}, fmt.Errorf("%w: 触发（%s/%s/%s）已被认领且租约未过期（至 %s）",
 			ErrTriggerConflict, work, kind, item, leaseUntil.UTC().Format(time.RFC3339Nano))
@@ -105,7 +117,7 @@ func (s *Store) ClaimTrigger(ctx context.Context, work, kind, item string, lease
 	if err := tx.Commit(); err != nil {
 		return TriggerClaim{}, fmt.Errorf("提交认领: %w", err)
 	}
-	return TriggerClaim{State: nextState, ClaimID: claimID, LeaseUntil: until}, nil
+	return TriggerClaim{State: nextState, ClaimID: claimID, LeaseUntil: until, Redispatch: redispatchCount > 0}, nil
 }
 
 // workClaimBusyVia 是 work 级认领互斥（ClaimTrigger 事务内、任何写入之前）：同一 work 的
@@ -209,7 +221,7 @@ func (s *Store) EnsureTriggerPending(ctx context.Context, work, kind, item strin
 	if err := insertTriggerPendingVia(ctx, tx, work, kind, item, now); err != nil {
 		return "", err
 	}
-	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return "", err
 	}
@@ -278,7 +290,7 @@ func ensureTriggerPendingVia(ctx context.Context, tx *sql.Tx, work, kind, item s
 		work, kind, item, stamp, stamp); err != nil {
 		return "", fmt.Errorf("持久化待处理触发（%s/%s/%s）: %w", work, kind, item, err)
 	}
-	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return "", err
 	}
@@ -302,26 +314,26 @@ func (s *Store) TriggerLease(ctx context.Context, work, kind, item string) (clai
 
 // triggerRowVia 读触发行的状态与围栏（ex 可以是库句柄或事务句柄）。
 // 无记录时 state 为空串（调用方按待处理处理）。
-func triggerRowVia(ctx context.Context, ex execer, work, kind, item string) (state, claimID string, leaseUntil time.Time, err error) {
+func triggerRowVia(ctx context.Context, ex execer, work, kind, item string) (state, claimID string, leaseUntil time.Time, retries int, err error) {
 	var lease string
 	err = ex.QueryRowContext(ctx,
-		`SELECT state, claim_id, lease_until FROM trigger_states
+		`SELECT state, claim_id, lease_until, redispatch_count FROM trigger_states
 		 WHERE work = ? AND trigger_kind = ? AND trigger_item = ?`,
-		work, kind, item).Scan(&state, &claimID, &lease)
+		work, kind, item).Scan(&state, &claimID, &lease, &retries)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", time.Time{}, nil
+		return "", "", time.Time{}, 0, nil
 	}
 	if err != nil {
-		return "", "", time.Time{}, fmt.Errorf("读取触发状态（%s/%s/%s）: %w", work, kind, item, err)
+		return "", "", time.Time{}, 0, fmt.Errorf("读取触发状态（%s/%s/%s）: %w", work, kind, item, err)
 	}
 	if lease != "" {
 		t, perr := parseSnapshotTime(lease)
 		if perr != nil {
-			return "", "", time.Time{}, fmt.Errorf("解析触发（%s/%s/%s）的 lease_until %q: %w", work, kind, item, lease, perr)
+			return "", "", time.Time{}, 0, fmt.Errorf("解析触发（%s/%s/%s）的 lease_until %q: %w", work, kind, item, lease, perr)
 		}
 		leaseUntil = t
 	}
-	return state, claimID, leaseUntil, nil
+	return state, claimID, leaseUntil, retries, nil
 }
 
 // ---------- step_commit ----------
@@ -359,13 +371,14 @@ type StepCommitInput struct {
 	ConversationID string
 	TaskID         string
 
-	Reasoning   string // 思考文本（空 = 不写）
-	OutcomeKind string // calls / final / parked
-	Text        string // calls 伴随文本 / final 正文 / parked 文本
-	Silent      bool   // final：静默收尾
-	Reason      string // parked：停车原因
-	Calls       []StepCallInput
-	Judgement   *StepJudgementInput
+	Reasoning         string // 思考文本（空 = 不写）
+	OutcomeKind       string // calls / final / parked
+	Text              string // calls 伴随文本 / final 正文 / parked 文本
+	Silent            bool   // final：静默收尾
+	Reason            string // parked：停车原因
+	Calls             []StepCallInput
+	Judgement         *StepJudgementInput
+	UntrackedDispatch bool // 未采用逐项派发许可的提交，恢复时只能核实结果。
 	// DeliverPayload 是 final 非静默时的 deliver 载荷（msgpack 字节，原样落 deliveries.payload）。
 	DeliverPayload []byte
 	Now            time.Time
@@ -423,9 +436,13 @@ func (s *Store) CommitStepAtomic(ctx context.Context, in StepCommitInput) (StepC
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	state, claimID, leaseUntil, err := triggerRowVia(ctx, tx, in.Work, in.TriggerKind, in.TriggerItem)
+	state, claimID, leaseUntil, retries, err := triggerRowVia(ctx, tx, in.Work, in.TriggerKind, in.TriggerItem)
 	if err != nil {
 		return StepCommitReceipt{}, err
+	}
+	// 恢复沿用原调用账本，不能凭补派发认领重新提交新一步。
+	if retries > 0 {
+		return StepCommitReceipt{}, fmt.Errorf("%w: 补派发认领不能提交新结果", ErrTriggerConflict)
 	}
 	live := state == TriggerStateRunning && claimID == in.ClaimID && leaseUntil.After(in.Now)
 	if !live {
@@ -577,7 +594,7 @@ func (s *Store) commitCalls(ctx context.Context, tx *sql.Tx, in StepCommitInput,
 		// 异步调用（sync=false，对应名册 long_running）可暂停，与 call_open 的
 		// pausable=long_running 同口径；同步调用由 agent 本步执行，不可暂停。
 		callID, err := createCallVia(ctx, tx, in.Work, c.Service, c.Action, CallModeOnce, !c.Sync, 0, 0,
-			CallOptions{Wake: c.Wake, Sync: c.Sync, Input: c.Input})
+			CallOptions{Wake: c.Wake, Sync: c.Sync, Input: c.Input, Untracked: in.UntrackedDispatch})
 		if err != nil {
 			return out, fmt.Errorf("为工具调用 %d 开账: %w", i, err)
 		}
@@ -865,7 +882,7 @@ func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	state, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
+	state, _, _, _, err := triggerRowVia(ctx, tx, work, kind, item)
 	if err != nil {
 		return err
 	}
@@ -908,12 +925,13 @@ func (s *Store) completeDeliveryVia(ctx context.Context, work, kind, item string
 
 // UnacceptedStepCalls 列举该触发「已开账、未受理」的调用（M2 S1c 补派发的数据来源）：
 // step_calls 去重键联 calls 行，exec 仍停在 created（受理补报会推进 created→running）。
-// 按开账下标排序；返回的 Input 是开账时保存的派发载荷原样，重发不得换 call_id。
+// 跳过已经有等待到期判断的调用。按开账下标排序，重发不得换 call_id 或 Input。
 func (s *Store) UnacceptedStepCalls(ctx context.Context, work, kind, item string) ([]CallRow, error) {
 	rows, err := s.db.QueryContext(ctx, selectCallSQL+
 		` JOIN step_calls sc ON sc.call_id = c.id
 		 WHERE sc.work = ? AND sc.trigger_kind = ? AND sc.trigger_item = ? AND c.exec_state = ?
-		 ORDER BY sc.call_index`, work, kind, item, CallExecCreated)
+		   AND NOT EXISTS (SELECT 1 FROM local_judgments j WHERE j.work = c.work AND j.call_id = c.id AND j.kind = ?)
+		 ORDER BY sc.call_index`, work, kind, item, CallExecCreated, JudgmentKindWaitExpired)
 	if err != nil {
 		return nil, fmt.Errorf("列举触发（%s/%s/%s）的未受理调用: %w", work, kind, item, err)
 	}

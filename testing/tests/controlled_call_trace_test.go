@@ -72,10 +72,19 @@ func (r *traceRun) takeTraceRequests(t *testing.T, requests <-chan traceRequest)
 			t.Fatalf("未收到第 %d 次计时派发", i+1)
 		}
 	}
-	if long.work != r.work || short.work != r.work || long.ms != traceLongMS || short.ms != traceShortMS || long.callID == short.callID || long.itemID == short.itemID {
+	// 并发派发允许任意先后。按计时器实际收到的时长识别长短，再逐条和
+	// 模型开账顺序核对，避免把参数串线误判为正常乱序。
+	if long.ms == traceShortMS {
+		long, short = short, long
+	}
+	if long.work != r.work || short.work != r.work || long.ms != traceLongMS || short.ms != traceShortMS || long.callID == short.callID || long.itemID == short.itemID || long.requestID == short.requestID {
 		t.Fatalf("计时器收到的请求不符: %+v / %+v", long, short)
 	}
 	for i, req := range []traceRequest{long, short} {
+		var index int
+		if err := r.db.QueryRow("SELECT call_index FROM step_calls WHERE work=? AND call_id=?", r.work, req.callID).Scan(&index); err != nil || index != i {
+			t.Fatalf("计时器 %dms 对应 call_id=%s 的账本序号=%d，期望 %d: %v", req.ms, req.callID, index, i, err)
+		}
 		t.Logf("TRACE work=%s event=dispatch index=%d from=reasoner to=%s method=sleep "+
 			"id=%s call_id=%s remote_item_id=%s phase=queued", r.work, i, traceTool, req.requestID, req.callID, req.itemID)
 	}

@@ -44,18 +44,19 @@ import (
 //     逐跳透传（第四步 D3-2）：work_open / 用户消息入账时原样存进 works.cap_token，
 //     step_open / work_get 的回执再带回给需要转发的调用方。
 type caller struct {
-	work         string
-	from         spv2.Ref
-	id           string
-	claims       *protocol.CapabilityClaims
-	issuerPortal bool
-	token        string
+	work           string
+	from           spv2.Ref
+	id             string
+	claims         *protocol.CapabilityClaims
+	issuerPortal   bool
+	idempotencyKey string // 单步操作的幂等键，仅参与账本认领校验
+	token          string
 }
 
 // callerOf 把帧头元信息与连接身份收成授权输入（不做任何校验或补全）。
 // 身份只从这里取：handler 不自己读 from.authority。
 func (s *Server) callerOf(call *spv2.Call) caller {
-	c := caller{work: call.WorkID(), from: call.Frame.From}
+	c := caller{work: call.WorkID(), from: call.Frame.From, idempotencyKey: call.Frame.IdempotencyKey}
 	if s != nil && s.Service != nil {
 		sc := s.Caller(call)
 		c.id = sc.ID

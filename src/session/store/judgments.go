@@ -71,6 +71,8 @@ type JudgmentRow struct {
 
 // JudgmentInput 是追加一条本地判断所需的业务事实；id 与幂等键由存储层生成。
 type JudgmentInput struct {
+	// 已收到受理或终态时，过期扫描不能再追加“未受理”的判断。
+	CheckUnaccepted bool
 	// 只有周期检查执行期限时使用，避免旧快照覆盖已经收到的结果或暂停状态。
 	CheckDeadlineState bool
 	Work               string
@@ -515,13 +517,16 @@ func (s *Store) AppendJudgmentWithTrigger(ctx context.Context, in JudgmentInput)
 		return JudgmentAppendResult{}, fmt.Errorf("开始判断写入事务: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if in.CheckDeadlineState {
+	if in.CheckDeadlineState || in.CheckUnaccepted {
 		current, err := readJudgmentCallStateVia(ctx, tx, in.Work, in.CallID)
 		if err != nil {
 			return JudgmentAppendResult{}, err
 		}
-		if current.ResultRef != "" || (current.Reason != CallReasonReportPending &&
-			(current.Exec != CallExecRunning || current.Observe == CallObserveClosed)) {
+		if in.CheckUnaccepted && (current.ResultRef != "" || current.Exec != CallExecCreated) {
+			return JudgmentAppendResult{}, nil
+		}
+		if in.CheckDeadlineState && (current.ResultRef != "" || (current.Reason != CallReasonReportPending &&
+			(current.Exec != CallExecRunning || current.Observe == CallObserveClosed))) {
 			return JudgmentAppendResult{}, nil
 		}
 	}

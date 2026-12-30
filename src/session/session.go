@@ -148,7 +148,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setMu.Unlock()
 		return nil
 	}, service.Label("调用受理期限"),
-		service.Hint("调用开账后等待受理的期限（毫秒）；超过仍未受理的对账会生成可见的超时终态"),
+		service.Hint("开账后等待受理的期限（毫秒）。超时后逐项核对，无法安全补发时记录结果待核实"),
 		service.As("number"),
 		service.Unit("ms"))
 	s.HandleSetting("call.exec_timeout_ms", strconv.Itoa(defaultCallExecTimeoutMS), func(v string) error {
@@ -161,7 +161,7 @@ func New(cfg Config, logger *log.Logger) *Server {
 		s.setMu.Unlock()
 		return nil
 	}, service.Label("调用执行期限兜底"),
-		service.Hint("已受理调用未声明 exec_deadline_ms 时的执行期限（毫秒）；超过仍无终态的对账会生成可见的超时终态"),
+		service.Hint("已受理调用未声明 exec_deadline_ms 时的等待期限（毫秒）。到期仍无最终回报时记录待核实，工具可能仍在执行"),
 		service.As("number"),
 		service.Unit("ms"))
 	s.HandleSetting("deliver.retry_ms", strconv.Itoa(defaultDeliverRetryMS), func(v string) error {

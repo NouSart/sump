@@ -259,6 +259,8 @@ CREATE TABLE IF NOT EXISTS local_judgments (
 );
 CREATE INDEX IF NOT EXISTS idx_local_judgments_work
   ON local_judgments(work, judgment_id);
+CREATE INDEX IF NOT EXISTS idx_local_judgments_call
+  ON local_judgments(work, call_id, kind);
 CREATE TABLE IF NOT EXISTS context_snapshots (
   snapshot_id  TEXT PRIMARY KEY,
   work         TEXT NOT NULL,
@@ -304,6 +306,8 @@ CREATE TABLE IF NOT EXISTS step_calls (
   created_at   TEXT NOT NULL,
   PRIMARY KEY (work, trigger_kind, trigger_item, call_index)
 );
+CREATE INDEX IF NOT EXISTS idx_step_calls_call
+  ON step_calls(work, call_id);
 CREATE TABLE IF NOT EXISTS step_a2a (
   work         TEXT NOT NULL,
   trigger_kind TEXT NOT NULL,
@@ -330,6 +334,7 @@ CREATE TABLE IF NOT EXISTS calls (
   remote_may_continue INTEGER NOT NULL DEFAULT 0,
   wake                TEXT NOT NULL DEFAULT 'each',
   sync                INTEGER NOT NULL DEFAULT 0,
+  redispatch_until_ms INTEGER,
   input               BLOB,
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
