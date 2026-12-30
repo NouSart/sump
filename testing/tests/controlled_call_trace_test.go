@@ -171,6 +171,8 @@ func TestControlledCallTrace(t *testing.T) {
 			r.report(t, tool, long, "accepted", false)
 			r.report(t, tool, short, "accepted", false)
 			r.count(t, `SELECT COUNT(*) FROM calls WHERE work=? AND exec_state='running' AND observe_state='waiting' AND result_ref=''`, 2)
+			// 受理补报直达 Session，Reasoner 的 work_update 可能稍后才到。
+			s4WaitWorkStatus(t, r.db, r.work, spv2.WorkWaiting, 5*time.Second)
 			r.checkQuiet(t, spv2.WorkWaiting)
 			r.report(t, tool, short, "done", scenario == "duplicate")
 			r.checkLedger(t, traceTool, long.itemID, short.itemID, false)

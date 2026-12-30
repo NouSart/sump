@@ -515,6 +515,21 @@ func TestReportResultTerminalWorkSkipsNotify(t *testing.T) {
 	assertNoResume(t, env)
 }
 
+// 回执先发，处理器完成通知后才累计请求数。等处理器退出再核对通知次数。
+func waitReportHandled(t *testing.T, env *reportEnv) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, m := range env.srv.Metrics().Snapshot() {
+			if m.Name == "sump_requests_total" && m.Labels["method"] == "report_result" && m.Value > 0 {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("已收到补报回执，但等待 report_result 处理结束超时")
+}
+
 // 通知失败（agent 不在名册）：只记日志与低基数指标，本方法仍回 recorded。
 func TestReportResultNotifyFailureStillRecorded(t *testing.T) {
 	env := startReportEnv(t, "") // 不起假 agent：名册里没有 works.agent
@@ -528,6 +543,7 @@ func TestReportResultNotifyFailureStillRecorded(t *testing.T) {
 	if res.Status != "recorded" {
 		t.Fatalf("应回 recorded，实际 %+v", res)
 	}
+	waitReportHandled(t, env)
 	var failures float64
 	for _, m := range env.srv.Metrics().Snapshot() {
 		if m.Name == reportNotifyFailureMetric {
