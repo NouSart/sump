@@ -558,8 +558,8 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		return out, nil
 	}
 
-	// 按 owner service 分批问；任一 service 未确认就不把「不认识」当 orphaned（保守取 AND）。
-	states := map[string]string{}
+	// 句柄由执行服务各自分配。只有全部服务都恢复完整时，才把未找到的句柄判为 orphaned。
+	statesByService := make(map[string]map[string]string, len(byService))
 	recoveryComplete := true
 	for service, ids := range byService {
 		cctx, cancel := ownerStatusContext(ctx)
@@ -576,9 +576,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		if !complete {
 			recoveryComplete = false
 		}
-		for id, exec := range got {
-			states[id] = exec
-		}
+		statesByService[service] = got
 	}
 
 	for _, e := range entries {
@@ -589,7 +587,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		}
 		item := callStatusItemFor(e.row)
 		remoteID := strings.TrimSpace(e.row.RemoteItemID)
-		if exec, known := states[remoteID]; known && remoteID != "" && strings.TrimSpace(exec) != "" {
+		if exec, known := statesByService[e.row.Service][remoteID]; known && remoteID != "" && strings.TrimSpace(exec) != "" {
 			item.Exec = exec
 		} else if remoteID != "" && recoveryComplete {
 			// owner 恢复完整、有受理句柄、却明确不认识：执行真相丢失（§5.4 灾难路径）。

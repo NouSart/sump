@@ -350,3 +350,57 @@ func TestSPv2OwnerClientThroughStateMachine(t *testing.T) {
 		t.Fatalf("pause 上线id必须是 remote_item_id: id=%q op=%q", id, op)
 	}
 }
+
+// 两个执行服务各自分配了相同句柄。一个服务确认停止，不能替另一个服务作答。
+func TestCallStatusScopesHandlesByService(t *testing.T) {
+	const handle = "job-1"
+	a := &wireFakeOwner{complete: true, states: map[string]string{handle: protocol.OwnerExecCancelled}}
+	b := &wireFakeOwner{}
+	sc := startStubCenter(t)
+	startWireOwner(t, sc.URL(), "ownera", a)
+	startWireOwner(t, sc.URL(), "ownerb", b)
+	s, st := newWireOwnerSession(t, sc.URL(), "ownera")
+	waitRosterName(t, s, "ownerb")
+	seedCallsWork(t, st, "w1", "alice", "reasoner")
+	var ids []string
+	for _, name := range []string{"ownerb", "ownera"} {
+		id := openCallForService(t, s, "w1", name, true, 300000)
+		dispatchCallsTestCall(t, st, id)
+		if err := st.SetCallRemote(t.Context(), id, handle); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	for _, tc := range []struct {
+		name                string
+		complete            bool
+		states              map[string]string
+		statusErr           error
+		wantExec, wantPhase string
+	}{
+		{"known", true, map[string]string{handle: protocol.OwnerExecPaused}, nil, store.CallExecPaused, ""},
+		{"recovering", false, nil, nil, store.CallExecRunning, ""},
+		{"unavailable", false, nil, errors.New("查询失败"), store.CallExecRunning, ""},
+		{"missing", true, nil, nil, store.CallExecUnknown, store.CallPhaseOrphaned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b.mu.Lock()
+			b.complete, b.states, b.statusErr = tc.complete, tc.states, tc.statusErr
+			b.mu.Unlock()
+			got, err := statusCalls(t, s, protocol.CallStatusPayload{IDs: ids})
+			if err != nil || len(got.Items) != 2 || got.OwnerRecoveryComplete != tc.complete {
+				t.Fatalf("批量查询异常 %+v，错误 %v", got, err)
+			}
+			first, second := got.Items[0], got.Items[1]
+			if first.ID != ids[0] || first.OwnerService != "ownerb" || first.Exec != tc.wantExec || first.Phase != tc.wantPhase ||
+				second.ID != ids[1] || second.OwnerService != "ownera" || second.Exec != store.CallExecCancelled {
+				t.Fatalf("同名句柄的状态错配，ownerb=%s/%s，ownera=%s/%s", first.Exec, first.Phase, second.Exec, second.Phase)
+			}
+			for _, id := range ids {
+				if row := mustCallRow(t, st, id); row.Exec != store.CallExecRunning {
+					t.Fatalf("只读查询修改了调用 %s 的状态 %s", id, row.Exec)
+				}
+			}
+		})
+	}
+}
