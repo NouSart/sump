@@ -538,55 +538,141 @@ func DecodeControlResult(raw string) (ControlResult, error) {
 	return out, nil
 }
 
-// PutControl 为 control_id 占位（幂等）。新 control 返回 ("", false, nil)，
-// 调用方必须用 SetControlResult 填首次结果；同 control_id 重放返回首次结果 JSON 与 deduped=true。
-//
-// 已存在但结果还没落库（首次处理中断）时返回 ErrCallConflict：宁可让调用方显式重试，
-// 也不返回一个假结果。call_id / op 与首次记录不一致也按 conflict 处理。
+// 取消只要求目标未结束、归属和受理句柄不变，允许与暂停、恢复交错。
+// 暂停和恢复还要与发出请求时的状态一致，避免过期回执把新状态改回去。
+const controlTarget = `id = ? AND work = ? AND COALESCE(remote_item_id, '') = ? AND result_ref = ''
+		AND observe_state <> ? AND exec_state NOT IN (?, ?, ?)
+		AND (? OR (observe_state = ? AND exec_state = ? AND updated_at = ?))`
+
+func (c CallRow) controlArgs(op string) []any {
+	return []any{c.ID, c.Work, c.RemoteItemID, CallObserveClosed, CallExecDone, CallExecFailed, CallExecCancelled,
+		op == "cancel", c.Observe, c.Exec, c.UpdatedAt}
+}
+
+// ClaimControl 在一次写入中核对调用快照并独立提交占位。等待 owner 时不占用事务。
+// 进程中断后，未决占位只允许核查，不允许自动重发。
+func (s *Store) ClaimControl(ctx context.Context, controlID, op string, before CallRow) (bool, error) {
+	now := callTimestamp()
+	args := []any{controlID, op, now, now}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO call_controls
+		(control_id, call_id, work, op, ttl_ms, observe, exec, reason, created_at, updated_at)
+		SELECT ?, id, work, ?, 0, '', '', '', ?, ? FROM calls
+		WHERE `+controlTarget+` ON CONFLICT(control_id) DO NOTHING`, append(args, before.controlArgs(op)...)...)
+	if err != nil {
+		return false, fmt.Errorf("登记控制请求: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// PutControl 供只持有 call_id 的调用方使用。占位后用 SetControlResult 记录首次回执。
 func (s *Store) PutControl(ctx context.Context, controlID, callID, op string) (string, bool, error) {
-	controlID = strings.TrimSpace(controlID)
-	callID = strings.TrimSpace(callID)
-	op = strings.TrimSpace(op)
+	controlID, callID, op = strings.TrimSpace(controlID), strings.TrimSpace(callID), strings.TrimSpace(op)
 	if controlID == "" || callID == "" || op == "" {
 		return "", false, errors.New("PutControl: control_id / call_id / op 必填")
 	}
-	var work string
-	err := s.db.QueryRowContext(ctx, `SELECT work FROM calls WHERE id = ?`, callID).Scan(&work)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, fmt.Errorf("%w: %s", ErrCallNotFound, callID)
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("读取 call %s: %w", callID, err)
-	}
-	now := callTimestamp()
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO call_controls
-		(control_id, call_id, work, op, ttl_ms, observe, exec, reason, created_at, updated_at)
-		VALUES (?,?,?,?,0,'','','',?,?)`, controlID, callID, work, op, now, now)
-	if err != nil {
-		return "", false, fmt.Errorf("记录 control %s: %w", controlID, err)
-	}
-	n, err := res.RowsAffected()
+	before, err := s.GetCall(ctx, callID)
 	if err != nil {
 		return "", false, err
 	}
-	if n == 1 {
-		return "", false, nil
+	claimed, err := s.ClaimControl(ctx, controlID, op, before)
+	if err != nil || claimed {
+		return "", false, err
 	}
 	row, ok, err := s.GetControl(ctx, controlID)
 	if err != nil {
 		return "", true, err
 	}
-	if !ok {
-		return "", true, fmt.Errorf("control %s 写入后读不到", controlID)
-	}
-	if row.CallID != callID || row.Op != op {
-		return "", true, fmt.Errorf("%w: control %s 已用于 call %s op %s（收到 call %s op %s）",
-			ErrCallConflict, controlID, row.CallID, row.Op, callID, op)
-	}
-	if row.Result == "" {
-		return "", true, fmt.Errorf("%w: control %s 的首次结果尚未落库", ErrCallConflict, controlID)
+	if !ok || row.CallID != callID || row.Op != op || row.Result == "" || row.Reason == ControlSuperseded {
+		return "", true, fmt.Errorf("%w: 控制编号不可重放", ErrCallConflict)
 	}
 	return row.Result, true, nil
+}
+
+// ControlSuperseded 表示控制在途时账本已收口或快照已失效。重放仍返回冲突。
+const ControlSuperseded = "control_superseded"
+
+// ControlChange 将控制回执与对应的调用状态一起提交。
+type ControlChange struct {
+	ControlResult
+	Phase             string
+	RemoteMayContinue bool
+}
+
+// CommitControl 在一个短事务内合并当前账本与首次回执。只有持有匹配占位的请求能提交。
+func (s *Store) CommitControl(ctx context.Context, controlID, op string, before CallRow, next ControlChange) error {
+	if !canObserve(before.Observe, next.Observe) || !canExec(before.Exec, next.Exec) || !validPhase(next.Phase) {
+		return fmt.Errorf("%w: 控制状态转移无效", ErrCallConflict)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := callTimestamp()
+	applied, err := applyControl(ctx, tx, before, op, next, now)
+	if err != nil {
+		return fmt.Errorf("提交控制状态: %w", err)
+	}
+	if !applied {
+		next.ControlResult = ControlResult{Reason: ControlSuperseded}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE call_controls SET observe = ?, exec = ?, reason = ?, updated_at = ?
+		WHERE control_id = ? AND call_id = ? AND work = ? AND op = ? AND observe = '' AND exec = '' AND reason = ''`,
+		next.Observe, next.Exec, next.Reason, now, controlID, before.ID, before.Work, op)
+	if err != nil {
+		return fmt.Errorf("提交控制回执: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("%w: 控制占位已失效", ErrCallConflict)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if !applied {
+		return fmt.Errorf("%w: 控制返回前调用状态已变化", ErrCallConflict)
+	}
+	return nil
+}
+
+func applyControl(ctx context.Context, tx *sql.Tx, before CallRow, op string, next ControlChange, now string) (bool, error) {
+	args := []any{next.Observe, next.Exec, next.Phase, next.Reason, op == "cancel", next.RemoteMayContinue, now}
+	res, err := tx.ExecContext(ctx, `UPDATE calls SET observe_state = ?, exec_state = ?, phase = NULLIF(?, ''), reason = ?,
+		remote_may_continue = CASE WHEN ? THEN ? ELSE remote_may_continue END, updated_at = ?
+		WHERE `+controlTarget, append(args, before.controlArgs(op)...)...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 1 || op != "cancel" || before.RemoteItemID == "" {
+		return n == 1, err
+	}
+
+	// 两条已经在途的取消，只有明确的停止确认可以补齐先落库的未确认结果。
+	// result_ref 非空时已收到最终观察，不允许再改动调用行。
+	if next.Exec == CallExecCancelled {
+		res, err := tx.ExecContext(ctx, `UPDATE calls SET exec_state = ?, phase = ?, reason = ?, remote_may_continue = 0, updated_at = ?
+		WHERE id = ? AND work = ? AND remote_item_id = ? AND observe_state = ? AND exec_state = ?
+		  AND reason = 'cancel_unconfirmed' AND result_ref = ''`,
+			next.Exec, next.Phase, next.Reason, now, before.ID, before.Work, before.RemoteItemID, CallObserveClosed, CallExecUnknown)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n == 1, err
+	}
+	// 执行端先报告结果未知，随后取消也未获确认。两者相容，仅保存控制回执。
+	if next.Reason == "cancel_unconfirmed" {
+		var matches bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM calls
+		WHERE id = ? AND work = ? AND remote_item_id = ? AND observe_state = ? AND exec_state = ?
+		  AND reason = ? AND result_ref <> '')`,
+			before.ID, before.Work, before.RemoteItemID, CallObserveClosed, CallExecUnknown, CallReasonOutcomeUnknown).Scan(&matches)
+		return matches, err
+	}
+	return false, nil
 }
 
 // SetControlResult 落 control_id 的首次回执（observe/exec/reason）。
@@ -596,7 +682,7 @@ func (s *Store) SetControlResult(ctx context.Context, controlID, observe, exec, 
 		return fmt.Errorf("%w: control_id 必填", ErrControlNotFound)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE call_controls
-		SET observe = ?, exec = ?, reason = ?, updated_at = ? WHERE control_id = ?`,
+		SET observe = ?, exec = ?, reason = ?, updated_at = ? WHERE control_id = ? AND observe = '' AND exec = '' AND reason = ''`,
 		observe, exec, reason, callTimestamp(), controlID)
 	if err != nil {
 		return fmt.Errorf("更新 control %s 回执: %w", controlID, err)

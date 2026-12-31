@@ -353,6 +353,7 @@ CREATE TABLE IF NOT EXISTS call_controls (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_control_cancel ON call_controls(call_id, work) WHERE op = 'cancel';
 CREATE TABLE IF NOT EXISTS seq_counters (
   conversation_id TEXT PRIMARY KEY,
   last_seq        INTEGER NOT NULL DEFAULT 0

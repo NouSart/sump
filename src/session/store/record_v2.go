@@ -491,6 +491,16 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 		return err
 	}
 
+	// 只有一次性异步调用需要补齐取消后的最终观察。普通进展沿用原有句柄回填规则。
+	onceAsync := c.Mode == CallModeOnce && !c.Sync
+	correcting := onceAsync && c.Observe == CallObserveClosed && c.Exec == CallExecUnknown &&
+		(c.Reason == "cancel_unconfirmed" || c.Reason == "cancelled_local" || c.Reason == "remote_may_continue" || c.Reason == CallReasonOutcomeUnknown)
+	if onceAsync && r.Final {
+		if err := checkControlReport(ctx, tx, c, r, provenance, res.RemoteMismatch, correcting); err != nil {
+			return err
+		}
+	}
+
 	observe, exec := c.Observe, c.Exec
 	toObserve, toExec := observe, exec
 	reason := ""
@@ -529,7 +539,9 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 	case "cancelled":
 		toObserve, toExec, toPhase = CallObserveClosed, CallExecCancelled, CallPhaseCancelled
 	case CallReasonOutcomeUnknown:
-		if c.Mode != CallModeOnce || c.Sync || observe == CallObserveClosed ||
+		// 只补一次尚未收到的最终观察。完成补报仍可在之后纠正结果，但不能再唤醒。
+		missingObservation := correcting && c.Reason == "cancel_unconfirmed" && c.ResultRef == "" && c.RemoteItemID != ""
+		if c.Mode != CallModeOnce || c.Sync || (observe == CallObserveClosed && !missingObservation) ||
 			(exec != CallExecRunning && exec != CallExecUnknown) {
 			return fmt.Errorf("%w: call %s 不能以结果未知结束当前观察", ErrCallConflict, r.CallID)
 		}
@@ -568,13 +580,35 @@ func applyReportToCall(ctx context.Context, tx *sql.Tx, work string, r *V2Report
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE calls SET observe_state = ?, exec_state = ?, phase = ?, reason = ?, result_ref = ?, updated_at = ?,
-		   remote_may_continue = CASE WHEN ? THEN 1 WHEN reason = ? THEN 0 ELSE remote_may_continue END
+		   remote_may_continue = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE remote_may_continue END
 		 WHERE id = ?`,
 		toObserve, toExec, toPhase, reason, res.ItemID, now, reason == CallReasonOutcomeUnknown,
-		CallReasonOutcomeUnknown, r.CallID); err != nil {
+		correcting || c.Reason == CallReasonOutcomeUnknown, r.CallID); err != nil {
 		return fmt.Errorf("关闭 call %s（%s）: %w", r.CallID, r.Phase, err)
 	}
 	return nil
+}
+
+// checkControlReport 保护发出取消到确定结果归档的整个时段。原始句柄参与签名，不能去掉空白后再匹配。
+// 允许确定终报首次回填尚未绑定的句柄，结果未知的补报则必须已有关联。
+func checkControlReport(ctx context.Context, tx *sql.Tx, c CallRow, r *V2ReportInput, provenance string, mismatch, correcting bool) error {
+	if provenance == ProvenanceSignedVerified && r.SourceKind == SourceKindOwnerTool && !mismatch &&
+		r.RawItemID != "" && strings.TrimSpace(r.RawItemID) == r.RawItemID && r.RawItemID == r.RemoteItemID &&
+		(r.RawItemID == c.RemoteItemID || (c.RemoteItemID == "" && r.Phase != CallReasonOutcomeUnknown)) {
+		return nil
+	}
+	// 仅在证据不足时额外检查是否已有取消，普通补报仍按 R-030 处理。
+	if !correcting {
+		var issued bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM call_controls
+			WHERE work = ? AND call_id = ? AND op = 'cancel')`, c.Work, r.CallID).Scan(&issued); err != nil {
+			return err
+		}
+		if !issued {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: call %s 的后续结果需要原执行端和匹配句柄的已签终报", ErrCallConflict, r.CallID)
 }
 
 // applyRemoteItem 首次回填 owner 受理句柄（R-030）。返回 mismatch=true 表示

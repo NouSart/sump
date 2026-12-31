@@ -35,6 +35,7 @@ import (
 type stepCenter struct {
 	mu    sync.Mutex
 	cards map[string]protocol.ServiceCard
+	rev   int64
 	conns map[string]*spv2.Call
 	url   string
 }
@@ -98,7 +99,6 @@ func startStepCenter(t *testing.T) *stepCenter {
 
 // enrollIdentity 把测试身份的验签公钥放进名册：已有名片保留地址与 method，只补公钥
 // （strict 下被测 reasoner 要用它验该身份的 hello）。登记后广播一次名册。
-// 每次都广播：旧广播可能覆盖掉刚补的公钥，重播当前快照能让名册收敛。
 func (c *stepCenter) enrollIdentity(name, pubkey string) {
 	c.mu.Lock()
 	card, ok := c.cards[name]
@@ -123,7 +123,9 @@ func (c *stepCenter) rosterLocked() protocol.RosterPayload {
 	for _, card := range c.cards {
 		services = append(services, card)
 	}
-	return protocol.RosterPayload{Services: services, Revision: 1}
+	// 在锁内给本次发布编号。解锁后并发发送，旧广播可能晚于新名册到达。
+	c.rev++
+	return protocol.RosterPayload{Services: services, Revision: c.rev}
 }
 
 // register 把一个替身端点注册进中心。

@@ -114,8 +114,7 @@ func enrollIdentity(name string) {
 // dialAs 以 name 身份连接 addr（目标服务名 target），返回完成握手的客户端。
 //
 // 先登记公钥再拨号：strict 对端要在自己的名册里查到 name 的公钥才验得过 hello。
-// 名册广播是异步的，握手错误在客户端是粘住的，所以重试时每次换一条新连接；
-// 每次重试都重新登记一次，避免「先拍快照、后异步发送」的旧广播把刚补的公钥覆盖掉。
+// 名册异步广播，单条连接会保留握手错误。重试时重新登记并换一条新连接。
 func dialAs(t *testing.T, ctx context.Context, addr, target, name string) *spv2.Client {
 	t.Helper()
 	if ctx == nil {

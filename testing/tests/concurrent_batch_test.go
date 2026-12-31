@@ -17,6 +17,7 @@ func TestConcurrentBatchDelivery(t *testing.T) {
 	clients := []*spv2.Client{r.h.DialAs(t, traceTool, r.session), r.h.DialAs(t, traceTool, r.session)}
 	r.report(t, clients[0], long, "accepted", false)
 	r.report(t, clients[1], short, "accepted", false)
+	s4WaitWorkStatus(t, r.db, r.work, spv2.WorkWaiting, 5*time.Second)
 	r.checkQuiet(t, spv2.WorkWaiting)
 	gate := make(chan struct{})
 	done := make(chan error, 2)

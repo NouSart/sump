@@ -1056,10 +1056,10 @@ var guards = []guard{
 			store.CallExecPaused, row.Phase, "paused"); err != nil {
 			return protocol.CallControlResult{}, mapCallError(err)
 		}
-		return s.finishControl(ctx, controlID, row.ID, "pause", protocol.CallControlResult{
+		return protocol.CallControlResult{
 			ID: row.ID, ControlID: controlID,
 			Observe: store.CallObserveWaiting, Exec: store.CallExecPaused, Reason: "paused",
-		})
+		}, nil
 	}`,
 	},
 

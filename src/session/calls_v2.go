@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/NouSart/sump/protocol"
 	"github.com/NouSart/sump/session/store"
@@ -267,25 +268,9 @@ func (s *Server) controlCall(ctx context.Context, body []byte, c caller) (protoc
 		return protocol.CallControlResult{}, err
 	}
 
-	// 幂等重放：control_id 已存在时只看首次结果，不再执行。
-	if existing, ok, err := s.cfg.Store.GetControl(ctx, controlID); err != nil {
-		return protocol.CallControlResult{}, mapCallError(err)
-	} else if ok {
-		if existing.CallID != id || existing.Op != op {
-			// 不回显别的调用的 id / op：control_id 是调用方给的，不能借冲突错误泄漏他人参数。
-			return protocol.CallControlResult{}, callsError(spv2.CodeConflict,
-				fmt.Sprintf("call_control: control_id %s 已被其它调用或操作使用", controlID))
-		}
-		if existing.Result == "" {
-			return protocol.CallControlResult{}, callsError(spv2.CodeConflict,
-				fmt.Sprintf("call_control: control_id %s 的首次结果尚未落库，不能重放", controlID))
-		}
-		first, err := store.DecodeControlResult(existing.Result)
-		if err != nil {
-			return protocol.CallControlResult{}, mapCallError(err)
-		}
-		return protocol.CallControlResult{ID: id, ControlID: controlID,
-			Observe: first.Observe, Exec: first.Exec, Reason: first.Reason}, nil
+	// 先按目标 work 授权，再重放首次结果。重放不要求当前调用仍可控制。
+	if first, ok, err := s.replayControl(ctx, controlID, callRow.ID, op); ok || err != nil {
+		return first, err
 	}
 
 	if callRow.Observe == store.CallObserveClosed {
@@ -337,6 +322,9 @@ func (s *Server) pauseCall(ctx context.Context, controlID string, row store.Call
 		return protocol.CallControlResult{}, callsError(spv2.CodeUnavailable,
 			fmt.Sprintf("call_control: pause %s 没有 owner 受理句柄（remote_item_id 未回填），无法向 owner 确认", row.ID))
 	}
+	if first, claimed, err := s.claimControl(ctx, controlID, row, "pause"); err != nil || !claimed {
+		return first, err
+	}
 	cctx, cancel := ownerControlContext(ctx, ttlMS)
 	defer cancel()
 	confirmedExec, err := client.Pause(cctx, row.Service, row.RemoteItemID)
@@ -345,22 +333,12 @@ func (s *Server) pauseCall(ctx context.Context, controlID string, row store.Call
 			s.logger.Printf("call_control: pause %s 未获 owner 确认（err=%v exec=%q），保持 exec=%s",
 				row.ID, err, confirmedExec, row.Exec)
 		}
-		if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveNotWaiting,
-			row.Exec, row.Phase, "pause_failed"); err != nil {
-			return protocol.CallControlResult{}, mapCallError(err)
-		}
-		return s.finishControl(ctx, controlID, row.ID, "pause", protocol.CallControlResult{
-			ID: row.ID, ControlID: controlID,
-			Observe: store.CallObserveNotWaiting, Exec: row.Exec, Reason: "pause_failed",
+		return s.finishControl(ctx, controlID, row, "pause", store.ControlChange{
+			ControlResult: store.ControlResult{Observe: store.CallObserveNotWaiting, Exec: row.Exec, Reason: "pause_failed"}, Phase: row.Phase,
 		})
 	}
-	if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveNotWaiting,
-		store.CallExecPaused, row.Phase, "pause_confirmed"); err != nil {
-		return protocol.CallControlResult{}, mapCallError(err)
-	}
-	return s.finishControl(ctx, controlID, row.ID, "pause", protocol.CallControlResult{
-		ID: row.ID, ControlID: controlID,
-		Observe: store.CallObserveNotWaiting, Exec: store.CallExecPaused, Reason: "pause_confirmed",
+	return s.finishControl(ctx, controlID, row, "pause", store.ControlChange{
+		ControlResult: store.ControlResult{Observe: store.CallObserveNotWaiting, Exec: store.CallExecPaused, Reason: "pause_confirmed"}, Phase: row.Phase,
 	})
 }
 
@@ -376,6 +354,9 @@ func (s *Server) resumeCall(ctx context.Context, controlID string, row store.Cal
 		return protocol.CallControlResult{}, callsError(spv2.CodeUnavailable,
 			fmt.Sprintf("call_control: resume %s 没有 owner 受理句柄（remote_item_id 未回填），无法向 owner 确认", row.ID))
 	}
+	if first, claimed, err := s.claimControl(ctx, controlID, row, "resume"); err != nil || !claimed {
+		return first, err
+	}
 	cctx, cancel := ownerControlContext(ctx, ttlMS)
 	defer cancel()
 	confirmedExec, err := client.Resume(cctx, row.Service, row.RemoteItemID)
@@ -384,29 +365,18 @@ func (s *Server) resumeCall(ctx context.Context, controlID string, row store.Cal
 			s.logger.Printf("call_control: resume %s 未获 owner 确认（err=%v exec=%q），保持 exec=%s",
 				row.ID, err, confirmedExec, row.Exec)
 		}
-		// 保持原状态（paused），只更新原因：恢复失败不能假装在跑。
-		if err := s.cfg.Store.SetCallState(ctx, row.ID, row.Observe,
-			row.Exec, row.Phase, "resume_failed"); err != nil {
-			return protocol.CallControlResult{}, mapCallError(err)
-		}
-		return s.finishControl(ctx, controlID, row.ID, "resume", protocol.CallControlResult{
-			ID: row.ID, ControlID: controlID,
-			Observe: row.Observe, Exec: row.Exec, Reason: "resume_failed",
+		return s.finishControl(ctx, controlID, row, "resume", store.ControlChange{
+			ControlResult: store.ControlResult{Observe: row.Observe, Exec: row.Exec, Reason: "resume_failed"}, Phase: row.Phase,
 		})
 	}
-	if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveWaiting,
-		store.CallExecRunning, row.Phase, "resume_confirmed"); err != nil {
-		return protocol.CallControlResult{}, mapCallError(err)
-	}
-	return s.finishControl(ctx, controlID, row.ID, "resume", protocol.CallControlResult{
-		ID: row.ID, ControlID: controlID,
-		Observe: store.CallObserveWaiting, Exec: store.CallExecRunning, Reason: "resume_confirmed",
+	return s.finishControl(ctx, controlID, row, "resume", store.ControlChange{
+		ControlResult: store.ControlResult{Observe: store.CallObserveWaiting, Exec: store.CallExecRunning, Reason: "resume_confirmed"}, Phase: row.Phase,
 	})
 }
 
 // cancelCall 执行取消（S-001 §3.4）。
 //
-// 观察维一律 closed（本地不再等）；执行维分四种：
+// 取消生效时观察维为 closed。若执行状态未知，批次仍需等待执行端的最终报告。
 //   - 未注入 owner（本地语义）：可暂停 → cancelled；不可暂停 → unknown + remote_may_continue；
 //   - 注入 owner 且不可暂停：不发控制（发了也停不下来），closed/unknown + remote_may_continue，
 //     reason=cancelled_local；
@@ -415,11 +385,15 @@ func (s *Server) resumeCall(ctx context.Context, controlID string, row store.Cal
 //   - 注入 owner 且可暂停、有受理句柄：问 owner；确认 → closed/cancelled；未确认（报错/超时/ACK 丢失/回答还在跑）→
 //     closed/unknown + remote_may_continue，reason=cancel_unconfirmed，不写 phase。
 func (s *Server) cancelCall(ctx context.Context, controlID string, row store.CallRow, ttlMS int64) (protocol.CallControlResult, error) {
+	if first, claimed, err := s.claimControl(ctx, controlID, row, "cancel"); err != nil || !claimed {
+		return first, err
+	}
+	client := s.owner()
 	var exec, phase, reason string
 	remoteMayContinue := false
 
 	switch {
-	case s.owner() == nil:
+	case client == nil:
 		// 没有 owner 可问：保留本地取消语义。
 		if row.Pausable {
 			exec, phase, reason = store.CallExecCancelled, store.CallPhaseCancelled, "cancelled"
@@ -439,7 +413,7 @@ func (s *Server) cancelCall(ctx context.Context, controlID string, row store.Cal
 	default:
 		cctx, cancel := ownerControlContext(ctx, ttlMS)
 		defer cancel()
-		confirmedExec, err := s.owner().Cancel(cctx, row.Service, row.RemoteItemID)
+		confirmedExec, err := client.Cancel(cctx, row.Service, row.RemoteItemID)
 		if err != nil || !ownerConfirmed(confirmedExec, store.CallExecCancelled) {
 			// 取消未获确认：不能假装执行侧已停，也不写终态 phase。
 			// owner 明确回答「还在跑」（exec=running）同样是未确认——把它记成 cancelled 是造假。
@@ -454,38 +428,51 @@ func (s *Server) cancelCall(ctx context.Context, controlID string, row store.Cal
 		}
 	}
 
-	if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveClosed, exec, phase, reason); err != nil {
-		return protocol.CallControlResult{}, mapCallError(err)
-	}
-	if remoteMayContinue {
-		if err := s.cfg.Store.SetCallRemoteMayContinue(ctx, row.ID, true); err != nil {
-			return protocol.CallControlResult{}, mapCallError(err)
-		}
-	}
-	return s.finishControl(ctx, controlID, row.ID, "cancel", protocol.CallControlResult{
-		ID: row.ID, ControlID: controlID, Observe: store.CallObserveClosed, Exec: exec, Reason: reason,
+	return s.finishControl(ctx, controlID, row, "cancel", store.ControlChange{
+		ControlResult: store.ControlResult{Observe: store.CallObserveClosed, Exec: exec, Reason: reason},
+		Phase:         phase, RemoteMayContinue: remoteMayContinue,
 	})
 }
 
-// finishControl 落 control_id 的首次回执（幂等记录）并返回控制结果。
-func (s *Server) finishControl(ctx context.Context, controlID, callID, op string, res protocol.CallControlResult) (protocol.CallControlResult, error) {
-	if err := s.recordControl(ctx, controlID, callID, op, res); err != nil {
-		return protocol.CallControlResult{}, mapCallError(err)
+func (s *Server) replayControl(ctx context.Context, controlID, callID, op string) (protocol.CallControlResult, bool, error) {
+	first, ok, err := s.cfg.Store.GetControl(ctx, controlID)
+	if err != nil || !ok {
+		return protocol.CallControlResult{}, false, mapCallError(err)
 	}
-	return res, nil
+	// 冲突时不能回显其他调用的参数。
+	if first.CallID != callID || first.Op != op {
+		return protocol.CallControlResult{}, true, callsError(spv2.CodeConflict, "call_control: control_id 已被其它调用或操作使用")
+	}
+	if first.Reason == store.ControlSuperseded {
+		return protocol.CallControlResult{}, true, callsError(spv2.CodeConflict, "call_control: 控制返回前调用状态已变化")
+	}
+	if first.Result == "" {
+		return protocol.CallControlResult{}, true, callsError(spv2.CodeConflict, "call_control: 控制结果待核实，请查询调用状态")
+	}
+	return protocol.CallControlResult{ID: callID, ControlID: controlID, Observe: first.Observe, Exec: first.Exec, Reason: first.Reason}, true, nil
 }
 
-// recordControl 落 control_id 的首次回执（幂等；并发下保留先写入的结果）。
-func (s *Server) recordControl(ctx context.Context, controlID, callID, op string, res protocol.CallControlResult) error {
-	_, deduped, err := s.cfg.Store.PutControl(ctx, controlID, callID, op)
-	if err != nil {
-		return err
+// 首次读取与下发之间可能已有并发请求抢先占位。未取得占位时只允许读回。
+func (s *Server) claimControl(ctx context.Context, controlID string, row store.CallRow, op string) (protocol.CallControlResult, bool, error) {
+	claimed, err := s.cfg.Store.ClaimControl(ctx, controlID, op, row)
+	if err != nil || claimed {
+		return protocol.CallControlResult{}, claimed, mapCallError(err)
 	}
-	if deduped {
-		// 并发路径：另一个请求已经记了首次结果；保留它，不覆盖。
-		return nil
+	first, ok, err := s.replayControl(ctx, controlID, row.ID, op)
+	if err == nil && !ok {
+		err = callsError(spv2.CodeConflict, "call_control: 下发前调用状态已变化")
 	}
-	return s.cfg.Store.SetControlResult(ctx, controlID, res.Observe, res.Exec, res.Reason)
+	return first, false, err
+}
+
+func (s *Server) finishControl(ctx context.Context, controlID string, row store.CallRow, op string, next store.ControlChange) (protocol.CallControlResult, error) {
+	// 请求可能随 owner 超时而结束。仅给本地落账留出有限时间，不延长网络调用。
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.cfg.Store.CommitControl(commitCtx, controlID, op, row, next); err != nil {
+		return protocol.CallControlResult{}, mapCallError(err)
+	}
+	return protocol.CallControlResult{ID: row.ID, ControlID: controlID, Observe: next.Observe, Exec: next.Exec, Reason: next.Reason}, nil
 }
 
 // callStatus 按 ids 读调用状态（对账读取；S-001 §3.5 / §5.4）。
@@ -571,8 +558,8 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		return out, nil
 	}
 
-	// 按 owner service 分批问；任一 service 未确认就不把「不认识」当 orphaned（保守取 AND）。
-	states := map[string]string{}
+	// 句柄由执行服务各自分配。只有全部服务都恢复完整时，才把未找到的句柄判为 orphaned。
+	statesByService := make(map[string]map[string]string, len(byService))
 	recoveryComplete := true
 	for service, ids := range byService {
 		cctx, cancel := ownerStatusContext(ctx)
@@ -589,9 +576,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		if !complete {
 			recoveryComplete = false
 		}
-		for id, exec := range got {
-			states[id] = exec
-		}
+		statesByService[service] = got
 	}
 
 	for _, e := range entries {
@@ -602,7 +587,7 @@ func (s *Server) callStatus(ctx context.Context, body []byte, c caller) (protoco
 		}
 		item := callStatusItemFor(e.row)
 		remoteID := strings.TrimSpace(e.row.RemoteItemID)
-		if exec, known := states[remoteID]; known && remoteID != "" && strings.TrimSpace(exec) != "" {
+		if exec, known := statesByService[e.row.Service][remoteID]; known && remoteID != "" && strings.TrimSpace(exec) != "" {
 			item.Exec = exec
 		} else if remoteID != "" && recoveryComplete {
 			// owner 恢复完整、有受理句柄、却明确不认识：执行真相丢失（§5.4 灾难路径）。

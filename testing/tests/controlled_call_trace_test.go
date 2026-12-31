@@ -171,6 +171,26 @@ func (r *traceRun) checkQuiet(t *testing.T, want string) {
 	t.Logf("TRACE work=%s event=checkpoint work_status=%s report_triggers=0 deliveries=0 model_calls=1", r.work, status)
 }
 
+// 短计时已完成，长计时的受理补报仍在途中。批次必须等到两项都完成才唤醒。
+func TestInterleavedCallReports(t *testing.T) {
+	r := newTraceRun(t, "trace-interleaved", traceTool)
+	long, short := r.controlledCalls(t)
+	tool := r.h.DialAs(t, traceTool, r.session)
+	r.report(t, tool, short, "accepted", false)
+	r.report(t, tool, short, "done", false)
+	s4WaitWorkStatus(t, r.db, r.work, spv2.WorkWaiting, 5*time.Second)
+	r.checkQuiet(t, spv2.WorkWaiting)
+
+	r.report(t, tool, long, "accepted", false)
+	r.checkLedger(t, traceTool, long.itemID, short.itemID, false)
+	r.checkQuiet(t, spv2.WorkWaiting)
+	r.report(t, tool, long, "done", false)
+	r.waitDelivered(t)
+	r.checkLedger(t, traceTool, long.itemID, short.itemID, true)
+	r.checkDelivery(t)
+	r.checkTraceExport(t, 2, 4, 2, 1)
+}
+
 func TestControlledCallTrace(t *testing.T) {
 	for _, scenario := range []string{"duplicate", "missing", "late"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -180,6 +200,8 @@ func TestControlledCallTrace(t *testing.T) {
 			r.report(t, tool, long, "accepted", false)
 			r.report(t, tool, short, "accepted", false)
 			r.count(t, `SELECT COUNT(*) FROM calls WHERE work=? AND exec_state='running' AND observe_state='waiting' AND result_ref=''`, 2)
+			// 受理补报直达 Session，Reasoner 的 work_update 可能稍后才到。
+			s4WaitWorkStatus(t, r.db, r.work, spv2.WorkWaiting, 5*time.Second)
 			r.checkQuiet(t, spv2.WorkWaiting)
 			r.report(t, tool, short, "done", scenario == "duplicate")
 			r.checkLedger(t, traceTool, long.itemID, short.itemID, false)
