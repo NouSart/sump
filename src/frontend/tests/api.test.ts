@@ -1,6 +1,6 @@
 // HTTP API 测试：overview / message / set / reset / SSE / 静态资源 / 错误路径（含中心不可达）+ 信任栅栏。
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,13 +23,14 @@ async function makeWebDir(): Promise<string> {
   return dir;
 }
 
-async function startWithCenter(centerURL: string, heartbeatMS = 50): Promise<FrontendHandle> {
+async function startWithCenter(centerURL: string, heartbeatMS = 50, deliveryDB?: string): Promise<FrontendHandle> {
   return startFrontend(
     {
       name: 'frontend',
       addr: '127.0.0.1:0',
       centerURL,
       webDir: await makeWebDir(),
+      deliveryDB,
       heartbeatMS,
       reasoner: 'reasoner',
       session: 'session',
@@ -80,6 +81,7 @@ async function rawDeliver(
   from: { kind: string; id: string; authority?: string },
   work: string,
   body: Record<string, unknown>,
+  idemKey?: string,
 ): Promise<{ status: string; body?: unknown; error?: { code: string; message: string } }> {
   const ws = new WebSocket(`ws://${addr}/spv2`);
   await new Promise<void>((resolve, reject) => {
@@ -101,6 +103,7 @@ async function rawDeliver(
     v: 'spv2.1', id: newID(), type: 'call', work,
     from, to: { kind: 'service', id: 'frontend' },
     method: 'deliver', content_type: 'application/msgpack', body: encode(body),
+    idempotency_key: idemKey,
   };
   ws.send(encodeFrame(call as never));
   const reply = await read();
@@ -773,6 +776,49 @@ test('门户：POST /api/message 跳 message 给 reasoner，只回受理回执',
   assert.equal(reasoner.calls[0]?.from, 'frontend');
 });
 
+test('门户重启后重送同一交付只返回回执，新交付仍推给 SSE 客户端', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'sump-delivery-'));
+  const stub = new StubNativeCenter();
+  const centerURL = await stub.start();
+  const mem = new StubNativeService();
+  mem.replyFor = () => ({ ok: true, data: { work: { agent: { kind: 'agent', id: 'reasoner' } } } });
+  stub.roster = { services: [{ name: 'session', addr: await mem.start() }], revision: 9 };
+  t.after(async () => {
+    await mem.stop();
+    await stub.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const sender = { kind: 'agent', id: 'reasoner', authority: 'runtime' };
+  for (const round of [1, 2]) {
+    const handle = await startWithCenter(centerURL, 50, join(dir, 'deliver.db'));
+    const ctrl = new AbortController();
+    try {
+      await waitFor(() => !!handle.link.roster?.services.some((s) => s.name === 'session'), 3000, 'session 入名册');
+      const res = await fetch('http://' + handle.addr + '/api/events', {
+        signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(6000)]),
+      });
+      const reader = res.body?.pipeThrough(new TextDecoderStream()).getReader();
+      assert.ok(reader);
+      const ack = await rawDeliver(handle.addr, sender, 'work', { text: '第一条答复' }, 'original');
+      assert.deepEqual(ack.body, { delivered: true });
+      // 后续独立事件充当有序屏障，避免按睡眠时间推断没有多推。
+      const next = await rawDeliver(handle.addr, sender, 'work', { text: '屏障' }, 'next-' + round);
+      assert.deepEqual(next.body, { delivered: true });
+      let buf = '';
+      while (!buf.includes('屏障')) {
+        const { done, value } = await reader.read();
+        assert.ok(!done, 'SSE 提前关闭');
+        buf += value;
+      }
+      assert.equal(buf.split('第一条答复').length - 1, round === 1 ? 1 : 0);
+      assert.equal(buf.split('event: deliver').length - 1, round === 1 ? 2 : 1);
+    } finally {
+      ctrl.abort();
+      await handle.close();
+    }
+  }
+});
+
 test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', async (t) => {
   const stub = new StubNativeCenter();
   const centerURL = await stub.start();
@@ -829,6 +875,7 @@ test('门户：deliver 从 WS 端点进来 → 回执 + SSE 推给浏览器', as
 
   const ev = await readEvent();
   assert.match(ev, /event: deliver/);
+  assert.match(ev, /"deliveryId":"[A-Z0-9]{26}"/);
   assert.match(ev, /任务完成/);
   assert.match(ev, /frontend:private:owner/, '未给 conversation_id 时用单用户默认会话');
 });

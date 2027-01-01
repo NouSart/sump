@@ -3,6 +3,7 @@
 import { decode, encode } from '@msgpack/msgpack';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import { parseHelloAuth, type HelloAuthenticator, type HelloVerifyResult } from './auth.ts';
+import { DeliveryReceipts } from './delivery.ts';
 import { frameBytes, newID, type HelloAuth, type MethodSchema } from './protocol.ts';
 import {
   PORTAL_CONVERSATION_ID,
@@ -567,31 +568,27 @@ export interface SPv2PortalHandlers {
 // 不传时行为与接入连接认证之前完全一致（低层端点的接线参数；服务口径默认 strict，
 // 见 auth.ts 的 DefaultAuthMode，由 app.ts 按配置装配）。
 //
-// 幂等重放（M2 边界 2：交付端到端精确一次）：reasoner 交付时帧头带
-// idempotency_key = deliver_id，会话服务在 completing 阶段会以同一 deliver_id 重发。
-// 名片声明 idempotent 的 method（deliver）按键去重：同键重复 call 不执行处理器、
-// 重放原回执；保留最近 maxIdempotentReplays 条（超出淘汰最旧），在途键另行登记，
-// 并发重复等首次执行完成后重放。未声明 idempotent 的 method 不受影响。
-// 与 Go 骨架（src/spv2 的 IdempotencyCache）同一语义，这里是 TS 服务端的小型实现。
-const maxIdempotentReplays = 1024;
-
-interface CachedReply {
-  status: 'ok' | 'error';
-  body?: unknown;
-  error?: { code: string; message: string; retryable: boolean };
-}
-
+// deliver 由名片声明幂等。先按这次请求核对归属，再按调用方和交付编号查回执。
 export function createSPv2WSS(
   name: string,
   log: (m: string) => void,
   handlers: SPv2PortalHandlers,
   methods: MethodSchema[] = [],
   helloAuth?: HelloAuthenticator,
+  storage?: DeliveryReceipts,
 ): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
-  const idempotentMethods = new Set(methods.filter((m) => m.idempotent === true).map((m) => m.name));
-  const idemReplies = new Map<string, CachedReply>();
-  const idemInflight = new Map<string, Promise<CachedReply>>();
+  const delivery = methods.find((m) => m.name === 'deliver' && m.idempotent);
+  const ttl = delivery?.idempotency_ttl_ms ?? 3_600_000;
+  const receipts = delivery && (storage ?? new DeliveryReceipts(':memory:'));
+  let closed = false;
+  // 从归属核对到回执落盘都占用一个名额，不阻塞其他方法。
+  let activeDeliveries = 0;
+  wss.once('close', () => {
+    closed = true;
+    if (!storage) void receipts?.close();
+  });
+  receipts?.ready.catch(() => log('打开交付记录失败'));
   wss.on('connection', (ws: WebSocket) => {
     // spec §5.1：连接后第一帧必须是 hello；未握手前只回错误，不执行业务动作。
     let helloDone = false;
@@ -617,8 +614,8 @@ export function createSPv2WSS(
       }
       const input = frame.body && frame.body.length > 0 ? (decode(frame.body) as Record<string, unknown>) : {};
       const method = frame.method ?? '';
-      // sendReply 用**当前**帧的 work / from / id 回包；重放缓存只存回执内容。
-      const sendReply = (rec: CachedReply): void => {
+      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         const out: Frame = {
           v: SPv2Version,
           id: newID(),
@@ -627,32 +624,12 @@ export function createSPv2WSS(
           from: { kind: 'service', id: name },
           to: frame.from,
           reply_to: frame.id,
-          status: rec.status,
+          status,
         };
-        if (rec.body !== undefined) out.body = encode(rec.body);
-        if (rec.error !== undefined) out.error = rec.error;
+        if (body !== undefined) out.body = encode(body);
+        if (error !== undefined) out.error = error;
         ws.send(encodeFrame(out));
       };
-      const idemKey = frame.idempotency_key ?? '';
-      const useIdem = idemKey !== '' && idempotentMethods.has(method);
-      // settleIdem 在业务分派前登记（见下）；reply 经它把回执交给并发等待者。
-      let settleIdem: ((rec: CachedReply) => void) | undefined;
-      const reply = (status: 'ok' | 'error', body?: unknown, error?: { code: string; message: string; retryable: boolean }): void => {
-        const rec: CachedReply = { status, body, error };
-        if (useIdem) {
-          // 先落缓存再回包（与 Go 骨架同口径）：否则调用方收到回执后立刻重试
-          // 会撞进「缓存还没写」的窗口，重复执行一次处理器。
-          idemReplies.set(idemKey, rec);
-          if (idemReplies.size > maxIdempotentReplays) {
-            const oldest = idemReplies.keys().next().value;
-            if (oldest !== undefined) idemReplies.delete(oldest);
-          }
-          idemInflight.delete(idemKey);
-          settleIdem?.(rec);
-        }
-        sendReply(rec);
-      };
-
       if (method === 'hello') {
         if (helloAuth !== undefined) {
           // strict：与名册无关的检查（字段 / ts 窗口 / nonce 去重）由 HelloAuthenticator 做，
@@ -705,20 +682,6 @@ export function createSPv2WSS(
         return;
       }
 
-      if (useIdem) {
-        const cached = idemReplies.get(idemKey);
-        if (cached !== undefined) {
-          sendReply(cached);
-          return;
-        }
-        const inflight = idemInflight.get(idemKey);
-        if (inflight !== undefined) {
-          void inflight.then(sendReply);
-          return;
-        }
-        idemInflight.set(idemKey, new Promise<CachedReply>((resolve) => { settleIdem = resolve; }));
-      }
-
       if (method === 'deliver') {
         const text = typeof input.text === 'string' ? input.text : '';
         if (text === '') {
@@ -748,10 +711,35 @@ export function createSPv2WSS(
             reply('error', undefined, { code: 'permission_denied', message: denied, retryable: false });
             return;
           }
-          handlers.onDeliver({ text, conversationId, taskId, at: new Date().toISOString() });
+          if (closed) return;
+          const msg = { text, conversationId, taskId, at: new Date().toISOString() };
+          const publish = () => handlers.onDeliver({ ...msg, deliveryId: newID() });
+          if (receipts && frame.idempotency_key) {
+            const result = await receipts.deliver(name, frame, msg, ttl, publish);
+            if (result !== 'delivered') {
+              if (result === 'full') {
+                reply('error', undefined, { code: 'resource_exhausted', message: '交付记录已满，请稍后重试', retryable: true });
+              } else if (result === 'unavailable') {
+                reply('error', undefined, { code: 'unavailable', message: '交付记录不可用', retryable: true });
+              } else {
+                const message = result === 'conflict' ? '交付编号与原请求冲突' : '此交付结果待核实，请核对会话历史';
+                reply('error', undefined, { code: 'conflict', message, retryable: false });
+              }
+              return;
+            }
+          } else {
+            publish();
+          }
           reply('ok', { delivered: true });
         };
-        void check();
+        if (activeDeliveries >= 128) {
+          reply('error', undefined, { code: 'resource_exhausted', message: '交付并发已满', retryable: true });
+          return;
+        }
+        activeDeliveries++;
+        void check().catch(() => {
+          reply('error', undefined, { code: 'unavailable', message: '交付结果待核实', retryable: false });
+        }).finally(() => { activeDeliveries--; });
         return;
       }
       if (method === 'timer_state') {

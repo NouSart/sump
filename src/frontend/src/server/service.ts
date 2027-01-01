@@ -31,9 +31,7 @@ export const portalMethods: MethodSchema[] = [
     name: 'deliver',
     shape: 'call',
     version: 1,
-    // 幂等（M2 边界 2）：reasoner 交付帧头带 idempotency_key = deliver_id，同键重发
-    // 由 spv2.ts 的按键去重重放原回执，不重复发布到界面；保留时长与 reasoner 侧
-    // 交付重发窗口匹配（1 小时；TS 实现按条数保留最近 1024 条）。
+    // 交付重发沿用 deliver_id。门户在声明的保留期内按调用方核对交付回执。
     idempotent: true,
     idempotency_ttl_ms: 3_600_000,
     description: '智能体 → 用户：把一条答复推给浏览器',

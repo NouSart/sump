@@ -25,6 +25,8 @@ export function isPortalConversationId(id: string): boolean {
 }
 
 export interface DeliverMessage {
+  /** 一次实际发布的编号，所有订阅者收到同一个值。 */
+  deliveryId?: string;
   text: string;
   conversationId: string;
   /** 这条答复属于哪个任务（门户按任务分段展示时用）。 */

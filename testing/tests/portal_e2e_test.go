@@ -29,8 +29,7 @@ import (
 )
 
 // startFrontendProc 用 startProc 启动 frontend 服务（node dist/server/index.js）：
-// 脚本路径与 -web 都用仓库内绝对路径——frontend 靠 import.meta.url 定位静态目录与依赖，
-// 与进程 cwd 无关，工作目录不会留下任何文件。
+// 脚本和静态目录用绝对路径，每个门户的交付记录只写入本次测试的临时目录。
 //
 // 严格模式（第四步 B）：Node 门户同样支持 -key / -enroll / -auth-mode，由 h.Args("frontend")
 // 提供（与其它服务同一份引导材料目录）；h 必须已经 Enroll 过 "frontend" 并 Bootstrap 过。
@@ -57,6 +56,7 @@ func startFrontendProc(t *testing.T, h *authHarness, centerURL string, port int)
 		"-center", centerURL,
 		"-reasoner", "reasoner",
 		"-owner-token", ownerFile,
+		"-delivery-db", filepath.Join(t.TempDir(), "portal.db"),
 		"-web", filepath.Join(root, "src", "frontend", "dist", "web"),
 	)
 	startProc(t, node, args...)

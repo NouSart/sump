@@ -5,7 +5,7 @@
 //        [-files files] [-images images] [-shell shell] [-upload-max-bytes 20971520]
 //        [-locales locales] [-lang zh-CN] [-trusted-hosts a.example,b.example]
 //        [-key data/keys/frontend.key] [-enroll data/bootstrap/frontend.token] [-auth-mode strict|off]
-//        [-owner-token data/bootstrap/owner.token]
+//        [-owner-token data/bootstrap/owner.token] [-delivery-db data/portal-delivery.db]
 //
 // 连接认证（第四步 B）：-key 是本服务 Ed25519 私钥种子文件（缺省 data/keys/<name>.key，
 // '-' = 只放内存），出站连接的 hello.auth 用它签；-enroll 指定注册令牌文件（缺省不带令牌，
@@ -83,6 +83,7 @@ function resolveFlags(argv: string[]): FrontendConfig {
     // 连接认证：密钥缺省按名字落到 data/keys/<服务名>.key；令牌文件缺省不带（老行为）；
     // 入站口径缺省 strict（DefaultAuthMode），off 必须显式写出来。
     keyFile: raw.key ?? defaultKeyFile(name),
+    deliveryDB: raw['delivery-db'] ?? resolve('data', 'portal-delivery.db'),
     enrollFile: raw.enroll,
     authMode: raw['auth-mode'] === undefined ? DefaultAuthMode : parseAuthMode(raw['auth-mode']),
     // 主人令牌文件：缺省落在引导材料的默认位置（与 Go 骨架的 data/bootstrap/owner.token 一致）。
