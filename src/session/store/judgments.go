@@ -26,6 +26,8 @@ const (
 	JudgmentKindWaitExpired      = "wait_expired"
 	JudgmentKindExecutionUnknown = "execution_unknown"
 
+	judgmentDispatchNotGranted = "dispatch_not_granted"
+
 	JudgmentBasisPolicy           = "local_policy"
 	JudgmentBasisCallState        = "call_state"
 	JudgmentBasisL1Verified       = "l1_verified"
@@ -128,14 +130,15 @@ type judgmentReceiptEvidence struct {
 }
 
 type judgmentCallState struct {
-	Observe        string
-	Exec           string
-	Phase          string
-	Reason         string
-	ResultRef      string
-	RemoteItemID   string
-	ExecDeadlineMS int64
-	UpdatedAt      string
+	Observe          string
+	Exec             string
+	Phase            string
+	Reason           string
+	ResultRef        string
+	RemoteItemID     string
+	ExecDeadlineMS   int64
+	UpdatedAt        string
+	AwaitingDispatch bool
 }
 
 func nonEmptyJudgmentField(v string) bool { return strings.TrimSpace(v) != "" }
@@ -163,9 +166,12 @@ func readJudgmentCallStateVia(ctx context.Context, tx *sql.Tx, work, callID stri
 	}
 	var phase, reason, resultRef, remote sql.NullString
 	err := tx.QueryRowContext(ctx,
-		`SELECT observe_state, exec_state, phase, reason, result_ref, remote_item_id, exec_deadline_ms, updated_at
-		   FROM calls WHERE id = ? AND work = ?`, callID, work).
-		Scan(&st.Observe, &st.Exec, &phase, &reason, &resultRef, &remote, &st.ExecDeadlineMS, &st.UpdatedAt)
+		`SELECT observe_state, exec_state, phase, reason, result_ref, remote_item_id, exec_deadline_ms, updated_at,
+		        CASE WHEN redispatch_until_ms = 0 AND EXISTS (
+		            SELECT 1 FROM step_calls sc WHERE sc.work = c.work AND sc.call_id = c.id
+		        ) THEN 1 ELSE 0 END
+		   FROM calls c WHERE id = ? AND work = ?`, callID, work).
+		Scan(&st.Observe, &st.Exec, &phase, &reason, &resultRef, &remote, &st.ExecDeadlineMS, &st.UpdatedAt, &st.AwaitingDispatch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, fmt.Errorf("%w: call %s 不存在或不属于 work %s", ErrJudgmentInvalid, callID, work)
 	}
@@ -277,9 +283,11 @@ func buildJudgmentBasis(in JudgmentInput, wm judgmentWatermark, receipts []judgm
 		{Category: JudgmentBasisSessionStatement,
 			Summary: strings.TrimSpace(in.Summary) + "；这是 session 的本地判断，不是工具终态，也不是结果不会送达的证明。",
 			Ref:     in.Kind, At: now},
-		{Category: JudgmentBasisUnknownAttempt,
+	}
+	if in.Uncertainty != judgmentDispatchNotGranted {
+		items = append(items, JudgmentBasisItem{Category: JudgmentBasisUnknownAttempt,
 			Summary: fmt.Sprintf("执行真相未获工具终态确认（原因 %s）；保持 calls 原状态，不把未知压成失败/完成。", in.Cause),
-			Ref:     in.CallID, At: now},
+			Ref:     in.CallID, At: now})
 	}
 	for _, r := range receipts {
 		cat := receiptBasisCategory(r.Provenance)
@@ -545,6 +553,13 @@ func appendJudgmentVia(ctx context.Context, tx *sql.Tx, in JudgmentInput) (Judgm
 	wm, receipts, callState, err := watermarkForCallVia(ctx, tx, in.Work, in.CallID)
 	if err != nil {
 		return JudgmentAppendResult{}, err
+	}
+	// 逐项派发许可与判断共用账本。以本事务里的值为准，扫描后仍可能有许可抢先提交。
+	// 旧账本、未跟踪步骤和独立 call_open 都缺少许可证明。
+	if in.CheckUnaccepted && callState.AwaitingDispatch && callState.RemoteItemID == "" && len(receipts) == 0 {
+		in.Uncertainty = judgmentDispatchNotGranted
+		in.Summary = fmt.Sprintf("调用 %s 到期时仍未获派发许可（原因 %s），原调用不再自动派发。", in.CallID, in.Cause)
+		in.RecommendedAction = "核对派发条件和剩余额度，必要时由用户决定是否重新发起。"
 	}
 	key, err := judgmentIdempotencyKey(in, wm)
 	if err != nil {

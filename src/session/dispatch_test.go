@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -107,6 +108,104 @@ func TestSyncDispatchMixedRecovery(t *testing.T) {
 		t.Fatalf("补派发不经过模型，不得领取新消息，实际 %s", state)
 	}
 	assertNoBusinessCalls(t, env)
+}
+
+// 接手补派发的 agent 再次退出。真实结果、已获许可但未回报、尚未获许可三者不能混淆。
+func TestRedispatchLeaseExpiresWithMixedPermissions(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := t.Context()
+	const work = "mixed-lease"
+	item, r := openDispatchStep(t, env, work, true)
+	done, pending, unsent := r.Calls[0].CallID, r.Calls[1].CallID, r.Calls[2].CallID
+	before, err := env.st.Remaining(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.ReserveDispatch(ctx, work, store.DispatchRequest{CallID: done}); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := doReport(t, &reportEnv{st: env.st, srv: env.srv}, work, done, spv2.AgentRef("agent-r"), doneReport("done-"+done, 1))
+	if err != nil || !reply.Ledgered {
+		t.Fatalf("首项结果未入账 %+v %v", reply, err)
+	}
+	env.srv.reconcileLedgerAt(ctx, time.Now().Add(61*time.Second), nil)
+	open, err := reconcileStepOpen(t, env, work, "user", item)
+	if err != nil || open.Phase != "redispatch" || len(open.Redispatch) != 2 ||
+		open.Redispatch[0].CallID != pending || open.Redispatch[1].CallID != unsent {
+		t.Fatalf("恢复时只应返回剩余两项 %+v %v", open.Redispatch, err)
+	}
+	if _, err := env.st.ReserveDispatch(ctx, work, store.DispatchRequest{CallID: pending, ClaimID: open.ClaimID}); err != nil {
+		t.Fatal(err)
+	}
+	expires, err := time.Parse(time.RFC3339Nano, open.LeaseUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		env.srv.reconcileLedgerAt(ctx, expires.Add(time.Minute), nil)
+	}
+	if tr := triggerRow(t, env.st, work, "user", item); tr.State != store.TriggerStateCompleted || tr.RedispatchCount != 1 {
+		t.Fatalf("过期触发未收口 %+v", tr)
+	}
+	if row := mustCallRow(t, env.st, done); row.Exec != store.CallExecDone || row.ResultRef == "" {
+		t.Fatalf("首项结果被覆盖 %s/%s", row.Exec, row.ResultRef)
+	}
+	if n := countStoreV2Rows(t, env.st, `SELECT COUNT(*) FROM local_judgments WHERE work = ?`, work); n != 2 {
+		t.Fatalf("应当恰有两条本地判断，实有 %d", n)
+	}
+	for id, uncertainty := range map[string]string{pending: judgmentUncertaintyUnknown, unsent: "dispatch_not_granted"} {
+		j, ok, err := env.st.LatestJudgmentForCall(ctx, work, id)
+		if err != nil || !ok || j.Kind != store.JudgmentKindWaitExpired || j.PolicyKey != judgmentPolicyAcceptTimeout {
+			t.Fatalf("缺少受理期限判断 %s %v", id, err)
+		}
+		if j.Uncertainty != uncertainty || (id == unsent && !strings.Contains(j.BasisJSON, "未获派发许可")) {
+			t.Errorf("调用 %s 记录为 %q，期望 %q", id, j.Uncertainty, uncertainty)
+		}
+		if row := mustCallRow(t, env.st, id); row.Exec != store.CallExecCreated || row.ResultRef != "" {
+			t.Errorf("本地判断不能充当工具结果 %s/%s", row.Exec, row.ResultRef)
+		}
+		if _, err := env.st.ReserveDispatch(ctx, work, store.DispatchRequest{CallID: id, ClaimID: open.ClaimID}); !spv2.IsCode(err, spv2.CodeConflict) {
+			t.Errorf("过期认领不应获派发许可 %v", err)
+		}
+	}
+	after, err := env.st.Remaining(ctx, work)
+	if err != nil || before.ToolCalls-after.ToolCalls != 2 {
+		t.Fatalf("两次许可应恰扣两份额度，实际 %d %v", before.ToolCalls-after.ToolCalls, err)
+	}
+	assertNoBusinessCalls(t, env)
+}
+
+func TestUnacceptedStandaloneCallHasNoDispatchProof(t *testing.T) {
+	env := startReconcileEnv(t)
+	const work = "standalone"
+	seedReconcileWork(t, env, work)
+	id := openReconcileCall(t, env.srv, work, "worker", 300000)
+	row := mustCallRow(t, env.st, id)
+	in := env.srv.waitExpiredJudgmentForExpiredTrigger(row, "accept_timeout", 0, time.Now().Add(time.Minute))
+	result, err := env.st.AppendJudgmentWithTrigger(t.Context(), in)
+	if err != nil || !result.Created || result.Judgment.Uncertainty != judgmentUncertaintyUnknown ||
+		strings.Contains(result.Judgment.BasisJSON, "未获派发许可") {
+		t.Fatalf("独立 call_open 没有步骤许可可查，不能断言未发送 %q %v", result.Judgment.Uncertainty, err)
+	}
+}
+
+// 扫描和写判断之间，派发许可可能已被提交，此时不能声明“未派发”。
+func TestDispatchGrantedAfterExpirySnapshot(t *testing.T) {
+	env := startReconcileEnv(t)
+	ctx := t.Context()
+	const work = "late-permit"
+	_, r := openDispatchStep(t, env, work, false)
+	id := r.Calls[0].CallID
+	snapshot := mustCallRow(t, env.st, id)
+	in := env.srv.waitExpiredJudgmentForExpiredTrigger(snapshot, "accept_timeout", 0, time.Now().Add(time.Minute))
+	if _, err := env.st.ReserveDispatch(ctx, work, store.DispatchRequest{CallID: id}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.st.AppendJudgmentWithTrigger(ctx, in)
+	if err != nil || !result.Created || result.Judgment.Uncertainty != judgmentUncertaintyUnknown ||
+		strings.Contains(result.Judgment.BasisJSON, "未获派发许可") {
+		t.Fatalf("错误使用了旧许可快照 %q %v", result.Judgment.Uncertainty, err)
+	}
 }
 
 func TestSyncDispatchLateReceipt(t *testing.T) {
