@@ -351,6 +351,12 @@ func TestCloseReleasesHandshakeSlot(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("握手仍占用名额")
 	}
+	select {
+	case srv.reserve.hello <- struct{}{}:
+		<-srv.reserve.hello
+	case <-time.After(time.Second):
+		t.Fatal("关停后未释放握手保留名额")
+	}
 	srv.connMu.Lock()
 	defer srv.connMu.Unlock()
 	if len(srv.conns) != 0 {
