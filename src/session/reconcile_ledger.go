@@ -298,12 +298,12 @@ func (s *Server) reconcileUnknownCallJudgments(ctx context.Context, now time.Tim
 		switch {
 		case row.Phase == store.CallPhaseOrphaned:
 			in = executionUnknownJudgmentInput(row, "owner_handle_unknown", judgmentPolicyOwner, "orphaned", "", now)
-		case row.Reason == "dispatch_unconfirmed":
+		case row.Reason == store.CallReasonDispatchUnconfirmed:
 			deadlineMS := row.ExecDeadlineMS
 			if deadlineMS <= 0 {
 				deadlineMS = int64(s.currentCallExecTimeoutMS())
 			}
-			in = executionUnknownJudgmentInput(row, "dispatch_unconfirmed", judgmentPolicyExecDeadline,
+			in = executionUnknownJudgmentInput(row, store.CallReasonDispatchUnconfirmed, judgmentPolicyExecDeadline,
 				fmt.Sprintf("%d", deadlineMS), s.waitDeadlineAt(row, deadlineMS), now)
 		default:
 			in = executionUnknownJudgmentInput(row, "owner_reports_unknown", judgmentPolicyOwner, "owner_reported_unknown", "", now)

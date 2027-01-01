@@ -341,6 +341,8 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_calls_remote
   ON calls(service, work, remote_item_id) WHERE remote_item_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_calls_owner_handle
+  ON calls(service, remote_item_id) WHERE remote_item_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS call_controls (
   control_id TEXT PRIMARY KEY,
   call_id    TEXT NOT NULL,

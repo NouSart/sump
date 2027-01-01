@@ -55,6 +55,8 @@ const (
 	CallReasonReportPending = "report_pending"
 	// 执行端明确结束本地观察，远端执行结果未确认。
 	CallReasonOutcomeUnknown = "outcome_unknown"
+	// 开账后直到派发期限仍无受理证据。
+	CallReasonDispatchUnconfirmed = "dispatch_unconfirmed"
 
 	CallModeOnce     = "once"
 	CallModeResident = "resident"
@@ -92,6 +94,7 @@ type CallRow struct {
 	ExecDeadlineMS int64
 
 	RemoteItemID      string // 受理后回填；受理前为空
+	HandleAmbiguous   bool   // 同一服务的其他调用也登记或报告了该句柄
 	Observe           string
 	Exec              string
 	Phase             string // 空 = NULL（不写 phase）
@@ -310,16 +313,40 @@ func createCallVia(ctx context.Context, ex execer, work, service, action, mode s
 	return id, nil
 }
 
-// selectCallSQL 是 calls 行 + works / tasks 联表的统一投影（列顺序与 scanCallRow 对齐）。
-// tasks 走 LEFT JOIN：work 没挂 task 或任务行缺失时 conversation_id 为空，不报错。
-const selectCallSQL = `SELECT c.id, c.work, c.service, c.action, c.mode, c.pausable,
-	c.ttl_ms, c.exec_deadline_ms, COALESCE(c.remote_item_id, ''), c.observe_state, c.exec_state,
-	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.wake, c.sync, COALESCE(c.redispatch_until_ms, -1), c.input,
-	c.created_at, c.updated_at,
+// 回执保留验签原文，索引和比对时才按 applyRemoteItem 的 strings.TrimSpace 去掉两端
+// Unicode White_Space。SQLite 默认 trim 只去掉 ASCII 空格。显式转为 TEXT，
+// 与 calls.remote_item_id 类型一致，避免按服务扫描全部回执。
+const receiptHandle = `CAST(trim(remote_item_id, char(9,10,11,12,13,32,133,160,5760,
+	8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) AS TEXT)`
+
+// 只有能推进账本的执行端回执才提供绑定证据，进展消息和代理代报不参与。
+const ownerReceipt = `source_kind = '` + SourceKindOwnerTool + `' AND remote_item_id <> ''
+	AND ((final = 0 AND phase IN ('accepted','approved'))
+		OR (final = 1 AND phase IN ('done','failed','timeout','cancelled','outcome_unknown')))`
+
+// owner_status / owner_control 只能指明服务和句柄。跨工作可以重复绑定，同工作第二条
+// 绑定虽被唯一索引拦住，报告仍会入账。两处都要检查，不能只信最早绑定的调用。
+const ambiguousHandle = `(EXISTS (SELECT 1 FROM calls other
+	WHERE other.service = c.service AND other.remote_item_id = c.remote_item_id AND other.work <> c.work)
+	OR EXISTS (SELECT 1 FROM report_receipts r WHERE ` + ownerReceipt + `
+		AND r.source_service = c.service AND ` + receiptHandle + ` = c.remote_item_id AND r.call_id <> c.id))`
+
+// 对账、补报和控制只用元数据。用 NULL 占据原输入列，与完整读取共用 scanCallRow。
+const selectCallFields = `SELECT c.id, c.work, c.service, c.action, c.mode, c.pausable,
+	c.ttl_ms, c.exec_deadline_ms, COALESCE(c.remote_item_id, ''), ` + ambiguousHandle + `, c.observe_state, c.exec_state,
+	COALESCE(c.phase, ''), c.reason, c.result_ref, c.remote_may_continue, c.wake, c.sync, COALESCE(c.redispatch_until_ms, -1), `
+
+// 未挂任务时仍保留调用，conversation_id 为空。
+const callOrigin = `, c.created_at, c.updated_at,
 	COALESCE(w.owner_id, ''), COALESCE(w.task, ''), COALESCE(t.conversation_id, '')
 	FROM calls c
 	LEFT JOIN works w ON w.id = c.work
 	LEFT JOIN tasks t ON t.id = w.task`
+
+const (
+	selectCallSQL     = selectCallFields + "c.input" + callOrigin
+	selectCallMetaSQL = selectCallFields + "NULL" + callOrigin
+)
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -329,7 +356,7 @@ func scanCallRow(r rowScanner) (CallRow, error) {
 	var out CallRow
 	var pausable, remoteMayContinue, sync int
 	if err := r.Scan(&out.ID, &out.Work, &out.Service, &out.Action, &out.Mode, &pausable,
-		&out.TTLMS, &out.ExecDeadlineMS, &out.RemoteItemID, &out.Observe, &out.Exec,
+		&out.TTLMS, &out.ExecDeadlineMS, &out.RemoteItemID, &out.HandleAmbiguous, &out.Observe, &out.Exec,
 		&out.Phase, &out.Reason, &out.ResultRef, &remoteMayContinue, &out.Wake, &sync, &out.RedispatchUntilMS, &out.Input,
 		&out.CreatedAt, &out.UpdatedAt,
 		&out.Owner, &out.Task, &out.ConversationID); err != nil {
@@ -353,11 +380,20 @@ func (s *Store) DispatchTarget(ctx context.Context, work, id string) (service, a
 
 // GetCall 读一条 call（含 works / tasks 联表的 owner / task / conversation_id）。
 func (s *Store) GetCall(ctx context.Context, id string) (CallRow, error) {
+	return s.getCall(ctx, id, selectCallSQL)
+}
+
+// GetCallMeta 只读取控制、补报和对账所需的调用信息，Input 恒为空。
+func (s *Store) GetCallMeta(ctx context.Context, id string) (CallRow, error) {
+	return s.getCall(ctx, id, selectCallMetaSQL)
+}
+
+func (s *Store) getCall(ctx context.Context, id, projection string) (CallRow, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return CallRow{}, fmt.Errorf("%w: id 必填", ErrCallNotFound)
 	}
-	out, err := scanCallRow(s.db.QueryRowContext(ctx, selectCallSQL+` WHERE c.id = ?`, id))
+	out, err := scanCallRow(s.db.QueryRowContext(ctx, projection+` WHERE c.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return CallRow{}, fmt.Errorf("%w: %s", ErrCallNotFound, id)
 	}
@@ -365,6 +401,36 @@ func (s *Store) GetCall(ctx context.Context, id string) (CallRow, error) {
 		return CallRow{}, fmt.Errorf("读取 call %s: %w", id, err)
 	}
 	return out, nil
+}
+
+// StatusRows 用一次读取核对整批归属，不加载工具输入。请求前后各取一次，
+// 等待远端期间不占用连接。调用方按原始 id 顺序还原缺项和重复项。
+func (s *Store) StatusRows(ctx context.Context, ids []string) (map[string]CallRow, error) {
+	out := make(map[string]CallRow, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	marks := strings.Repeat("?,", len(ids)-1) + "?"
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.work, c.service, COALESCE(c.remote_item_id, ''),
+		c.observe_state, c.exec_state, COALESCE(c.phase, ''), c.updated_at, c.remote_may_continue, `+ambiguousHandle+`
+		FROM calls c WHERE c.id IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row CallRow
+		if err := rows.Scan(&row.ID, &row.Work, &row.Service, &row.RemoteItemID,
+			&row.Observe, &row.Exec, &row.Phase, &row.UpdatedAt, &row.RemoteMayContinue, &row.HandleAmbiguous); err != nil {
+			return nil, err
+		}
+		out[row.ID] = row
+	}
+	return out, rows.Err()
 }
 
 // ---------- works.task 关联（call 账本解析 work → task 用） ----------
@@ -411,6 +477,15 @@ func (s *Store) LinkWorkTask(ctx context.Context, work, task string) error {
 // SetCallState 按两维状态机更新状态；任何一维非法转移都返回 ErrCallConflict 且不落库。
 // phase 为空串 = 写 NULL（S-001 §3.0.2：不可判定时「不写 phase」）。
 func (s *Store) SetCallState(ctx context.Context, id, observe, exec, phase, reason string) error {
+	return s.setCallState(ctx, id, observe, exec, phase, reason, nil)
+}
+
+// MergeOwnerState 只合并仍然属于同一调用快照的查询结果。
+func (s *Store) MergeOwnerState(ctx context.Context, before CallRow, observe, exec, phase, reason string) error {
+	return s.setCallState(ctx, before.ID, observe, exec, phase, reason, &before)
+}
+
+func (s *Store) setCallState(ctx context.Context, id, observe, exec, phase, reason string, before *CallRow) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("%w: id 必填", ErrCallNotFound)
@@ -432,12 +507,27 @@ func (s *Store) SetCallState(ctx context.Context, id, observe, exec, phase, reas
 	defer func() { _ = tx.Rollback() }()
 
 	var curObserve, curExec, curReason string
-	err = tx.QueryRowContext(ctx, `SELECT observe_state, exec_state, reason FROM calls WHERE id = ?`, id).Scan(&curObserve, &curExec, &curReason)
+	query := `SELECT observe_state, exec_state, reason FROM calls c WHERE id = ?`
+	args := []any{id}
+	if before != nil {
+		query += ` AND work = ? AND service = ? AND remote_item_id = ? AND updated_at = ?
+			AND observe_state = ? AND exec_state = ? AND NOT ` + ambiguousHandle
+		args = append(args, before.Work, before.Service, before.RemoteItemID, before.UpdatedAt, before.Observe, before.Exec)
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&curObserve, &curExec, &curReason)
+	if before != nil && errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: 查询目标或调用状态已变化", ErrCallConflict)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %s", ErrCallNotFound, id)
 	}
 	if err != nil {
 		return fmt.Errorf("读取 call %s 状态: %w", id, err)
+	}
+	// 到期扫描读到 created 后，执行端仍可能抢先提交受理。running → unknown
+	// 在普通对账中合法，但不能再由旧的派发到期判断触发。
+	if reason == CallReasonDispatchUnconfirmed && curExec != CallExecCreated {
+		return fmt.Errorf("%w: call %s 已离开待受理状态", ErrCallConflict, id)
 	}
 	if curObserve == CallObserveClosed && (reason == CallReasonReportPending || curReason == CallReasonOutcomeUnknown) {
 		// 迟到的查询或控制响应不能恢复等待，也不能抹掉最终观察。真实结果仍可从补报路径归档。
@@ -445,6 +535,11 @@ func (s *Store) SetCallState(ctx context.Context, id, observe, exec, phase, reas
 	}
 	if !canObserve(curObserve, observe) {
 		return fmt.Errorf("%w: call %s observe %s → %s", ErrCallConflict, id, curObserve, observe)
+	}
+	// owner 直接回答终态也证明已受理。仍校验 created → running → 目标两跳，
+	// 在同一事务提交，避免中间状态被并发补报或控制抢占。
+	if before != nil && curExec == CallExecCreated && !canExec(curExec, exec) && canExec(curExec, CallExecRunning) {
+		curExec = CallExecRunning
 	}
 	if !canExec(curExec, exec) {
 		return fmt.Errorf("%w: call %s exec %s → %s", ErrCallConflict, id, curExec, exec)
@@ -542,11 +637,12 @@ func DecodeControlResult(raw string) (ControlResult, error) {
 // 暂停和恢复还要与发出请求时的状态一致，避免过期回执把新状态改回去。
 const controlTarget = `id = ? AND work = ? AND COALESCE(remote_item_id, '') = ? AND result_ref = ''
 		AND observe_state <> ? AND exec_state NOT IN (?, ?, ?)
+		AND ((pausable = 0 AND ?) OR NOT ` + ambiguousHandle + `)
 		AND (? OR (observe_state = ? AND exec_state = ? AND updated_at = ?))`
 
 func (c CallRow) controlArgs(op string) []any {
 	return []any{c.ID, c.Work, c.RemoteItemID, CallObserveClosed, CallExecDone, CallExecFailed, CallExecCancelled,
-		op == "cancel", c.Observe, c.Exec, c.UpdatedAt}
+		op == "cancel", op == "cancel", c.Observe, c.Exec, c.UpdatedAt}
 }
 
 // ClaimControl 在一次写入中核对调用快照并独立提交占位。等待 owner 时不占用事务。
@@ -556,7 +652,7 @@ func (s *Store) ClaimControl(ctx context.Context, controlID, op string, before C
 	args := []any{controlID, op, now, now}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO call_controls
 		(control_id, call_id, work, op, ttl_ms, observe, exec, reason, created_at, updated_at)
-		SELECT ?, id, work, ?, 0, '', '', '', ?, ? FROM calls
+		SELECT ?, id, work, ?, 0, '', '', '', ?, ? FROM calls c
 		WHERE `+controlTarget+` ON CONFLICT(control_id) DO NOTHING`, append(args, before.controlArgs(op)...)...)
 	if err != nil {
 		return false, fmt.Errorf("登记控制请求: %w", err)
@@ -571,7 +667,7 @@ func (s *Store) PutControl(ctx context.Context, controlID, callID, op string) (s
 	if controlID == "" || callID == "" || op == "" {
 		return "", false, errors.New("PutControl: control_id / call_id / op 必填")
 	}
-	before, err := s.GetCall(ctx, callID)
+	before, err := s.GetCallMeta(ctx, callID)
 	if err != nil {
 		return "", false, err
 	}
@@ -639,7 +735,7 @@ func (s *Store) CommitControl(ctx context.Context, controlID, op string, before 
 
 func applyControl(ctx context.Context, tx *sql.Tx, before CallRow, op string, next ControlChange, now string) (bool, error) {
 	args := []any{next.Observe, next.Exec, next.Phase, next.Reason, op == "cancel", next.RemoteMayContinue, now}
-	res, err := tx.ExecContext(ctx, `UPDATE calls SET observe_state = ?, exec_state = ?, phase = NULLIF(?, ''), reason = ?,
+	res, err := tx.ExecContext(ctx, `UPDATE calls AS c SET observe_state = ?, exec_state = ?, phase = NULLIF(?, ''), reason = ?,
 		remote_may_continue = CASE WHEN ? THEN ? ELSE remote_may_continue END, updated_at = ?
 		WHERE `+controlTarget, append(args, before.controlArgs(op)...)...)
 	if err != nil {
@@ -653,9 +749,9 @@ func applyControl(ctx context.Context, tx *sql.Tx, before CallRow, op string, ne
 	// 两条已经在途的取消，只有明确的停止确认可以补齐先落库的未确认结果。
 	// result_ref 非空时已收到最终观察，不允许再改动调用行。
 	if next.Exec == CallExecCancelled {
-		res, err := tx.ExecContext(ctx, `UPDATE calls SET exec_state = ?, phase = ?, reason = ?, remote_may_continue = 0, updated_at = ?
+		res, err := tx.ExecContext(ctx, `UPDATE calls AS c SET exec_state = ?, phase = ?, reason = ?, remote_may_continue = 0, updated_at = ?
 		WHERE id = ? AND work = ? AND remote_item_id = ? AND observe_state = ? AND exec_state = ?
-		  AND reason = 'cancel_unconfirmed' AND result_ref = ''`,
+		  AND reason = 'cancel_unconfirmed' AND result_ref = '' AND NOT `+ambiguousHandle,
 			next.Exec, next.Phase, next.Reason, now, before.ID, before.Work, before.RemoteItemID, CallObserveClosed, CallExecUnknown)
 		if err != nil {
 			return false, err
@@ -666,9 +762,9 @@ func applyControl(ctx context.Context, tx *sql.Tx, before CallRow, op string, ne
 	// 执行端先报告结果未知，随后取消也未获确认。两者相容，仅保存控制回执。
 	if next.Reason == "cancel_unconfirmed" {
 		var matches bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM calls
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM calls c
 		WHERE id = ? AND work = ? AND remote_item_id = ? AND observe_state = ? AND exec_state = ?
-		  AND reason = ? AND result_ref <> '')`,
+		  AND reason = ? AND result_ref <> '' AND NOT `+ambiguousHandle+`)`,
 			before.ID, before.Work, before.RemoteItemID, CallObserveClosed, CallExecUnknown, CallReasonOutcomeUnknown).Scan(&matches)
 		return matches, err
 	}
@@ -760,9 +856,9 @@ func (s *Store) ListResident(ctx context.Context, owner string, limit int, curso
 // ListCallsForReconcile 返回周期对账要看的 call：未关闭、且执行维不是终态（done / failed /
 // cancelled 已是结果，不需要 owner 再回答）。只读；按 created_at 升序（老的先看）。
 //
-// 跑在 session 的周期循环里（reconcile.go），不改变任何状态——调用方自己决定怎么保守合并。
+// 仅扫描元数据，派发载荷由 UnacceptedStepCalls 在恢复派发时单独读取。
 func (s *Store) ListCallsForReconcile(ctx context.Context) ([]CallRow, error) {
-	return s.queryCalls(ctx, selectCallSQL+`
+	return s.queryCalls(ctx, selectCallMetaSQL+`
 		WHERE c.observe_state != ? AND c.exec_state NOT IN (?, ?, ?)
 		ORDER BY c.created_at ASC, c.id ASC`,
 		CallObserveClosed, CallExecDone, CallExecFailed, CallExecCancelled)

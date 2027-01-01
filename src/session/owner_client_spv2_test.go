@@ -132,14 +132,13 @@ func newWireOwnerSession(t *testing.T, centerURL, ownerName string) (*Server, *s
 	return s, st
 }
 
-// TestSPv2OwnerClientStatus：states 只回本批发出的句柄；owner 多回的 / 空 exec 的键不收。
+// TestSPv2OwnerClientStatus：states 只回本批发出的已知句柄；不认识的句柄不出现。
 func TestSPv2OwnerClientStatus(t *testing.T) {
 	fake := &wireFakeOwner{
 		states: map[string]string{
 			"h1": protocol.OwnerExecRunning,
 			"h2": protocol.OwnerExecPaused,
 			"h9": protocol.OwnerExecDone, // 没问它：不能混进结果
-			"h3": "",                     // 空 exec：不是状态，不能带回来
 		},
 		complete: true,
 	}

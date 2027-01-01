@@ -69,19 +69,8 @@ func (c *spv2OwnerClient) Status(ctx context.Context, service string, ids []stri
 		return nil, false, fmt.Errorf("owner %s %s %s: 回执解析失败: %w",
 			service, ownerStatusMethod, batchScope(ids), err)
 	}
-	wanted := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		wanted[id] = true
-	}
-	states := make(map[string]string, len(res.States))
-	for id, exec := range res.States {
-		exec = strings.TrimSpace(exec)
-		if !wanted[id] || exec == "" {
-			continue
-		}
-		states[id] = exec
-	}
-	return states, res.RecoveryComplete, nil
+	states, complete := checkedOwnerStates(ids, res.States, res.RecoveryComplete)
+	return states, complete, nil
 }
 
 // Pause 请求 owner 暂停一次已受理的调用。

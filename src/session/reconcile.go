@@ -28,9 +28,7 @@ package session
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -80,39 +78,37 @@ func (s *Server) reconcileCallsTo(ctx context.Context, metrics *spv2.Registry) {
 	byService := map[string][]store.CallRow{}
 	var created []store.CallRow
 	for _, row := range rows {
-		if row.Exec == store.CallExecCreated {
+		if row.Exec == store.CallExecCreated && row.ExecDeadlineMS > 0 {
 			created = append(created, row)
 		}
-		if row.Service != "" && strings.TrimSpace(row.RemoteItemID) != "" {
+		if !row.HandleAmbiguous && row.Service != "" && strings.TrimSpace(row.RemoteItemID) != "" {
 			byService[row.Service] = append(byService[row.Service], row)
 		}
 	}
 
 	client := s.owner()
 	if client != nil {
-		services := make([]string, 0, len(byService))
-		for service := range byService {
-			services = append(services, service)
-		}
-		sort.Strings(services) // 顺序稳定：日志与指标可复现
-		for _, service := range services {
+		forEachOwner(ctx, byService, func(service string, rows []store.CallRow) {
 			if s.ownerBackoffActive(service, time.Now()) {
-				continue
+				return
 			}
-			if !s.reconcileOwnerRows(ctx, client, service, byService[service], metrics) {
+			if !s.reconcileOwnerRows(ctx, client, service, rows, metrics) {
+				if ctx.Err() != nil {
+					return // 本轮取消不代表 owner 离线。
+				}
 				s.noteOwnerOffline(service, time.Now())
 				recordReconcileMetric(metrics, reconcileOwnerOfflineMetric, 1,
 					map[string]string{"service": service})
-				continue
+				return
 			}
 			s.noteOwnerOnline(service)
-		}
+		})
 	}
 
 	// created 到期最后处理：先让 owner 的回答有机会把它推进到真实状态；
 	// 重新读一遍，避免把本轮刚推进的 created 误判成"派发未确认"。
 	for _, snap := range created {
-		row, err := s.cfg.Store.GetCall(ctx, snap.ID)
+		row, err := s.cfg.Store.GetCallMeta(ctx, snap.ID)
 		if err != nil || row.Exec != store.CallExecCreated {
 			continue
 		}
@@ -127,7 +123,7 @@ func (s *Server) reconcileCallsTo(ctx context.Context, metrics *spv2.Registry) {
 			continue
 		}
 		if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveNotWaiting,
-			store.CallExecUnknown, "", "dispatch_unconfirmed"); err != nil {
+			store.CallExecUnknown, "", store.CallReasonDispatchUnconfirmed); err != nil {
 			if s.logger != nil {
 				s.logger.Printf("call 对账: call %s 派发未确认，转 unknown 失败: %v", row.ID, err)
 			}
@@ -139,7 +135,7 @@ func (s *Server) reconcileCallsTo(ctx context.Context, metrics *spv2.Registry) {
 			if deadlineMS <= 0 {
 				deadlineMS = int64(s.currentCallExecTimeoutMS())
 			}
-			in := executionUnknownJudgmentInput(row, "dispatch_unconfirmed", judgmentPolicyExecDeadline,
+			in := executionUnknownJudgmentInput(row, store.CallReasonDispatchUnconfirmed, judgmentPolicyExecDeadline,
 				fmt.Sprintf("%d", deadlineMS), s.waitDeadlineAt(row, deadlineMS), time.Now())
 			s.appendJudgmentAndWake(ctx, w, in, nil, metrics)
 		} else if s.logger != nil {
@@ -155,6 +151,9 @@ func (s *Server) reconcileOwnerRows(ctx context.Context, client OwnerClient, ser
 	states := map[string]string{}
 	recoveryComplete := true
 	for start := 0; start < len(rows); start += ownerReconcileBatchSize {
+		if ctx.Err() != nil {
+			return false
+		}
 		end := start + ownerReconcileBatchSize
 		if end > len(rows) {
 			end = len(rows)
@@ -164,9 +163,7 @@ func (s *Server) reconcileOwnerRows(ctx context.Context, client OwnerClient, ser
 		for _, row := range chunk {
 			ids = append(ids, row.RemoteItemID)
 		}
-		cctx, cancel := ownerStatusContext(ctx)
-		got, complete, err := client.Status(cctx, service, ids)
-		cancel()
+		got, complete, err := queryOwner(ctx, client, service, ids)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Printf("call 对账: owner %s 不可用（%d 条，第 %d 批）: %v",
@@ -232,9 +229,7 @@ func reconcileTargetOf(ownerExec string) (reconcileTarget, bool) {
 
 // mergeOwnerExec 把一个 owner 报出的执行维保守合并进本地账本。
 //
-// 状态机仍是唯一口径：先按目标元组尝试 SetCallState，冲突时不硬写。唯一的前置跳是
-// created → running——owner 的答案本身就是「已受理」的证据，而状态机允许这一跳，
-// 之后再到终态就合法了（与 applyReportToCall 对「owner 第一次报告就是终态」的处理同源）。
+// 快照复核、受理和终态转移在同一事务完成。冲突时让位给新的账本事实。
 func (s *Server) mergeOwnerExec(ctx context.Context, row store.CallRow, ownerExec string, metrics *spv2.Registry) {
 	target, ok := reconcileTargetOf(ownerExec)
 	if !ok {
@@ -263,15 +258,7 @@ func (s *Server) mergeOwnerExec(ctx context.Context, row store.CallRow, ownerExe
 	if target.observe == store.CallObserveClosed && row.Mode == store.CallModeOnce && !row.Sync {
 		target.reason = store.CallReasonReportPending
 	}
-	err := s.cfg.Store.SetCallState(ctx, row.ID, target.observe, target.exec, target.phase, target.reason)
-	if err != nil && errors.Is(err, store.ErrCallConflict) && row.Exec == store.CallExecCreated {
-		// created 是本地意图；owner 已经给出终态答案时，先落一跳 running（合法转移），
-		// 再按 owner 的答案合并。
-		if perr := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveWaiting,
-			store.CallExecRunning, "", ""); perr == nil {
-			err = s.cfg.Store.SetCallState(ctx, row.ID, target.observe, target.exec, target.phase, target.reason)
-		}
-	}
+	err := s.cfg.Store.MergeOwnerState(ctx, row, target.observe, target.exec, target.phase, target.reason)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Printf("call 对账: 合并 call %s → %s/%s 未生效（不绕状态机）: %v",
@@ -296,7 +283,7 @@ func (s *Server) mergeOrphan(ctx context.Context, row store.CallRow, metrics *sp
 		s.ensureExecutionUnknownJudgment(ctx, row, "owner_handle_unknown", judgmentPolicyOwner, "orphaned", "", metrics)
 		return
 	}
-	if err := s.cfg.Store.SetCallState(ctx, row.ID, store.CallObserveNotWaiting,
+	if err := s.cfg.Store.MergeOwnerState(ctx, row, store.CallObserveNotWaiting,
 		store.CallExecUnknown, store.CallPhaseOrphaned, "orphaned"); err != nil {
 		if s.logger != nil {
 			s.logger.Printf("call 对账: call %s（%s/%s）不能判 orphaned，保持本地: %v",
