@@ -938,20 +938,22 @@ func TestS4RestartResumesInflight(t *testing.T) {
 func TestS4CrossInstanceRelay(t *testing.T) {
 	bash := m1Bash(t)
 	h := newAuthHarness(t)
-	s4Enroll(h, "shell", "reasoner")
+	const probe = "e2e-relay-check"
+	s4Enroll(h, "shell", "reasoner", probe)
 	h.Bootstrap(t)
 	centerURL := s4StrictCenter(t, h, nil)
 	obs, _ := s4StrictObserver(t, h)
 	dir := t.TempDir()
 	dbFile := filepath.Join(dir, "memory.db")
-	startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
+	sessionURL, _ := startStrictSessionStackAt(t, h, centerURL, dbFile, filepath.Join(dir, "experience.db"))
 	m1StrictApproval(t, h)
 	m1StrictStartShell(t, h, centerURL, dir, bash)
 
 	portal := s4StartPortal(t, h)
 	// 两个实例各接一个假 LLM 端点：哪个进程调了模型，由对应端点的计数钉死。
-	llm1 := s4StartLLM(t, "shell__run", `{"command":"sleep 4 && echo s4-relay-ok"}`,
-		"命令执行完成", "S4 接力答复", false)
+	// 命令只在名册接管后放行。相对路径由 shell 在本用例独有的根目录下解析。
+	const relayArgs = `{"command":": > relay-started || exit 1; until [ -f relay-release ]; do [ $SECONDS -lt 180 ] && sleep 0.05 || exit 1; done; echo s4-relay-ok"}`
+	llm1 := s4StartLLM(t, "shell__run", relayArgs, "命令执行完成", "S4 接力答复", false)
 	reasonerURL1, cmd1 := s4StartReasoner(t, h, centerURL, llm1.URL(), filepath.Join(dir, "reasoner-1.log"))
 
 	waitRosterHas(t, obs, "reasoner", 60*time.Second)
@@ -961,22 +963,42 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 	waitRosterHas(t, obs, "e2e-boss", 10*time.Second)
 
 	const work = "w-s4-relay"
+	release := filepath.Join(dir, "relay-release")
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0600) })
 	s4SendMessage(t, h, reasonerURL1, work, "s4-relay-conv", "跑一条慢命令，验证跨实例接力")
 
 	db := openLedgerDB(t, dbFile)
 	callID := m1WaitReceiptPhase(t, db, work, "approved", 60*time.Second)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "relay-started")); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatalf("读取接力命令启动标记失败: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待接力命令启动超时，已收到的补报: %+v", m1Receipts(t, db, callID))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	// 第一步（派发）已由实例 1 完成。
 	if n := llm1.Calls(); n != 1 {
 		t.Fatalf("第一步后实例 1 的模型调用数 = %d, want 1", n)
 	}
 
 	// 命令执行期间启动实例 2，同名重新注册 → 名册指向它。
-	llm2 := s4StartLLM(t, "shell__run", `{"command":"sleep 4 && echo s4-relay-ok"}`,
-		"命令执行完成", "S4 接力答复", false)
+	llm2 := s4StartLLM(t, "shell__run", relayArgs, "命令执行完成", "S4 接力答复", false)
 	reasonerURL2, cmd2 := s4StartReasoner(t, h, centerURL, llm2.URL(), filepath.Join(dir, "reasoner-2.log"))
 	waitRosterAddr(t, obs, "reasoner", reasonerURL2, 60*time.Second)
 	if cmd1.Process.Pid == cmd2.Process.Pid {
 		t.Fatal("两个实例进程号相同，接力前提不成立")
+	}
+	// 中心名册先更新，session 异步接收。接管后才注册的新身份能握手，说明 session 已收到后续快照。
+	if !h.DialAs(t, probe, sessionURL).Handshook() {
+		t.Fatal("session 尚未确认接管后的名册")
+	}
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatalf("放行接力命令失败: %v", err)
 	}
 
 	// 命令完成 → 唤醒到达实例 2 → 第二步（收尾）由它完成 → 门户收到答复。
@@ -996,6 +1018,11 @@ func TestS4CrossInstanceRelay(t *testing.T) {
 	row := m1WaitCall(t, db, work, "done", 20*time.Second)
 	if row.ID != callID {
 		t.Fatalf("终态 call 不符: %q != %q", row.ID, callID)
+	}
+	m1AssertReceiptChain(t, m1Receipts(t, db, callID), "accepted", "approved", "done")
+	msgs := strings.Join(m1ToolMessages(t, db, work, callID), "\n")
+	if !strings.Contains(msgs, "命令执行完成（退出码 0") || !strings.Contains(msgs, "[stdout]\ns4-relay-ok") {
+		t.Fatalf("接力命令未正常放行: %s", msgs)
 	}
 	s4WaitTaskDone(t, db, "s4-relay-conv", 15*time.Second)
 	s4WaitWorkDone(t, db, work, 15*time.Second)
